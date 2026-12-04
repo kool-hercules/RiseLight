@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
 import { SLEEP_TIMER_OPTIONS } from '../types'
+import { useSoundLevels } from '../composables/useSoundLevels'
 import { MODE_ORDER, MODE_PRESENTATION } from '../utils/modes'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import ModeIcon from './ModeIcon.vue'
@@ -43,6 +44,9 @@ const emit = defineEmits<{
 const modes = MODE_ORDER.map(key => ({ key, ...MODE_PRESENTATION[key] }))
 const ambientSounds = AMBIENT_SOUNDS
 const sleepOptions = SLEEP_TIMER_OPTIONS
+
+// Read the analyser only while settings are open and audio is playing.
+const soundLevels = useSoundLevels(computed(() => props.isOpen && !props.previewMode && Boolean(props.isSoundPlaying)))
 
 // Move focus into the preview dock when it opens so keyboard users land on its
 // controls instead of being stranded behind the full-screen preview.
@@ -285,7 +289,11 @@ const confirmReset = () => {
               class="sound-tile"
               :class="{ 'sound-tile--active': settings.ambientSound === sound.id }"
             >
-              <SoundIcon :name="sound.icon" class="w-6 h-6" />
+              <SoundIcon
+                :name="sound.icon"
+                :levels="activeSoundId === sound.id && isSoundPlaying ? soundLevels : null"
+                class="w-6 h-6"
+              />
               <span class="sound-label">{{ sound.label }}</span>
               <span
                 v-if="activeSoundId === sound.id && isSoundPlaying"

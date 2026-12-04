@@ -32,7 +32,9 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
   and a soft heartbeat, all **synthesized in the browser** (no audio files,
   perfect infinite loops, fully offline), with volume and a fading **sleep
   timer**. Optionally starts by itself at story time and stops at "okay to get
-  up".
+  up". In settings and the parent controls the **sound icons move with the
+  actual audio**. Silent sounds hold still, as does everything when reduced
+  motion is enabled.
 - **Okay-to-get-up chime**: an optional gentle chime at the wake transition.
 - **Installable PWA**: add to home screen, runs full-screen and **offline**
   after a single online visit.
@@ -145,7 +147,7 @@ later; it needs no rewrite.
 ```
 ├── components/        NightLight (kid layer), KidScene, ParentControls, HoldToUnlock,
 │                      SettingsPanel, ScheduleEditor, HelpPopover, icons
-├── composables/       useNightLight, useSettings, useAmbient, useChime, useWakeLock,
+├── composables/       useNightLight, useSettings, useAmbient, useSoundLevels, useChime, useWakeLock,
 │                      useKeepAwake, useWakeAlarm, useOnboarding,
 │                      useRoutineAudio, useParentLayer
 ├── pages/index.vue    template and wiring only
