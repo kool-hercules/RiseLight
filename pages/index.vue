@@ -21,9 +21,6 @@
           :brightness="displayBrightness"
           :preview-mode="previewMode"
           :muted="parentVisible"
-          :friend="settings.friend"
-          :star-shape="settings.starShape"
-          :child-initial="settings.childInitial"
         />
       </template>
     </NightLight>
@@ -75,9 +72,6 @@
       @update-ambient-sound="ambient.selectSound"
       @update-ambient-volume="ambient.setVolume"
       @update-sleep-timer="ambient.setSleepTimer"
-      @update-friend="updateFriend"
-      @update-star-shape="updateStarShape"
-      @update-child-initial="updateChildInitial"
       @stop-sound="ambient.stopSound"
       @preview-mode="startPreview"
       @stop-preview="stopPreview"
@@ -126,9 +120,6 @@ const {
   updateColor,
   updateChimeEnabled,
   updateLastNapMinutes,
-  updateFriend,
-  updateStarShape,
-  updateChildInitial,
   resetSettings
 } = useSettings()
 
