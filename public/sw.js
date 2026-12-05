@@ -14,9 +14,9 @@
 //
 // The cache is versioned; bump CACHE_VERSION to invalidate on a shell change.
 
-const CACHE_VERSION = 'riselight-v3'
+const CACHE_VERSION = 'riselight-v4'
 const FINGERPRINTED = /^\/_nuxt\/[\w.-]+\.(?:js|css)$/
-const SHELL_URLS = [
+const CORE_SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
   '/icon.svg',
@@ -24,12 +24,18 @@ const SHELL_URLS = [
   '/icons/icon-512.png',
   '/apple-touch-icon.png'
 ]
+const OPTIONAL_SHELL_URLS = ['/monitor/']
 
 self.addEventListener('install', event => {
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
-      .then(cache => cache.addAll(SHELL_URLS))
+      .then(async cache => {
+        await cache.addAll(CORE_SHELL_URLS)
+        // Monitor mode needs a network connection to stream. Cache its route
+        // opportunistically, but never let it weaken the light's offline shell.
+        await cache.addAll(OPTIONAL_SHELL_URLS).catch(() => undefined)
+      })
       .then(() => self.skipWaiting())
       .catch(() => {
         // A failed precache must not block activation; runtime caching still works.

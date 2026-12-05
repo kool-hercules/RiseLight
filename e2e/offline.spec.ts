@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { CLOCK, seedReturningParent } from './helpers'
 
-const CACHE = 'riselight-v3'
+const CACHE = 'riselight-v4'
 
 test('loads once, then launches and renders offline', async ({ page, context }) => {
   await seedReturningParent(page)
