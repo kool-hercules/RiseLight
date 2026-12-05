@@ -37,6 +37,7 @@ const props = defineProps<{
   childLock: boolean
   brightness: number | null // the current phase's brightness, null while dark
   volume: number
+  monitorViewerCount?: number
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -198,6 +199,10 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </div>
+
+      <p v-if="monitorViewerCount" class="mt-5 text-xs text-green-200" role="status">
+        ● {{ monitorViewerCount }} {{ monitorViewerCount === 1 ? 'viewer' : 'viewers' }} watching
+      </p>
 
       <p v-if="pinned" class="first-run-hint mt-8" role="status">
         <template v-if="childLock">Hold the clock for 3 seconds to open these controls later.</template>
