@@ -1,0 +1,93 @@
+import type {
+  DeviceCredential,
+  FamilyDevice,
+  MediaTokenResponse,
+  MonitorBootstrapResponse,
+  PairingInvite,
+  PairingRequest
+} from '../types/monitor'
+import { Capacitor } from '@capacitor/core'
+
+export class MonitorApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message)
+  }
+}
+
+// Empty on the web, where the API is same-origin. The native apps load from
+// capacitor://localhost, so their build must point at the deployed site
+// (NUXT_PUBLIC_MONITOR_API_BASE, wired in plugins/monitorApi.ts).
+let apiBase = ''
+
+export const configureMonitorApi = (base: string | undefined): void => {
+  apiBase = (base ?? '').trim().replace(/\/+$/, '')
+}
+
+const resolve = (path: string): string => {
+  if (!apiBase && Capacitor.isNativePlatform()) {
+    throw new MonitorApiError(0, 'This build is missing the monitor service address')
+  }
+  return `${apiBase}${path}`
+}
+
+const request = async <T>(
+  path: string,
+  options: RequestInit = {},
+  credential?: DeviceCredential | null
+): Promise<T> => {
+  const headers = new Headers(options.headers)
+  if (options.body) headers.set('content-type', 'application/json')
+  if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
+  const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
+  const payload = await response.json().catch(() => ({})) as { error?: string }
+  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable')
+  return payload as T
+}
+
+export const bootstrapMonitor = (displayName: string): Promise<MonitorBootstrapResponse> => request('/monitor-bootstrap', {
+  method: 'POST', body: JSON.stringify({ displayName })
+})
+
+export const createPairingInvite = (credential: DeviceCredential): Promise<PairingInvite> => request('/pairing-invites', {
+  method: 'POST', body: '{}'
+}, credential)
+
+export const redeemPairingInvite = (
+  invite: string,
+  deviceName: string,
+  deviceSecret: string
+): Promise<{ requestId: string; fingerprint: string; status: 'pending' }> => request('/pairing-invites/redeem', {
+  method: 'POST', body: JSON.stringify({ invite, deviceName, deviceSecret })
+})
+
+export const getPairingStatus = async (
+  requestId: string,
+  deviceSecret: string
+): Promise<{ status: 'pending' | 'approved' | 'rejected'; credential?: DeviceCredential }> => request(
+  `/pairing-requests/${encodeURIComponent(requestId)}`,
+  { headers: { 'x-pairing-device-secret': deviceSecret } }
+)
+
+export const decidePairing = (
+  requestId: string,
+  action: 'approve' | 'reject',
+  credential: DeviceCredential
+): Promise<{ status: string; deviceId?: string; role?: string }> => request(
+  `/pairing-requests/${encodeURIComponent(requestId)}`,
+  { method: 'POST', body: JSON.stringify({ action }) },
+  credential
+)
+
+export const getFamilyDevices = (
+  credential: DeviceCredential
+): Promise<{ devices: FamilyDevice[]; pending: PairingRequest[] }> => request('/family-devices', {}, credential)
+
+export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Promise<{ revoked: true }> => request(
+  `/family-devices/${encodeURIComponent(id)}`,
+  { method: 'DELETE' },
+  credential
+)
+
+export const getMediaToken = (credential: DeviceCredential): Promise<MediaTokenResponse> => request('/media-token', {
+  method: 'POST', body: '{}'
+}, credential)

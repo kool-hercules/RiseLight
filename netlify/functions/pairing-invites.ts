@@ -1,0 +1,16 @@
+import { endpoint, json, only } from './_lib/http'
+import { query } from './_lib/db'
+import { authenticate, credentialHash, opaqueSecret } from './_lib/server'
+
+export default endpoint(async request => {
+  only(request, ['POST'])
+  const device = await authenticate(request, ['monitor', 'owner'])
+  const invite = opaqueSecret()
+  const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
+  await query(
+    `insert into pairing_invites (household_id, monitor_id, created_by_device_id, invite_hash, expires_at)
+     values ($1, $2, $3, $4, $5)`,
+    [device.household_id, device.monitor_id, device.id, credentialHash(invite), expiresAt]
+  )
+  return json({ invite, qrPayload: `riselight://pair?invite=${invite}`, expiresAt }, 201)
+})

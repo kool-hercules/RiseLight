@@ -20,6 +20,20 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Real Postgres for tests/monitorDatabase.test.ts (migration, plpgsql
+    # functions and every monitor endpoint's SQL).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: monitor_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     # Actions are pinned to full commit SHAs (a tag can be moved to other
     # code); the comment is the release the SHA belongs to.
     steps:
@@ -41,9 +55,11 @@ jobs:
 
       - name: Unit and component tests
         run: npm test
+        env:
+          MONITOR_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/monitor_test
 
       - name: Typecheck
-        run: npm run typecheck
+        run: npm run typecheck && npm run typecheck:server
 
       - name: Generate static build
         run: npm run generate
