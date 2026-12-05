@@ -104,7 +104,7 @@ const updateLastNapMinutes = (minutes: number): void => {
   }
 }
 
-type ToggleKey = 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled'
+type ToggleKey = 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled' | 'monitorEnabled'
 
 const updateToggle = (key: ToggleKey, enabled: boolean): void => {
   settingsState.value[key] = Boolean(enabled)
