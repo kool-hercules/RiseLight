@@ -160,6 +160,20 @@ describe('settings persistence', () => {
     expect(loadSettingsFromStorage(bogus).chimeEnabled).toBe(false)
   })
 
+  it('keeps monitoring off by default and persists explicit enablement', () => {
+    const storage = new MemoryStorage()
+    const settings = createDefaultSettings()
+    expect(settings.monitorEnabled).toBe(false)
+    settings.monitorEnabled = true
+    expect(saveSettingsToStorage(storage, settings)).toBe(true)
+    expect(loadSettingsFromStorage(storage).monitorEnabled).toBe(true)
+
+    const legacy = new MemoryStorage({
+      [SETTINGS_STORAGE_KEY]: JSON.stringify({ wakeTime: '06:00' })
+    })
+    expect(loadSettingsFromStorage(legacy).monitorEnabled).toBe(false)
+  })
+
   it('defaults the ambient fields and keeps them off for legacy data', () => {
     const defaults = createDefaultSettings()
     expect(defaults.ambientSound).toBe(null)
