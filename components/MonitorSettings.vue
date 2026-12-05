@@ -1,0 +1,134 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import type { MonitorConnectionState } from '../types/monitor'
+import { useMonitorFamily } from '../composables/useMonitorFamily'
+
+const props = defineProps<{
+  enabled: boolean
+  state: MonitorConnectionState
+  viewerCount: number
+  cameraFacing: 'user' | 'environment'
+  publisherError?: string | null
+}>()
+
+const emit = defineEmits<{
+  'update-enabled': [enabled: boolean]
+  'flip-camera': []
+  'preview-camera': [element: HTMLVideoElement]
+  'stop-camera-preview': []
+}>()
+
+const family = useMonitorFamily()
+let poll: ReturnType<typeof setInterval> | null = null
+const previewing = ref(false)
+const previewVideo = ref<HTMLVideoElement | null>(null)
+
+const togglePreview = async (): Promise<void> => {
+  previewing.value = !previewing.value
+  if (!previewing.value) {
+    emit('stop-camera-preview')
+    return
+  }
+  await nextTick()
+  if (previewVideo.value) emit('preview-camera', previewVideo.value)
+}
+
+const toggle = async (event: Event): Promise<void> => {
+  const enabled = (event.target as HTMLInputElement).checked
+  if (enabled && !family.credential.value) {
+    try {
+      await family.initialize('Nursery')
+    } catch {
+      ;(event.target as HTMLInputElement).checked = false
+      return
+    }
+  }
+  emit('update-enabled', enabled)
+  if (enabled) await family.refresh()
+}
+
+onMounted(async () => {
+  await family.loadCredential()
+  await family.refresh()
+  // Only poll while someone may be joining: an unexpired invitation is on
+  // screen or a request awaits approval. Otherwise every tick would wake the
+  // database and query LiveKit for nothing.
+  poll = setInterval(() => {
+    const inviteOpen = Boolean(family.invite.value && Date.parse(family.invite.value.expiresAt) > Date.now())
+    if (inviteOpen || family.pending.value.length > 0) void family.refresh()
+  }, 5000)
+})
+onBeforeUnmount(() => {
+  if (poll) clearInterval(poll)
+  emit('stop-camera-preview')
+})
+</script>
+
+<template>
+  <section class="mb-6 monitor-settings">
+    <h3 class="text-sm font-medium mb-1">Baby monitor</h3>
+    <p class="text-xs text-gray-500 mb-3">Secure live video and audio while RiseLight stays open in the nursery.</p>
+
+    <label class="flex items-center justify-between gap-4 cursor-pointer">
+      <span>
+        <span class="block text-sm font-medium">Monitor</span>
+        <span class="block text-xs text-gray-500 mt-1">
+          {{ enabled ? `${state}${viewerCount ? ` · ${viewerCount} watching` : ''}` : 'Off' }}
+        </span>
+      </span>
+      <input type="checkbox" role="switch" class="chime-toggle shrink-0" :checked="enabled" :disabled="family.busy.value" @change="toggle">
+    </label>
+
+    <p v-if="family.error.value || publisherError" class="text-xs text-red-300 mt-3" role="alert">
+      {{ family.error.value || publisherError }}
+    </p>
+
+    <NuxtLink to="/monitor/" class="block text-center text-sm text-blue-300 mt-4">Join a family monitor on this device</NuxtLink>
+
+    <template v-if="family.credential.value && enabled">
+      <div class="flex gap-2 mt-4">
+        <button class="control-button flex-1 text-sm" :disabled="family.busy.value" @click="family.makeInvite">
+          Invite family
+        </button>
+        <button class="control-button flex-1 text-sm" @click="emit('flip-camera')">
+          Use {{ cameraFacing === 'user' ? 'back' : 'front' }} camera
+        </button>
+      </div>
+
+      <button class="control-button w-full text-sm mt-2" @click="togglePreview">
+        {{ previewing ? 'Close camera preview' : 'Preview camera and microphone' }}
+      </button>
+      <video v-if="previewing" ref="previewVideo" class="w-full aspect-video object-cover rounded-xl bg-black mt-3" autoplay muted playsinline />
+
+      <div v-if="family.inviteQr.value" class="mt-4 rounded-xl bg-white p-3 text-center text-gray-900">
+        <img :src="family.inviteQr.value" alt="One-time family pairing QR code" class="mx-auto w-52 h-52">
+        <p class="text-xs mt-2">Open RiseLight on the parent phone, choose Join monitor, and scan. Expires in five minutes.</p>
+      </div>
+
+      <div v-if="family.pending.value.length" class="mt-4 space-y-2">
+        <h4 class="text-xs uppercase tracking-wide text-gray-500">Waiting for approval</h4>
+        <div v-for="request in family.pending.value" :key="request.id" class="rounded-lg bg-gray-800 p-3">
+          <div class="text-sm">{{ request.displayName }}</div>
+          <div class="font-mono text-lg tracking-widest my-2">{{ request.fingerprint }}</div>
+          <div class="flex gap-2">
+            <button class="control-button flex-1 text-sm" @click="family.decide(request.id, 'approve')">Approve</button>
+            <button class="rounded-lg bg-red-900/60 px-3 text-sm" @click="family.decide(request.id, 'reject')">Reject</button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="family.devices.value.length" class="mt-4 space-y-2">
+        <h4 class="text-xs uppercase tracking-wide text-gray-500">Authorized viewers</h4>
+        <div v-for="device in family.devices.value" :key="device.id" class="flex items-center gap-3 rounded-lg bg-gray-800/70 p-3">
+          <span class="w-2 h-2 rounded-full" :class="device.online ? 'bg-green-400' : 'bg-gray-600'" />
+          <span class="flex-1 min-w-0">
+            <span class="block text-sm truncate">{{ device.displayName }}</span>
+            <span class="block text-xs text-gray-500">{{ device.role }}</span>
+          </span>
+          <button v-if="!device.current" class="text-xs text-red-300" @click="family.revoke(device.id)">Revoke</button>
+        </div>
+      </div>
+
+    </template>
+  </section>
+</template>

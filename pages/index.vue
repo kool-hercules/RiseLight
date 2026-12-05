@@ -41,6 +41,7 @@
       :child-lock="settings.childLock"
       :brightness="isLit ? settings.brightness[currentState as LightMode] : null"
       :volume="settings.ambientVolume"
+      :monitor-viewer-count="monitorPublisher.viewerCount.value"
       :sound-icon="playingSoundIcon"
       @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
       @update-volume="ambient.setVolume"
@@ -59,6 +60,10 @@
       :save-failed="saveFailed"
       :active-sound-id="activeSoundId"
       :is-sound-playing="isSoundPlaying"
+      :monitor-state="monitorPublisher.state.value"
+      :monitor-viewer-count="monitorPublisher.viewerCount.value"
+      :monitor-camera-facing="monitorPublisher.cameraFacing.value"
+      :monitor-error="monitorPublisher.error.value"
       @close="closeSettings"
       @update-schedule="updateSchedule"
       @update-day="updateDaySchedule"
@@ -73,6 +78,9 @@
       @update-ambient-volume="ambient.setVolume"
       @update-sleep-timer="ambient.setSleepTimer"
       @stop-sound="ambient.stopSound"
+      @flip-monitor-camera="monitorPublisher.flipCamera"
+      @preview-monitor-camera="monitorPublisher.previewCamera"
+      @stop-monitor-camera-preview="monitorPublisher.stopCameraPreview"
       @preview-mode="startPreview"
       @stop-preview="stopPreview"
       @reset-settings="resetSettings"
@@ -104,6 +112,7 @@ import { formatClockTime } from '../utils/time'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
+import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 
 const {
   settings,
@@ -124,6 +133,7 @@ const {
 } = useSettings()
 
 const runtime = useNightLight(settings)
+const monitorPublisher = useMonitorPublisher(settings)
 const {
   currentTime,
   phase,

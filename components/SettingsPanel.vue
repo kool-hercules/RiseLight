@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
+import type { MonitorConnectionState } from '../types/monitor'
 import { SLEEP_TIMER_OPTIONS } from '../types'
 import { useSoundLevels } from '../composables/useSoundLevels'
 import { MODE_ORDER, MODE_PRESENTATION } from '../utils/modes'
@@ -8,6 +9,7 @@ import { AMBIENT_SOUNDS } from '../utils/ambient'
 import ModeIcon from './ModeIcon.vue'
 import SoundIcon from './SoundIcon.vue'
 import ScheduleEditor from './ScheduleEditor.vue'
+import MonitorSettings from './MonitorSettings.vue'
 
 interface Props {
   isOpen: boolean
@@ -16,6 +18,10 @@ interface Props {
   saveFailed?: boolean
   activeSoundId?: AmbientSoundId | null
   isSoundPlaying?: boolean
+  monitorState?: MonitorConnectionState
+  monitorViewerCount?: number
+  monitorCameraFacing?: 'user' | 'environment'
+  monitorError?: string | null
 }
 
 const props = defineProps<Props>()
@@ -27,7 +33,10 @@ const emit = defineEmits<{
   'update-wake-duration': [duration: number]
   'update-wind-down': [minutes: number]
   'update-awake-hold': [minutes: number]
-  'update-toggle': [key: 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled', enabled: boolean]
+  'update-toggle': [key: 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled' | 'monitorEnabled', enabled: boolean]
+  'flip-monitor-camera': []
+  'preview-monitor-camera': [element: HTMLVideoElement]
+  'stop-monitor-camera-preview': []
   'update-brightness': [state: keyof Settings['brightness'], value: number]
   'update-color': [state: keyof Settings['colors'], color: string]
   'update-chime': [enabled: boolean]
@@ -218,6 +227,18 @@ const confirmReset = () => {
           (for example, private browsing). Changes will apply now but may not
           survive a reload.
         </div>
+
+        <MonitorSettings
+          :enabled="settings.monitorEnabled"
+          :state="monitorState ?? 'disabled'"
+          :viewer-count="monitorViewerCount ?? 0"
+          :camera-facing="monitorCameraFacing ?? 'user'"
+          :publisher-error="monitorError"
+          @update-enabled="enabled => emit('update-toggle', 'monitorEnabled', enabled)"
+          @flip-camera="emit('flip-monitor-camera')"
+          @preview-camera="element => emit('preview-monitor-camera', element)"
+          @stop-camera-preview="emit('stop-monitor-camera-preview')"
+        />
 
         <!-- Routine -->
         <div class="mb-6">
