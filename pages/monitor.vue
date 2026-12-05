@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
+import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
+import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
+import { useMonitorViewer } from '../composables/useMonitorViewer'
+import { useMonitorFamily } from '../composables/useMonitorFamily'
+
+const viewer = useMonitorViewer()
+const family = useMonitorFamily()
+const video = ref<HTMLVideoElement | null>(null)
+const audio = ref<HTMLAudioElement | null>(null)
+const scanVideo = ref<HTMLVideoElement | null>(null)
+const scanning = ref(false)
+const pairing = ref(false)
+const pairingError = ref<string | null>(null)
+const inviteText = ref('')
+const defaultDeviceName = (): string => {
+  const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent
+  if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return 'Parent iPad'
+  if (/iPhone/.test(agent)) return 'Parent iPhone'
+  if (/Android/.test(agent)) return 'Parent phone'
+  if (/Macintosh/.test(agent)) return 'Parent Mac'
+  return 'Parent device'
+}
+const deviceName = ref(defaultDeviceName())
+const fingerprint = ref<string | null>(null)
+const showFamily = ref(false)
+// Set when this page was opened from an invitation link or QR code.
+const linkInvite = ref<string | null>(null)
+let scannerControls: IScannerControls | null = null
+let statusTimer: ReturnType<typeof setTimeout> | null = null
+
+const credentialRole = computed(() => viewer.credential.value?.role ?? null)
+const statusLabel = computed(() => {
+  if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
+  return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
+})
+
+const stopScan = (): void => {
+  scannerControls?.stop()
+  scannerControls = null
+  scanning.value = false
+}
+
+const submitInvite = async (payload: string): Promise<void> => {
+  const invite = parsePairingPayload(payload)
+  if (!invite) {
+    pairingError.value = 'That is not a RiseLight family invitation.'
+    return
+  }
+  stopScan()
+  pairing.value = true
+  pairingError.value = null
+  const secret = randomSecret()
+  try {
+    const response = await redeemPairingInvite(invite, deviceName.value, secret)
+    fingerprint.value = response.fingerprint
+    const poll = async (): Promise<void> => {
+      const status = await getPairingStatus(response.requestId, secret)
+      if (status.status === 'approved' && status.credential) {
+        await viewer.saveCredential(status.credential)
+        pairing.value = false
+        fingerprint.value = null
+        await viewer.connect()
+        return
+      }
+      if (status.status === 'rejected') {
+        pairing.value = false
+        pairingError.value = 'The family invitation was rejected.'
+        return
+      }
+      statusTimer = setTimeout(() => void poll().catch(handlePairingError), 2000)
+    }
+    statusTimer = setTimeout(() => void poll().catch(handlePairingError), 1000)
+  } catch (cause) {
+    handlePairingError(cause)
+  }
+}
+
+const handlePairingError = (cause: unknown): void => {
+  pairing.value = false
+  pairingError.value = cause instanceof Error ? cause.message : 'Pairing failed'
+}
+
+const startScan = async (): Promise<void> => {
+  pairingError.value = null
+  scanning.value = true
+  await nextTick()
+  if (!scanVideo.value) return
+  try {
+    const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 250 })
+    scannerControls = await reader.decodeFromVideoDevice(undefined, scanVideo.value, result => {
+      if (result) void submitInvite(result.getText())
+    })
+  } catch (cause) {
+    handlePairingError(cause)
+    stopScan()
+  }
+}
+
+const toggleFamily = async (): Promise<void> => {
+  showFamily.value = !showFamily.value
+  if (showFamily.value) await family.refresh()
+}
+
+onMounted(async () => {
+  const url = new URL(window.location.href)
+  const invited = url.searchParams.get('invite')
+  if (invited) {
+    // Keep the one-time code out of browser history and screenshots of the URL.
+    url.searchParams.delete('invite')
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+    linkInvite.value = parsePairingPayload(invited)
+    if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
+  }
+  await viewer.loadCredential()
+  if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
+})
+onBeforeUnmount(() => {
+  stopScan()
+  if (statusTimer) clearTimeout(statusTimer)
+})
+</script>
+
+<template>
+  <main class="monitor-page">
+    <template v-if="!viewer.credentialReady.value">
+      <div class="monitor-card">Loading secure access…</div>
+    </template>
+
+    <template v-else-if="credentialRole === 'monitor'">
+      <div class="monitor-card text-center">
+        <h1 class="text-2xl font-semibold mb-3">This is the nursery device</h1>
+        <p class="text-white/70 mb-6">Watch from a different device or browser. On the same computer, use another browser or a private window.</p>
+        <NuxtLink to="/" class="control-button inline-block">Back to RiseLight</NuxtLink>
+      </div>
+    </template>
+
+    <template v-else-if="!viewer.credential.value">
+      <div class="monitor-card pairing-card">
+        <h1 class="text-2xl font-semibold mb-2">{{ linkInvite ? 'Watch the nursery' : 'Join family monitor' }}</h1>
+        <p class="text-sm text-white/65 mb-5">
+          {{ linkInvite
+            ? 'Name this device, then approve it on the nursery screen.'
+            : 'The nursery or family owner must create and approve a one-time invitation.' }}
+        </p>
+
+        <label class="block text-sm mb-2" for="device-name">Name this device</label>
+        <input id="device-name" v-model="deviceName" maxlength="40" class="monitor-input mb-4" autocomplete="off">
+
+        <button v-if="linkInvite && !pairing" class="control-button w-full" @click="submitInvite(linkInvite)">Join</button>
+
+        <template v-if="!linkInvite">
+        <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
+        <button v-if="!scanning" class="control-button w-full" @click="startScan">Scan invitation QR</button>
+        <button v-else class="control-button w-full mt-3" @click="stopScan">Stop scanning</button>
+
+        <details class="mt-5 text-sm text-white/60">
+          <summary>Enter invitation manually</summary>
+          <textarea v-model="inviteText" class="monitor-input mt-3 h-20" aria-label="Invitation code" />
+          <button class="control-button w-full mt-2" @click="submitInvite(inviteText)">Request access</button>
+        </details>
+        </template>
+
+        <div v-if="pairing" class="mt-5 rounded-xl bg-white/10 p-4 text-center" role="status">
+          <p class="text-sm text-white/70">Confirm this fingerprint on the approving device:</p>
+          <p class="font-mono text-3xl tracking-widest mt-2">{{ fingerprint }}</p>
+        </div>
+        <p v-if="pairingError" class="text-red-300 text-sm mt-4" role="alert">{{ pairingError }}</p>
+      </div>
+    </template>
+
+    <template v-else>
+      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" autoplay playsinline muted />
+      <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
+
+      <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
+        <div class="pulse-ring" />
+        <p class="mt-5 capitalize">{{ statusLabel }}</p>
+        <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
+      </div>
+
+      <header class="monitor-toolbar monitor-toolbar--top">
+        <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
+        <span class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
+        <button v-if="credentialRole === 'owner'" class="monitor-icon-button" aria-label="Family access" @click="toggleFamily">•••</button>
+        <span v-else class="w-11" />
+      </header>
+
+      <footer class="monitor-toolbar monitor-toolbar--bottom">
+        <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
+          {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
+        </button>
+        <button v-if="viewer.audioBlocked.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
+        <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
+      </footer>
+
+      <aside v-if="showFamily && credentialRole === 'owner'" class="family-sheet">
+        <div class="flex justify-between items-center mb-4">
+          <h2 class="text-lg font-semibold">Family access</h2>
+          <button @click="showFamily = false">Done</button>
+        </div>
+        <button class="control-button w-full" @click="family.makeInvite">Invite another device</button>
+        <img v-if="family.inviteQr.value" :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto my-4 rounded-xl">
+        <div v-for="request in family.pending.value" :key="request.id" class="rounded-xl bg-white/10 p-3 mt-3">
+          <p>{{ request.displayName }}</p>
+          <p class="font-mono text-xl tracking-widest my-2">{{ request.fingerprint }}</p>
+          <div class="flex gap-2">
+            <button class="control-button flex-1" @click="family.decide(request.id, 'approve')">Approve</button>
+            <button class="px-3 text-red-300" @click="family.decide(request.id, 'reject')">Reject</button>
+          </div>
+        </div>
+        <div v-for="device in family.devices.value" :key="device.id" class="flex items-center gap-3 border-b border-white/10 py-3">
+          <span class="w-2 h-2 rounded-full" :class="device.online ? 'bg-green-400' : 'bg-gray-600'" />
+          <span class="flex-1">{{ device.displayName }}</span>
+          <button v-if="!device.current" class="text-red-300 text-sm" @click="family.revoke(device.id)">Revoke</button>
+        </div>
+      </aside>
+    </template>
+  </main>
+</template>
+
+<style scoped>
+.monitor-page { @apply fixed inset-0 bg-[#05070d] text-white overflow-hidden flex items-center justify-center; }
+.monitor-card { @apply w-full max-w-md mx-5 rounded-2xl bg-white/10 p-6 shadow-2xl; }
+.monitor-input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-white outline-none focus:border-blue-400; }
+.scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
+.monitor-video { @apply absolute inset-0 w-full h-full object-contain bg-black; }
+.monitor-empty { @apply absolute inset-0 flex flex-col items-center justify-center text-white/75; }
+.pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
+.monitor-toolbar { @apply absolute left-0 right-0 z-10 flex items-center justify-between px-4; }
+.monitor-toolbar--top { top: max(1rem, env(safe-area-inset-top)); }
+.monitor-toolbar--bottom { bottom: max(1rem, env(safe-area-inset-bottom)); @apply justify-center gap-3; }
+.monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
+.monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
+.monitor-round-button--primary { @apply bg-blue-600; }
+.family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-top: max(1.25rem, env(safe-area-inset-top)); }
+@keyframes monitor-pulse { 0%, 100% { transform: scale(.85); opacity: .45; } 50% { transform: scale(1.1); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pulse-ring { animation: none; } }
+</style>

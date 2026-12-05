@@ -57,6 +57,7 @@ export type Settings = {
   ambientAutoStart: boolean // start the saved sound at bedtime
   childLock: boolean // parent controls behind a 3-second hold
   sceneEnabled: boolean // show the kid picture over the glow
+  monitorEnabled: boolean // keep the secure monitor connection available while the app is open
   chimeEnabled: boolean // play a gentle chime when it becomes okay to get up
   ambientSound: AmbientSoundId | null // last-selected ambient sound, null = none
   ambientVolume: number // 0..100, master volume for ambient sound
