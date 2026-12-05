@@ -1,0 +1,88 @@
+import type { Context } from '@netlify/functions'
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message)
+  }
+}
+
+export const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), {
+  status,
+  headers: {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff'
+  }
+})
+
+export const readJson = async <T>(request: Request): Promise<T> => {
+  const contentType = request.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) throw new HttpError(415, 'Expected JSON')
+  try {
+    return await request.json() as T
+  } catch {
+    throw new HttpError(400, 'Invalid JSON')
+  }
+}
+
+/**
+ * The trailing ID of routes like /family-devices/:id. Netlify rewrites those
+ * paths to the function but hands it the original URL, so the ID is read
+ * from the path; ?id= is accepted too for direct function calls.
+ */
+export const routeId = (request: Request, route: string): string | null => {
+  const url = new URL(request.url)
+  const fromQuery = url.searchParams.get('id')
+  if (fromQuery) return fromQuery
+  const match = new RegExp(`/${route}/([^/]+)/?$`).exec(url.pathname)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+export const only = (request: Request, methods: string[]): void => {
+  if (!methods.includes(request.method)) throw new HttpError(405, 'Method not allowed')
+}
+
+export const clientIp = (request: Request, context: Context): string =>
+  context.ip || request.headers.get('x-nf-client-connection-ip') || request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+
+// The native apps load from these origins and call the hosted API cross-origin.
+// The web app is same-origin and needs no CORS. Extra origins (e.g. a local
+// dev server) can be added with MONITOR_ALLOWED_ORIGINS, comma separated.
+const NATIVE_ORIGINS = ['capacitor://localhost', 'https://localhost', 'http://localhost']
+
+const allowedOrigin = (request: Request): string | null => {
+  const origin = request.headers.get('origin')
+  if (!origin) return null
+  const extra = (process.env.MONITOR_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean)
+  return [...NATIVE_ORIGINS, ...extra].includes(origin) ? origin : null
+}
+
+const withCors = (request: Request, response: Response): Response => {
+  const origin = allowedOrigin(request)
+  if (origin) {
+    response.headers.set('access-control-allow-origin', origin)
+    response.headers.set('vary', 'origin')
+  }
+  return response
+}
+
+export const endpoint = (
+  handler: (request: Request, context: Context) => Promise<Response>
+) => async (request: Request, context: Context): Promise<Response> => {
+  if (request.method === 'OPTIONS') {
+    const preflight = new Response(null, { status: 204 })
+    if (allowedOrigin(request)) {
+      preflight.headers.set('access-control-allow-methods', 'GET, POST, DELETE')
+      preflight.headers.set('access-control-allow-headers', 'authorization, content-type, x-pairing-device-secret')
+      preflight.headers.set('access-control-max-age', '600')
+    }
+    return withCors(request, preflight)
+  }
+  try {
+    return withCors(request, await handler(request, context))
+  } catch (error) {
+    if (error instanceof HttpError) return withCors(request, json({ error: error.message }, error.status))
+    console.error('Monitor API request failed', error instanceof Error ? error.message : 'Unknown error')
+    return withCors(request, json({ error: 'Service unavailable' }, 503))
+  }
+}
