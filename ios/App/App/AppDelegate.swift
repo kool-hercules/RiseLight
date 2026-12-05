@@ -8,12 +8,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Put the audio session in the `.playback` category so the app's Web
-        // Audio (white noise, rain, etc.) keeps playing when the screen locks
-        // or the app is backgrounded. Paired with the `audio` UIBackgroundMode
-        // in Info.plist, this is what a PWA can't do — the reason to go native.
+        // Monitor mode needs simultaneous nursery microphone capture and
+        // speaker playback. This category also lets the parent keep incoming
+        // nursery audio playing while the app is backgrounded. Keep the
+        // speaker as the default route for the light's ambient sounds.
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            try AVAudioSession.sharedInstance().setCategory(
+                .playAndRecord,
+                mode: .default,
+                options: [.defaultToSpeaker, .allowBluetooth]
+            )
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             // Non-fatal: audio just won't survive backgrounding.

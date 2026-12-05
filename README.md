@@ -42,6 +42,10 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
   warns if the browser can't.
 - **Customizable**: per-phase colour and brightness with a live full-screen
   **preview**, story-time length, wake-up window, how long green shows.
+- **Private family monitor**: an optional nursery camera and microphone stream
+  for up to two approved family devices. Pairing uses a one-time QR invitation,
+  an approval fingerprint, and individually revocable device access. Media is
+  live only and is never recorded by RiseLight.
 
 ## How it works
 
@@ -67,6 +71,45 @@ npm test          # run the unit and component tests (vitest)
 npm run e2e       # build, then run the browser tests (Playwright)
 npm run typecheck # type-check
 ```
+
+## Live monitor setup
+
+The light remains fully local and offline. Monitor mode is optional and needs
+three hosted pieces, all free or pay-per-use and idle when you are not
+watching: Netlify Functions for the API, Neon (Postgres that scales to zero
+after 5 idle minutes and wakes on the next request; its free plan never pauses
+the project) for the device registry, and LiveKit Cloud for encrypted realtime
+media and TURN. Neon is kept separate from Netlify so database usage can never
+count against Netlify's limits.
+
+1. Create a free Neon project and set its pooled connection string as
+   `DATABASE_URL` in Netlify (functions scope).
+2. Apply the schema: `DATABASE_URL=... npm run db:migrate` (safe to re-run;
+   it applies each file in `db/migrations` once). Deploy previews share this
+   database.
+3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
+   `LIVEKIT_API_SECRET` in Netlify.
+4. Set `CREDENTIAL_PEPPER` in Netlify (`openssl rand -base64 48`) and keep a
+   copy somewhere safe. Changing it signs out every paired device.
+5. Run `netlify dev` when testing API calls locally. `npm run dev` still works
+   for light-only development but does not emulate the monitor functions.
+6. Build the apps with
+   `NUXT_PUBLIC_MONITOR_API_BASE=https://<your-site>.netlify.app npm run build:native`.
+   The native apps load from the device, so they need the deployed address;
+   the build refuses to run without it.
+
+Up to two family devices can be paired. Revoking a device closes the live
+room, so everyone else reconnects within a few seconds and the revoked device
+cannot rejoin.
+
+The nursery device enables **Baby monitor** in Settings. The first approved
+parent becomes the family owner and can approve or revoke other devices. A
+parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
+for the displayed fingerprint to be approved.
+
+Monitor credentials are stored in the iOS Keychain. The web fallback uses
+local storage for development and foreground-only viewing, so production family
+monitoring should use the native iOS app.
 
 QA tips:
 
