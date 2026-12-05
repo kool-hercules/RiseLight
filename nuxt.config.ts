@@ -33,6 +33,14 @@ export default defineNuxtConfig({
       ]
     }
   },
+  runtimeConfig: {
+    public: {
+      // Origin of the deployed Netlify site, e.g. https://riselight.netlify.app.
+      // Required for native builds; leave empty for the web (same-origin).
+      // Set with NUXT_PUBLIC_MONITOR_API_BASE at generate time.
+      monitorApiBase: ''
+    }
+  },
   typescript: {
     typeCheck: true
   },
@@ -45,8 +53,8 @@ export default defineNuxtConfig({
   nitro: {
     preset: 'static',
     prerender: {
-      routes: ['/']
+      routes: ['/', '/monitor']
     }
   },
   ssr: false
-}) 
+})

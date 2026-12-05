@@ -58,6 +58,7 @@ export const createDefaultSettings = (): Settings => ({
   ambientAutoStart: true,
   childLock: true,
   sceneEnabled: true,
+  monitorEnabled: false,
   chimeEnabled: false,
   ambientSound: null,
   ambientVolume: 50,
@@ -304,6 +305,7 @@ export const parseSettings = (stored: unknown): Settings => {
     ambientAutoStart: bool(source.ambientAutoStart, defaults.ambientAutoStart),
     childLock: bool(source.childLock, defaults.childLock),
     sceneEnabled: bool(source.sceneEnabled, defaults.sceneEnabled),
+    monitorEnabled: bool(source.monitorEnabled, defaults.monitorEnabled),
     chimeEnabled: typeof source.chimeEnabled === 'boolean'
       ? source.chimeEnabled
       : defaults.chimeEnabled,

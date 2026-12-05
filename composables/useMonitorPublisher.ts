@@ -1,0 +1,195 @@
+import { computed, onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
+import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
+import type { Settings } from '../types'
+import type { MonitorConnectionState } from '../types/monitor'
+import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
+import { useMonitorCredential } from './useMonitorCredential'
+
+export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
+  const credentials = useMonitorCredential()
+  const state = ref<MonitorConnectionState>('disabled')
+  const viewerCount = ref(0)
+  const error = ref<string | null>(null)
+  const cameraFacing = ref<'user' | 'environment'>('user')
+  let room: Room | null = null
+  let videoTrack: LocalVideoTrack | null = null
+  let audioTrack: LocalAudioTrack | null = null
+  let previewTrack: LocalVideoTrack | null = null
+  let previewElement: HTMLVideoElement | null = null
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectAttempt = 0
+  let disposed = false
+
+  const liveKit = () => import('livekit-client')
+
+  const stopPublishing = async (): Promise<void> => {
+    const currentRoom = room
+    if (currentRoom && videoTrack) await currentRoom.localParticipant.unpublishTrack(videoTrack).catch(() => undefined)
+    if (currentRoom && audioTrack) await currentRoom.localParticipant.unpublishTrack(audioTrack).catch(() => undefined)
+    videoTrack?.stop()
+    audioTrack?.stop()
+    videoTrack = null
+    audioTrack = null
+  }
+
+  const syncPublishing = async (): Promise<void> => {
+    if (!room || room.state !== 'connected' || viewerCount.value === 0) {
+      await stopPublishing()
+      return
+    }
+    const { createLocalAudioTrack, createLocalVideoTrack, Track, VideoPresets } = await liveKit()
+    if (!videoTrack) {
+      videoTrack = await createLocalVideoTrack({
+        facingMode: cameraFacing.value,
+        resolution: VideoPresets.h720.resolution,
+        frameRate: 15
+      })
+      await room.localParticipant.publishTrack(videoTrack, { source: Track.Source.Camera, simulcast: true })
+    }
+    if (!audioTrack) {
+      audioTrack = await createLocalAudioTrack({
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1
+      })
+      await room.localParticipant.publishTrack(audioTrack, { source: Track.Source.Microphone })
+    }
+  }
+
+  const updateViewers = (): void => {
+    viewerCount.value = room?.remoteParticipants.size ?? 0
+    void syncPublishing().catch(cause => {
+      error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
+      state.value = 'error'
+    })
+  }
+
+  const scheduleReconnect = (): void => {
+    if (disposed || !settings.value.monitorEnabled || reconnectTimer) return
+    state.value = navigator.onLine ? 'reconnecting' : 'offline'
+    const delay = Math.min(30_000, 1_000 * 2 ** reconnectAttempt++)
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      void connect()
+    }, delay)
+  }
+
+  const disconnect = async (): Promise<void> => {
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    await stopPublishing()
+    room?.disconnect()
+    room = null
+    viewerCount.value = 0
+    state.value = 'disabled'
+  }
+
+  const connect = async (): Promise<void> => {
+    await credentials.load()
+    const credential = credentials.credential.value
+    if (!settings.value.monitorEnabled || !credential || credential.role !== 'monitor' || disposed) return
+    room?.disconnect()
+    state.value = 'connecting'
+    error.value = null
+    try {
+      const { DisconnectReason, Room, RoomEvent } = await liveKit()
+      const media = await getMediaToken(credential)
+      const nextRoom = new Room({ adaptiveStream: true, dynacast: true })
+      room = nextRoom
+      nextRoom.on(RoomEvent.ParticipantConnected, updateViewers)
+      nextRoom.on(RoomEvent.ParticipantDisconnected, updateViewers)
+      nextRoom.on(RoomEvent.Reconnecting, () => { state.value = 'reconnecting' })
+      nextRoom.on(RoomEvent.Reconnected, () => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() })
+      nextRoom.on(RoomEvent.Disconnected, reason => {
+        void stopPublishing()
+        viewerCount.value = 0
+        if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
+      })
+      await nextRoom.connect(media.wsUrl, media.token, { autoSubscribe: false })
+      reconnectAttempt = 0
+      state.value = 'connected'
+      updateViewers()
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : 'Monitor could not connect'
+      // A revoked or unknown device will never succeed; stop retrying.
+      if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
+        error.value = 'This device no longer has access to the monitor'
+        state.value = 'error'
+        return
+      }
+      scheduleReconnect()
+    }
+  }
+
+  const flipCamera = async (): Promise<void> => {
+    cameraFacing.value = cameraFacing.value === 'user' ? 'environment' : 'user'
+    if (previewElement) {
+      const element = previewElement
+      await stopCameraPreview()
+      await previewCamera(element)
+    }
+    if (viewerCount.value > 0) {
+      await stopPublishing()
+      await syncPublishing()
+    }
+  }
+
+  const previewCamera = async (element: HTMLVideoElement): Promise<void> => {
+    try {
+      const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
+      await stopCameraPreview()
+      previewElement = element
+      previewTrack = await createLocalVideoTrack({
+        facingMode: cameraFacing.value,
+        resolution: VideoPresets.h720.resolution,
+        frameRate: 15
+      })
+      previewTrack.attach(element)
+
+      // Confirm microphone permission during setup as well, then release it.
+      const microphoneCheck = await createLocalAudioTrack({
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1
+      })
+      microphoneCheck.stop()
+      error.value = null
+    } catch (cause) {
+      await stopCameraPreview()
+      error.value = cause instanceof Error ? cause.message : 'Camera or microphone permission was denied'
+    }
+  }
+
+  const stopCameraPreview = async (): Promise<void> => {
+    previewTrack?.detach()
+    previewTrack?.stop()
+    previewTrack = null
+    previewElement = null
+  }
+
+  watch(() => settings.value.monitorEnabled, enabled => {
+    if (enabled) void connect()
+    else void disconnect()
+  }, { immediate: true })
+
+  onBeforeUnmount(() => {
+    disposed = true
+    void stopCameraPreview()
+    void disconnect()
+  })
+
+  return {
+    state: readonly(state),
+    viewerCount: readonly(viewerCount),
+    error: readonly(error),
+    cameraFacing: readonly(cameraFacing),
+    isPublishing: computed(() => Boolean(videoTrack || audioTrack)),
+    connect,
+    disconnect,
+    flipCamera,
+    previewCamera,
+    stopCameraPreview
+  }
+}
