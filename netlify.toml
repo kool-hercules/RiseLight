@@ -1,6 +1,42 @@
 [build]
   command = "npm run generate"
   publish = ".output/public"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/monitor-bootstrap"
+  to = "/.netlify/functions/monitor-bootstrap"
+  status = 200
+
+[[redirects]]
+  from = "/pairing-invites"
+  to = "/.netlify/functions/pairing-invites"
+  status = 200
+
+[[redirects]]
+  from = "/pairing-invites/redeem"
+  to = "/.netlify/functions/pairing-redeem"
+  status = 200
+
+[[redirects]]
+  from = "/pairing-requests/:id"
+  to = "/.netlify/functions/pairing-requests?id=:id"
+  status = 200
+
+[[redirects]]
+  from = "/family-devices"
+  to = "/.netlify/functions/family-devices"
+  status = 200
+
+[[redirects]]
+  from = "/family-devices/:id"
+  to = "/.netlify/functions/family-devices?id=:id"
+  status = 200
+
+[[redirects]]
+  from = "/media-token"
+  to = "/.netlify/functions/media-token"
+  status = 200
 
 [[redirects]]
   from = "/*"
@@ -11,4 +47,4 @@
   NODE_VERSION = "20"
   # npm 10 (bundled with Node 20) crashes resolving vitest's optional peers
   # ("Cannot read properties of null (reading 'edgesOut')"); npm 11 does not.
-  NPM_VERSION = "11" 
+  NPM_VERSION = "11"
