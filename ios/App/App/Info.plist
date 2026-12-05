@@ -14,6 +14,10 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>RiseLight uses the camera to securely stream the nursery and scan family invitations.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>RiseLight uses the microphone so authorized family members can hear the nursery.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
