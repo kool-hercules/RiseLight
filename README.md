@@ -111,6 +111,13 @@ Monitor credentials are stored in the iOS Keychain. The web fallback uses
 local storage for development and foreground-only viewing, so production family
 monitoring should use the native iOS app.
 
+On the iOS app the parent's nursery audio plays natively, so it keeps going
+with the phone locked, and an alarm sounds (even on silent) with a notification
+if the nursery or the connection is gone for 30 seconds. Force-quitting the
+app stops it, and the nursery device must stay open and plugged in. Android and
+browser parents hear audio only while the page is in the foreground. See
+CAPACITOR.md for building and shipping to TestFlight (`npm run release:ios`).
+
 QA tips:
 
 - `?clock=06:29&rate=120` starts the simulated clock at 06:29 today and runs it
