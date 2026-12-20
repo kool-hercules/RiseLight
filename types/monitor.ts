@@ -39,6 +39,7 @@ export interface MediaTokenResponse {
   wsUrl: string
   roomName: string
   role: MonitorDeviceRole
+  purpose: 'audio' | 'video'
 }
 
 export interface MonitorBootstrapResponse {

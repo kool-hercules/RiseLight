@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node", "@netlify/functions"]
   },
-  "include": ["./**/*.ts", "../../types/monitor.ts"]
+  "include": ["./**/*.ts", "../../types/monitor.ts", "../../utils/monitorIdentity.ts"]
 }

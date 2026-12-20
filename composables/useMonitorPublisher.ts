@@ -3,6 +3,7 @@ import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
+import { uniqueDeviceCount } from '../utils/monitorIdentity'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 
@@ -67,7 +68,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
 
   const updateViewers = (): void => {
-    viewerCount.value = room?.remoteParticipants.size ?? 0
+    // An iOS parent joins twice (native audio + web video); count devices.
+    viewerCount.value = room ? uniqueDeviceCount(room.remoteParticipants.keys()) : 0
     void syncPublishing().catch(cause => {
       error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
       state.value = 'error'

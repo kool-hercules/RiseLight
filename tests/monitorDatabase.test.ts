@@ -83,8 +83,8 @@ const pair = async (approver: DeviceCredential, name: string): Promise<DeviceCre
 const revoke = (actor: DeviceCredential, targetId: string) =>
   family(new Request(`https://riselight.test/family-devices/${targetId}`, { method: 'DELETE', headers: auth(actor) }), context())
 
-const token = async (credential: DeviceCredential) =>
-  mediaToken(post('/media-token', {}, auth(credential)), context())
+const token = async (credential: DeviceCredential, purpose: 'audio' | 'video' = 'video') =>
+  mediaToken(post('/media-token', { purpose }, auth(credential)), context())
 
 describe.skipIf(!url)('monitor API on Postgres', () => {
   beforeAll(async () => {
@@ -181,7 +181,9 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect((await revoke(owner, viewer.deviceId)).status).toBe(200)
     expect(liveKit.deleteRoom).toHaveBeenCalledWith(before)
 
-    expect((await token(viewer)).status).toBe(401)
+    // Both of the revoked device's connections are refused.
+    expect((await token(viewer, 'video')).status).toBe(401)
+    expect((await token(viewer, 'audio')).status).toBe(401)
     const after = roomOf((await (await token(owner)).json() as { token: string }).token)
     expect(after).not.toBe(before)
     const nursery = roomOf((await (await token(monitor)).json() as { token: string }).token)
@@ -211,10 +213,15 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     const monitor = await newMonitor()
     const owner = await pair(monitor, 'Parent iPhone')
     await requestAccess(monitor, 'Waiting phone')
-    liveKit.listParticipants.mockResolvedValueOnce([{ identity: owner.deviceId }])
+    const viewer = await pair(monitor, 'Grandma iPad')
+    // The iOS parent's native audio connection is enough to show it online.
+    liveKit.listParticipants.mockResolvedValueOnce([{ identity: `${owner.deviceId}:audio` }, { identity: `${monitor.deviceId}:video` }])
     const response = await family(new Request('https://riselight.test/family-devices', { headers: auth(monitor) }), context())
     const body = await response.json() as { devices: { id: string; online: boolean }[]; pending: { displayName: string }[] }
-    expect(body.devices).toEqual([expect.objectContaining({ id: owner.deviceId, online: true })])
+    expect(body.devices).toEqual([
+      expect.objectContaining({ id: owner.deviceId, online: true }),
+      expect.objectContaining({ id: viewer.deviceId, online: false })
+    ])
     expect(body.pending.map(item => item.displayName)).toEqual(['Waiting phone'])
   })
 })
