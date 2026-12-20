@@ -86,7 +86,14 @@ describe('monitor media token endpoint', () => {
     server.authenticate.mockResolvedValue(parent)
     const response = await requestToken(body)
     expect(response.status).toBe(400)
-    expect(server.authenticate).not.toHaveBeenCalled()
+    expect(await response.json()).not.toHaveProperty('token')
+  })
+
+  it('turns away an unauthenticated caller before reading its body', async () => {
+    const { HttpError } = await import('../netlify/functions/_lib/http')
+    server.authenticate.mockRejectedValue(new HttpError(401, 'Device authorization required'))
+    const response = await requestToken('not json')
+    expect(response.status).toBe(401)
   })
 
   it('rejects requests that are not POST before issuing credentials', async () => {

@@ -1,5 +1,6 @@
 import UIKit
 import Capacitor
+import AVFoundation
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -12,6 +13,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // captures (MonitorAudio.setAudioMode), and the parent's native
         // nursery audio keeps this playback session (NurseryAudioController).
         AudioSessionMode.apply(.light)
+        // A media-services reset drops the category; restore the default (the
+        // nursery and the parent's audio re-apply their own as they run).
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+            AudioSessionMode.apply(.light, force: true)
+        }
         return true
     }
 

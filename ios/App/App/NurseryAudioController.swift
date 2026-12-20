@@ -65,6 +65,8 @@ final class NurseryAudioController: NSObject {
     private var interruptedAt: Date?
     private var lastResumeProbe = Date.distantPast
     private var lastSubscribeAttempt = Date.distantPast
+    /// Ticks in a row the nursery's microphone stayed unsubscribed.
+    private var subscribeFailures = 0
     private var observers: [NSObjectProtocol] = []
     private let path = NWPathMonitor()
     private var networkAvailable = true
@@ -217,20 +219,45 @@ final class NurseryAudioController: NSObject {
 
     // MARK: - Nursery audio
 
+    /// The nursery's participant. Prefers one with a microphone published, in
+    /// case a stale connection from the same nursery lingers in the room.
     private func nursery(in room: Room) -> RemoteParticipant? {
-        room.remoteParticipants.values.first { isNurseryMetadata($0.metadata) }
+        let nurseries = room.remoteParticipants.values.filter { isNurseryMetadata($0.metadata) }
+        return nurseries.first { !$0.audioTracks.isEmpty } ?? nurseries.first
     }
 
     private func subscribeToNurseryAudio() {
         guard let room, let nursery = nursery(in: room) else { return }
-        let pending = nursery.audioTracks.compactMap { $0 as? RemoteTrackPublication }.filter { !$0.isSubscribed }
-        if !pending.isEmpty {
-            lastSubscribeAttempt = Date()
-            for publication in pending {
-                Task { try? await publication.set(subscribed: true) }
-            }
+        for case let publication as RemoteTrackPublication in nursery.audioTracks where !publication.isSubscribed {
+            Task { try? await publication.set(subscribed: true) }
         }
         applyVolume()
+    }
+
+    /// LiveKit ignores a repeated subscribe request, so a subscription that
+    /// failed is retried by toggling it off and on; after three tries the room
+    /// is rejoined.
+    private func retryFailedSubscriptions() {
+        guard status.state == .connected, let room, let nursery = nursery(in: room) else { return }
+        let stuck = nursery.audioTracks.compactMap { $0 as? RemoteTrackPublication }.filter { $0.track == nil }
+        guard !stuck.isEmpty else {
+            subscribeFailures = 0
+            return
+        }
+        guard Date().timeIntervalSince(lastSubscribeAttempt) > 5 else { return }
+        lastSubscribeAttempt = Date()
+        subscribeFailures += 1
+        if subscribeFailures > 3 {
+            subscribeFailures = 0
+            connect()
+            return
+        }
+        for publication in stuck {
+            Task {
+                try? await publication.set(subscribed: false)
+                try? await publication.set(subscribed: true)
+            }
+        }
     }
 
     private func applyVolume() {
@@ -265,10 +292,7 @@ final class NurseryAudioController: NSObject {
     }
 
     private func onTick() {
-        // Retry a failed or missing subscription to the nursery's microphone.
-        if status.state == .connected, Date().timeIntervalSince(lastSubscribeAttempt) > 5 {
-            subscribeToNurseryAudio()
-        }
+        retryFailedSubscriptions()
         evaluate()
         ensureAudioRunning()
     }

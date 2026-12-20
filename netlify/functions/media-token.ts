@@ -22,8 +22,8 @@ const purposeOf = async (request: Request): Promise<MediaPurpose> => {
 
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
-  const purpose = await purposeOf(request)
   const device = await authenticate(request)
+  const purpose = await purposeOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
   const config = liveKitConfig()
   const access = new AccessToken(config.apiKey, config.apiSecret, {

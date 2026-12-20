@@ -107,6 +107,7 @@ describe('nursery publishing', () => {
     // Both joins have had every chance to reach the camera before it opens.
     await idle()
     liveKit.gate.release()
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
     await idle()
 
     expect(publisher.viewerCount.value).toBe(1)
@@ -123,25 +124,48 @@ describe('nursery publishing', () => {
     room.emit('join')
     room.remoteParticipants.set(`${phone}:video`, {})
     room.emit('join')
-    await settle()
-    await idle()
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
     room.remoteParticipants.clear()
     room.emit('leave')
+    await vi.waitFor(() => expect(room.localParticipant.unpublishTrack).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(modes.at(-1)).toBe('light'))
+  })
+
+  it('does not let a slow stop close the room of a reconnect that happened meanwhile', async () => {
+    const settings = ref({ monitorEnabled: true })
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const first = liveKit.FakeRoom.last!
+    liveKit.gate.open = new Promise(resolve => { liveKit.gate.release = () => resolve() })
+    first.remoteParticipants.set(`${phone}:video`, {})
+    first.emit('join')
+    await settle()
+
+    // Switched off while the camera is still opening, then straight back on.
+    settings.value = { monitorEnabled: false }
     await idle()
-    expect(room.localParticipant.unpublishTrack).toHaveBeenCalledTimes(2)
-    expect(modes.at(-1)).toBe('light')
+    settings.value = { monitorEnabled: true }
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(first))
+    const second = liveKit.FakeRoom.last!
+    await vi.waitFor(() => expect(second.state).toBe('connected'))
+    liveKit.gate.release()
+    await vi.waitFor(() => expect(first.disconnect).toHaveBeenCalled())
+    await idle()
+
+    expect(second.disconnect).not.toHaveBeenCalled()
+    expect(publisher.state.value).toBe('connected')
   })
 
   it('ends a camera flip with the record-capable audio session, never the playback one', async () => {
     const { publisher, room } = await mountNursery()
     room.remoteParticipants.set(`${phone}:video`, {})
     room.emit('join')
-    await settle()
-    await idle()
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
     modes.length = 0
     await publisher.flipCamera()
-    await idle()
-    expect(modes).toEqual(['light', 'nursery'])
+    // No playback-only switch in the middle of a restart.
+    await vi.waitFor(() => expect(modes).toEqual(['nursery']))
     expect(liveKit.created).toEqual({ video: 2, audio: 2 })
   })
 })

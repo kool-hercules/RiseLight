@@ -52,7 +52,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     return run
   }
 
-  const stopPublishingNow = async (): Promise<void> => {
+  // `releaseSession` is false when a restart (flip, re-preview) is about to
+  // capture again, so iOS doesn't flip the audio session back and forth.
+  const stopPublishingNow = async (releaseSession = true): Promise<void> => {
     const currentRoom = room
     if (currentRoom && videoTrack) await currentRoom.localParticipant.unpublishTrack(videoTrack).catch(() => undefined)
     if (currentRoom && audioTrack) await currentRoom.localParticipant.unpublishTrack(audioTrack).catch(() => undefined)
@@ -60,7 +62,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     audioTrack?.stop()
     videoTrack = null
     audioTrack = null
-    if (!previewTrack) await setNativeAudioMode('light')
+    if (releaseSession && !previewTrack) await setNativeAudioMode('light')
   }
 
   const syncPublishingNow = async (): Promise<void> => {
@@ -108,8 +110,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const disconnect = async (): Promise<void> => {
     if (reconnectTimer) clearTimeout(reconnectTimer)
     reconnectTimer = null
+    // Stopping waits its turn behind any publish in progress (a camera
+    // prompt, say). If monitoring was switched back on meanwhile, the new
+    // room belongs to that connect; only this one's room is closed.
+    const closing = room
     await stopPublishing()
-    room?.disconnect()
+    if (room !== closing) return
+    closing?.disconnect()
     room = null
     viewerCount.value = 0
     state.value = 'disabled'
@@ -158,7 +165,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     await serial(async () => {
       if (previewElement) await previewCameraNow(previewElement)
       if (viewerCount.value > 0) {
-        await stopPublishingNow()
+        await stopPublishingNow(false)
         await syncPublishingNow()
       }
     })
@@ -167,7 +174,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const previewCameraNow = async (element: HTMLVideoElement): Promise<void> => {
     try {
       const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
-      await stopCameraPreviewNow()
+      await stopCameraPreviewNow(false)
       await setNativeAudioMode('nursery')
       previewElement = element
       previewTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
@@ -184,12 +191,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     }
   }
 
-  const stopCameraPreviewNow = async (): Promise<void> => {
+  const stopCameraPreviewNow = async (releaseSession = true): Promise<void> => {
     previewTrack?.detach()
     previewTrack?.stop()
     previewTrack = null
     previewElement = null
-    if (!videoTrack && !audioTrack) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack) await setNativeAudioMode('light')
   }
 
   const previewCamera = (element: HTMLVideoElement): Promise<void> => serial(() => previewCameraNow(element))

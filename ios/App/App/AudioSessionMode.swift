@@ -10,20 +10,23 @@ enum AudioSessionMode: String {
     /// Acting as the nursery: the web view captures the microphone.
     case nursery
 
-    private static var current: AudioSessionMode?
+    private var category: AVAudioSession.Category {
+        self == .light ? .playback : .playAndRecord
+    }
 
+    private var options: AVAudioSession.CategoryOptions {
+        self == .light ? [] : [.defaultToSpeaker, .allowBluetoothHFP]
+    }
+
+    /// Applies the mode unless the session is already in it. Compares the live
+    /// session (not a cached value), since iOS, WebKit and media-services
+    /// resets can change the category behind our back.
     static func apply(_ mode: AudioSessionMode, force: Bool = false) {
-        guard force || mode != current else { return }
         let session = AVAudioSession.sharedInstance()
+        guard force || session.category != mode.category || session.categoryOptions != mode.options else { return }
         do {
-            switch mode {
-            case .light:
-                try session.setCategory(.playback, mode: .default, options: [])
-            case .nursery:
-                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            }
+            try session.setCategory(mode.category, mode: .default, options: mode.options)
             try session.setActive(true)
-            current = mode
         } catch {
             // Non-fatal: audio just won't survive backgrounding.
             print("RiseLight: failed to configure audio session for \(mode): \(error)")
