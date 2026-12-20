@@ -41,6 +41,7 @@ const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value
   if (!viewer.nativeAudio || !status || viewer.state.value === 'error') return null
   if (status.alerting) return 'Nursery audio lost'
+  if (viewer.nativeError.value) return 'Audio unavailable'
   if (status.state === 'stopped') return 'Audio stopped'
   if (status.state !== 'connected') return 'Audio reconnecting'
   return null

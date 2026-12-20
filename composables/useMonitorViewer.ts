@@ -27,10 +27,16 @@ export const useMonitorViewer = () => {
   // iOS: audio plays natively (keeps going locked); this view only shows video.
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
+  const nativeError = ref<string | null>(null)
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a lock-screen stop is not undone by the video connection's own retries.
   let nativeStarted = false
+  // Bumped by every connect, disconnect and revocation, so a request still in
+  // flight from an earlier attempt can never overwrite a later state.
+  let connectAttempt = 0
+  // Once a device is refused it stays refused; nothing reconnects it.
+  let revokedDeviceId: string | null = null
   let room: Room | null = null
   let videoElement: HTMLVideoElement | null = null
   let audioElement: HTMLAudioElement | null = null
@@ -70,6 +76,8 @@ export const useMonitorViewer = () => {
 
   // A revoked or unknown device will never succeed; stop everything, no retries.
   const accessRemoved = (): void => {
+    connectAttempt++
+    revokedDeviceId = credentials.credential.value?.deviceId ?? revokedDeviceId
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
     room?.disconnect()
@@ -89,6 +97,7 @@ export const useMonitorViewer = () => {
   const startNativeAudio = async (credential: { deviceId: string; secret: string }): Promise<void> => {
     if (!nativeAudio || disposed) return
     nativeStarted = true
+    nativeError.value = null
     nativeListener ??= MonitorAudio.addListener('statusChange', applyNativeStatus)
     try {
       applyNativeStatus(await MonitorAudio.start({
@@ -97,12 +106,17 @@ export const useMonitorViewer = () => {
         secret: credential.secret
       }))
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : 'Nursery audio could not start'
+      // Show the failure (and the Listen button to retry) instead of leaving
+      // the parent watching silent video.
+      nativeStarted = false
+      nativeStatus.value = { state: 'stopped', muted: muted.value, nurseryPresent: false, alerting: false, accessRemoved: false }
+      nativeError.value = cause instanceof Error ? cause.message : 'Nursery audio could not start'
     }
   }
 
   const scheduleRetry = (): void => {
     if (disposed || retryTimer) return
+    if (revokedDeviceId && revokedDeviceId === credentials.credential.value?.deviceId) return
     state.value = navigator.onLine ? 'reconnecting' : 'offline'
     retryTimer = setTimeout(() => {
       retryTimer = null
@@ -111,6 +125,7 @@ export const useMonitorViewer = () => {
   }
 
   const disconnect = (): void => {
+    connectAttempt++
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
     videoTrack?.detach()
@@ -147,13 +162,19 @@ export const useMonitorViewer = () => {
     await credentials.load()
     const credential = credentials.credential.value
     if (!credential || credential.role === 'monitor' || disposed) return
+    if (credential.deviceId === revokedDeviceId) return
+    const current = ++connectAttempt
+    const stale = (): boolean => current !== connectAttempt || disposed
     room?.disconnect()
+    room = null
     state.value = 'connecting'
     error.value = null
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
+    let nextRoom: Room | null = null
     try {
       const media = await getMediaToken(credential, 'video')
-      const nextRoom = new Room({ adaptiveStream: true })
+      if (stale()) return
+      nextRoom = new Room({ adaptiveStream: true })
       room = nextRoom
       if (nativeAudio) nextRoom.on(RoomEvent.TrackPublished, publication => subscribeToVideo(publication))
       nextRoom.on(RoomEvent.TrackSubscribed, (track, publication) => {
@@ -167,11 +188,17 @@ export const useMonitorViewer = () => {
       nextRoom.on(RoomEvent.TrackUnsubscribed, track => detachTrack(track))
       nextRoom.on(RoomEvent.Reconnecting, () => { state.value = 'reconnecting' })
       nextRoom.on(RoomEvent.Reconnected, () => { state.value = 'connected'; attempt = 0 })
+      const joined = nextRoom
       nextRoom.on(RoomEvent.Disconnected, reason => {
+        if (joined !== room) return
         videoAvailable.value = false
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleRetry()
       })
       await nextRoom.connect(media.wsUrl, media.token, { autoSubscribe: !nativeAudio })
+      if (stale()) {
+        nextRoom.disconnect()
+        return
+      }
       if (nativeAudio) {
         for (const participant of nextRoom.remoteParticipants.values()) {
           for (const publication of participant.trackPublications.values()) subscribeToVideo(publication)
@@ -180,6 +207,10 @@ export const useMonitorViewer = () => {
       attempt = 0
       state.value = 'connected'
     } catch (cause) {
+      if (stale()) {
+        nextRoom?.disconnect()
+        return
+      }
       error.value = cause instanceof Error ? cause.message : 'Could not connect to the nursery'
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
         accessRemoved()
@@ -240,6 +271,8 @@ export const useMonitorViewer = () => {
     videoAvailable: readonly(videoAvailable),
     nativeAudio,
     nativeStatus: readonly(nativeStatus),
+    /** Why native audio failed to start, if it did. */
+    nativeError: readonly(nativeError),
     /** Native audio exists but is not playing (stopped from the lock screen, say). */
     nativeAudioStopped: computed(() => nativeAudio && state.value !== 'error' && nativeStatus.value?.state === 'stopped'),
     loadCredential: credentials.load,

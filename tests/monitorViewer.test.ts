@@ -162,6 +162,40 @@ describe('parent viewer on native iOS', () => {
     }
   })
 
+  it('stays stopped when a request already in flight fails after access was removed', async () => {
+    vi.useFakeTimers()
+    try {
+      let failPending!: (cause: Error) => void
+      api.getMediaToken.mockImplementationOnce(() => new Promise((_, reject) => { failPending = reject }))
+      const { viewer } = mountViewer()
+      const pending = viewer.connect()
+      await vi.advanceTimersByTimeAsync(0)
+      plugin.emit({ state: 'stopped', muted: false, nurseryPresent: false, alerting: false, accessRemoved: true })
+      failPending(new Error('network down'))
+      await pending
+
+      expect(viewer.state.value).toBe('error')
+      expect(viewer.error.value).toBe('This device no longer has access to the monitor')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+      await viewer.connect()
+      expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows Listen and an audio-unavailable reason when native audio fails to start, and retries on Listen', async () => {
+    plugin.start.mockRejectedValueOnce(new Error('apiBase (https), deviceId and secret are required'))
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await vi.waitFor(() => expect(viewer.nativeError.value).toContain('apiBase'))
+    expect(viewer.nativeAudioStopped.value).toBe(true)
+    await viewer.enableAudio()
+    expect(plugin.start).toHaveBeenCalledTimes(2)
+    expect(viewer.nativeError.value).toBeNull()
+  })
+
   it('stops native audio too when the video token is refused', async () => {
     api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
     const { viewer } = mountViewer()
