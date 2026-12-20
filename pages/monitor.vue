@@ -36,6 +36,15 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
+// iOS plays nursery audio natively; surface its state next to the video's.
+const nativeAudioNotice = computed(() => {
+  const status = viewer.nativeStatus.value
+  if (!viewer.nativeAudio || !status || viewer.state.value === 'error') return null
+  if (status.alerting) return 'Nursery audio lost'
+  if (status.state === 'stopped') return 'Audio stopped'
+  if (status.state !== 'connected') return 'Audio reconnecting'
+  return null
+})
 
 const stopScan = (): void => {
   scannerControls?.stop()
@@ -181,6 +190,8 @@ onBeforeUnmount(() => {
         <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
       </div>
 
+      <p v-if="nativeAudioNotice" class="monitor-audio-notice" role="status">{{ nativeAudioNotice }}</p>
+
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
         <span class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
@@ -192,7 +203,7 @@ onBeforeUnmount(() => {
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
           {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
         </button>
-        <button v-if="viewer.audioBlocked.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
+        <button v-if="viewer.audioBlocked.value || viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
 
@@ -232,6 +243,7 @@ onBeforeUnmount(() => {
 .monitor-toolbar { @apply absolute left-0 right-0 z-10 flex items-center justify-between px-4; }
 .monitor-toolbar--top { top: max(1rem, env(safe-area-inset-top)); }
 .monitor-toolbar--bottom { bottom: max(1rem, env(safe-area-inset-bottom)); @apply justify-center gap-3; }
+.monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }

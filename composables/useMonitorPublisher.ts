@@ -4,6 +4,7 @@ import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { uniqueDeviceCount } from '../utils/monitorIdentity'
+import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 
@@ -48,6 +49,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     audioTrack?.stop()
     videoTrack = null
     audioTrack = null
+    if (!previewTrack) void setNativeAudioMode('light')
   }
 
   const syncPublishing = async (): Promise<void> => {
@@ -56,6 +58,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return
     }
     const { createLocalAudioTrack, createLocalVideoTrack, Track, VideoPresets } = await liveKit()
+    // iOS: microphone capture needs the record-capable audio session.
+    if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!videoTrack) {
       videoTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
       await room.localParticipant.publishTrack(videoTrack, { source: Track.Source.Camera, simulcast: true })
@@ -151,6 +155,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     try {
       const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
       await stopCameraPreview()
+      await setNativeAudioMode('nursery')
       previewElement = element
       previewTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
       previewTrack.attach(element)
@@ -171,6 +176,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     previewTrack?.stop()
     previewTrack = null
     previewElement = null
+    if (!videoTrack && !audioTrack) void setNativeAudioMode('light')
   }
 
   // Switch the live (and preview) tracks in place when a different camera or
