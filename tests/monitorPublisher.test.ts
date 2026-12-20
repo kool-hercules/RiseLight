@@ -1,0 +1,147 @@
+// @vitest-environment happy-dom
+import { mount } from '@vue/test-utils'
+import { defineComponent, ref } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const modes = vi.hoisted(() => [] as string[])
+vi.mock('../utils/nativeMonitorAudio', () => ({
+  setNativeAudioMode: vi.fn(async (mode: string) => {
+    // A bridge call resolves on a later tick; the order the switches land in matters.
+    await Promise.resolve()
+    modes.push(mode)
+  })
+}))
+
+const liveKit = vi.hoisted(() => {
+  const created = { video: 0, audio: 0 }
+  const track = (kind: string) => ({ kind, stop: vi.fn(), attach: vi.fn(), detach: vi.fn(), restartTrack: vi.fn(async () => undefined) })
+  // Opening a camera or microphone takes a while (permission, hardware). Tests
+  // hold the devices closed with `gate` to line concurrent work up exactly.
+  const gate = { open: Promise.resolve(), release: () => {} }
+  const later = async <T>(value: T) => {
+    await gate.open
+    return value
+  }
+  class FakeRoom {
+    static last: FakeRoom | null = null
+    state = 'disconnected'
+    handlers = new Map<string, ((...args: unknown[]) => void)[]>()
+    remoteParticipants = new Map<string, object>()
+    localParticipant = { publishTrack: vi.fn(async () => undefined), unpublishTrack: vi.fn(async () => undefined) }
+    connect = vi.fn(async () => { this.state = 'connected' })
+    disconnect = vi.fn()
+    constructor() { FakeRoom.last = this }
+    on(event: string, handler: (...args: unknown[]) => void) {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler])
+      return this
+    }
+    emit(event: string) { for (const handler of this.handlers.get(event) ?? []) handler() }
+  }
+  return {
+    gate,
+    created,
+    FakeRoom,
+    module: {
+      Room: FakeRoom,
+      RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected' },
+      DisconnectReason: { CLIENT_INITIATED: 1 },
+      Track: { Source: { Camera: 'camera', Microphone: 'microphone' } },
+      VideoPresets: { h720: { resolution: {} } },
+      createLocalVideoTrack: vi.fn(() => { created.video++; return later(track('video')) }),
+      createLocalAudioTrack: vi.fn(() => { created.audio++; return later(track('audio')) })
+    }
+  }
+})
+vi.mock('livekit-client', () => liveKit.module)
+
+vi.mock('../composables/useMonitorCredential', () => ({
+  useMonitorCredential: () => ({
+    credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }),
+    load: async () => undefined
+  })
+}))
+vi.mock('../composables/useMonitorDevices', () => ({
+  useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
+}))
+vi.mock('../utils/monitorApi', async original => ({
+  ...await original<typeof import('../utils/monitorApi')>(),
+  getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'monitor', purpose: 'video' }))
+}))
+
+import { useMonitorPublisher } from '../composables/useMonitorPublisher'
+
+const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
+const settle = () => vi.waitFor(() => expect(liveKit.created.video + liveKit.created.audio).toBeGreaterThan(0))
+const idle = () => new Promise(resolve => setTimeout(resolve, 60))
+
+const mountNursery = async () => {
+  let publisher!: ReturnType<typeof useMonitorPublisher>
+  mount(defineComponent({
+    setup() {
+      publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never)
+      return () => null
+    }
+  }))
+  await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+  return { publisher, room: liveKit.FakeRoom.last! }
+}
+
+describe('nursery publishing', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    liveKit.created.video = 0
+    liveKit.created.audio = 0
+    liveKit.FakeRoom.last = null
+    liveKit.gate.open = Promise.resolve()
+    modes.length = 0
+  })
+
+  it("publishes one camera and one microphone when an iOS parent's two connections join at once", async () => {
+    const { publisher, room } = await mountNursery()
+    liveKit.gate.open = new Promise(resolve => { liveKit.gate.release = () => resolve() })
+    room.remoteParticipants.set(`${phone}:audio`, {})
+    room.emit('join')
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await settle()
+    // Both joins have had every chance to reach the camera before it opens.
+    await idle()
+    liveKit.gate.release()
+    await idle()
+
+    expect(publisher.viewerCount.value).toBe(1)
+    // A second camera open would also surface here: under vitest the second,
+    // concurrent lazy import can resolve to the real SDK, which fails.
+    expect(publisher.error.value).toBeNull()
+    expect(liveKit.created).toEqual({ video: 1, audio: 1 })
+    expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops and unpublishes everything it published once the last viewer leaves', async () => {
+    const { room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:audio`, {})
+    room.emit('join')
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await settle()
+    await idle()
+    room.remoteParticipants.clear()
+    room.emit('leave')
+    await idle()
+    expect(room.localParticipant.unpublishTrack).toHaveBeenCalledTimes(2)
+    expect(modes.at(-1)).toBe('light')
+  })
+
+  it('ends a camera flip with the record-capable audio session, never the playback one', async () => {
+    const { publisher, room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await settle()
+    await idle()
+    modes.length = 0
+    await publisher.flipCamera()
+    await idle()
+    expect(modes).toEqual(['light', 'nursery'])
+    expect(liveKit.created).toEqual({ video: 2, audio: 2 })
+  })
+})

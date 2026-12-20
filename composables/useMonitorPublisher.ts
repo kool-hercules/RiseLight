@@ -41,7 +41,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     channelCount: 1
   })
 
-  const stopPublishing = async (): Promise<void> => {
+  // Publishing, previews and the iOS audio-session switches run one at a
+  // time. An iOS parent joins twice within milliseconds (native audio + web
+  // video); without this, both joins could pass the `!videoTrack` check and
+  // publish (and leak) a second camera and microphone.
+  let queue: Promise<unknown> = Promise.resolve()
+  const serial = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.then(task)
+    queue = run.catch(() => undefined)
+    return run
+  }
+
+  const stopPublishingNow = async (): Promise<void> => {
     const currentRoom = room
     if (currentRoom && videoTrack) await currentRoom.localParticipant.unpublishTrack(videoTrack).catch(() => undefined)
     if (currentRoom && audioTrack) await currentRoom.localParticipant.unpublishTrack(audioTrack).catch(() => undefined)
@@ -49,12 +60,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     audioTrack?.stop()
     videoTrack = null
     audioTrack = null
-    if (!previewTrack) void setNativeAudioMode('light')
+    if (!previewTrack) await setNativeAudioMode('light')
   }
 
-  const syncPublishing = async (): Promise<void> => {
-    if (!room || room.state !== 'connected' || viewerCount.value === 0) {
-      await stopPublishing()
+  const syncPublishingNow = async (): Promise<void> => {
+    const target = room
+    if (!target || target.state !== 'connected' || viewerCount.value === 0) {
+      await stopPublishingNow()
       return
     }
     const { createLocalAudioTrack, createLocalVideoTrack, Track, VideoPresets } = await liveKit()
@@ -62,14 +74,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!videoTrack) {
       videoTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
-      await room.localParticipant.publishTrack(videoTrack, { source: Track.Source.Camera, simulcast: true })
+      await target.localParticipant.publishTrack(videoTrack, { source: Track.Source.Camera, simulcast: true })
     }
     if (!audioTrack) {
       audioTrack = await createLocalAudioTrack(audioOptions())
-      await room.localParticipant.publishTrack(audioTrack, { source: Track.Source.Microphone })
+      await target.localParticipant.publishTrack(audioTrack, { source: Track.Source.Microphone })
     }
     void devices.refresh()
   }
+
+  const stopPublishing = (): Promise<void> => serial(stopPublishingNow)
+  const syncPublishing = (): Promise<void> => serial(syncPublishingNow)
 
   const updateViewers = (): void => {
     // An iOS parent joins twice (native audio + web video); count devices.
@@ -140,21 +155,19 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const flipCamera = async (): Promise<void> => {
     cameraFacing.value = cameraFacing.value === 'user' ? 'environment' : 'user'
     devices.selectCamera(null)
-    if (previewElement) {
-      const element = previewElement
-      await stopCameraPreview()
-      await previewCamera(element)
-    }
-    if (viewerCount.value > 0) {
-      await stopPublishing()
-      await syncPublishing()
-    }
+    await serial(async () => {
+      if (previewElement) await previewCameraNow(previewElement)
+      if (viewerCount.value > 0) {
+        await stopPublishingNow()
+        await syncPublishingNow()
+      }
+    })
   }
 
-  const previewCamera = async (element: HTMLVideoElement): Promise<void> => {
+  const previewCameraNow = async (element: HTMLVideoElement): Promise<void> => {
     try {
       const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
-      await stopCameraPreview()
+      await stopCameraPreviewNow()
       await setNativeAudioMode('nursery')
       previewElement = element
       previewTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
@@ -166,18 +179,21 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await devices.refresh()
       error.value = null
     } catch (cause) {
-      await stopCameraPreview()
+      await stopCameraPreviewNow()
       error.value = cause instanceof Error ? cause.message : 'Camera or microphone permission was denied'
     }
   }
 
-  const stopCameraPreview = async (): Promise<void> => {
+  const stopCameraPreviewNow = async (): Promise<void> => {
     previewTrack?.detach()
     previewTrack?.stop()
     previewTrack = null
     previewElement = null
-    if (!videoTrack && !audioTrack) void setNativeAudioMode('light')
+    if (!videoTrack && !audioTrack) await setNativeAudioMode('light')
   }
+
+  const previewCamera = (element: HTMLVideoElement): Promise<void> => serial(() => previewCameraNow(element))
+  const stopCameraPreview = (): Promise<void> => serial(stopCameraPreviewNow)
 
   // Switch the live (and preview) tracks in place when a different camera or
   // microphone is chosen, or a virtual default is replaced by a real camera.
