@@ -96,3 +96,16 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  # Pure Swift logic behind the iOS parent's native audio (drop alarm timer,
+  # reconnect backoff, media-token handling). The runner image ships Swift.
+  native-logic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: MonitorCore tests
+        run: swift test --package-path ios/MonitorCore
