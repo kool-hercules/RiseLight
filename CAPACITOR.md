@@ -31,9 +31,14 @@ native apps are an additional target that reuses 100% of it.
   web view is frozen in the background, reconnects with backoff to 30s, stops
   for good on 401/403 ("access removed"), shows lock-screen controls
   (pause/play = mute/unmute), and recovers after calls, Siri and headphone
-  changes. If the nursery or the connection is gone for 30s it loops an alarm
-  through the playback session (audible on silent) and posts a notification,
-  clearing when the nursery returns. It uses LiveKit's Swift SDK through Swift
+  changes. Once the nursery has been heard, if its microphone or our
+  connection is gone for 30s it loops an alarm through the playback session
+  (audible on silent) and posts a notification, clearing when the nursery
+  returns. A nursery that was never on shows "Waiting for the nursery" and
+  never alarms. If a call or another app takes the audio for more than 15s, a
+  "Nursery audio paused" notification posts: calls resume by themselves, but a
+  podcast or video usually never hands the audio back and iOS suspends the
+  app, so the parent has to reopen RiseLight. It uses LiveKit's Swift SDK through Swift
   Package Manager (`client-sdk-swift`, pinned in the Xcode project); the
   drop-alarm timer, backoff and token handling live in the `ios/MonitorCore`
   package, tested with `swift test --package-path ios/MonitorCore`.

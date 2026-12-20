@@ -16,6 +16,13 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var controller: NurseryAudioController?
 
+    /// Runs bridge calls on the main thread in the order JS made them. (Each
+    /// `Task` would be scheduled independently, so a 'light' then 'nursery'
+    /// pair of audio-mode calls could land in the wrong order.)
+    private func onMain(_ work: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+    }
+
     @MainActor
     private func sharedController() -> NurseryAudioController {
         if let controller { return controller }
@@ -34,7 +41,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("apiBase (https), deviceId and secret are required")
             return
         }
-        Task { @MainActor in
+        onMain { [self] in
             let controller = sharedController()
             controller.start(apiBase: apiBase, deviceId: deviceId, secret: secret)
             call.resolve(controller.status.dictionary)
@@ -42,7 +49,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func stop(_ call: CAPPluginCall) {
-        Task { @MainActor in
+        onMain { [self] in
             controller?.stop()
             call.resolve()
         }
@@ -50,14 +57,14 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func setMuted(_ call: CAPPluginCall) {
         let muted = call.getBool("muted") ?? false
-        Task { @MainActor in
+        onMain { [self] in
             sharedController().setMuted(muted)
             call.resolve()
         }
     }
 
     @objc func getStatus(_ call: CAPPluginCall) {
-        Task { @MainActor in
+        onMain { [self] in
             call.resolve(sharedController().status.dictionary)
         }
     }
@@ -67,7 +74,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("mode must be 'light' or 'nursery'")
             return
         }
-        Task { @MainActor in
+        onMain { [self] in
             // The parent's playback session wins while it is listening.
             if controller?.isActive != true { AudioSessionMode.apply(mode) }
             call.resolve()

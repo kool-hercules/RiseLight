@@ -10,8 +10,18 @@ final class DropAlertTimerTests: XCTestCase {
         XCTAssertFalse(timer.isAlerting)
     }
 
+    func testNeverAlarmsForANurseryThatWasNeverOn() {
+        let timer = DropAlertTimer(threshold: 30)
+        for second in 0 ... 600 {
+            XCTAssertNil(timer.update(healthy: false, now: TimeInterval(second)))
+        }
+        XCTAssertFalse(timer.isArmed)
+        XCTAssertFalse(timer.isAlerting)
+    }
+
     func testStartsOnlyAfterThirtyUnbrokenSeconds() {
         let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 90)
         XCTAssertNil(timer.update(healthy: false, now: 100))
         XCTAssertNil(timer.update(healthy: false, now: 129.9))
         XCTAssertEqual(timer.update(healthy: false, now: 130), .alarmStarted)
@@ -23,6 +33,7 @@ final class DropAlertTimerTests: XCTestCase {
 
     func testABriefRecoveryRestartsTheCountdown() {
         let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
         timer.update(healthy: false, now: 0)
         timer.update(healthy: true, now: 25)
         XCTAssertNil(timer.update(healthy: false, now: 26))
@@ -32,6 +43,7 @@ final class DropAlertTimerTests: XCTestCase {
 
     func testClearsWhenTheNurseryReturnsAndReArmsForTheNextDrop() {
         let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
         timer.update(healthy: false, now: 0)
         XCTAssertEqual(timer.update(healthy: false, now: 30), .alarmStarted)
         XCTAssertEqual(timer.update(healthy: true, now: 45), .alarmCleared)
@@ -43,10 +55,14 @@ final class DropAlertTimerTests: XCTestCase {
         XCTAssertEqual(timer.update(healthy: false, now: 130), .alarmStarted)
     }
 
-    func testResetForgetsADropInProgress() {
+    func testResetForgetsADropInProgressAndDisarms() {
         let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
         timer.update(healthy: false, now: 0)
         timer.reset()
+        XCTAssertFalse(timer.isArmed)
+        XCTAssertNil(timer.update(healthy: false, now: 100), "disarmed until the nursery is heard again")
+        timer.update(healthy: true, now: 0)
         XCTAssertNil(timer.update(healthy: false, now: 29))
         XCTAssertNil(timer.update(healthy: false, now: 58))
         XCTAssertEqual(timer.update(healthy: false, now: 59), .alarmStarted)
