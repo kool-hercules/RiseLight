@@ -46,3 +46,6 @@ export interface MonitorBootstrapResponse {
   credential: DeviceCredential
   monitor: { id: string; displayName: string }
 }
+
+/** The API's 404 message when a revoke target is already revoked or not in the household. */
+export const DEVICE_NOT_FOUND = 'Viewer device not found'
