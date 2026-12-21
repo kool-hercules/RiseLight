@@ -35,8 +35,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     frameRate: plain ? 15 : { ideal: 15, max: 15, min: 5 }
   })
 
+  // Not `instanceof Error`: a rejection can be a plain object (or a DOMException
+  // from another realm), so go by its name or its `constraint` field.
   const isOverconstrained = (cause: unknown): boolean =>
-    cause instanceof Error && (cause.name === 'OverconstrainedError' || /overconstrained/i.test(cause.message))
+    (cause as { name?: unknown } | null | undefined)?.name === 'OverconstrainedError' || 'constraint' in Object(cause)
 
   // Every camera capture goes through here: try the range, and on an
   // OverconstrainedError retry once with the plain value so capture never fails

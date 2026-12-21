@@ -242,6 +242,25 @@ describe('nursery publishing', () => {
       expect(publisher.error.value).toBeNull()
     })
 
+    it('also retries when the rejection is a plain object, not an Error instance', async () => {
+      liveKit.module.createLocalVideoTrack.mockImplementationOnce(() => Promise.reject({ name: 'OverconstrainedError', constraint: 'frameRate' }))
+      const { publisher, room } = await mountNursery()
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+      expect(videoCalls().map(call => call[0].frameRate)).toEqual([range, 15])
+      expect(publisher.error.value).toBeNull()
+    })
+
+    it('retries on a constraint-carrying rejection with no name', async () => {
+      liveKit.module.createLocalVideoTrack.mockImplementationOnce(() => Promise.reject({ constraint: 'frameRate' }))
+      const { room } = await mountNursery()
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+      expect(videoCalls().map(call => call[0].frameRate)).toEqual([range, 15])
+    })
+
     it('does not retry other failures', async () => {
       liveKit.module.createLocalVideoTrack.mockImplementationOnce(() => Promise.reject(new Error('Permission denied')))
       const { publisher, room } = await mountNursery()
