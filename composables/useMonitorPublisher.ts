@@ -31,13 +31,16 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     ...(devices.cameraId.value ? { deviceId: { exact: devices.cameraId.value } } : { facingMode: cameraFacing.value }),
     frameRate: 15
   })
-  // Raw room sound: no echo cancellation or gating, so quiet stirring is
-  // audible. (Testing nursery and parent on one computer will echo.)
+  // Room sound with no echo cancellation or noise suppression (both gate or
+  // duck quiet sounds), so quiet stirring stays audible. Automatic gain
+  // control is ON: a measured iPad (Chrome) nursery peaked near -76 dBFS with
+  // it off, about 30 dB too quiet to hear. AGC lifts the level without gating.
+  // (Testing nursery and parent on one computer will echo.)
   const audioOptions = () => ({
     ...(devices.microphoneId.value ? { deviceId: { exact: devices.microphoneId.value } } : {}),
     echoCancellation: false,
     noiseSuppression: false,
-    autoGainControl: false,
+    autoGainControl: true,
     channelCount: 1
   })
 

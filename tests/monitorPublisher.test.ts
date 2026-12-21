@@ -194,4 +194,27 @@ describe('nursery publishing', () => {
     await vi.waitFor(() => expect(modes).toEqual(['nursery']))
     expect(liveKit.created).toEqual({ video: 2, audio: 2 })
   })
+
+  it('captures the microphone with AGC on and echo cancellation and noise suppression off', async () => {
+    const { room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    expect(liveKit.module.createLocalAudioTrack).toHaveBeenCalledWith({
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: true,
+      channelCount: 1
+    })
+  })
+
+  it('uses the same microphone constraints for the setup check', async () => {
+    const { publisher } = await mountNursery()
+    await publisher.previewCamera(document.createElement('video'))
+    expect(liveKit.module.createLocalAudioTrack).toHaveBeenCalledWith(expect.objectContaining({
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: true
+    }))
+  })
 })
