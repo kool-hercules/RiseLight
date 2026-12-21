@@ -18,10 +18,14 @@ enum AudioSessionMode: String {
         self == .light ? [] : [.defaultToSpeaker, .allowBluetoothHFP]
     }
 
+    /// The mode the app last asked for: what a media-services reset restores.
+    private(set) static var intended: AudioSessionMode = .light
+
     /// Applies the mode unless the session is already in it. Compares the live
     /// session (not a cached value), since iOS, WebKit and media-services
     /// resets can change the category behind our back.
     static func apply(_ mode: AudioSessionMode, force: Bool = false) {
+        intended = mode
         let session = AVAudioSession.sharedInstance()
         guard force || session.category != mode.category || session.categoryOptions != mode.options else { return }
         do {

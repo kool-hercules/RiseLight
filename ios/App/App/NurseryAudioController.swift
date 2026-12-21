@@ -53,6 +53,11 @@ final class NurseryAudioController: NSObject {
     var isActive: Bool { credential != nil }
 
     private var credential: Credential?
+    /// Devices the server refused (401/403) while this app has been running.
+    /// They never start again; a new pairing brings a new device ID.
+    private var refusedDeviceIds: Set<String> = []
+    /// Watches the real AVAudioEngine that plays the nursery.
+    private let playout = PlayoutProbe()
     private var room: Room?
     /// Bumped on every connect/stop so a stale async connect cannot win.
     private var generation = 0
@@ -88,6 +93,11 @@ final class NurseryAudioController: NSObject {
     func start(apiBase: URL, deviceId: String, secret: String) {
         let next = Credential(apiBase: apiBase, deviceId: deviceId, secret: secret)
         if next == credential, status.state != .stopped { return }
+        guard !refusedDeviceIds.contains(deviceId) else {
+            teardown()
+            status = Status(muted: status.muted, accessRemoved: true)
+            return
+        }
         teardown()
         credential = next
         status.accessRemoved = false
@@ -98,13 +108,14 @@ final class NurseryAudioController: NSObject {
         // We own the session: LiveKit's automatic handling would deactivate it
         // whenever the room drops, which suspends the app before the alarm.
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        AudioManager.shared.set(engineObservers: [playout, AudioManager.shared.audioSession, AudioManager.shared.mixer])
         activatePlaybackSession()
         startSilence()
         installRemoteCommands()
         observeSystem()
         requestNotificationPermission()
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.onTick() }
+            MainActor.assumeIsolated { self?.onTick() }
         }
         connect()
     }
@@ -136,6 +147,12 @@ final class NurseryAudioController: NSObject {
 
         Task { @MainActor in
             let result = await fetchToken(credential)
+            // A refusal for the credential still in use counts even if a newer
+            // attempt has started: it must not be hidden by that attempt.
+            if result == .accessRemoved, self.credential == credential {
+                accessRemoved()
+                return
+            }
             guard attempt == generation else { return }
             switch result {
             case .accessRemoved:
@@ -199,6 +216,7 @@ final class NurseryAudioController: NSObject {
     }
 
     private func accessRemoved() {
+        if let credential { refusedDeviceIds.insert(credential.deviceId) }
         teardown()
         status = Status(muted: status.muted, accessRemoved: true)
     }
@@ -275,7 +293,14 @@ final class NurseryAudioController: NSObject {
     private func evaluate() {
         var present = false
         if let room, status.state == .connected, let nursery = nursery(in: room) {
-            present = nursery.audioTracks.contains { $0.track != nil && !$0.isMuted }
+            let microphone = nursery.audioTracks.first { $0.track != nil } ?? nursery.audioTracks.first
+            present = ListeningSnapshot(
+                connected: true,
+                microphoneSubscribed: microphone?.track != nil,
+                microphoneMuted: microphone?.isMuted ?? false,
+                playoutRunning: playout.isRunning,
+                interrupted: interruptedAt != nil
+            ).isHearingNursery
         }
         status.nurseryPresent = present
         guard credential != nil else { return }
@@ -318,7 +343,7 @@ final class NurseryAudioController: NSObject {
               let room, let nursery = nursery(in: room),
               nursery.audioTracks.contains(where: { $0.track != nil }) else { return }
         lastEngineCheck = Date()
-        if !AudioManager.shared.isEngineRunning {
+        if !playout.isRunning {
             activatePlaybackSession()
             connect()
         }
@@ -401,8 +426,10 @@ final class NurseryAudioController: NSObject {
             }
         })
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
+            // Handled synchronously: a queued task could otherwise rebuild the
+            // players after monitoring had been stopped or revoked.
+            MainActor.assumeIsolated {
+                guard let self, self.credential != nil else { return }
                 self.silencePlayer = nil
                 self.alarmPlayer = nil
                 self.activatePlaybackSession()
@@ -601,5 +628,45 @@ extension NurseryAudioController: RoomDelegate {
         guard room === self.room else { return }
         subscribeToNurseryAudio()
         evaluate()
+    }
+}
+
+// MARK: - Playout probe
+
+/// Sits in LiveKit's audio-engine observer chain to see the AVAudioEngine that
+/// plays remote audio, so health reflects whether it is really running rather
+/// than what the SDK last recorded.
+final class PlayoutProbe: AudioEngineObserver, @unchecked Sendable {
+    var next: (any AudioEngineObserver)?
+    private let lock = NSLock()
+    private weak var engine: AVAudioEngine?
+    private var playoutEnabled = false
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return playoutEnabled && engine?.isRunning == true
+    }
+
+    private func record(_ engine: AVAudioEngine?, playout: Bool) {
+        lock.lock()
+        self.engine = engine
+        playoutEnabled = playout
+        lock.unlock()
+    }
+
+    func engineWillStart(_ engine: AVAudioEngine, isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int {
+        record(engine, playout: isPlayoutEnabled)
+        return next?.engineWillStart(engine, isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled) ?? 0
+    }
+
+    func engineDidStop(_ engine: AVAudioEngine, isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int {
+        record(engine, playout: false)
+        return next?.engineDidStop(engine, isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled) ?? 0
+    }
+
+    func engineWillRelease(_ engine: AVAudioEngine) -> Int {
+        record(nil, playout: false)
+        return next?.engineWillRelease(engine) ?? 0
     }
 }

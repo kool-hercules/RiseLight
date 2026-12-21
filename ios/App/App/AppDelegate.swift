@@ -13,10 +13,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // captures (MonitorAudio.setAudioMode), and the parent's native
         // nursery audio keeps this playback session (NurseryAudioController).
         AudioSessionMode.apply(.light)
-        // A media-services reset drops the category; restore the default (the
-        // nursery and the parent's audio re-apply their own as they run).
+        // A media-services reset drops the category: restore whichever mode
+        // the app was in (the nursery keeps capturing; see also the
+        // publisher, which recreates tracks the reset ended).
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
-            AudioSessionMode.apply(.light, force: true)
+            AudioSessionMode.apply(AudioSessionMode.intended, force: true)
         }
         return true
     }

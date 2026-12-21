@@ -104,3 +104,35 @@ final class MediaTokenResultTests: XCTestCase {
         XCTAssertFalse(isNurseryMetadata("not json"))
     }
 }
+
+final class ListeningHealthTests: XCTestCase {
+    private func snapshot(subscribed: Bool = true, muted: Bool = false, playout: Bool = true, interrupted: Bool = false, connected: Bool = true) -> ListeningSnapshot {
+        ListeningSnapshot(connected: connected, microphoneSubscribed: subscribed, microphoneMuted: muted, playoutRunning: playout, interrupted: interrupted)
+    }
+
+    func testHealthyOnlyWhenSoundCanReachTheParent() {
+        XCTAssertTrue(snapshot().isHearingNursery)
+        XCTAssertFalse(snapshot(connected: false).isHearingNursery)
+        XCTAssertFalse(snapshot(subscribed: false).isHearingNursery)
+        XCTAssertFalse(snapshot(muted: true).isHearingNursery)
+        XCTAssertFalse(snapshot(playout: false).isHearingNursery)
+        XCTAssertTrue(snapshot(playout: false, interrupted: true).isHearingNursery, "a call is reported as paused, not as a drop")
+    }
+
+    /// Review scenario: the nursery was heard, then the audio engine stops for
+    /// good while every rejoin restores the subscription within 30s. The alarm
+    /// must still go off.
+    func testAnEngineThatNeverRestartsAlarmsDespiteRepeatedResubscribes() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: snapshot().isHearingNursery, now: 0)
+        var events: [DropAlertTimer.Event] = []
+        for second in 1 ... 120 {
+            // Rejoin every 10s: subscription drops for 2s, then comes back.
+            let resubscribing = second % 10 < 2
+            let health = snapshot(subscribed: !resubscribing, playout: false).isHearingNursery
+            if let event = timer.update(healthy: health, now: TimeInterval(second)) { events.append(event) }
+        }
+        XCTAssertEqual(events, [.alarmStarted])
+        XCTAssertTrue(timer.isAlerting)
+    }
+}
