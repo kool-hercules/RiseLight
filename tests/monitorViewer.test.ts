@@ -72,8 +72,17 @@ const credential = ref({
   householdId: 'home',
   displayName: 'Parent iPhone'
 })
+const original = { ...credential.value }
+const storage = vi.hoisted(() => ({ clear: vi.fn() }))
 vi.mock('../composables/useMonitorCredential', () => ({
-  useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined, save: async () => undefined })
+  useMonitorCredential: () => ({
+    credential,
+    ready: ref(true),
+    error: ref(null),
+    load: async () => undefined,
+    save: async (value: typeof credential.value) => { credential.value = value },
+    clear: async () => { storage.clear(); credential.value = null as never }
+  })
 }))
 
 const api = vi.hoisted(() => ({
@@ -99,6 +108,7 @@ describe('parent viewer on native iOS', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     forgetRefusedDevicesForTests()
+    credential.value = { ...original }
     platform.name = 'ios'
     liveKit.FakeRoom.last = null
   })
@@ -247,6 +257,43 @@ describe('parent viewer on native iOS', () => {
     expect(plugin.start).toHaveBeenCalledTimes(2)
   })
 
+  it('leave stops native audio before clearing the credential, and stops retrying', async () => {
+    vi.useFakeTimers()
+    try {
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await viewer.leave()
+      expect(viewer.credential.value).toBeNull()
+      expect(plugin.stop.mock.invocationCallOrder[0]).toBeLessThan(storage.clear.mock.invocationCallOrder[0])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts native audio again for a new family after leaving', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await viewer.leave()
+    const next = { ...original, role: 'viewer' as const, deviceId: '11111111-2222-4333-8444-555555555555', secret: 'n'.repeat(43) }
+    await viewer.saveCredential(next)
+    await viewer.connect()
+    expect(plugin.start).toHaveBeenCalledTimes(2)
+    expect(plugin.start).toHaveBeenLastCalledWith({ apiBase: 'https://riselight.test', deviceId: next.deviceId, secret: next.secret })
+  })
+
+  it('leave from the access-removed state clears the credential and resets state', async () => {
+    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    expect(viewer.state.value).toBe('error')
+    await viewer.leave()
+    expect(viewer.credential.value).toBeNull()
+    expect(viewer.state.value).toBe('disabled')
+    expect(viewer.error.value).toBeNull()
+  })
+
   it('stops native audio when leaving the monitor', async () => {
     const { viewer, wrapper } = mountViewer()
     await viewer.connect()
@@ -259,6 +306,7 @@ describe('parent viewer on the web', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     forgetRefusedDevicesForTests()
+    credential.value = { ...original }
     platform.name = 'web'
   })
 
@@ -269,5 +317,16 @@ describe('parent viewer on the web', () => {
     expect(plugin.start).not.toHaveBeenCalled()
     viewer.setMuted(true)
     expect(plugin.setMuted).not.toHaveBeenCalled()
+  })
+
+  it('leave disconnects the room and clears the credential without touching the native plugin', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    const room = liveKit.FakeRoom.last!
+    await viewer.leave()
+    expect(room.disconnect).toHaveBeenCalled()
+    expect(viewer.credential.value).toBeNull()
+    expect(plugin.stop).not.toHaveBeenCalled()
+    expect(plugin.start).not.toHaveBeenCalled()
   })
 })

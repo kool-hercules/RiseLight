@@ -28,6 +28,7 @@ const fingerprint = ref<string | null>(null)
 const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
+const confirmingLeave = ref(false)
 let scannerControls: IScannerControls | null = null
 let statusTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -107,6 +108,20 @@ const startScan = async (): Promise<void> => {
     handlePairingError(cause)
     stopScan()
   }
+}
+
+const leaveFamily = async (): Promise<void> => {
+  stopScan()
+  if (statusTimer) clearTimeout(statusTimer)
+  statusTimer = null
+  await viewer.leave()
+  confirmingLeave.value = false
+  linkInvite.value = null
+  pairingError.value = null
+  pairing.value = false
+  fingerprint.value = null
+  inviteText.value = ''
+  showFamily.value = false
 }
 
 const toggleFamily = async (): Promise<void> => {
@@ -189,6 +204,7 @@ onBeforeUnmount(() => {
         <div class="pulse-ring" />
         <p class="mt-5 capitalize">{{ statusLabel }}</p>
         <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
+        <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
       </div>
 
       <p v-if="nativeAudioNotice" class="monitor-audio-notice" role="status">{{ nativeAudioNotice }}</p>
@@ -196,9 +212,19 @@ onBeforeUnmount(() => {
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
         <span class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
-        <button v-if="credentialRole === 'owner'" class="monitor-icon-button" aria-label="Family access" @click="toggleFamily">•••</button>
-        <span v-else class="w-11" />
+        <span class="flex items-center gap-2">
+          <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="confirmingLeave = true">Leave this family</button>
+          <button v-if="credentialRole === 'owner'" class="monitor-icon-button" aria-label="Family access" @click="toggleFamily">•••</button>
+        </span>
       </header>
+
+      <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
+        <p class="text-sm">Leave this family? This phone stops watching. The nursery can remove it from its list.</p>
+        <div class="flex gap-2 mt-3">
+          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily">Leave</button>
+          <button class="monitor-round-button flex-1" @click="confirmingLeave = false">Cancel</button>
+        </div>
+      </div>
 
       <footer class="monitor-toolbar monitor-toolbar--bottom">
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
@@ -248,6 +274,7 @@ onBeforeUnmount(() => {
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }
+.monitor-leave { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-top: max(1.25rem, env(safe-area-inset-top)); }
 @keyframes monitor-pulse { 0%, 100% { transform: scale(.85); opacity: .45; } 50% { transform: scale(1.1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse-ring { animation: none; } }
