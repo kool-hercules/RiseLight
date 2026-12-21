@@ -120,6 +120,15 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect(rows[0].last_seen_at).not.toBeNull()
   })
 
+  it('returns the invitation lifetime as a duration as well as an absolute expiry', async () => {
+    const monitor = await newMonitor()
+    const response = await invites(post('/pairing-invites', {}, auth(monitor)), context())
+    const body = await response.json() as { expiresAt: string; expiresInSeconds: number }
+    expect(body.expiresInSeconds).toBe(300)
+    expect(Date.parse(body.expiresAt) - Date.now()).toBeGreaterThan(290_000)
+    expect(Date.parse(body.expiresAt) - Date.now()).toBeLessThanOrEqual(300_000)
+  })
+
   it('lets an invitation be used exactly once, even when redeemed concurrently', async () => {
     const monitor = await newMonitor()
     const inviteResponse = await invites(post('/pairing-invites', {}, auth(monitor)), context())

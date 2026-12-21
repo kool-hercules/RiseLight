@@ -69,7 +69,7 @@ onMounted(async () => {
   // screen or a request awaits approval. Otherwise every tick would wake the
   // database and query LiveKit for nothing.
   poll = setInterval(() => {
-    const inviteOpen = Boolean(family.invite.value && Date.parse(family.invite.value.expiresAt) > Date.now())
+    const inviteOpen = Boolean(family.invite.value && !family.inviteExpired.value)
     if (inviteOpen || family.pending.value.length > 0) void family.refresh()
   }, 5000)
 })

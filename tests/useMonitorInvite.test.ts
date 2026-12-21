@@ -28,11 +28,17 @@ vi.mock('qrcode', () => ({
 const FIVE_MINUTES = 5 * 60_000
 const NOW = new Date('2026-12-20T20:00:00Z').getTime()
 
+// What the server sends: an absolute expiresAt (its clock) and a duration.
 const invite = (n: number, createdAt = Date.now()) => ({
   invite: `code-${n}`,
   qrPayload: `https://riselight.test/monitor/?invite=${n}`,
-  expiresAt: new Date(createdAt + FIVE_MINUTES).toISOString()
+  expiresAt: new Date(createdAt + FIVE_MINUTES).toISOString(),
+  expiresInSeconds: 300
 })
+
+// The shown countdown starts 5 s short of the server's 300 s, so a code never
+// looks alive for longer than it is.
+const SHOWN_MS = FIVE_MINUTES - 5_000
 
 // The composable keeps module-level state and a ticker tied to mounted
 // components, so each test gets a fresh module and a mounted probe.
@@ -94,13 +100,13 @@ describe('invite QR freshness', () => {
     const { family, wrapper } = await setup()
     api.createPairingInvite.mockResolvedValueOnce(invite(1))
     await family.makeInvite()
-    expect(family.inviteCountdown.value).toBe('5:00')
+    expect(family.inviteCountdown.value).toBe('4:55')
     expect(family.inviteExpired.value).toBe(false)
 
     vi.advanceTimersByTime(61_000)
-    expect(family.inviteCountdown.value).toBe('3:59')
+    expect(family.inviteCountdown.value).toBe('3:54')
 
-    vi.advanceTimersByTime(FIVE_MINUTES - 61_000 - 1_000)
+    vi.advanceTimersByTime(SHOWN_MS - 61_000 - 1_000)
     expect(family.inviteSecondsLeft.value).toBe(1)
     expect(family.inviteExpired.value).toBe(false)
     vi.advanceTimersByTime(1_000)
@@ -113,7 +119,41 @@ describe('invite QR freshness', () => {
     await family.makeInvite()
     expect(family.inviteExpired.value).toBe(false)
     expect(family.inviteQr.value).toContain('invite=2')
+    expect(family.inviteCountdown.value).toBe('4:55')
+    wrapper.unmount()
+  })
+
+  it('does not trust the device clock: a clock 10 minutes fast still shows the QR and counts down from 4:55', async () => {
+    const { family, wrapper } = await setup()
+    // Server time is 10 minutes behind this device, so expiresAt is already in the past locally.
+    api.createPairingInvite.mockResolvedValueOnce(invite(1, Date.now() - 10 * 60_000))
+    await family.makeInvite()
+    expect(family.inviteQr.value).toContain('invite=1')
+    expect(family.inviteExpired.value).toBe(false)
+    expect(family.inviteCountdown.value).toBe('4:55')
+    vi.advanceTimersByTime(60_000)
+    expect(family.inviteCountdown.value).toBe('3:55')
+    expect(family.inviteExpired.value).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not trust the device clock: a clock 10 minutes slow does not keep the code alive past 4:55', async () => {
+    const { family, wrapper } = await setup()
+    api.createPairingInvite.mockResolvedValueOnce(invite(1, Date.now() + 10 * 60_000))
+    await family.makeInvite()
+    vi.advanceTimersByTime(SHOWN_MS)
+    expect(family.inviteExpired.value).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('falls back to expiresAt when the server sends no expiresInSeconds', async () => {
+    const { family, wrapper } = await setup()
+    const { expiresInSeconds: _omitted, ...legacy } = invite(1)
+    api.createPairingInvite.mockResolvedValueOnce(legacy)
+    await family.makeInvite()
     expect(family.inviteCountdown.value).toBe('5:00')
+    vi.advanceTimersByTime(FIVE_MINUTES)
+    expect(family.inviteExpired.value).toBe(true)
     wrapper.unmount()
   })
 
