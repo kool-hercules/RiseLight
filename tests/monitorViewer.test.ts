@@ -85,7 +85,7 @@ vi.mock('../utils/monitorApi', async original => ({
   monitorApiBase: () => 'https://riselight.test'
 }))
 
-import { useMonitorViewer } from '../composables/useMonitorViewer'
+import { forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { MonitorApiError } from '../utils/monitorApi'
 
 const mountViewer = () => {
@@ -98,6 +98,7 @@ const publication = (kind: 'audio' | 'video') => ({ kind, setSubscribed: vi.fn(a
 describe('parent viewer on native iOS', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    forgetRefusedDevicesForTests()
     platform.name = 'ios'
     liveKit.FakeRoom.last = null
   })
@@ -185,6 +186,37 @@ describe('parent viewer on native iOS', () => {
     }
   })
 
+  it('does not let a superseded request hide a refusal of the current credential', async () => {
+    let refusePending!: (cause: Error) => void
+    api.getMediaToken.mockImplementationOnce(() => new Promise((_, reject) => { refusePending = reject }))
+    const { viewer } = mountViewer()
+    const first = viewer.connect()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await viewer.connect()
+    expect(viewer.state.value).toBe('connected')
+    refusePending(new MonitorApiError(401, 'Device authorization failed'))
+    await first
+    expect(viewer.state.value).toBe('error')
+    expect(viewer.error.value).toBe('This device no longer has access to the monitor')
+    expect(plugin.stop).toHaveBeenCalled()
+  })
+
+  it('never restarts a refused device, even after leaving and reopening the monitor', async () => {
+    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    const { viewer, wrapper } = mountViewer()
+    await viewer.connect()
+    expect(viewer.state.value).toBe('error')
+    wrapper.unmount()
+    vi.clearAllMocks()
+
+    const reopened = mountViewer().viewer
+    await reopened.connect()
+    await reopened.enableAudio()
+    expect(reopened.state.value).toBe('error')
+    expect(plugin.start).not.toHaveBeenCalled()
+    expect(api.getMediaToken).not.toHaveBeenCalled()
+  })
+
   it('shows Listen and an audio-unavailable reason when native audio fails to start, and retries on Listen', async () => {
     plugin.start.mockRejectedValueOnce(new Error('apiBase (https), deviceId and secret are required'))
     const { viewer } = mountViewer()
@@ -226,6 +258,7 @@ describe('parent viewer on native iOS', () => {
 describe('parent viewer on the web', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    forgetRefusedDevicesForTests()
     platform.name = 'web'
   })
 

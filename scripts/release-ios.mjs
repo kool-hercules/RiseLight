@@ -7,7 +7,12 @@
 // Accounts); signing and provisioning are automatic. Env overrides:
 //   NUXT_PUBLIC_MONITOR_API_BASE  API origin baked into the app (default production)
 //   RISELIGHT_TEAM_ID             Apple team ID (default: the project's team)
-//   RISELIGHT_BUILD_NUMBER        CFBundleVersion (default: UTC YYMMDD.HHMM, always increasing)
+//   RISELIGHT_BUILD_NUMBER        starting CFBundleVersion (default: UTC YYMMDD.HHMMSS)
+//
+// Build numbers: App Store Connect is the authority. Uploads let Xcode manage
+// the build number (manageAppVersionAndBuildNumber), which raises it above the
+// latest build already uploaded, so two releases in the same second or a low
+// override can never produce a duplicate or decreasing build.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -20,7 +25,11 @@ const teamId = process.env.RISELIGHT_TEAM_ID || '476L6PFM8R'
 const now = new Date()
 const pad = value => String(value).padStart(2, '0')
 const buildNumber = process.env.RISELIGHT_BUILD_NUMBER ||
-  `${pad(now.getUTCFullYear() % 100)}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}.${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`
+  `${pad(now.getUTCFullYear() % 100)}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}.${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`
+if (!/^\d+(\.\d+){0,2}$/.test(buildNumber)) {
+  console.error(`RISELIGHT_BUILD_NUMBER must be one to three dot-separated integers, got "${buildNumber}"`)
+  process.exit(1)
+}
 
 const output = join(root, 'ios', 'App', 'build')
 const archivePath = join(output, 'RiseLight.xcarchive')
@@ -62,7 +71,7 @@ writeFileSync(exportOptions, `<?xml version="1.0" encoding="UTF-8"?>
   <key>teamID</key><string>${teamId}</string>
   <key>signingStyle</key><string>automatic</string>
   <key>uploadSymbols</key><true/>
-  <key>manageAppVersionAndBuildNumber</key><false/>
+  <key>manageAppVersionAndBuildNumber</key><${upload ? 'true' : 'false'}/>
   <key>testFlightInternalTestingOnly</key><true/>
 </dict>
 </plist>
@@ -77,5 +86,5 @@ run('xcodebuild', [
 ])
 
 console.log(upload
-  ? `\nUploaded build ${buildNumber}. It appears in TestFlight after App Store Connect finishes processing (usually 5-15 minutes).`
+  ? `\nUploaded. Build number ${buildNumber} or higher (Xcode raises it past the latest upload); it appears in TestFlight after App Store Connect finishes processing (usually 5-15 minutes).`
   : `\nExported ${exportPath}`)

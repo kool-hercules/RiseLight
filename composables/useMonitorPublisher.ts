@@ -71,18 +71,34 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await stopPublishingNow()
       return
     }
-    const { createLocalAudioTrack, createLocalVideoTrack, Track, VideoPresets } = await liveKit()
+    const { createLocalAudioTrack, createLocalVideoTrack, Track, TrackEvent, VideoPresets } = await liveKit()
     // iOS: microphone capture needs the record-capable audio session.
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!videoTrack) {
-      videoTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
-      await target.localParticipant.publishTrack(videoTrack, { source: Track.Source.Camera, simulcast: true })
+      const created = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
+      created.on(TrackEvent.Ended, () => restartEnded(created))
+      videoTrack = created
+      await target.localParticipant.publishTrack(created, { source: Track.Source.Camera, simulcast: true })
     }
     if (!audioTrack) {
-      audioTrack = await createLocalAudioTrack(audioOptions())
-      await target.localParticipant.publishTrack(audioTrack, { source: Track.Source.Microphone })
+      const created = await createLocalAudioTrack(audioOptions())
+      created.on(TrackEvent.Ended, () => restartEnded(created))
+      audioTrack = created
+      await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone })
     }
     void devices.refresh()
+  }
+
+  // The system ended a live capture (an iOS media-services reset, the camera
+  // or mic taken by another app): republish fresh tracks.
+  const restartEnded = (ended: LocalVideoTrack | LocalAudioTrack): void => {
+    void serial(async () => {
+      if (ended !== videoTrack && ended !== audioTrack) return
+      await stopPublishingNow(false)
+      await syncPublishingNow()
+    }).catch(cause => {
+      error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not restart'
+    })
   }
 
   const stopPublishing = (): Promise<void> => serial(stopPublishingNow)

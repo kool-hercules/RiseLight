@@ -17,6 +17,14 @@ import { useMonitorCredential } from './useMonitorCredential'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
 
+// Devices the server refused while this app is open, shared by every viewer
+// instance so leaving and reopening the monitor cannot restart them. Pairing
+// again issues a new device ID, which is not in here.
+const refusedDeviceIds = new Set<string>()
+
+/** Tests start each case with no refused devices through this seam. */
+export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
+
 export const useMonitorViewer = () => {
   const credentials = useMonitorCredential()
   const state = ref<MonitorConnectionState>('disabled')
@@ -35,8 +43,6 @@ export const useMonitorViewer = () => {
   // Bumped by every connect, disconnect and revocation, so a request still in
   // flight from an earlier attempt can never overwrite a later state.
   let connectAttempt = 0
-  // Once a device is refused it stays refused; nothing reconnects it.
-  let revokedDeviceId: string | null = null
   let room: Room | null = null
   let videoElement: HTMLVideoElement | null = null
   let audioElement: HTMLAudioElement | null = null
@@ -77,7 +83,8 @@ export const useMonitorViewer = () => {
   // A revoked or unknown device will never succeed; stop everything, no retries.
   const accessRemoved = (): void => {
     connectAttempt++
-    revokedDeviceId = credentials.credential.value?.deviceId ?? revokedDeviceId
+    const refused = credentials.credential.value?.deviceId
+    if (refused) refusedDeviceIds.add(refused)
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
     room?.disconnect()
@@ -94,8 +101,10 @@ export const useMonitorViewer = () => {
     if (status.accessRemoved && state.value !== 'error') accessRemoved()
   }
 
+  const isRefused = (deviceId: string | undefined): boolean => Boolean(deviceId && refusedDeviceIds.has(deviceId))
+
   const startNativeAudio = async (credential: { deviceId: string; secret: string }): Promise<void> => {
-    if (!nativeAudio || disposed) return
+    if (!nativeAudio || disposed || isRefused(credential.deviceId)) return
     nativeStarted = true
     nativeError.value = null
     nativeListener ??= MonitorAudio.addListener('statusChange', applyNativeStatus)
@@ -116,7 +125,7 @@ export const useMonitorViewer = () => {
 
   const scheduleRetry = (): void => {
     if (disposed || retryTimer) return
-    if (revokedDeviceId && revokedDeviceId === credentials.credential.value?.deviceId) return
+    if (isRefused(credentials.credential.value?.deviceId)) return
     state.value = navigator.onLine ? 'reconnecting' : 'offline'
     retryTimer = setTimeout(() => {
       retryTimer = null
@@ -162,7 +171,10 @@ export const useMonitorViewer = () => {
     await credentials.load()
     const credential = credentials.credential.value
     if (!credential || credential.role === 'monitor' || disposed) return
-    if (credential.deviceId === revokedDeviceId) return
+    if (isRefused(credential.deviceId)) {
+      if (state.value !== 'error') accessRemoved()
+      return
+    }
     const current = ++connectAttempt
     const stale = (): boolean => current !== connectAttempt || disposed
     room?.disconnect()
@@ -207,15 +219,21 @@ export const useMonitorViewer = () => {
       attempt = 0
       state.value = 'connected'
     } catch (cause) {
+      const refused = cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)
+      // A refusal for the credential still in use counts even when a newer
+      // attempt superseded this one; an old credential's refusal does not.
+      if (refused && credentials.credential.value?.deviceId === credential.deviceId) {
+        nextRoom?.disconnect()
+        accessRemoved()
+        return
+      }
       if (stale()) {
         nextRoom?.disconnect()
         return
       }
+      // Refused, but for a credential that has since been replaced: ignore it.
+      if (refused) return
       error.value = cause instanceof Error ? cause.message : 'Could not connect to the nursery'
-      if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
-        accessRemoved()
-        return
-      }
       scheduleRetry()
     }
   }

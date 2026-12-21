@@ -14,7 +14,18 @@ vi.mock('../utils/nativeMonitorAudio', () => ({
 
 const liveKit = vi.hoisted(() => {
   const created = { video: 0, audio: 0 }
-  const track = (kind: string) => ({ kind, stop: vi.fn(), attach: vi.fn(), detach: vi.fn(), restartTrack: vi.fn(async () => undefined) })
+  const track = (kind: string) => {
+    const listeners = new Map<string, () => void>()
+    return {
+      kind,
+      stop: vi.fn(),
+      attach: vi.fn(),
+      detach: vi.fn(),
+      restartTrack: vi.fn(async () => undefined),
+      on: vi.fn((event: string, listener: () => void) => { listeners.set(event, listener) }),
+      end: () => listeners.get('ended')?.()
+    }
+  }
   // Opening a camera or microphone takes a while (permission, hardware). Tests
   // hold the devices closed with `gate` to line concurrent work up exactly.
   const gate = { open: Promise.resolve(), release: () => {} }
@@ -46,6 +57,7 @@ const liveKit = vi.hoisted(() => {
       RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected' },
       DisconnectReason: { CLIENT_INITIATED: 1 },
       Track: { Source: { Camera: 'camera', Microphone: 'microphone' } },
+      TrackEvent: { Ended: 'ended' },
       VideoPresets: { h720: { resolution: {} } },
       createLocalVideoTrack: vi.fn(() => { created.video++; return later(track('video')) }),
       createLocalAudioTrack: vi.fn(() => { created.audio++; return later(track('audio')) })
@@ -155,6 +167,20 @@ describe('nursery publishing', () => {
 
     expect(second.disconnect).not.toHaveBeenCalled()
     expect(publisher.state.value).toBe('connected')
+  })
+
+  it('republishes the microphone when the system ends it (an iOS media-services reset)', async () => {
+    const { room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    const microphone = await (liveKit.module.createLocalAudioTrack as unknown as { mock: { results: { value: Promise<{ end: () => void }> }[] } })
+      .mock.results[0].value
+    modes.length = 0
+    microphone.end()
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(4))
+    expect(liveKit.created).toEqual({ video: 2, audio: 2 })
+    expect(modes).toEqual(['nursery'])
   })
 
   it('ends a camera flip with the record-capable audio session, never the playback one', async () => {

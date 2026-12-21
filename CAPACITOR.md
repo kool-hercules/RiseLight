@@ -111,8 +111,9 @@ offset (6.x/7.x target Capacitor 7).
 (`NUXT_PUBLIC_MONITOR_API_BASE`, default `https://riselight.netlify.app`), runs
 `cap sync ios`, archives a signed Release build and uploads it to App Store
 Connect with `xcodebuild -allowProvisioningUpdates` (Xcode must be signed in to
-the developer team). The build number is the UTC time (`YYMMDD.HHMM`), so every
-upload is higher than the last. `--no-upload` exports an .ipa locally instead.
+the developer team). The build number starts from the UTC time
+(`YYMMDD.HHMMSS`), and on upload Xcode raises it past the latest build in App
+Store Connect, so it always increases. `--no-upload` exports an .ipa locally instead.
 The build shows up for the internal TestFlight group once processing finishes.
 
 Release gate for the parent's locked audio (real iPhone; nursery in a browser
