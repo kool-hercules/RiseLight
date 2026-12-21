@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">Family access</h2>
           <button @click="showFamily = false">Done</button>
         </div>
-        <button class="control-button w-full" @click="family.makeInvite">Invite another device</button>
+        <button class="control-button w-full disabled:opacity-50" :disabled="family.busy.value" @click="family.makeInvite">Invite another device</button>
         <div v-if="family.inviteQr.value && !family.inviteExpired.value" class="my-4 text-center">
           <img :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto rounded-xl">
           <p class="text-sm mt-2 tabular-nums" role="timer">Expires in {{ family.inviteCountdown.value }}</p>

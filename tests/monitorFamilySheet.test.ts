@@ -1,0 +1,88 @@
+// @vitest-environment happy-dom
+import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+
+const family = vi.hoisted(() => ({
+  busyFlag: { value: false },
+  expired: { value: false },
+  makeInvite: vi.fn(async () => undefined)
+}))
+
+vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
+vi.mock('../composables/useMonitorFamily', () => ({
+  useMonitorFamily: () => ({
+    busy: family.busyFlag,
+    inviteQr: ref(null),
+    inviteExpired: family.expired,
+    inviteCountdown: ref('4:55'),
+    pending: ref([]),
+    devices: ref([]),
+    error: ref(null),
+    refresh: vi.fn(async () => undefined),
+    makeInvite: family.makeInvite,
+    decide: vi.fn(),
+    revoke: vi.fn()
+  })
+}))
+vi.mock('../composables/useMonitorViewer', () => ({
+  useMonitorViewer: () => ({
+    credential: ref({ deviceId: 'o', secret: 's', role: 'owner', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
+    credentialReady: ref(true),
+    state: ref('connected'),
+    error: ref(null),
+    muted: ref(false),
+    audioBlocked: ref(false),
+    videoAvailable: ref(true),
+    nativeAudio: false,
+    nativeStatus: ref(null),
+    nativeError: ref(null),
+    nativeAudioStopped: ref(false),
+    accessRemovedMessage: 'removed',
+    loadCredential: vi.fn(async () => undefined),
+    connect: vi.fn(async () => undefined),
+    setVideoElement: vi.fn(),
+    setAudioElement: vi.fn(),
+    setMuted: vi.fn(),
+    enableAudio: vi.fn()
+  })
+}))
+
+import Monitor from '../pages/monitor.vue'
+
+const openSheet = async () => {
+  const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+  await wrapper.find('button[aria-label="Family access"]').trigger('click')
+  return wrapper
+}
+const button = (wrapper: Awaited<ReturnType<typeof openSheet>>, label: string) =>
+  wrapper.findAll('button').find(candidate => candidate.text() === label)!
+
+describe('owner family sheet invite buttons', () => {
+  it('disables "Invite another device" while a family action is busy', async () => {
+    family.busyFlag.value = false
+    family.expired.value = false
+    const wrapper = await openSheet()
+    expect(button(wrapper, 'Invite another device').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+
+    family.busyFlag.value = true
+    const busy = await openSheet()
+    expect(button(busy, 'Invite another device').attributes('disabled')).toBeDefined()
+    busy.unmount()
+    family.busyFlag.value = false
+  })
+
+  it('disables "New code" while busy', async () => {
+    family.expired.value = true
+    family.busyFlag.value = true
+    const wrapper = await openSheet()
+    expect(button(wrapper, 'New code').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+    family.busyFlag.value = false
+    const idle = await openSheet()
+    expect(button(idle, 'New code').attributes('disabled')).toBeUndefined()
+    idle.unmount()
+    family.expired.value = false
+  })
+})

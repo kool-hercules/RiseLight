@@ -9,6 +9,7 @@ const pending = ref<PairingRequest[]>([])
 const invite = ref<PairingInvite | null>(null)
 const inviteQr = ref<string | null>(null)
 const busy = ref(false)
+let latestInviteRequest = 0
 const error = ref<string | null>(null)
 
 // Invitations are single-use and live for five minutes (pairing-invites.ts).
@@ -125,7 +126,12 @@ export const useMonitorFamily = () => {
 
   const makeInvite = async (): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential) return
+    if (!credential || busy.value) return
+    // Only the newest call may touch the invite or QR: busy is shared with the
+    // other family actions, so an older call can still be in flight when a
+    // newer one starts, and its late result or failure must not clobber it.
+    const requestId = ++latestInviteRequest
+    const isLatest = (): boolean => requestId === latestInviteRequest
     busy.value = true
     error.value = null
     // Never leave an old code up: a failure below must show an error, not a
@@ -135,15 +141,18 @@ export const useMonitorFamily = () => {
       const created = await createPairingInvite(credential)
       const receivedAt = Date.now()
       const { default: QRCode } = await import('qrcode')
-      inviteQr.value = await QRCode.toDataURL(created.qrPayload, { width: 320, margin: 2 })
+      const qr = await QRCode.toDataURL(created.qrPayload, { width: 320, margin: 2 })
+      if (!isLatest()) return
+      inviteQr.value = qr
       invite.value = created
       startInvite(created, receivedAt)
       syncTicker()
     } catch (cause) {
+      if (!isLatest()) return
       clearInvite()
       error.value = cause instanceof Error ? cause.message : 'Could not create an invitation'
     } finally {
-      busy.value = false
+      if (isLatest()) busy.value = false
     }
   }
 

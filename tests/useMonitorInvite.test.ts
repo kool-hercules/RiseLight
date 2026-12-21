@@ -96,6 +96,59 @@ describe('invite QR freshness', () => {
     wrapper.unmount()
   })
 
+  it('a stale failed makeInvite cannot wipe the QR of a newer one', async () => {
+    const { family, wrapper } = await setup()
+    let failFirst!: (cause: Error) => void
+    api.createPairingInvite.mockReturnValueOnce(new Promise((_resolve, reject) => { failFirst = reject }))
+    const first = family.makeInvite()
+
+    // Another family action finishing resets the shared busy flag mid-flight,
+    // which is how a second makeInvite can start while the first is pending.
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-1', 'approve')
+    expect(family.busy.value).toBe(false)
+
+    api.createPairingInvite.mockResolvedValueOnce(invite(2))
+    await family.makeInvite()
+    expect(family.inviteQr.value).toContain('invite=2')
+
+    failFirst(new Error('Invitation service unavailable'))
+    await first
+    expect(family.inviteQr.value).toContain('invite=2')
+    expect(family.invite.value?.invite).toBe('code-2')
+    expect(family.error.value).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('a stale success cannot replace the newer QR either', async () => {
+    const { family, wrapper } = await setup()
+    let finishFirst!: (value: ReturnType<typeof invite>) => void
+    api.createPairingInvite.mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve }))
+    const first = family.makeInvite()
+    await family.decide('request-1', 'approve')
+
+    api.createPairingInvite.mockResolvedValueOnce(invite(2))
+    await family.makeInvite()
+    finishFirst(invite(1))
+    await first
+    expect(family.invite.value?.invite).toBe('code-2')
+    expect(family.inviteQr.value).toContain('invite=2')
+    wrapper.unmount()
+  })
+
+  it('ignores makeInvite while another action is busy', async () => {
+    const { family, wrapper } = await setup()
+    let finish!: (value: ReturnType<typeof invite>) => void
+    api.createPairingInvite.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const first = family.makeInvite()
+    await family.makeInvite()
+    expect(api.createPairingInvite).toHaveBeenCalledTimes(1)
+    finish(invite(1))
+    await first
+    expect(family.inviteQr.value).toContain('invite=1')
+    wrapper.unmount()
+  })
+
   it('counts down, hides the QR at expiry, and New code makes a new one', async () => {
     const { family, wrapper } = await setup()
     api.createPairingInvite.mockResolvedValueOnce(invite(1))
