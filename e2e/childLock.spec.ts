@@ -32,20 +32,24 @@ test.describe('child lock on', () => {
     await page.locator(CORNER).click()
     await page.clock.runFor(5_000)
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
-    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /unlock/)
   })
 
-  test('a 2 s corner hold unlocks, without opening the controls', async ({ page }) => {
+  test('a 2 s corner hold opens the controls for this visit, then it is locked again', async ({ page }) => {
     await pressCorner(page)
     await page.clock.runFor(1_900)
-    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /unlock/)
-    await page.clock.runFor(100)
-    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /to lock/)
-    await page.mouse.up()
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
-    // Now unlocked: a tap opens them.
-    await page.mouse.click(200, 400)
+    await page.clock.runFor(100)
     await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+    await page.mouse.up()
+    await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+
+    // The controls hide on their own; the setting never changed, so taps still do nothing.
+    await page.clock.runFor(20_000)
+    await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
+    await page.mouse.click(200, 400)
+    await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
+    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /open the parent controls/)
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings') ?? '{}').settings?.childLock)).toBe(true)
   })
 
   test('a 1.5 s hold does nothing', async ({ page }) => {
@@ -54,7 +58,6 @@ test.describe('child lock on', () => {
     await page.mouse.up()
     await page.clock.runFor(5_000)
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
-    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /unlock/)
   })
 })
 
@@ -66,11 +69,12 @@ test.describe('child lock off (the default)', () => {
     await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
   })
 
-  test('a 2 s corner hold locks, and does not open the controls on release', async ({ page }) => {
+  test('a 2 s corner hold turns the lock on, and does not open the controls on release', async ({ page }) => {
+    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /to lock the screen/)
     await pressCorner(page)
     await page.clock.runFor(2_000)
     await page.mouse.up()
-    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /unlock/)
+    await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /open the parent controls/)
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
     await page.mouse.click(200, 400)
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)

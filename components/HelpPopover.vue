@@ -67,7 +67,8 @@ onMounted(() => titleRef.value?.focus())
         <li>
           <span class="text-gray-300">Child lock:</span> tap the night light to open the parent controls;
           they hide again on their own. To keep little hands out, hold the top-right corner for
-          2 seconds to lock the screen (hold again to unlock).
+          2 seconds to lock the screen. While locked, hold the corner for 2 seconds to open the
+          controls; it locks again when they hide. Turn the lock off for good in settings.
         </li>
         <li>
           <span class="text-gray-300">Nap</span> starts a nap now; <span class="text-gray-300">Off for now</span>

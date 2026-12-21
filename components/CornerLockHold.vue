@@ -1,25 +1,29 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 
-// The child-lock switch: an invisible 88px target in the top-right corner of
-// the kid screen. A 2-second press (pointer, or Enter/Space on a keyboard)
-// TOGGLES the lock, with a progress ring so it's discoverable; moving the
-// finger more than 10px cancels, so a toddler swiping the screen never gets
-// in. It never opens the parent controls by holding. With the lock off, a
-// short tap on it reveals them like a tap anywhere (the click that ends a
-// completed hold is swallowed, so toggling never also opens them); with the
-// lock on, short taps do nothing.
+// The invisible 88px target in the top-right corner of the kid screen. The
+// child lock itself (`locked`) is the persistent Settings switch; this target
+// never turns it off.
+//   Locked:   a 2-second hold (pointer, or Enter/Space) emits `reveal`, so the
+//             parent controls open for this visit only. The setting is not
+//             touched, so once they hide the screen is locked again. Taps do
+//             nothing.
+//   Unlocked: a 2-second hold emits `lock` (the page persists it) and flashes
+//             a lock icon; a short tap emits `reveal`, like a tap anywhere.
+// A progress ring shows while holding. Moving more than 10px cancels, so a
+// toddler swiping the screen never gets in. The click that ends a completed
+// hold is swallowed, so a hold never also counts as a tap.
 
 const props = defineProps<{ locked: boolean }>()
-const emit = defineEmits<{ toggle: []; reveal: [] }>()
+const emit = defineEmits<{ lock: []; reveal: [] }>()
 
 const HOLD_MS = 2000
 const ICON_MS = 1500
 const MOVE_TOLERANCE_PX = 10
 
 const holding = ref(false)
-// The state the last completed hold switched to; drives the brief lock icon.
-const toggledTo = ref<'locked' | 'unlocked' | null>(null)
+// A hold just turned the lock on: show the lock icon briefly.
+const justLocked = ref(false)
 
 let timer: ReturnType<typeof setTimeout> | null = null
 let iconTimer: ReturnType<typeof setTimeout> | null = null
@@ -37,13 +41,13 @@ const cancel = (): void => {
   }
 }
 
-const showIcon = (state: 'locked' | 'unlocked'): void => {
+const flashLockIcon = (): void => {
   if (iconTimer) {
     clearTimeout(iconTimer)
   }
-  toggledTo.value = state
+  justLocked.value = true
   iconTimer = setTimeout(() => {
-    toggledTo.value = null
+    justLocked.value = false
     iconTimer = null
   }, ICON_MS)
 }
@@ -52,11 +56,14 @@ const begin = (): void => {
   cancel()
   holding.value = true
   timer = setTimeout(() => {
-    const next = props.locked ? 'unlocked' : 'locked'
     cancel()
     swallowRelease = true
-    showIcon(next)
-    emit('toggle')
+    if (props.locked) {
+      emit('reveal')
+    } else {
+      flashLockIcon()
+      emit('lock')
+    }
   }, HOLD_MS)
 }
 
@@ -129,7 +136,7 @@ const onClick = (): void => {
 }
 
 const label = computed(() =>
-  props.locked ? 'Hold for 2 seconds to unlock the screen' : 'Hold for 2 seconds to lock the screen'
+  props.locked ? 'Hold for 2 seconds to open the parent controls' : 'Hold for 2 seconds to lock the screen'
 )
 
 onBeforeUnmount(() => {
@@ -162,7 +169,7 @@ onBeforeUnmount(() => {
       <circle cx="18" cy="18" r="16" class="hold-ring__fill" />
     </svg>
     <svg
-      v-else-if="toggledTo"
+      v-else-if="justLocked"
       class="hold-icon"
       viewBox="0 0 24 24"
       fill="none"
@@ -171,15 +178,12 @@ onBeforeUnmount(() => {
       stroke-linecap="round"
       stroke-linejoin="round"
       aria-hidden="true"
-      :data-state="toggledTo"
+      data-state="locked"
     >
       <rect x="5" y="11" width="14" height="10" rx="2" />
-      <path v-if="toggledTo === 'locked'" d="M8 11V7a4 4 0 018 0v4" />
-      <path v-else d="M8 11V7a4 4 0 017.5-2" />
+      <path d="M8 11V7a4 4 0 018 0v4" />
     </svg>
-    <span v-if="toggledTo" class="sr-only" role="status">
-      {{ toggledTo === 'locked' ? 'Screen locked' : 'Screen unlocked' }}
-    </span>
+    <span v-if="justLocked" class="sr-only" role="status">Screen locked</span>
   </button>
 </template>
 

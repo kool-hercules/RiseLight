@@ -17,9 +17,10 @@
       <span class="time-display">{{ currentTimeDisplay }}</span>
     </div>
 
-    <!-- Invisible top-right corner target: a 2 s hold toggles the child lock;
-         a short tap opens the parent controls when unlocked. -->
-    <HoldToToggleLock :locked="childLock" @toggle="$emit('toggle-lock')" @reveal="$emit('reveal')" />
+    <!-- Invisible top-right corner target. Locked: a 2 s hold opens the parent
+         controls for this visit. Unlocked: a 2 s hold turns the lock on, a
+         short tap opens the controls. -->
+    <CornerLockHold :locked="childLock" @lock="$emit('lock')" @reveal="$emit('reveal')" />
 
     <!-- Status badges: tiny and dim so they never wake anyone. -->
     <div class="status-badges">
@@ -42,7 +43,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { LightColor } from '../types'
-import HoldToToggleLock from './HoldToToggleLock.vue'
+import CornerLockHold from './CornerLockHold.vue'
 
 interface Props {
   currentColor: LightColor
@@ -60,7 +61,7 @@ const props = defineProps<Props>()
 
 defineEmits<{
   reveal: []
-  'toggle-lock': []
+  lock: []
 }>()
 
 const DRIFT_PERIOD_MS = 10 * 60 * 1000
