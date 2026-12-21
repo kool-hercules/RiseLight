@@ -346,6 +346,29 @@ describe('parent viewer on native iOS', () => {
     expect(viewer.error.value).toBeNull()
   })
 
+  it('never starts native audio after leaving while the Background sound call is in flight', async () => {
+    let release!: () => void
+    plugin.setBackgroundAudio.mockImplementationOnce(() => new Promise<undefined>(resolve => { release = () => resolve(undefined) }))
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await viewer.leave()
+    release()
+    await vi.waitFor(() => expect(plugin.stop).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(plugin.start).not.toHaveBeenCalled()
+  })
+
+  it('never starts native audio after unmounting while the Background sound call is in flight', async () => {
+    let release!: () => void
+    plugin.setBackgroundAudio.mockImplementationOnce(() => new Promise<undefined>(resolve => { release = () => resolve(undefined) }))
+    const { viewer, wrapper } = mountViewer()
+    await viewer.connect()
+    wrapper.unmount()
+    release()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(plugin.start).not.toHaveBeenCalled()
+  })
+
   it('stops native audio when leaving the monitor', async () => {
     const { viewer, wrapper } = mountViewer()
     await viewer.connect()

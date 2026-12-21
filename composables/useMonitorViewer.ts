@@ -64,6 +64,9 @@ export const useMonitorViewer = () => {
   // a stop from native (revocation, teardown) is not undone by the video
   // connection's own retries.
   let nativeStarted = false
+  // Bumped by every native start and stop, so a start still waiting on the
+  // Background sound call never lands after a stop (leaving, unmount).
+  let nativeAttempt = 0
   // Bumped by every connect, disconnect and revocation, so a request still in
   // flight from an earlier attempt can never overwrite a later state.
   let connectAttempt = 0
@@ -101,6 +104,7 @@ export const useMonitorViewer = () => {
   }
 
   const stopNativeAudio = (): void => {
+    nativeAttempt++
     if (nativeAudio) void MonitorAudio.stop().catch(() => undefined)
   }
 
@@ -132,9 +136,14 @@ export const useMonitorViewer = () => {
     nativeStarted = true
     nativeError.value = null
     nativeListener ??= MonitorAudio.addListener('statusChange', applyNativeStatus)
+    const current = ++nativeAttempt
     // The setting must be in place before audio starts, so it applies from the
     // first background transition.
     await MonitorAudio.setBackgroundAudio({ enabled: backgroundSound.value }).catch(() => undefined)
+    // Stopped, left, unmounted, refused or re-paired while that was in flight:
+    // starting now would play with nothing left to stop it.
+    if (current !== nativeAttempt || disposed || isRefused(credential.deviceId) ||
+      credentials.credential.value?.deviceId !== credential.deviceId) return
     try {
       applyNativeStatus(await MonitorAudio.start({
         apiBase: monitorApiBase(),

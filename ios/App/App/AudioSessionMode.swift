@@ -29,8 +29,8 @@ enum AudioSessionMode: String {
     /// The mode the app last asked for: what a media-services reset restores.
     private(set) static var intended: AudioSessionMode = .light
 
-    /// True between `deactivate()` and the next `apply`: nothing should
-    /// reactivate the session (a media-services reset, say) in that window.
+    /// True after a successful `deactivate()` until the next `apply`: nothing
+    /// should reactivate the session (a media-services reset, say) meanwhile.
     private(set) static var isDeactivated = false
 
     /// Applies the mode unless the session is already in it. Compares the live
@@ -50,12 +50,42 @@ enum AudioSessionMode: String {
         }
     }
 
+    /// Sets the mode's category without activating the session, so nothing
+    /// else is interrupted until something actually plays (WebKit activates it
+    /// for a light sound). Leaves `isDeactivated` as it is.
+    static func prepare(_ mode: AudioSessionMode) {
+        intended = mode
+        do {
+            try AVAudioSession.sharedInstance().setCategory(mode.category, mode: .default, options: mode.options)
+        } catch {
+            print("RiseLight: failed to set audio category for \(mode): \(error)")
+        }
+    }
+
     /// Gives the audio session back (other apps' audio resumes) without
-    /// touching its category. The next `apply` reactivates it.
-    static func deactivate() {
-        intended = .light
-        isDeactivated = true
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    /// touching its category. iOS refuses while audio I/O is still running
+    /// (a WebRTC engine shutting down, say): returns false then, so the caller
+    /// can retry once that I/O has stopped.
+    @discardableResult
+    static func deactivate() -> Bool {
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            isDeactivated = true
+            return true
+        } catch {
+            print("RiseLight: failed to deactivate the audio session: \(error)")
+            return false
+        }
+    }
+
+    /// After a media-services reset (which drops the category): restores the
+    /// intended mode, reactivating only if the session had not been given back.
+    static func restoreAfterReset() {
+        if isDeactivated {
+            prepare(intended)
+        } else {
+            apply(intended, force: true)
+        }
     }
 }
 

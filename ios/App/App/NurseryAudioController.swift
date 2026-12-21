@@ -103,7 +103,7 @@ final class NurseryAudioController: NSObject {
         }
         teardown(restoreSession: false)
         credential = next
-        policy.started(inBackground: UIApplication.shared.applicationState == .background)
+        let startAction = policy.started(inBackground: UIApplication.shared.applicationState == .background)
         status.accessRemoved = false
         status.alerting = false
         drop.reset()
@@ -121,6 +121,9 @@ final class NurseryAudioController: NSObject {
             MainActor.assumeIsolated { self?.onTick() }
         }
         connect()
+        // Started already in the background with Background sound off: no
+        // background transition is coming, so suspend now (resumes on return).
+        perform(startAction)
     }
 
     func stop() {
@@ -157,18 +160,8 @@ final class NurseryAudioController: NSObject {
         retryTask = nil
         tick?.invalidate()
         tick = nil
-        if let old = room {
-            room = nil
-            // Finish leaving the room even though the app is about to suspend.
-            var task = UIBackgroundTaskIdentifier.invalid
-            task = UIApplication.shared.beginBackgroundTask(withName: "riselight-suspend") {
-                UIApplication.shared.endBackgroundTask(task)
-            }
-            Task {
-                await old.disconnect()
-                await MainActor.run { UIApplication.shared.endBackgroundTask(task) }
-            }
-        }
+        let old = room
+        room = nil
         drop.reset()
         stopAlarm()
         silencePlayer?.stop()
@@ -176,7 +169,37 @@ final class NurseryAudioController: NSObject {
         clearPausedNotification()
         subscribeFailures = 0
         status = Status(state: .reconnecting, muted: status.muted)
-        AudioSessionMode.deactivate()
+        releaseSession(leaving: old, then: nil)
+    }
+
+    /// Leaves the room, then gives the audio session back (other apps' audio
+    /// resumes) and optionally switches to `mode`'s category without
+    /// activating it. iOS refuses to deactivate while WebRTC's engine is still
+    /// running, so this waits for the room to finish leaving and retries a
+    /// few times. Abandoned if anything started, resumed or stopped since (the
+    /// generation moved on) or someone else took the session.
+    private func releaseSession(leaving old: Room?, then mode: AudioSessionMode?) {
+        let released = generation
+        // Finish even though the app may be about to suspend.
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "riselight-release-audio") {
+            UIApplication.shared.endBackgroundTask(task)
+        }
+        Task { @MainActor [weak self] in
+            defer { UIApplication.shared.endBackgroundTask(task) }
+            await old?.disconnect()
+            for _ in 0 ..< 5 {
+                guard self?.generation == released, AudioSessionMode.intended == .parent else { return }
+                if AudioSessionMode.deactivate() {
+                    // Inactive now, so a non-mixable category interrupts nothing.
+                    if let mode { AudioSessionMode.prepare(mode) }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            // Still active: stay mixable rather than interrupt other apps.
+            print("RiseLight: gave up deactivating the audio session")
+        }
     }
 
     /// Back in the foreground after a suspend: rejoin from scratch.
@@ -571,21 +594,20 @@ final class NurseryAudioController: NSObject {
 
     // MARK: - Teardown
 
-    /// `restoreSession` hands the audio session back to the light-sound mode;
-    /// `start` skips it because it takes the session again right away.
+    /// `restoreSession` gives the audio session back (without interrupting
+    /// other apps) and leaves it in the light-sound category; `start` skips it
+    /// because it takes the session again right away. A no-op when nothing is
+    /// running, so a repeated stop cannot cancel a release still in progress.
     private func teardown(restoreSession: Bool = true) {
+        guard credential != nil else { return }
         generation += 1
         retryTask?.cancel()
         retryTask = nil
         tick?.invalidate()
         tick = nil
-        if let old = room {
-            room = nil
-            Task { await old.disconnect() }
-        }
+        let old = room
+        room = nil
         credential = nil
-        // Stopped while suspended: the session stays given back.
-        let restoreSession = restoreSession && !policy.isSuspended
         policy.stopped()
         drop.reset()
         stopAlarm()
@@ -596,7 +618,13 @@ final class NurseryAudioController: NSObject {
         observers.removeAll()
         interruptedAt = nil
         clearPausedNotification()
-        if restoreSession { AudioSessionMode.apply(.light) }
+        if restoreSession {
+            // Also when stopped while suspended: the session is already given
+            // back, but its category is still the mixable parent one.
+            releaseSession(leaving: old, then: .light)
+        } else if let old {
+            Task { await old.disconnect() }
+        }
     }
 }
 

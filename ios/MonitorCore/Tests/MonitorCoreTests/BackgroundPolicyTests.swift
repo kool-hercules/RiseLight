@@ -5,7 +5,7 @@ final class BackgroundPolicyTests: XCTestCase {
     private func running(backgroundSound: Bool = true) -> BackgroundPolicy {
         var policy = BackgroundPolicy()
         _ = policy.setBackgroundSound(backgroundSound)
-        policy.started(inBackground: false)
+        XCTAssertNil(policy.started(inBackground: false))
         return policy
     }
 
@@ -91,18 +91,26 @@ final class BackgroundPolicyTests: XCTestCase {
         XCTAssertEqual(policy.setBackgroundSound(false), .suspend)
     }
 
-    func testStartingInTheBackgroundWithItOffDoesNotSuspendOnItsOwn() {
+    func testStartingInTheBackgroundWithItOffSuspendsRightAway() {
         var policy = BackgroundPolicy()
         _ = policy.setBackgroundSound(false)
-        policy.started(inBackground: true)
-        XCTAssertFalse(policy.isSuspended)
+        XCTAssertEqual(policy.started(inBackground: true), .suspend)
+        XCTAssertTrue(policy.isSuspended)
         XCTAssertTrue(policy.isRunning)
+        XCTAssertNil(policy.didEnterBackground())
+        XCTAssertEqual(policy.didReturnToForeground(), .resume)
+    }
+
+    func testStartingInTheBackgroundWithItOnKeepsPlaying() {
+        var policy = BackgroundPolicy()
+        XCTAssertNil(policy.started(inBackground: true))
+        XCTAssertFalse(policy.isSuspended)
     }
 
     func testRestartClearsSuspension() {
         var policy = running(backgroundSound: false)
         _ = policy.didEnterBackground()
-        policy.started(inBackground: false)
+        XCTAssertNil(policy.started(inBackground: false))
         XCTAssertFalse(policy.isSuspended)
         XCTAssertNil(policy.didReturnToForeground())
     }

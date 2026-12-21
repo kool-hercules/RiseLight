@@ -16,10 +16,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         AudioSessionMode.apply(.light)
         // A media-services reset drops the category: restore whichever mode
         // the app was in (the nursery keeps capturing; see also the
-        // publisher, which recreates tracks the reset ended).
+        // publisher, which recreates tracks the reset ended). A session that
+        // was given back gets its category but stays inactive.
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
-            guard !AudioSessionMode.isDeactivated else { return }
-            AudioSessionMode.apply(AudioSessionMode.intended, force: true)
+            AudioSessionMode.restoreAfterReset()
         }
         return true
     }

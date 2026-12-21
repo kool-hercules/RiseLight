@@ -42,8 +42,9 @@ native apps are an additional target that reuses 100% of it.
   or Siri still does: if one holds the audio for more than 15s, a "Nursery
   audio paused" notification posts, and it resumes by itself when the call
   ends (if it never hands the audio back, iOS suspends the app and the parent
-  has to reopen RiseLight). The category goes back to `.light` when
-  monitoring stops.
+  has to reopen RiseLight). When monitoring stops (suspended or not), the
+  session is given back once the room has left, so other apps' audio is not
+  interrupted, and left in the `.light` category for the next light sound.
 - **Background sound** (a toggle in the parent's bottom toolbar, native iOS
   only, default on, saved per device; `MonitorAudio.setBackgroundAudio`,
   called before `start` and on every change). On: audio keeps playing with
@@ -52,8 +53,9 @@ native apps are an additional target that reuses 100% of it.
   suspends completely (leaves the room, stops the players and keep-alive,
   disarms the drop alarm and cancels its notifications, and deactivates the
   session so other apps get the audio back), keeping the credential, and
-  resumes by itself on return. A stop or "access removed" is never undone by
-  a resume. The suspend/resume decision is `BackgroundPolicy` in
+  resumes by itself on return. Starting while already in the background
+  (Listen tapped just before locking) suspends at once. A stop or "access
+  removed" is never undone by a resume. The suspend/resume decision is `BackgroundPolicy` in
   `ios/MonitorCore`. It uses LiveKit's Swift SDK through Swift
   Package Manager (`client-sdk-swift`, pinned in the Xcode project); the
   drop-alarm timer, backoff and token handling live in the `ios/MonitorCore`

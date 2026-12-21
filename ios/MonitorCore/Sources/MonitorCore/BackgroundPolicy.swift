@@ -22,11 +22,14 @@ public struct BackgroundPolicy: Equatable {
 
     public init() {}
 
-    /// Monitoring (re)started. A fresh start is never suspended.
-    public mutating func started(inBackground: Bool) {
+    /// Monitoring (re)started. Starting in the background with Background
+    /// sound off (Listen tapped just before locking, say) suspends right away:
+    /// no further background transition will come to do it.
+    public mutating func started(inBackground: Bool) -> Action? {
         isRunning = true
         isSuspended = false
         isInBackground = inBackground
+        return suspendIfNeeded()
     }
 
     /// Stopped for good: an explicit stop, a revocation or a teardown.
