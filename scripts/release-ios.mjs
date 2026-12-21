@@ -31,7 +31,9 @@ if (!/^\d+(\.\d+){0,2}$/.test(buildNumber)) {
   process.exit(1)
 }
 
-const output = join(root, 'ios', 'App', 'build')
+// Not ios/App/build: `cap sync` runs `xcodebuild clean`, which refuses to
+// delete a build directory it didn't create, so the next release would fail.
+const output = join(root, 'ios', 'App', 'output')
 const archivePath = join(output, 'RiseLight.xcarchive')
 const exportPath = join(output, 'export')
 const exportOptions = join(output, 'ExportOptions.plist')
