@@ -26,11 +26,34 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   const liveKit = () => import('livekit-client')
 
-  // A chosen camera wins; otherwise the front/back flip decides.
-  const videoOptions = () => ({
+  // A chosen camera wins; otherwise the front/back flip decides. A pinned
+  // 15 fps stops auto-exposure lengthening exposure in a dark room, so the
+  // frame rate is a range that may drop to 5 fps. `plain` is the fixed-15
+  // fallback for browsers that reject the range.
+  const videoOptions = (plain = false) => ({
     ...(devices.cameraId.value ? { deviceId: { exact: devices.cameraId.value } } : { facingMode: cameraFacing.value }),
-    frameRate: 15
+    frameRate: plain ? 15 : { ideal: 15, max: 15, min: 5 }
   })
+
+  const isOverconstrained = (cause: unknown): boolean =>
+    cause instanceof Error && (cause.name === 'OverconstrainedError' || /overconstrained/i.test(cause.message))
+
+  // Every camera capture goes through here: try the range, and on an
+  // OverconstrainedError retry once with the plain value so capture never fails
+  // just because of the frame-rate range. Callers are already in the serial
+  // queue (or the device-switch watcher), and the retry runs inline within the
+  // same task, so no other capture can interleave.
+  const withFrameRateFallback = async <T>(
+    resolution: { width: number; height: number },
+    run: (options: ReturnType<typeof videoOptions> & { resolution: typeof resolution }) => Promise<T>
+  ): Promise<T> => {
+    try {
+      return await run({ ...videoOptions(), resolution })
+    } catch (cause) {
+      if (!isOverconstrained(cause)) throw cause
+      return run({ ...videoOptions(true), resolution })
+    }
+  }
   // Room sound with no echo cancellation or noise suppression (both gate or
   // duck quiet sounds), so quiet stirring stays audible. Automatic gain
   // control is ON: a measured iPad (Chrome) nursery peaked near -76 dBFS with
@@ -78,7 +101,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     // iOS: microphone capture needs the record-capable audio session.
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!videoTrack) {
-      const created = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
+      const created = await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
       created.on(TrackEvent.Ended, () => restartEnded(created))
       videoTrack = created
       await target.localParticipant.publishTrack(created, { source: Track.Source.Camera, simulcast: true })
@@ -196,7 +219,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await stopCameraPreviewNow(false)
       await setNativeAudioMode('nursery')
       previewElement = element
-      previewTrack = await createLocalVideoTrack({ ...videoOptions(), resolution: VideoPresets.h720.resolution })
+      previewTrack = await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
       previewTrack.attach(element)
 
       // Confirm microphone permission during setup as well, then release it.
@@ -225,8 +248,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // microphone is chosen, or a virtual default is replaced by a real camera.
   watch(devices.cameraId, async () => {
     const { VideoPresets } = await liveKit()
-    const options = { ...videoOptions(), resolution: VideoPresets.h720.resolution }
-    await Promise.all([videoTrack?.restartTrack(options), previewTrack?.restartTrack(options)])
+    const resolution = VideoPresets.h720.resolution
+    const live = videoTrack
+    const preview = previewTrack
+    await Promise.all([
+      live && withFrameRateFallback(resolution, options => live.restartTrack(options)),
+      preview && withFrameRateFallback(resolution, options => preview.restartTrack(options))
+    ])
       .catch(cause => { error.value = cause instanceof Error ? cause.message : 'Could not switch camera' })
   })
   watch(devices.microphoneId, async () => {

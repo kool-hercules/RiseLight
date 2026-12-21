@@ -217,4 +217,49 @@ describe('nursery publishing', () => {
       autoGainControl: true
     }))
   })
+
+  describe('camera frame rate', () => {
+    const range = { ideal: 15, max: 15, min: 5 }
+    const overconstrained = () => Object.assign(new Error('Constraint frameRate cannot be satisfied'), { name: 'OverconstrainedError' })
+    const videoCalls = () => (liveKit.module.createLocalVideoTrack as unknown as { mock: { calls: [Record<string, unknown>][] } }).mock.calls
+
+    it('asks for a 5 to 15 fps range so exposure can lengthen in the dark', async () => {
+      const { room } = await mountNursery()
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+      expect(videoCalls()).toHaveLength(1)
+      expect(videoCalls()[0][0]).toMatchObject({ facingMode: 'user', frameRate: range })
+    })
+
+    it('retries once with a plain 15 when the range is rejected, and publishes', async () => {
+      liveKit.module.createLocalVideoTrack.mockImplementationOnce(() => Promise.reject(overconstrained()))
+      const { publisher, room } = await mountNursery()
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+      expect(videoCalls().map(call => call[0].frameRate)).toEqual([range, 15])
+      expect(publisher.error.value).toBeNull()
+    })
+
+    it('does not retry other failures', async () => {
+      liveKit.module.createLocalVideoTrack.mockImplementationOnce(() => Promise.reject(new Error('Permission denied')))
+      const { publisher, room } = await mountNursery()
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(publisher.error.value).toBe('Permission denied'))
+      expect(videoCalls()).toHaveLength(1)
+    })
+
+    it('uses the range, and the same fallback, for the preview and a flip', async () => {
+      liveKit.module.createLocalVideoTrack.mockImplementationOnce(() => Promise.reject(overconstrained()))
+      const { publisher } = await mountNursery()
+      await publisher.previewCamera(document.createElement('video'))
+      expect(videoCalls().map(call => call[0].frameRate)).toEqual([range, 15])
+      expect(publisher.error.value).toBeNull()
+
+      await publisher.flipCamera()
+      expect(videoCalls()[2][0]).toMatchObject({ facingMode: 'environment', frameRate: range })
+    })
+  })
 })
