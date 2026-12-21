@@ -74,7 +74,7 @@ writeFileSync(exportOptions, `<?xml version="1.0" encoding="UTF-8"?>
   <key>signingStyle</key><string>automatic</string>
   <key>uploadSymbols</key><true/>
   <key>manageAppVersionAndBuildNumber</key><${upload ? 'true' : 'false'}/>
-  <key>testFlightInternalTestingOnly</key><true/>
+  <key>testFlightInternalTestingOnly</key><false/>
 </dict>
 </plist>
 `)

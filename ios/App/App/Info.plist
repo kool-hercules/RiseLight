@@ -14,6 +14,14 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
+	<!--
+	Export compliance: standard encryption algorithms only (HTTPS/TLS and WebRTC
+	DTLS-SRTP via LiveKit's bundled BoringSSL), not distributed in France.
+	App Store Connect confirmed the build exempt on 2026-12-21. Revisit before
+	adding E2EE, proprietary crypto, or France distribution.
+	-->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>RiseLight uses the camera to securely stream the nursery and scan family invitations.</string>
 	<key>NSMicrophoneUsageDescription</key>

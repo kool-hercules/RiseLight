@@ -132,12 +132,16 @@ Connect with `xcodebuild -allowProvisioningUpdates` (Xcode must be signed in to
 the developer team). The build number starts from the UTC time
 (`YYMMDD.HHMMSS`), and on upload Xcode raises it past the latest build in App
 Store Connect, so it always increases. `--no-upload` exports an .ipa locally instead.
-The build shows up for the internal TestFlight group once processing finishes.
+The build shows up in TestFlight once processing finishes. Uploads are not
+internal-only, so builds can be added to external groups (e.g. "Family"). The
+first build for an external group needs Beta App Review before testers can
+install it.
 
-Info.plist deliberately has no `ITSAppUsesNonExemptEncryption` key, so App
-Store Connect asks the export compliance question for each build. LiveKit's
-WebRTC bundles its own crypto library (BoringSSL) rather than using the OS's;
-add the key only once the exemption that applies is confirmed.
+Info.plist sets `ITSAppUsesNonExemptEncryption` to false, so App Store Connect
+skips the export compliance question. Basis: standard algorithms only (HTTPS/TLS
+and WebRTC DTLS-SRTP via LiveKit's bundled BoringSSL), not distributed in
+France, confirmed exempt by App Store Connect on 2026-12-21. Revisit before
+adding E2EE, proprietary crypto, or France distribution.
 
 Release gate for the parent's locked audio (real iPhone; nursery in a browser
 on another device): 30 minutes locked with continuous audio and about 1s
