@@ -12,6 +12,7 @@ import {
   isValidOkayTime,
   loadSettingsFromStorage,
   LOCK_DEFAULT_MIGRATION_KEY,
+  LOCK_RESET_NOTICE_KEY,
   parseSettingsJson,
   serializeSettings,
   saveSettingsToStorage
@@ -475,6 +476,22 @@ describe('one-time reset of the stored child lock', () => {
     return { storage, control }
   }
   const storedLocked = () => ({ [SETTINGS_STORAGE_KEY]: serializeSettings({ ...createDefaultSettings(), childLock: true }) })
+
+  it('flags a one-time notice when it actually reset a stored lock', () => {
+    const storage = lockedInstall()
+    loadSettingsFromStorage(storage)
+    expect(storage.getItem(LOCK_RESET_NOTICE_KEY)).toBe('1')
+  })
+
+  it('raises no notice for a fresh install or an install that was already unlocked', () => {
+    const fresh = new MemoryStorage()
+    loadSettingsFromStorage(fresh)
+    expect(fresh.getItem(LOCK_RESET_NOTICE_KEY)).toBeNull()
+
+    const unlocked = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: serializeSettings(createDefaultSettings()) })
+    loadSettingsFromStorage(unlocked)
+    expect(unlocked.getItem(LOCK_RESET_NOTICE_KEY)).toBeNull()
+  })
 
   it('a failed reset save cannot later wipe a lock the parent turns on', () => {
     const { storage, control } = flaky(storedLocked())

@@ -208,3 +208,24 @@ describe('ParentControls first-run chrome', () => {
     expect(pinned.emitted('close')).toBeUndefined()
   })
 })
+
+describe('ParentControls lock-reset notice', () => {
+  it('shows nothing by default', () => {
+    expect(mountControls().text()).not.toContain('child lock was turned off')
+  })
+
+  it('tells the parent the lock was turned off and that Settings turns it back on, until dismissed', async () => {
+    const wrapper = mount(ParentControls, {
+      props: { ...baseProps, childLock: false, lockResetNotice: true },
+      attachTo: document.body
+    })
+    const notice = wrapper.find('[data-testid="lock-reset-notice"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text().toLowerCase()).toContain('child lock was turned off')
+    expect(notice.text()).toContain('Settings')
+    await notice.find('button').trigger('click')
+    expect(wrapper.emitted('dismiss-lock-notice')).toHaveLength(1)
+    // Acknowledging it must not close the controls.
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+})

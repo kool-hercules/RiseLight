@@ -4,6 +4,9 @@ import { AMBIENT_SOUND_IDS } from '../types'
 export const SETTINGS_STORAGE_KEY = 'nightlight-settings'
 // Written once the child lock's default flip has been applied to this install.
 export const LOCK_DEFAULT_MIGRATION_KEY = 'riselight-lock-default-v2'
+// Set when that reset actually turned a stored lock off, so the parent is told
+// once (it cannot be told apart from the old default, but they should know).
+export const LOCK_RESET_NOTICE_KEY = 'riselight-lock-reset-notice'
 export const SETTINGS_SCHEMA_VERSION = 3 as const
 
 export interface StorageLike {
@@ -372,6 +375,11 @@ const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings 
       return loaded
     }
     const reset = { ...loaded, childLock: false }
+    try {
+      storage.setItem(LOCK_RESET_NOTICE_KEY, '1')
+    } catch {
+      // Best effort: a missing note must never block the reset itself.
+    }
     if (!saveSettingsToStorage(storage, reset)) {
       // Nothing persisted: disarm a marker that may have been written alone,
       // so the reset is retried next launch.
