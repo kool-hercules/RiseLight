@@ -8,20 +8,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Monitor mode needs simultaneous nursery microphone capture and
-        // speaker playback. This category also lets the parent keep incoming
-        // nursery audio playing while the app is backgrounded. Keep the
-        // speaker as the default route for the light's ambient sounds.
-        do {
-            try AVAudioSession.sharedInstance().setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.defaultToSpeaker, .allowBluetooth]
-            )
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            // Non-fatal: audio just won't survive backgrounding.
-            print("RiseLight: failed to configure audio session: \(error)")
+        // Playback by default: light sounds play on silent and keep playing
+        // when locked. The nursery switches to play-and-record only while it
+        // captures (MonitorAudio.setAudioMode), and the parent's native
+        // nursery audio keeps this playback session (NurseryAudioController).
+        AudioSessionMode.apply(.light)
+        // A media-services reset drops the category: restore whichever mode
+        // the app was in (the nursery keeps capturing; see also the
+        // publisher, which recreates tracks the reset ended).
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+            AudioSessionMode.apply(AudioSessionMode.intended, force: true)
         }
         return true
     }

@@ -1,0 +1,672 @@
+import AVFoundation
+import Foundation
+import LiveKit
+import MediaPlayer
+import MonitorCore
+import Network
+import UIKit
+@preconcurrency import UserNotifications
+
+/// Plays the nursery's audio on the parent iPhone, locked or not.
+///
+/// The web view is frozen in the background, so everything that must keep
+/// working overnight lives here: joining the room audio-only, fetching a fresh
+/// media token on every (re)connect, reconnecting with backoff, recovering from
+/// interruptions and route changes, lock-screen controls, and the drop alarm.
+@MainActor
+final class NurseryAudioController: NSObject {
+    enum State: String {
+        case stopped, connecting, connected, reconnecting, offline
+    }
+
+    struct Status: Equatable {
+        var state: State = .stopped
+        var muted = false
+        var nurseryPresent = false
+        var alerting = false
+        var accessRemoved = false
+
+        var dictionary: [String: Any] {
+            ["state": state.rawValue, "muted": muted, "nurseryPresent": nurseryPresent,
+             "alerting": alerting, "accessRemoved": accessRemoved]
+        }
+    }
+
+    private struct Credential: Equatable {
+        let apiBase: URL
+        let deviceId: String
+        let secret: String
+    }
+
+    private static let dropNotificationId = "riselight-monitor-drop"
+    private static let pausedNotificationId = "riselight-monitor-paused"
+
+    var onStatus: ((Status) -> Void)?
+    private(set) var status = Status() {
+        didSet {
+            guard status != oldValue else { return }
+            updateNowPlaying()
+            onStatus?(status)
+        }
+    }
+
+    var isActive: Bool { credential != nil }
+
+    private var credential: Credential?
+    /// Devices the server refused (401/403) while this app has been running.
+    /// They never start again; a new pairing brings a new device ID.
+    private var refusedDeviceIds: Set<String> = []
+    /// Watches the real AVAudioEngine that plays the nursery.
+    private let playout = PlayoutProbe()
+    private var room: Room?
+    /// Bumped on every connect/stop so a stale async connect cannot win.
+    private var generation = 0
+    private var backoff = ReconnectBackoff()
+    private var retryTask: Task<Void, Never>?
+    private let drop = DropAlertTimer(threshold: 30)
+    private var tick: Timer?
+    private var lastEngineCheck = Date.distantPast
+    /// Set while iOS has taken the audio session (a phone call, Siri).
+    private var interruptedAt: Date?
+    private var lastResumeProbe = Date.distantPast
+    private var lastSubscribeAttempt = Date.distantPast
+    /// Ticks in a row the nursery's microphone stayed unsubscribed.
+    private var subscribeFailures = 0
+    private var observers: [NSObjectProtocol] = []
+    private let path = NWPathMonitor()
+    private var networkAvailable = true
+    private var alarmPlayer: AVAudioPlayer?
+    private var silencePlayer: AVAudioPlayer?
+    private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
+
+    override init() {
+        super.init()
+        path.pathUpdateHandler = { [weak self] update in
+            let available = update.status == .satisfied
+            Task { @MainActor in self?.networkChanged(available: available) }
+        }
+        path.start(queue: .global(qos: .utility))
+    }
+
+    // MARK: - Commands
+
+    func start(apiBase: URL, deviceId: String, secret: String) {
+        let next = Credential(apiBase: apiBase, deviceId: deviceId, secret: secret)
+        if next == credential, status.state != .stopped { return }
+        guard !refusedDeviceIds.contains(deviceId) else {
+            teardown()
+            status = Status(muted: status.muted, accessRemoved: true)
+            return
+        }
+        teardown()
+        credential = next
+        status.accessRemoved = false
+        status.alerting = false
+        drop.reset()
+        backoff.reset()
+
+        // We own the session: LiveKit's automatic handling would deactivate it
+        // whenever the room drops, which suspends the app before the alarm.
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        AudioManager.shared.set(engineObservers: [playout, AudioManager.shared.audioSession, AudioManager.shared.mixer])
+        activatePlaybackSession()
+        startSilence()
+        installRemoteCommands()
+        observeSystem()
+        requestNotificationPermission()
+        tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onTick() }
+        }
+        connect()
+    }
+
+    func stop() {
+        teardown()
+        status = Status(muted: status.muted, accessRemoved: status.accessRemoved)
+    }
+
+    func setMuted(_ muted: Bool) {
+        status.muted = muted
+        applyVolume()
+    }
+
+    // MARK: - Connection
+
+    private func connect() {
+        guard let credential else { return }
+        generation += 1
+        let attempt = generation
+        retryTask?.cancel()
+        retryTask = nil
+        if let old = room {
+            room = nil
+            Task { await old.disconnect() }
+        }
+        status.state = status.state == .stopped || status.state == .connecting ? .connecting : (networkAvailable ? .reconnecting : .offline)
+        evaluate()
+
+        Task { @MainActor in
+            let result = await fetchToken(credential)
+            // A refusal for the credential still in use counts even if a newer
+            // attempt has started: it must not be hidden by that attempt.
+            if result == .accessRemoved, self.credential == credential {
+                accessRemoved()
+                return
+            }
+            guard attempt == generation else { return }
+            switch result {
+            case .accessRemoved:
+                accessRemoved()
+            case .retry:
+                scheduleRetry()
+            case let .token(token, wsUrl):
+                let next = Room(delegate: self)
+                room = next
+                do {
+                    try await next.connect(
+                        url: wsUrl,
+                        token: token,
+                        connectOptions: ConnectOptions(autoSubscribe: false),
+                        roomOptions: RoomOptions(adaptiveStream: false, dynacast: false)
+                    )
+                    guard attempt == generation else {
+                        await next.disconnect()
+                        return
+                    }
+                    backoff.reset()
+                    status.state = .connected
+                    subscribeToNurseryAudio()
+                    evaluate()
+                } catch {
+                    guard attempt == generation else { return }
+                    room = nil
+                    await next.disconnect()
+                    scheduleRetry()
+                }
+            }
+        }
+    }
+
+    private func fetchToken(_ credential: Credential) async -> MediaTokenResult {
+        var request = URLRequest(url: credential.apiBase.appendingPathComponent("media-token"), timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("Device \(credential.deviceId).\(credential.secret)", forHTTPHeaderField: "authorization")
+        request.httpBody = Data(#"{"purpose":"audio"}"#.utf8)
+        do {
+            let (body, response) = try await URLSession.shared.data(for: request)
+            return MediaTokenResult(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: body)
+        } catch {
+            return .retry
+        }
+    }
+
+    private func scheduleRetry() {
+        guard credential != nil, !status.accessRemoved else { return }
+        status.state = networkAvailable ? .reconnecting : .offline
+        evaluate()
+        let delay = backoff.nextDelay()
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.connect()
+        }
+    }
+
+    private func accessRemoved() {
+        if let credential { refusedDeviceIds.insert(credential.deviceId) }
+        teardown()
+        status = Status(muted: status.muted, accessRemoved: true)
+    }
+
+    private func networkChanged(available: Bool) {
+        let regained = available && !networkAvailable
+        networkAvailable = available
+        guard credential != nil else { return }
+        if status.state == .reconnecting || status.state == .offline {
+            status.state = available ? .reconnecting : .offline
+        }
+        // Back online: try now instead of waiting out the backoff.
+        if regained, retryTask != nil {
+            backoff.reset()
+            connect()
+        }
+    }
+
+    // MARK: - Nursery audio
+
+    /// The nursery's participant. Prefers one with a microphone published, in
+    /// case a stale connection from the same nursery lingers in the room.
+    private func nursery(in room: Room) -> RemoteParticipant? {
+        let nurseries = room.remoteParticipants.values.filter { isNurseryMetadata($0.metadata) }
+        return nurseries.first { !$0.audioTracks.isEmpty } ?? nurseries.first
+    }
+
+    private func subscribeToNurseryAudio() {
+        guard let room, let nursery = nursery(in: room) else { return }
+        for case let publication as RemoteTrackPublication in nursery.audioTracks where !publication.isSubscribed {
+            Task { try? await publication.set(subscribed: true) }
+        }
+        applyVolume()
+    }
+
+    /// LiveKit ignores a repeated subscribe request, so a subscription that
+    /// failed is retried by toggling it off and on; after three tries the room
+    /// is rejoined.
+    private func retryFailedSubscriptions() {
+        guard status.state == .connected, let room, let nursery = nursery(in: room) else { return }
+        let stuck = nursery.audioTracks.compactMap { $0 as? RemoteTrackPublication }.filter { $0.track == nil }
+        guard !stuck.isEmpty else {
+            subscribeFailures = 0
+            return
+        }
+        guard Date().timeIntervalSince(lastSubscribeAttempt) > 5 else { return }
+        lastSubscribeAttempt = Date()
+        subscribeFailures += 1
+        if subscribeFailures > 3 {
+            subscribeFailures = 0
+            connect()
+            return
+        }
+        for publication in stuck {
+            Task {
+                try? await publication.set(subscribed: false)
+                try? await publication.set(subscribed: true)
+            }
+        }
+    }
+
+    private func applyVolume() {
+        guard let room else { return }
+        for participant in room.remoteParticipants.values {
+            for publication in participant.audioTracks {
+                (publication.track as? RemoteAudioTrack)?.volume = status.muted ? 0 : 1
+            }
+        }
+    }
+
+    /// Healthy means connected, with the nursery's microphone subscribed and
+    /// not muted: something we can actually hear. A publication alone is not
+    /// enough (its subscription can fail or the nursery can mute it).
+    private func evaluate() {
+        var present = false
+        if let room, status.state == .connected, let nursery = nursery(in: room) {
+            let microphone = nursery.audioTracks.first { $0.track != nil } ?? nursery.audioTracks.first
+            present = ListeningSnapshot(
+                connected: true,
+                microphoneSubscribed: microphone?.track != nil,
+                microphoneMuted: microphone?.isMuted ?? false,
+                playoutRunning: playout.isRunning,
+                interrupted: interruptedAt != nil
+            ).isHearingNursery
+        }
+        status.nurseryPresent = present
+        guard credential != nil else { return }
+        switch drop.update(healthy: present, now: ProcessInfo.processInfo.systemUptime) {
+        case .alarmStarted:
+            status.alerting = true
+            startAlarm()
+        case .alarmCleared:
+            status.alerting = false
+            stopAlarm()
+        case nil:
+            break
+        }
+    }
+
+    private func onTick() {
+        retryFailedSubscriptions()
+        evaluate()
+        ensureAudioRunning()
+    }
+
+    /// Backstop for interruptions and route changes: if the nursery's audio is
+    /// subscribed but WebRTC's engine stopped, rejoin, which restarts it.
+    private func ensureAudioRunning() {
+        guard credential != nil else { return }
+        // While iOS has the session (a call), don't fight it. If it never says
+        // the interruption ended, probe once a minute after 5 minutes: the
+        // session only reactivates once nothing more important holds it.
+        if let interruptedAt {
+            guard Date().timeIntervalSince(interruptedAt) > 300,
+                  Date().timeIntervalSince(lastResumeProbe) > 60 else { return }
+            lastResumeProbe = Date()
+            guard (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
+            resumeAfterInterruption()
+            return
+        }
+        if silencePlayer?.isPlaying == false { silencePlayer?.play() }
+        if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
+        guard status.state == .connected, Date().timeIntervalSince(lastEngineCheck) > 10,
+              let room, let nursery = nursery(in: room),
+              nursery.audioTracks.contains(where: { $0.track != nil }) else { return }
+        lastEngineCheck = Date()
+        if !playout.isRunning {
+            activatePlaybackSession()
+            connect()
+        }
+    }
+
+    // MARK: - Audio session, keep-alive and alarm
+
+    private func activatePlaybackSession() {
+        AudioSessionMode.apply(.light, force: true)
+        try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.02)
+    }
+
+    private func startSilence() {
+        if silencePlayer == nil {
+            silencePlayer = try? AVAudioPlayer(data: ToneClip.silence())
+            silencePlayer?.numberOfLoops = -1
+        }
+        silencePlayer?.play()
+    }
+
+    private func startAlarm() {
+        if alarmPlayer == nil {
+            alarmPlayer = try? AVAudioPlayer(data: ToneClip.alarm())
+            alarmPlayer?.numberOfLoops = -1
+        }
+        activatePlaybackSession()
+        alarmPlayer?.currentTime = 0
+        alarmPlayer?.play()
+
+        let content = UNMutableNotificationContent()
+        content.title = "Nursery monitor lost"
+        content.body = status.state == .connected
+            ? "The nursery stopped sending audio. Check the nursery device."
+            : "This phone lost its connection to the nursery."
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: Self.dropNotificationId, content: content, trigger: nil)
+        )
+    }
+
+    private func stopAlarm() {
+        alarmPlayer?.stop()
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.dropNotificationId])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.dropNotificationId])
+    }
+
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+    }
+
+    // MARK: - System events
+
+    private func observeSystem() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let reason = (note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init)
+            MainActor.assumeIsolated {
+                if type == .began, reason != .appWasSuspended {
+                    self?.interruptionBegan()
+                } else if type == .ended {
+                    self?.resumeAfterInterruption()
+                }
+            }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
+            MainActor.assumeIsolated { self?.routeChanged(reason) }
+        })
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            // Opening the app is the parent asking for the monitor back, even if
+            // the app that interrupted us never said it was done.
+            MainActor.assumeIsolated {
+                guard let self, self.interruptedAt != nil else { return }
+                self.resumeAfterInterruption()
+            }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            // Handled synchronously: a queued task could otherwise rebuild the
+            // players after monitoring had been stopped or revoked.
+            MainActor.assumeIsolated {
+                guard let self, self.credential != nil else { return }
+                self.silencePlayer = nil
+                self.alarmPlayer = nil
+                self.activatePlaybackSession()
+                self.startSilence()
+                if self.status.alerting { self.startAlarm() }
+                self.connect()
+            }
+        })
+    }
+
+    /// Another app or a call took the audio session. A call ends and we resume;
+    /// a podcast or video usually never hands it back, and iOS suspends us. Warn
+    /// the parent unless the interruption is over within 15s (Siri, a quick
+    /// sound), since after that nothing here can run until the app is opened.
+    private func interruptionBegan() {
+        guard credential != nil else { return }
+        interruptedAt = Date()
+        let content = UNMutableNotificationContent()
+        content.title = "Nursery audio paused"
+        content.body = "A call or another app is using the audio. It resumes after a call; otherwise open RiseLight."
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: Self.pausedNotificationId,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 15, repeats: false)
+        ))
+    }
+
+    /// Headphones connecting or disconnecting: .playback falls back to the
+    /// speaker by itself; keep our players going and check WebRTC soon. Not
+    /// during an interruption (calls move the route around), and not for
+    /// category changes, which we cause ourselves.
+    private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
+        guard credential != nil, interruptedAt == nil else { return }
+        switch reason {
+        case .categoryChange, .override, .routeConfigurationChange, .wakeFromSleep:
+            return
+        default:
+            break
+        }
+        startSilence()
+        if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
+        lastEngineCheck = Date().addingTimeInterval(-8)
+    }
+
+    private func clearPausedNotification() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.pausedNotificationId])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.pausedNotificationId])
+    }
+
+    private func resumeAfterInterruption() {
+        guard credential != nil else { return }
+        interruptedAt = nil
+        clearPausedNotification()
+        activatePlaybackSession()
+        startSilence()
+        if status.alerting { alarmPlayer?.play() }
+        // Give WebRTC a moment to restart its own engine before forcing it.
+        lastEngineCheck = Date().addingTimeInterval(-8)
+    }
+
+    private func installRemoteCommands() {
+        let commands = MPRemoteCommandCenter.shared()
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        // The lock screen shows play/pause: pause mutes, play unmutes. Stop
+        // (headphones/CarPlay) ends monitoring.
+        addRemoteCommand(commands.pauseCommand) { $0.setMuted(true) }
+        addRemoteCommand(commands.playCommand) { $0.setMuted(false) }
+        addRemoteCommand(commands.togglePlayPauseCommand) { $0.setMuted(!$0.status.muted) }
+        addRemoteCommand(commands.stopCommand) { $0.stop() }
+        for command in [commands.nextTrackCommand, commands.previousTrackCommand, commands.skipForwardCommand,
+                        commands.skipBackwardCommand, commands.changePlaybackPositionCommand] {
+            command.isEnabled = false
+        }
+        updateNowPlaying()
+    }
+
+    private func addRemoteCommand(_ command: MPRemoteCommand, _ action: @escaping (NurseryAudioController) -> Void) {
+        command.isEnabled = true
+        let target = command.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            action(self)
+            return .success
+        }
+        remoteCommandTargets.append((command, target))
+    }
+
+    private func updateNowPlaying() {
+        guard credential != nil else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        let subtitle: String
+        if status.alerting {
+            subtitle = "Nursery audio lost"
+        } else if status.muted {
+            subtitle = "Muted"
+        } else {
+            switch status.state {
+            case .connected: subtitle = status.nurseryPresent ? "Listening" : "Waiting for the nursery"
+            case .offline: subtitle = "Offline"
+            default: subtitle = "Reconnecting"
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: "Nursery",
+            MPMediaItemPropertyArtist: subtitle,
+            MPMediaItemPropertyAlbumTitle: "RiseLight monitor",
+            MPNowPlayingInfoPropertyIsLiveStream: true,
+            MPNowPlayingInfoPropertyPlaybackRate: status.muted ? 0.0 : 1.0
+        ]
+    }
+
+    // MARK: - Teardown
+
+    private func teardown() {
+        generation += 1
+        retryTask?.cancel()
+        retryTask = nil
+        tick?.invalidate()
+        tick = nil
+        if let old = room {
+            room = nil
+            Task { await old.disconnect() }
+        }
+        credential = nil
+        drop.reset()
+        stopAlarm()
+        silencePlayer?.stop()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+        interruptedAt = nil
+        clearPausedNotification()
+        for (command, target) in remoteCommandTargets {
+            command.removeTarget(target)
+        }
+        remoteCommandTargets.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+}
+
+// MARK: - RoomDelegate
+
+extension NurseryAudioController: RoomDelegate {
+    nonisolated func room(_ room: Room, didUpdateConnectionState connectionState: ConnectionState, from _: ConnectionState) {
+        Task { @MainActor in
+            guard room === self.room else { return }
+            switch connectionState {
+            case .reconnecting: self.status.state = self.networkAvailable ? .reconnecting : .offline
+            case .connected: self.status.state = .connected
+            default: break
+            }
+            self.evaluate()
+        }
+    }
+
+    nonisolated func room(_ room: Room, didDisconnectWithError _: LiveKitError?) {
+        Task { @MainActor in
+            // Ours and not asked for: LiveKit gave up resuming, the room was
+            // rotated (revocation), or the server went away. A fresh token
+            // decides which: a new room, or "access removed".
+            guard room === self.room else { return }
+            self.room = nil
+            self.scheduleRetry()
+        }
+    }
+
+    nonisolated func room(_ room: Room, participantDidConnect _: RemoteParticipant) {
+        Task { @MainActor in self.roomChanged(room) }
+    }
+
+    nonisolated func room(_ room: Room, participantDidDisconnect _: RemoteParticipant) {
+        Task { @MainActor in self.roomChanged(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant _: Participant, didUpdateMetadata _: String?) {
+        Task { @MainActor in self.roomChanged(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant _: RemoteParticipant, didPublishTrack _: RemoteTrackPublication) {
+        Task { @MainActor in self.roomChanged(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant _: RemoteParticipant, didUnpublishTrack _: RemoteTrackPublication) {
+        Task { @MainActor in self.roomChanged(room) }
+    }
+
+    nonisolated func room(_ room: Room, participant _: RemoteParticipant, didSubscribeTrack _: RemoteTrackPublication) {
+        Task { @MainActor in self.roomChanged(room) }
+    }
+
+    private func roomChanged(_ room: Room) {
+        guard room === self.room else { return }
+        subscribeToNurseryAudio()
+        evaluate()
+    }
+}
+
+// MARK: - Playout probe
+
+/// Sits in LiveKit's audio-engine observer chain to see the AVAudioEngine that
+/// plays remote audio, so health reflects whether it is really running rather
+/// than what the SDK last recorded.
+final class PlayoutProbe: AudioEngineObserver, @unchecked Sendable {
+    var next: (any AudioEngineObserver)?
+    private let lock = NSLock()
+    private weak var engine: AVAudioEngine?
+    private var playoutEnabled = false
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return playoutEnabled && engine?.isRunning == true
+    }
+
+    private func record(_ engine: AVAudioEngine?, playout: Bool) {
+        lock.lock()
+        self.engine = engine
+        playoutEnabled = playout
+        lock.unlock()
+    }
+
+    func engineWillStart(_ engine: AVAudioEngine, isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int {
+        record(engine, playout: isPlayoutEnabled)
+        return next?.engineWillStart(engine, isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled) ?? 0
+    }
+
+    func engineDidStop(_ engine: AVAudioEngine, isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int {
+        record(engine, playout: false)
+        return next?.engineDidStop(engine, isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled) ?? 0
+    }
+
+    func engineWillRelease(_ engine: AVAudioEngine) -> Int {
+        record(nil, playout: false)
+        return next?.engineWillRelease(engine) ?? 0
+    }
+}

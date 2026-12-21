@@ -23,6 +23,9 @@ export const configureMonitorApi = (base: string | undefined): void => {
   apiBase = (base ?? '').trim().replace(/\/+$/, '')
 }
 
+/** The deployed API origin, for native code that calls the API itself. */
+export const monitorApiBase = (): string => apiBase
+
 const resolve = (path: string): string => {
   if (!apiBase && Capacitor.isNativePlatform()) {
     throw new MonitorApiError(0, 'This build is missing the monitor service address')
@@ -88,6 +91,9 @@ export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Pr
   credential
 )
 
-export const getMediaToken = (credential: DeviceCredential): Promise<MediaTokenResponse> => request('/media-token', {
-  method: 'POST', body: '{}'
+export const getMediaToken = (
+  credential: DeviceCredential,
+  purpose: MediaTokenResponse['purpose'] = 'video'
+): Promise<MediaTokenResponse> => request('/media-token', {
+  method: 'POST', body: JSON.stringify({ purpose })
 }, credential)

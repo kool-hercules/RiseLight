@@ -1,0 +1,44 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+
+// Bridge to ios/App/App/MonitorAudioPlugin.swift. On iOS the parent's nursery
+// audio plays natively, so it keeps going with the phone locked (the web view
+// is frozen in the background). The web view only shows video there.
+
+export type NativeMonitorAudioState = 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
+
+export interface NativeMonitorAudioStatus {
+  state: NativeMonitorAudioState
+  muted: boolean
+  /** The nursery is in the room and sending audio. */
+  nurseryPresent: boolean
+  /** The drop alarm is sounding (nursery or connection gone for over 30s). */
+  alerting: boolean
+  /** The server refused this device (401/403); the plugin stopped for good. */
+  accessRemoved: boolean
+}
+
+export interface MonitorAudioPlugin {
+  /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */
+  start(options: { apiBase: string; deviceId: string; secret: string }): Promise<NativeMonitorAudioStatus>
+  stop(): Promise<void>
+  setMuted(options: { muted: boolean }): Promise<void>
+  getStatus(): Promise<NativeMonitorAudioStatus>
+  /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */
+  setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>
+  addListener(event: 'statusChange', listener: (status: NativeMonitorAudioStatus) => void): Promise<PluginListenerHandle>
+}
+
+export const MonitorAudio = registerPlugin<MonitorAudioPlugin>('MonitorAudio')
+
+export const usesNativeMonitorAudio = (): boolean =>
+  typeof window !== 'undefined' && Capacitor.getPlatform() === 'ios' && Capacitor.isPluginAvailable('MonitorAudio')
+
+/** Tells iOS whether this device is acting as the nursery. A no-op everywhere else. */
+export const setNativeAudioMode = async (mode: 'light' | 'nursery'): Promise<void> => {
+  if (!usesNativeMonitorAudio()) return
+  try {
+    await MonitorAudio.setAudioMode({ mode })
+  } catch {
+    // Never let an audio-session hiccup stop the nursery or the light.
+  }
+}

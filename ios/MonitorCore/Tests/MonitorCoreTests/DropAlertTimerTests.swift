@@ -1,0 +1,138 @@
+import XCTest
+@testable import MonitorCore
+
+final class DropAlertTimerTests: XCTestCase {
+    func testStaysQuietWhileHealthy() {
+        let timer = DropAlertTimer(threshold: 30)
+        for second in 0 ... 120 {
+            XCTAssertNil(timer.update(healthy: true, now: TimeInterval(second)))
+        }
+        XCTAssertFalse(timer.isAlerting)
+    }
+
+    func testNeverAlarmsForANurseryThatWasNeverOn() {
+        let timer = DropAlertTimer(threshold: 30)
+        for second in 0 ... 600 {
+            XCTAssertNil(timer.update(healthy: false, now: TimeInterval(second)))
+        }
+        XCTAssertFalse(timer.isArmed)
+        XCTAssertFalse(timer.isAlerting)
+    }
+
+    func testStartsOnlyAfterThirtyUnbrokenSeconds() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 90)
+        XCTAssertNil(timer.update(healthy: false, now: 100))
+        XCTAssertNil(timer.update(healthy: false, now: 129.9))
+        XCTAssertEqual(timer.update(healthy: false, now: 130), .alarmStarted)
+        XCTAssertTrue(timer.isAlerting)
+        // Only once per drop.
+        XCTAssertNil(timer.update(healthy: false, now: 131))
+        XCTAssertNil(timer.update(healthy: false, now: 500))
+    }
+
+    func testABriefRecoveryRestartsTheCountdown() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
+        timer.update(healthy: false, now: 0)
+        timer.update(healthy: true, now: 25)
+        XCTAssertNil(timer.update(healthy: false, now: 26))
+        XCTAssertNil(timer.update(healthy: false, now: 55))
+        XCTAssertEqual(timer.update(healthy: false, now: 56), .alarmStarted)
+    }
+
+    func testClearsWhenTheNurseryReturnsAndReArmsForTheNextDrop() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
+        timer.update(healthy: false, now: 0)
+        XCTAssertEqual(timer.update(healthy: false, now: 30), .alarmStarted)
+        XCTAssertEqual(timer.update(healthy: true, now: 45), .alarmCleared)
+        XCTAssertFalse(timer.isAlerting)
+        XCTAssertNil(timer.update(healthy: true, now: 46))
+
+        XCTAssertNil(timer.update(healthy: false, now: 100))
+        XCTAssertNil(timer.update(healthy: false, now: 129))
+        XCTAssertEqual(timer.update(healthy: false, now: 130), .alarmStarted)
+    }
+
+    func testResetForgetsADropInProgressAndDisarms() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
+        timer.update(healthy: false, now: 0)
+        timer.reset()
+        XCTAssertFalse(timer.isArmed)
+        XCTAssertNil(timer.update(healthy: false, now: 100), "disarmed until the nursery is heard again")
+        timer.update(healthy: true, now: 0)
+        XCTAssertNil(timer.update(healthy: false, now: 29))
+        XCTAssertNil(timer.update(healthy: false, now: 58))
+        XCTAssertEqual(timer.update(healthy: false, now: 59), .alarmStarted)
+        timer.reset()
+        XCTAssertFalse(timer.isAlerting)
+        XCTAssertNil(timer.update(healthy: true, now: 60), "a reset alarm does not report clearing")
+    }
+}
+
+final class ReconnectBackoffTests: XCTestCase {
+    func testDoublesToThirtySecondsAndResets() {
+        var backoff = ReconnectBackoff()
+        XCTAssertEqual((0 ..< 8).map { _ in backoff.nextDelay() }, [1, 2, 4, 8, 16, 30, 30, 30])
+        for _ in 0 ..< 100 { XCTAssertEqual(backoff.nextDelay(), 30) }
+        backoff.reset()
+        XCTAssertEqual(backoff.nextDelay(), 1)
+    }
+}
+
+final class MediaTokenResultTests: XCTestCase {
+    func testReadsTheTokenAndServerURL() {
+        let body = Data(#"{"token":"jwt","wsUrl":"wss://example.livekit.cloud","roomName":"r","role":"owner","purpose":"audio"}"#.utf8)
+        XCTAssertEqual(MediaTokenResult(status: 200, body: body), .token(token: "jwt", wsUrl: "wss://example.livekit.cloud"))
+    }
+
+    func testStopsForGoodOnlyWhenAccessIsRefused() {
+        XCTAssertEqual(MediaTokenResult(status: 401, body: Data()), .accessRemoved)
+        XCTAssertEqual(MediaTokenResult(status: 403, body: Data()), .accessRemoved)
+        for status in [400, 429, 500, 503] {
+            XCTAssertEqual(MediaTokenResult(status: status, body: Data()), .retry)
+        }
+        XCTAssertEqual(MediaTokenResult(status: 200, body: Data("<html>".utf8)), .retry)
+    }
+
+    func testRecognisesTheNurseryByItsTokenMetadata() {
+        XCTAssertTrue(isNurseryMetadata(#"{"role":"monitor"}"#))
+        XCTAssertFalse(isNurseryMetadata(#"{"role":"owner"}"#))
+        XCTAssertFalse(isNurseryMetadata(nil))
+        XCTAssertFalse(isNurseryMetadata("not json"))
+    }
+}
+
+final class ListeningHealthTests: XCTestCase {
+    private func snapshot(subscribed: Bool = true, muted: Bool = false, playout: Bool = true, interrupted: Bool = false, connected: Bool = true) -> ListeningSnapshot {
+        ListeningSnapshot(connected: connected, microphoneSubscribed: subscribed, microphoneMuted: muted, playoutRunning: playout, interrupted: interrupted)
+    }
+
+    func testHealthyOnlyWhenSoundCanReachTheParent() {
+        XCTAssertTrue(snapshot().isHearingNursery)
+        XCTAssertFalse(snapshot(connected: false).isHearingNursery)
+        XCTAssertFalse(snapshot(subscribed: false).isHearingNursery)
+        XCTAssertFalse(snapshot(muted: true).isHearingNursery)
+        XCTAssertFalse(snapshot(playout: false).isHearingNursery)
+        XCTAssertTrue(snapshot(playout: false, interrupted: true).isHearingNursery, "a call is reported as paused, not as a drop")
+    }
+
+    /// Review scenario: the nursery was heard, then the audio engine stops for
+    /// good while every rejoin restores the subscription within 30s. The alarm
+    /// must still go off.
+    func testAnEngineThatNeverRestartsAlarmsDespiteRepeatedResubscribes() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: snapshot().isHearingNursery, now: 0)
+        var events: [DropAlertTimer.Event] = []
+        for second in 1 ... 120 {
+            // Rejoin every 10s: subscription drops for 2s, then comes back.
+            let resubscribing = second % 10 < 2
+            let health = snapshot(subscribed: !resubscribing, playout: false).isHearingNursery
+            if let event = timer.update(healthy: health, now: TimeInterval(second)) { events.append(event) }
+        }
+        XCTAssertEqual(events, [.alarmStarted])
+        XCTAssertTrue(timer.isAlerting)
+    }
+}

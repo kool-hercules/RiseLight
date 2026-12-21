@@ -56,6 +56,46 @@ describe('monitor media token endpoint', () => {
     })
   })
 
+  const parent = {
+    id: '7837fa47-f652-44dd-8347-9b94a192692a',
+    display_name: 'Parent iPhone',
+    role: 'owner',
+    room_name: 'private-room'
+  }
+  const requestToken = (body?: string) => mediaToken(new Request('https://riselight.test/media-token', {
+    method: 'POST', body, headers: body === undefined ? {} : { 'content-type': 'application/json' }
+  }), context)
+
+  it.each(['audio', 'video'] as const)('scopes the LiveKit identity to the %s connection', async purpose => {
+    server.authenticate.mockResolvedValue(parent)
+    const response = await requestToken(JSON.stringify({ purpose }))
+    expect(response.status).toBe(200)
+    const body = await response.json() as { token: string; purpose: string }
+    expect(body.purpose).toBe(purpose)
+    expect(claims(body.token).sub).toBe(`${parent.id}:${purpose}`)
+  })
+
+  it.each([undefined, '', '{}'])('treats a request without a purpose (%j) as the video connection', async body => {
+    server.authenticate.mockResolvedValue(parent)
+    const response = await requestToken(body)
+    expect(response.status).toBe(200)
+    expect(claims((await response.json() as { token: string }).token).sub).toBe(`${parent.id}:video`)
+  })
+
+  it.each(['{"purpose":"screen"}', '{"purpose":7}', 'not json'])('rejects an unknown purpose (%s) without issuing a token', async body => {
+    server.authenticate.mockResolvedValue(parent)
+    const response = await requestToken(body)
+    expect(response.status).toBe(400)
+    expect(await response.json()).not.toHaveProperty('token')
+  })
+
+  it('turns away an unauthenticated caller before reading its body', async () => {
+    const { HttpError } = await import('../netlify/functions/_lib/http')
+    server.authenticate.mockRejectedValue(new HttpError(401, 'Device authorization required'))
+    const response = await requestToken('not json')
+    expect(response.status).toBe(401)
+  })
+
   it('rejects requests that are not POST before issuing credentials', async () => {
     const response = await mediaToken(new Request('https://riselight.test/media-token'), context)
     expect(response.status).toBe(405)

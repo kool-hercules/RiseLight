@@ -8,6 +8,7 @@ import {
   PAIRING_REQUEST_LIFETIME_SECONDS,
   roomService
 } from './_lib/server'
+import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 
 export default endpoint(async request => {
   only(request, ['GET', 'DELETE'])
@@ -68,7 +69,7 @@ export default endpoint(async request => {
   let onlineIds = new Set<string>()
   try {
     const participants = await roomService().listParticipants(current.room_name)
-    onlineIds = new Set(participants.map(participant => participant.identity))
+    onlineIds = new Set(participants.map(participant => deviceIdFromIdentity(participant.identity)))
   } catch {
     // Presence is best effort. Authorization data remains available.
   }
