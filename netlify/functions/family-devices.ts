@@ -9,6 +9,7 @@ import {
   roomService
 } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
+import { DEVICE_NOT_FOUND } from '../../types/monitor'
 
 export default endpoint(async request => {
   only(request, ['GET', 'DELETE'])
@@ -28,7 +29,7 @@ export default endpoint(async request => {
     } catch (error) {
       return databaseRule(error, {
         'cannot revoke current device': new HttpError(400, 'The current device cannot revoke itself'),
-        'device not found': new HttpError(404, 'Viewer device not found')
+        'device not found': new HttpError(404, DEVICE_NOT_FOUND)
       })
     }
 
@@ -53,7 +54,7 @@ export default endpoint(async request => {
   }>(
     `select id, display_name, role::text as role, last_seen_at, revoked_at
        from devices
-      where household_id = $1 and role <> 'monitor'
+      where household_id = $1 and role <> 'monitor' and revoked_at is null
       order by created_at`,
     [current.household_id]
   )

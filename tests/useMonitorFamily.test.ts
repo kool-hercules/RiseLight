@@ -1,0 +1,83 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+import { DEVICE_NOT_FOUND } from '../types/monitor'
+
+const api = vi.hoisted(() => {
+  class MonitorApiError extends Error {
+    constructor(public status: number, message: string) {
+      super(message)
+    }
+  }
+  return {
+    MonitorApiError,
+    revokeFamilyDevice: vi.fn(),
+    getFamilyDevices: vi.fn(),
+    bootstrapMonitor: vi.fn(),
+    createPairingInvite: vi.fn(),
+    decidePairing: vi.fn()
+  }
+})
+
+vi.mock('../utils/monitorApi', () => api)
+vi.mock('../composables/useMonitorCredential', () => ({
+  useMonitorCredential: () => ({
+    credential: ref({ deviceId: 'monitor', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }),
+    ready: ref(true),
+    load: vi.fn(),
+    save: vi.fn()
+  })
+}))
+
+const { useMonitorFamily } = await import('../composables/useMonitorFamily')
+
+describe('useMonitorFamily.revoke', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    api.getFamilyDevices.mockResolvedValue({ devices: [], pending: [] })
+  })
+
+  it('refreshes the list after a successful revoke', async () => {
+    api.revokeFamilyDevice.mockResolvedValue({ revoked: true })
+    const family = useMonitorFamily()
+    await family.revoke('old')
+    expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
+    expect(family.error.value).toBeNull()
+    expect(family.busy.value).toBe(false)
+  })
+
+  it('treats the server device-not-found 404 as already revoked', async () => {
+    api.revokeFamilyDevice.mockRejectedValue(new api.MonitorApiError(404, DEVICE_NOT_FOUND))
+    const family = useMonitorFamily()
+    await family.revoke('old')
+    expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
+    expect(family.error.value).toBeNull()
+  })
+
+  it('surfaces any other 404 and does not refresh', async () => {
+    api.revokeFamilyDevice.mockRejectedValue(new api.MonitorApiError(404, 'Monitor service unavailable'))
+    const family = useMonitorFamily()
+    await family.revoke('old')
+    expect(api.getFamilyDevices).not.toHaveBeenCalled()
+    expect(family.error.value).toBe('Monitor service unavailable')
+    expect(family.busy.value).toBe(false)
+  })
+
+  it('keeps the revoke error instead of a refresh error', async () => {
+    api.revokeFamilyDevice.mockRejectedValue(new TypeError('Load failed'))
+    api.getFamilyDevices.mockRejectedValue(new Error('Could not load family access'))
+    const family = useMonitorFamily()
+    await family.revoke('old')
+    expect(family.error.value).toBe('Load failed')
+  })
+
+  it('ignores a second tap while a revoke is in flight', async () => {
+    let finish!: () => void
+    api.revokeFamilyDevice.mockReturnValue(new Promise(resolve => { finish = () => resolve({ revoked: true }) }))
+    const family = useMonitorFamily()
+    const first = family.revoke('old')
+    await family.revoke('old')
+    finish()
+    await first
+    expect(api.revokeFamilyDevice).toHaveBeenCalledTimes(1)
+  })
+})

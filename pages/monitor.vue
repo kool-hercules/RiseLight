@@ -252,8 +252,16 @@ onBeforeUnmount(() => {
         <div v-for="device in family.devices.value" :key="device.id" class="flex items-center gap-3 border-b border-white/10 py-3">
           <span class="w-2 h-2 rounded-full" :class="device.online ? 'bg-green-400' : 'bg-gray-600'" />
           <span class="flex-1">{{ device.displayName }}</span>
-          <button v-if="!device.current" class="text-red-300 text-sm" @click="family.revoke(device.id)">Revoke</button>
+          <button
+            v-if="!device.current && !device.revokedAt"
+            class="text-red-300 text-sm disabled:opacity-50"
+            :disabled="family.busy.value"
+            @click="family.revoke(device.id)"
+          >
+            Revoke
+          </button>
         </div>
+        <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
       </aside>
     </template>
   </main>

@@ -1,6 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
-import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, revokeFamilyDevice } from '../utils/monitorApi'
+import { DEVICE_NOT_FOUND } from '../types/monitor'
+import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const devices = ref<FamilyDevice[]>([])
@@ -71,10 +72,23 @@ export const useMonitorFamily = () => {
 
   const revoke = async (deviceId: string): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential) return
+    if (!credential || busy.value) return
     busy.value = true
+    error.value = null
     try {
       await revokeFamilyDevice(deviceId, credential)
+    } catch (cause) {
+      // The server's own 404 means the device is already revoked or gone, so
+      // the refresh below drops it, which is what the nursery asked for. Any
+      // other failure (including a generic 404 from a wrong host or route)
+      // keeps its error and skips the refresh so the message is not replaced.
+      if (!(cause instanceof MonitorApiError && cause.status === 404 && cause.message === DEVICE_NOT_FOUND)) {
+        error.value = cause instanceof Error ? cause.message : 'Could not remove this device'
+        busy.value = false
+        return
+      }
+    }
+    try {
       await refresh()
     } finally {
       busy.value = false

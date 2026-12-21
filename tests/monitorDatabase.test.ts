@@ -190,6 +190,17 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect(nursery).toBe(after)
   })
 
+  it('drops a revoked device from the nursery list and treats a repeat revoke as not found', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    const old = await pair(monitor, 'Old iPad')
+    expect((await revoke(monitor, old.deviceId)).status).toBe(200)
+    const response = await family(new Request('https://riselight.test/family-devices', { headers: auth(monitor) }), context())
+    const body = await response.json() as { devices: { id: string }[] }
+    expect(body.devices.map(device => device.id)).toEqual([owner.deviceId])
+    expect((await revoke(monitor, old.deviceId)).status).toBe(404)
+  })
+
   it('hands ownership to the next device when the owner is revoked', async () => {
     const monitor = await newMonitor()
     const owner = await pair(monitor, 'Lost phone')

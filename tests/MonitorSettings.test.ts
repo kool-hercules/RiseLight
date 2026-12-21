@@ -40,4 +40,22 @@ describe('MonitorSettings', () => {
     expect(wrapper.emitted('stop-camera-preview')).toHaveLength(1)
     wrapper.unmount()
   })
+  it('offers Revoke only for other active devices and revokes the chosen one', async () => {
+    const base = { role: 'viewer', lastSeenAt: null, online: false }
+    family.devices.value = [
+      { ...base, id: 'me', displayName: 'This phone', current: true, revokedAt: null },
+      { ...base, id: 'old', displayName: 'Old iPad', current: false, revokedAt: null },
+      { ...base, id: 'gone', displayName: 'Gone phone', current: false, revokedAt: '2026-12-01T00:00:00Z' }
+    ] as never
+    const wrapper = mount(MonitorSettings, {
+      props: { enabled: true, state: 'connected', viewerCount: 0, cameraFacing: 'user' },
+      global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } }
+    })
+    const revokeButtons = wrapper.findAll('button').filter(button => button.text() === 'Revoke')
+    expect(revokeButtons).toHaveLength(1)
+    await revokeButtons[0].trigger('click')
+    expect(family.revoke).toHaveBeenCalledWith('old')
+    family.devices.value = []
+    wrapper.unmount()
+  })
 })
