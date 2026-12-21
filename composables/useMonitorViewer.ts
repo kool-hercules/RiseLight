@@ -148,6 +148,23 @@ export const useMonitorViewer = () => {
     stopNativeAudio()
   }
 
+  // Forget this family so the device can pair with another. Refused device IDs
+  // stay refused: a new pairing issues a new device ID.
+  const leave = async (): Promise<void> => {
+    disconnect()
+    if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
+    await credentials.clear()
+    state.value = 'disabled'
+    error.value = null
+    videoAvailable.value = false
+    audioBlocked.value = false
+    muted.value = false
+    nativeStatus.value = null
+    nativeError.value = null
+    nativeStarted = false
+    attempt = 0
+  }
+
   const syncVideoSubscription = (): void => {
     const subscribe = document.visibilityState === 'visible'
     for (const participant of room?.remoteParticipants.values() ?? []) {
@@ -297,6 +314,8 @@ export const useMonitorViewer = () => {
     saveCredential: credentials.save,
     connect,
     disconnect,
+    leave,
+    accessRemovedMessage: ACCESS_REMOVED,
     setVideoElement,
     setAudioElement,
     setMuted,
