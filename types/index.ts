@@ -55,7 +55,7 @@ export type Settings = {
   autoSchedule: boolean // run the routine automatically every day
   lastNapMinutes: number // the nap length offered by default
   ambientAutoStart: boolean // start the saved sound at bedtime
-  childLock: boolean // parent controls behind a 3-second hold
+  childLock: boolean // when on, taps do nothing; a 2-second corner hold toggles it
   sceneEnabled: boolean // show the kid picture over the glow
   monitorEnabled: boolean // keep the secure monitor connection available while the app is open
   chimeEnabled: boolean // play a gentle chime when it becomes okay to get up

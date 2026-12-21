@@ -2,18 +2,18 @@ import type { Page } from '@playwright/test'
 
 // A returning parent: first-run intro done, a saved sound that auto-starts at
 // story time. Seeded before the app boots, on every load.
-export const seedReturningParent = async (page: Page): Promise<void> => {
-  await page.addInitScript(() => {
+export const seedReturningParent = async (page: Page, extra: Record<string, unknown> = {}): Promise<void> => {
+  await page.addInitScript(extra => {
     localStorage.setItem('riselight-onboarded', '1')
     localStorage.setItem('nightlight-settings', JSON.stringify({
       version: 2,
-      settings: { ambientSound: 'white', ambientAutoStart: true }
+      settings: { ambientSound: 'white', ambientAutoStart: true, ...extra }
     }))
-  })
+  }, extra)
 }
 
-// The dim clock doubles as the child-lock target.
-export const CLOCK = '[aria-label^="Hold for 3 seconds"]'
+// The invisible top-right corner target that toggles the child lock.
+export const CORNER = '[aria-label^="Hold for 2 seconds"]'
 export const PARENT_CONTROLS = '[aria-label="Parent controls"]'
 export const SOUND_BADGE = '[aria-label="Tap anywhere to turn sound on"]'
 

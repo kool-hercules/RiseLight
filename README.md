@@ -26,7 +26,9 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **Kid-first screen with a child lock**: the kid screen is purely visual -- a
   glow and a simple scene (lamp and book, moon and sleeping friend, sun rising
   over hills, full sun) painted only in the current light colour. Parent
-  controls open by holding the clock for 3 seconds and hide themselves again.
+  controls open with a tap and hide themselves again; the child lock (off by
+  default) makes taps do nothing, and a 2-second hold in the top-right corner
+  switches it on or off.
   They carry quick brightness and volume sliders for 2 AM adjustments.
 - **Ambient sounds**: white / pink / brown noise plus rain, ocean, fan, wind,
   and a soft heartbeat, all **synthesized in the browser** (no audio files,
@@ -53,9 +55,11 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
    settings. The sunrise starts one wake-up window before green.
 2. Leave RiseLight open, on screen and plugged in by the bed. It runs story
    time → stay in bed → almost time → okay to get up every day on its own.
-3. To open the parent controls, **hold the clock for 3 seconds** (or turn the
-   child lock off in settings so any tap opens them). They hide after 15
-   seconds; settings and help close themselves after a minute.
+3. To open the parent controls, **tap the night light**. To keep little hands
+   out, **hold the top-right corner for 2 seconds** to lock it (taps then do
+   nothing); hold again to unlock, or use the Child lock switch in settings.
+   Controls hide after 15 seconds; settings and help close themselves after
+   a minute.
 4. On iPhone/iPad, turn on **Guided Access** to keep little fingers in the app.
 
 If the browser blocks a scheduled sound or chime (no recent tap), a tiny dim
@@ -196,7 +200,7 @@ later; it needs no rewrite.
 ## Project structure
 
 ```
-├── components/        NightLight (kid layer), KidScene, ParentControls, HoldToUnlock,
+├── components/        NightLight (kid layer), KidScene, ParentControls, HoldToToggleLock,
 │                      SettingsPanel, ScheduleEditor, HelpPopover, icons
 ├── composables/       useNightLight, useSettings, useAmbient, useSoundLevels, useChime, useWakeLock,
 │                      useKeepAwake, useWakeAlarm, useOnboarding,

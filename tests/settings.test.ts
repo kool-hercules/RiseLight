@@ -392,7 +392,21 @@ describe('settings schema migration', () => {
     expect(parsed.windDownMinutes).toBe(20)
     expect(parsed.awakeHoldMinutes).toBe(60)
     expect(parsed.lastNapMinutes).toBe(60)
-    expect(parsed.childLock).toBe(true)
+    expect(parsed.childLock).toBe(false)
+  })
+})
+
+describe('child lock default', () => {
+  it('is off for new installs and when nothing is stored', () => {
+    expect(createDefaultSettings().childLock).toBe(false)
+    expect(parseSettingsJson(JSON.stringify({ version: 3, settings: {} }))!.childLock).toBe(false)
+  })
+
+  it('keeps an explicitly stored value either way (no migration)', () => {
+    const stored = (childLock: boolean) =>
+      parseSettingsJson(JSON.stringify({ version: 3, settings: { childLock } }))!.childLock
+    expect(stored(true)).toBe(true)
+    expect(stored(false)).toBe(false)
   })
 })
 

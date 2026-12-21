@@ -260,7 +260,7 @@ const confirmReset = () => {
             <span>
               <span class="block text-sm font-medium">Child lock</span>
               <span class="block text-xs text-gray-500 mt-1">
-                Hold the clock for 3 seconds to open controls. Off: any tap opens them.
+                On: taps don't open controls. Turn on or off by holding the top-right corner of the night light for 2 seconds.
               </span>
             </span>
             <input

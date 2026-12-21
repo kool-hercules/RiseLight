@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test'
-import { CLOCK, seedReturningParent } from './helpers'
+import { CORNER, seedReturningParent } from './helpers'
 
 const CACHE = 'riselight-v4'
 
 test('loads once, then launches and renders offline', async ({ page, context }) => {
   await seedReturningParent(page)
   await page.goto('/')
-  await expect(page.locator(CLOCK)).toBeVisible()
+  await expect(page.locator(CORNER)).toBeVisible()
 
   // The worker must be in control, and the cache must hold every build file
   // the page loaded (they are handed over by plugins/pwa.client.ts).
@@ -29,14 +29,14 @@ test('loads once, then launches and renders offline', async ({ page, context }) 
   await context.setOffline(true)
   await page.reload()
 
-  await expect(page.locator(CLOCK)).toBeVisible()
+  await expect(page.locator(CORNER)).toBeVisible()
   await expect(page).toHaveTitle('RiseLight')
 })
 
 test('a 404 navigation does not replace the cached shell', async ({ page, context }) => {
   await seedReturningParent(page)
   await page.goto('/')
-  await expect(page.locator(CLOCK)).toBeVisible()
+  await expect(page.locator(CORNER)).toBeVisible()
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
 
   const shell = () => page.evaluate(async cacheName => {
@@ -56,5 +56,5 @@ test('a 404 navigation does not replace the cached shell', async ({ page, contex
 
   await context.setOffline(true)
   await page.goto('/')
-  await expect(page.locator(CLOCK)).toBeVisible()
+  await expect(page.locator(CORNER)).toBeVisible()
 })

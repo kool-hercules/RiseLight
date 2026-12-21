@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { CLOCK, PARENT_CONTROLS } from './helpers'
+import { CORNER, PARENT_CONTROLS } from './helpers'
 
 // A brand-new install (empty storage): the parent controls are pinned open for
 // setup, but a phone set down mid-setup must not keep them lit all night. Two
@@ -21,6 +21,6 @@ test('the first-run controls let go after two quiet minutes, for good', async ({
   await expect(controls).toHaveCount(0)
 
   await page.reload()
-  await expect(page.locator(CLOCK)).toBeVisible()
+  await expect(page.locator(CORNER)).toBeVisible()
   await expect(controls).toHaveCount(0)
 })

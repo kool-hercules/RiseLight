@@ -1,5 +1,8 @@
+// @vitest-environment happy-dom
 import { ref } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import NightLight from '../components/NightLight.vue'
 import { createNightLightRuntime } from '../composables/useNightLight'
 import { OVERRIDE_STORAGE_KEY } from '../utils/override'
 import { createDefaultSchedule, createDefaultSettings } from '../utils/settings'
@@ -288,5 +291,94 @@ describe('plan labels', () => {
     expect(runtime.okayTimeLabel.value).toMatch(/7:15\s?AM/i)
     expect(runtime.plan.value.bedtime.getHours()).toBe(19)
     runtime.dispose()
+  })
+})
+
+// The kid screen's tap and corner-hold rules, through the real component.
+describe('NightLight child lock', () => {
+  enableAutoUnmount(afterEach)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const mountScreen = (childLock: boolean) => mount(NightLight, {
+    props: {
+      currentColor: '#ff3b30',
+      brightness: 0.2,
+      isLit: true,
+      isPreview: false,
+      currentTime: new Date(2026, 9, 16, 23),
+      childLock,
+      announcement: '',
+      needsAudioUnlock: false,
+      screenMaySleep: false
+    },
+    attachTo: document.body
+  })
+
+  const corner = (wrapper: ReturnType<typeof mountScreen>) => wrapper.find('button.hold-target')
+
+  const holdCorner = async (wrapper: ReturnType<typeof mountScreen>, ms = 2_000) => {
+    const target = corner(wrapper)
+    await target.trigger('pointerdown', { clientX: 10, clientY: 10, pointerId: 1 })
+    vi.advanceTimersByTime(ms)
+    await target.trigger('pointerup')
+    await target.trigger('click')
+  }
+
+  it('locked: taps anywhere, including a short tap on the corner, do nothing', async () => {
+    const wrapper = mountScreen(true)
+    await wrapper.find('.night-light').trigger('click')
+    await wrapper.find('.time-display').trigger('click')
+    await holdCorner(wrapper, 100)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+    expect(wrapper.emitted('toggle-lock')).toBeUndefined()
+  })
+
+  it('locked: a 2 s corner hold asks to unlock and does not reveal', async () => {
+    const wrapper = mountScreen(true)
+    await holdCorner(wrapper)
+    expect(wrapper.emitted('toggle-lock')).toHaveLength(1)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+  })
+
+  it('unlocked: a tap anywhere reveals the controls', async () => {
+    const wrapper = mountScreen(false)
+    await wrapper.find('.night-light').trigger('click')
+    expect(wrapper.emitted('reveal')).toHaveLength(1)
+  })
+
+  it('unlocked: a short tap on the corner reveals exactly once', async () => {
+    const wrapper = mountScreen(false)
+    await holdCorner(wrapper, 100)
+    expect(wrapper.emitted('reveal')).toHaveLength(1)
+    expect(wrapper.emitted('toggle-lock')).toBeUndefined()
+  })
+
+  it('unlocked: a completed corner hold asks to lock and does NOT reveal on release', async () => {
+    const wrapper = mountScreen(false)
+    await holdCorner(wrapper)
+    expect(wrapper.emitted('toggle-lock')).toHaveLength(1)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+  })
+
+  it('unlocked: the keyboard hold toggles and does not reveal', async () => {
+    const wrapper = mountScreen(false)
+    await corner(wrapper).trigger('keydown', { key: 'Enter' })
+    vi.advanceTimersByTime(2_000)
+    await corner(wrapper).trigger('keyup', { key: 'Enter' })
+    expect(wrapper.emitted('toggle-lock')).toHaveLength(1)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+  })
+
+  it('the clock is display-only: no button, no pointer events', () => {
+    const wrapper = mountScreen(false)
+    expect(wrapper.find('.clock-corner button').exists()).toBe(false)
+    expect(wrapper.find('.clock-corner .time-display').exists()).toBe(true)
   })
 })

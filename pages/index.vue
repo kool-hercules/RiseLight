@@ -11,6 +11,7 @@
       :needs-audio-unlock="needsAudioUnlock"
       :screen-may-sleep="screenMaySleep"
       @reveal="openParent"
+      @toggle-lock="updateToggle('childLock', !settings.childLock)"
     >
       <template #scene>
         <KidScene

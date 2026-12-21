@@ -65,8 +65,9 @@ onMounted(() => titleRef.value?.focus())
         <li>With the gear icon, set each day’s bedtime and the time it’s okay to get up (the light
           turns green then, after a short sunrise), plus sounds and colors.</li>
         <li>
-          <span class="text-gray-300">Child lock:</span> the kid screen has no buttons. Hold the clock
-          for 3 seconds to open the parent controls; they hide again on their own.
+          <span class="text-gray-300">Child lock:</span> tap the night light to open the parent controls;
+          they hide again on their own. To keep little hands out, hold the top-right corner for
+          2 seconds to lock the screen (hold again to unlock).
         </li>
         <li>
           <span class="text-gray-300">Nap</span> starts a nap now; <span class="text-gray-300">Off for now</span>
