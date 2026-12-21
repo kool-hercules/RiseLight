@@ -31,6 +31,7 @@ const linkInvite = ref<string | null>(null)
 const confirmingLeave = ref(false)
 let scannerControls: IScannerControls | null = null
 let statusTimer: ReturnType<typeof setTimeout> | null = null
+let familyPoll: ReturnType<typeof setInterval> | null = null
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
@@ -139,10 +140,16 @@ onMounted(async () => {
     linkInvite.value = parsePairingPayload(invited)
     if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
   }
+  // While the owner's invite code is on screen, watch for it being used so a
+  // spent code comes down and the approval card shows.
+  familyPoll = setInterval(() => {
+    if (showFamily.value && family.inviteQr.value && !family.inviteExpired.value) void family.refresh()
+  }, 5000)
   await viewer.loadCredential()
   if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
 })
 onBeforeUnmount(() => {
+  if (familyPoll) clearInterval(familyPoll)
   stopScan()
   if (statusTimer) clearTimeout(statusTimer)
 })
@@ -240,7 +247,14 @@ onBeforeUnmount(() => {
           <button @click="showFamily = false">Done</button>
         </div>
         <button class="control-button w-full" @click="family.makeInvite">Invite another device</button>
-        <img v-if="family.inviteQr.value" :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto my-4 rounded-xl">
+        <div v-if="family.inviteQr.value && !family.inviteExpired.value" class="my-4 text-center">
+          <img :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto rounded-xl">
+          <p class="text-sm mt-2 tabular-nums" role="timer">Expires in {{ family.inviteCountdown.value }}</p>
+        </div>
+        <div v-else-if="family.inviteExpired.value" class="my-4 text-center">
+          <p class="text-sm" role="status">Code expired</p>
+          <button class="control-button w-full mt-2" :disabled="family.busy.value" @click="family.makeInvite">New code</button>
+        </div>
         <div v-for="request in family.pending.value" :key="request.id" class="rounded-xl bg-white/10 p-3 mt-3">
           <p>{{ request.displayName }}</p>
           <p class="font-mono text-xl tracking-widest my-2">{{ request.fingerprint }}</p>

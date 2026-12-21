@@ -144,12 +144,17 @@ onBeforeUnmount(() => {
       </button>
       <video v-if="previewing" ref="previewVideo" class="w-full aspect-video object-cover rounded-xl bg-black mt-3" autoplay muted playsinline />
 
-      <div v-if="family.inviteQr.value" class="mt-4 rounded-xl bg-white p-3 text-center text-gray-900">
+      <div v-if="family.inviteQr.value && !family.inviteExpired.value" class="mt-4 rounded-xl bg-white p-3 text-center text-gray-900">
         <img :src="family.inviteQr.value" alt="One-time family pairing QR code" class="mx-auto w-52 h-52">
         <p class="text-xs mt-2">Point the parent phone's camera at this code and open the link. Works once, for five minutes.</p>
+        <p class="text-xs mt-1 font-medium tabular-nums" role="timer">Expires in {{ family.inviteCountdown.value }}</p>
         <button v-if="family.invite.value" class="mt-2 text-xs underline" @click="copyInvite">
           {{ copied ? 'Link copied' : 'Can\'t scan? Copy the invite link' }}
         </button>
+      </div>
+      <div v-else-if="family.inviteExpired.value" class="mt-4 rounded-xl bg-gray-800 p-3 text-center">
+        <p class="text-sm" role="status">Code expired</p>
+        <button class="control-button mt-2 text-sm" :disabled="family.busy.value" @click="family.makeInvite">New code</button>
       </div>
 
       <div v-if="family.pending.value.length" class="mt-4 space-y-2">
