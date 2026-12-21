@@ -116,6 +116,11 @@ the developer team). The build number starts from the UTC time
 Store Connect, so it always increases. `--no-upload` exports an .ipa locally instead.
 The build shows up for the internal TestFlight group once processing finishes.
 
+Info.plist deliberately has no `ITSAppUsesNonExemptEncryption` key, so App
+Store Connect asks the export compliance question for each build. LiveKit's
+WebRTC bundles its own crypto library (BoringSSL) rather than using the OS's;
+add the key only once the exemption that applies is confirmed.
+
 Release gate for the parent's locked audio (real iPhone; nursery in a browser
 on another device): 30 minutes locked with continuous audio and about 1s
 latency; 8 hours locked on the charger without false alarms; airplane mode for

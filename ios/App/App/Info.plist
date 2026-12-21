@@ -34,12 +34,6 @@
 	<array>
 		<string>arm64</string>
 	</array>
-	<!-- Export compliance: only standard protocols (HTTPS/TLS to our API,
-	     DTLS-SRTP inside LiveKit's WebRTC) protect data in transit; no
-	     proprietary encryption. Revisit with counsel before a public release,
-	     and when adding end-to-end encryption. -->
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
