@@ -1,6 +1,6 @@
 import { computed, readonly, ref } from 'vue'
 import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
-import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, revokeFamilyDevice } from '../utils/monitorApi'
+import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const devices = ref<FamilyDevice[]>([])
@@ -73,10 +73,17 @@ export const useMonitorFamily = () => {
     const credential = credentials.credential.value
     if (!credential) return
     busy.value = true
+    error.value = null
     try {
       await revokeFamilyDevice(deviceId, credential)
-      await refresh()
+    } catch (cause) {
+      // 404 means the device is already revoked or gone; the refresh below
+      // drops it from the list, which is what the nursery asked for.
+      if (!(cause instanceof MonitorApiError && cause.status === 404)) {
+        error.value = cause instanceof Error ? cause.message : 'Could not remove this device'
+      }
     } finally {
+      await refresh()
       busy.value = false
     }
   }

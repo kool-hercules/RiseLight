@@ -53,7 +53,7 @@ export default endpoint(async request => {
   }>(
     `select id, display_name, role::text as role, last_seen_at, revoked_at
        from devices
-      where household_id = $1 and role <> 'monitor'
+      where household_id = $1 and role <> 'monitor' and revoked_at is null
       order by created_at`,
     [current.household_id]
   )
