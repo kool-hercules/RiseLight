@@ -417,9 +417,9 @@ describe('one-time reset of the stored child lock', () => {
     custom.childLock = true
     custom.colors.night = '#123456'
     custom.ambientSound = 'rain'
-    const storage = new MemoryStorage()
-    saveSettingsToStorage(storage, custom)
-    return storage
+    // What the previous build left behind: settings only, no reset marker
+    // (saveSettingsToStorage would now write one).
+    return new MemoryStorage({ [SETTINGS_STORAGE_KEY]: serializeSettings(custom) })
   }
 
   it('unlocks an existing install that saved childLock: true, keeping everything else', () => {
@@ -456,6 +456,56 @@ describe('one-time reset of the stored child lock', () => {
     const storage = lockedInstall()
     storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
     expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+  })
+
+  // A storage whose writes can be switched off, or aimed at one key.
+  const flaky = (initial: Record<string, string>) => {
+    const inner = new MemoryStorage(initial)
+    const control = { failAll: false, failKey: null as string | null }
+    const storage = {
+      getItem: (key: string) => inner.getItem(key),
+      removeItem: (key: string) => inner.removeItem(key),
+      setItem: (key: string, value: string) => {
+        if (control.failAll || control.failKey === key) {
+          throw new Error('quota')
+        }
+        inner.setItem(key, value)
+      }
+    }
+    return { storage, control }
+  }
+  const storedLocked = () => ({ [SETTINGS_STORAGE_KEY]: serializeSettings({ ...createDefaultSettings(), childLock: true }) })
+
+  it('a failed reset save cannot later wipe a lock the parent turns on', () => {
+    const { storage, control } = flaky(storedLocked())
+    control.failAll = true
+    const first = loadSettingsFromStorage(storage)
+    expect(first.childLock).toBe(false)
+
+    // Storage recovers and the parent deliberately turns the lock on.
+    control.failAll = false
+    first.childLock = true
+    expect(saveSettingsToStorage(storage, first)).toBe(true)
+
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+  })
+
+  it('a failed reset save is retried next launch when nothing was saved in between', () => {
+    const { storage, control } = flaky(storedLocked())
+    control.failAll = true
+    expect(loadSettingsFromStorage(storage).childLock).toBe(false)
+    control.failAll = false
+    expect(loadSettingsFromStorage(storage).childLock).toBe(false)
+    expect(parseSettingsJson(storage.getItem(SETTINGS_STORAGE_KEY)!)!.childLock).toBe(false)
+  })
+
+  it('what the session shows matches what was persisted when only the marker write fails', () => {
+    const { storage, control } = flaky(storedLocked())
+    control.failKey = LOCK_DEFAULT_MIGRATION_KEY
+    const loaded = loadSettingsFromStorage(storage)
+    expect(parseSettingsJson(storage.getItem(SETTINGS_STORAGE_KEY)!)!.childLock).toBe(false)
+    expect(loaded.childLock).toBe(false)
   })
 
   it('does not throw when storage rejects writes', () => {

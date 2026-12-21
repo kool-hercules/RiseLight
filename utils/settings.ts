@@ -357,9 +357,11 @@ export const getBrowserStorage = (): StorageLike | null => {
 // The lock used to default on, and every save writes the whole settings
 // object, so every existing install has `childLock: true` stored whether or not
 // the parent ever chose it. Once per install, that stored value is reset to the
-// new default (off) and persisted; a marker records it so a lock the parent
-// turns on afterwards is never touched again. The settings are written first:
-// if that fails nothing is marked and the reset is retried next launch.
+// new default (off) and persisted. The marker is written by every settings
+// save (before the settings themselves, see saveSettingsToStorage), so a lock
+// the parent turns on afterwards can never be mistaken for the old default,
+// even if this reset's own save failed and is being retried. The session always
+// continues with the reset value, so what it shows matches what it will save.
 const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings => {
   try {
     if (storage.getItem(LOCK_DEFAULT_MIGRATION_KEY) !== null) {
@@ -370,8 +372,14 @@ const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings 
       return loaded
     }
     const reset = { ...loaded, childLock: false }
-    if (saveSettingsToStorage(storage, reset)) {
-      storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+    if (!saveSettingsToStorage(storage, reset)) {
+      // Nothing persisted: disarm a marker that may have been written alone,
+      // so the reset is retried next launch.
+      try {
+        storage.removeItem(LOCK_DEFAULT_MIGRATION_KEY)
+      } catch {
+        // Storage is not writable at all; nothing to undo.
+      }
     }
     return reset
   } catch {
@@ -400,6 +408,16 @@ export const loadSettingsFromStorage = (storage: StorageLike | null): Settings =
 export const saveSettingsToStorage = (storage: StorageLike | null, settings: Settings): boolean => {
   if (!storage) {
     return false
+  }
+
+  // Any save of the user's own settings retires the lock-default reset. The
+  // marker goes first: if the settings write then fails, the reset merely stays
+  // unapplied; the other order could leave a deliberately chosen lock stored
+  // without a marker, to be wiped on the next launch.
+  try {
+    storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+  } catch {
+    // The settings write below fails the same way if storage is unusable.
   }
 
   try {
