@@ -236,10 +236,19 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="monitor-toolbar monitor-toolbar--bottom">
+        <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
           {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
         </button>
         <button class="monitor-round-button" :aria-pressed="nightView.enabled.value" @click="nightView.toggle">Night view</button>
+        <button
+          v-if="viewer.nativeAudio"
+          class="monitor-round-button"
+          :aria-pressed="viewer.backgroundSound.value"
+          @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"
+        >
+          Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
+        </button>
         <button v-if="viewer.audioBlocked.value || viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
@@ -294,7 +303,8 @@ onBeforeUnmount(() => {
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
 .monitor-toolbar { @apply absolute left-0 right-0 z-10 flex items-center justify-between px-4; }
 .monitor-toolbar--top { top: max(1rem, env(safe-area-inset-top)); }
-.monitor-toolbar--bottom { bottom: max(1rem, env(safe-area-inset-bottom)); @apply justify-center gap-3; }
+.monitor-toolbar--bottom { bottom: max(1rem, env(safe-area-inset-bottom)); @apply flex-wrap justify-center gap-3; }
+.monitor-hint { @apply order-first basis-full max-w-sm mx-auto rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white/80; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }

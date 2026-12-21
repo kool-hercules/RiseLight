@@ -9,7 +9,7 @@ a PWA fundamentally can't do:
 - **Local notification alarms** for the next week of "okay to get up" times, even when the app is closed (see below).
 - **App Store / Play Store presence.**
 - **Locked-screen monitor audio** on the parent device while monitor video is
-  paused in the background.
+  paused in the background, mixed with whatever else is playing.
 
 The web app stays exactly as-is and keeps deploying to Netlify as a PWA; the
 native apps are an additional target that reuses 100% of it.
@@ -29,16 +29,34 @@ native apps are an additional target that reuses 100% of it.
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
   web view is frozen in the background, reconnects with backoff to 30s, stops
-  for good on 401/403 ("access removed"), shows lock-screen controls
-  (pause/play = mute/unmute), and recovers after calls, Siri and headphone
-  changes. Once the nursery has been heard, if its microphone or our
+  for good on 401/403 ("access removed"), and recovers after calls, Siri and
+  headphone changes. Mute is in the app only: there are no lock-screen
+  controls, because iOS shows none for a mixable session. Once the nursery
+  has been heard, if its microphone or our
   connection is gone for 30s it loops an alarm through the playback session
   (audible on silent) and posts a notification, clearing when the nursery
   returns. A nursery that was never on shows "Waiting for the nursery" and
-  never alarms. If a call or another app takes the audio for more than 15s, a
-  "Nursery audio paused" notification posts: calls resume by themselves, but a
-  podcast or video usually never hands the audio back and iOS suspends the
-  app, so the parent has to reopen RiseLight. It uses LiveKit's Swift SDK through Swift
+  never alarms. The parent uses a mixable `.playback` session
+  (`AudioSessionMode.parent`, `.mixWithOthers`), so a video or music in
+  another app plays alongside the nursery and no longer interrupts it. A call
+  or Siri still does: if one holds the audio for more than 15s, a "Nursery
+  audio paused" notification posts, and it resumes by itself when the call
+  ends (if it never hands the audio back, iOS suspends the app and the parent
+  has to reopen RiseLight). When monitoring stops (suspended or not), the
+  session is given back once the room has left, so other apps' audio is not
+  interrupted, and left in the `.light` category for the next light sound.
+- **Background sound** (a toggle in the parent's bottom toolbar, native iOS
+  only, default on, saved per device; `MonitorAudio.setBackgroundAudio`,
+  called before `start` and on every change). On: audio keeps playing with
+  the app in the background or the phone locked, alongside other apps, and
+  the drop alarm stays armed. Off: when the app enters the background it
+  suspends completely (leaves the room, stops the players and keep-alive,
+  disarms the drop alarm and cancels its notifications, and deactivates the
+  session so other apps get the audio back), keeping the credential, and
+  resumes by itself on return. Starting while already in the background
+  (Listen tapped just before locking) suspends at once. A stop or "access
+  removed" is never undone by a resume. The suspend/resume decision is `BackgroundPolicy` in
+  `ios/MonitorCore`. It uses LiveKit's Swift SDK through Swift
   Package Manager (`client-sdk-swift`, pinned in the Xcode project); the
   drop-alarm timer, backoff and token handling live in the `ios/MonitorCore`
   package, tested with `swift test --package-path ios/MonitorCore`.
@@ -125,10 +143,14 @@ Release gate for the parent's locked audio (real iPhone; nursery in a browser
 on another device): 30 minutes locked with continuous audio and about 1s
 latency; 8 hours locked on the charger without false alarms; airplane mode for
 2 minutes raises the alarm within about 30s and audio returns by itself; closing
-the nursery tab raises the alarm; audio resumes after a phone call; AirPods
+the nursery tab raises the alarm; audio resumes after a phone call (a call
+still pauses it, and it resumes when the call ends); AirPods
 connecting/disconnecting keeps it playing; revoking the phone from the nursery
 stops it with "access removed" and no reconnect loop; light sounds with the
-monitor off are unchanged.
+monitor off are unchanged. Playing a YouTube video in another app while
+monitoring keeps both audible. With Background sound Off, audio stops when you
+leave the app and resumes on return (and no drop alarm or notification fires
+while away); with it On, audio continues locked and in other apps.
 
 ## Notes
 

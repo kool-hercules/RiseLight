@@ -10,6 +10,7 @@ const plugin = vi.hoisted(() => {
     start: vi.fn(async () => ({ state: 'connecting', muted: false, nurseryPresent: false, alerting: false, accessRemoved: false })),
     stop: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
+    setBackgroundAudio: vi.fn(async () => undefined),
     setAudioMode: vi.fn(async () => undefined),
     addListener: vi.fn(async (_event: string, fn: (status: unknown) => void) => {
       listener = fn
@@ -94,7 +95,7 @@ vi.mock('../utils/monitorApi', async original => ({
   monitorApiBase: () => 'https://riselight.test'
 }))
 
-import { forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
+import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { MonitorApiError } from '../utils/monitorApi'
 
 const mountViewer = () => {
@@ -108,6 +109,7 @@ describe('parent viewer on native iOS', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     forgetRefusedDevicesForTests()
+    localStorage.clear()
     credential.value = { ...original }
     platform.name = 'ios'
     liveKit.FakeRoom.last = null
@@ -144,7 +146,7 @@ describe('parent viewer on native iOS', () => {
     expect(track.attach).not.toHaveBeenCalled()
   })
 
-  it('drives mute through the native plugin and follows lock-screen mute', async () => {
+  it('drives mute through the native plugin and follows the muted state native reports', async () => {
     const { viewer } = mountViewer()
     await viewer.connect()
     viewer.setMuted(true)
@@ -246,7 +248,7 @@ describe('parent viewer on native iOS', () => {
     expect(plugin.stop).toHaveBeenCalled()
   })
 
-  it('offers Listen after a lock-screen stop, and does not restart audio on its own', async () => {
+  it('offers Listen after a native stop, and does not restart audio on its own', async () => {
     const { viewer } = mountViewer()
     await viewer.connect()
     plugin.emit({ state: 'stopped', muted: false, nurseryPresent: false, alerting: false, accessRemoved: false })
@@ -255,6 +257,56 @@ describe('parent viewer on native iOS', () => {
     expect(plugin.start).toHaveBeenCalledTimes(1)
     await viewer.enableAudio()
     expect(plugin.start).toHaveBeenCalledTimes(2)
+  })
+
+  it('defaults Background sound on, and tells native before it starts', async () => {
+    const { viewer } = mountViewer()
+    expect(viewer.backgroundSound.value).toBe(true)
+    await viewer.connect()
+    expect(plugin.setBackgroundAudio).toHaveBeenCalledWith({ enabled: true })
+    expect(plugin.setBackgroundAudio.mock.invocationCallOrder[0]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
+  })
+
+  it('sends the saved Background sound choice before start', async () => {
+    localStorage.setItem(BACKGROUND_SOUND_STORAGE_KEY, '0')
+    const { viewer } = mountViewer()
+    expect(viewer.backgroundSound.value).toBe(false)
+    await viewer.connect()
+    expect(plugin.setBackgroundAudio).toHaveBeenCalledWith({ enabled: false })
+    expect(plugin.setBackgroundAudio.mock.invocationCallOrder[0]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
+  })
+
+  it('applies and persists every Background sound change, and survives a remount', async () => {
+    const first = mountViewer()
+    await first.viewer.connect()
+    plugin.setBackgroundAudio.mockClear()
+    first.viewer.setBackgroundSound(false)
+    expect(plugin.setBackgroundAudio).toHaveBeenLastCalledWith({ enabled: false })
+    expect(localStorage.getItem(BACKGROUND_SOUND_STORAGE_KEY)).toBe('0')
+    first.viewer.setBackgroundSound(true)
+    expect(plugin.setBackgroundAudio).toHaveBeenLastCalledWith({ enabled: true })
+    expect(localStorage.getItem(BACKGROUND_SOUND_STORAGE_KEY)).toBe('1')
+    first.viewer.setBackgroundSound(false)
+    first.wrapper.unmount()
+
+    expect(mountViewer().viewer.backgroundSound.value).toBe(false)
+  })
+
+  it('still starts audio if the Background sound call fails, and when storage throws', async () => {
+    plugin.setBackgroundAudio.mockRejectedValueOnce(new Error('nope'))
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
+    try {
+      const { viewer } = mountViewer()
+      expect(viewer.backgroundSound.value).toBe(true)
+      await viewer.connect()
+      expect(plugin.start).toHaveBeenCalledTimes(1)
+      viewer.setBackgroundSound(false)
+      expect(viewer.backgroundSound.value).toBe(false)
+    } finally {
+      getItem.mockRestore()
+      setItem.mockRestore()
+    }
   })
 
   it('leave stops native audio before clearing the credential, and stops retrying', async () => {
@@ -294,6 +346,29 @@ describe('parent viewer on native iOS', () => {
     expect(viewer.error.value).toBeNull()
   })
 
+  it('never starts native audio after leaving while the Background sound call is in flight', async () => {
+    let release!: () => void
+    plugin.setBackgroundAudio.mockImplementationOnce(() => new Promise<undefined>(resolve => { release = () => resolve(undefined) }))
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await viewer.leave()
+    release()
+    await vi.waitFor(() => expect(plugin.stop).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(plugin.start).not.toHaveBeenCalled()
+  })
+
+  it('never starts native audio after unmounting while the Background sound call is in flight', async () => {
+    let release!: () => void
+    plugin.setBackgroundAudio.mockImplementationOnce(() => new Promise<undefined>(resolve => { release = () => resolve(undefined) }))
+    const { viewer, wrapper } = mountViewer()
+    await viewer.connect()
+    wrapper.unmount()
+    release()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(plugin.start).not.toHaveBeenCalled()
+  })
+
   it('stops native audio when leaving the monitor', async () => {
     const { viewer, wrapper } = mountViewer()
     await viewer.connect()
@@ -317,6 +392,8 @@ describe('parent viewer on the web', () => {
     expect(plugin.start).not.toHaveBeenCalled()
     viewer.setMuted(true)
     expect(plugin.setMuted).not.toHaveBeenCalled()
+    viewer.setBackgroundSound(false)
+    expect(plugin.setBackgroundAudio).not.toHaveBeenCalled()
   })
 
   it('leave disconnects the room and clears the credential without touching the native plugin', async () => {

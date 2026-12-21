@@ -1,7 +1,6 @@
 import AVFoundation
 import Foundation
 import LiveKit
-import MediaPlayer
 import MonitorCore
 import Network
 import UIKit
@@ -12,7 +11,9 @@ import UIKit
 /// The web view is frozen in the background, so everything that must keep
 /// working overnight lives here: joining the room audio-only, fetching a fresh
 /// media token on every (re)connect, reconnecting with backoff, recovering from
-/// interruptions and route changes, lock-screen controls, and the drop alarm.
+/// interruptions and route changes, and the drop alarm. The audio session is
+/// mixable, so other apps' media plays alongside the nursery; with Background
+/// sound off everything is suspended while the app is in the background.
 @MainActor
 final class NurseryAudioController: NSObject {
     enum State: String {
@@ -45,7 +46,6 @@ final class NurseryAudioController: NSObject {
     private(set) var status = Status() {
         didSet {
             guard status != oldValue else { return }
-            updateNowPlaying()
             onStatus?(status)
         }
     }
@@ -77,7 +77,10 @@ final class NurseryAudioController: NSObject {
     private var networkAvailable = true
     private var alarmPlayer: AVAudioPlayer?
     private var silencePlayer: AVAudioPlayer?
-    private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
+    /// Decides when the Background sound setting suspends and resumes playback.
+    private var policy = BackgroundPolicy()
+    /// Playing, not suspended for the background.
+    private var isRunning: Bool { credential != nil && !policy.isSuspended }
 
     override init() {
         super.init()
@@ -98,8 +101,9 @@ final class NurseryAudioController: NSObject {
             status = Status(muted: status.muted, accessRemoved: true)
             return
         }
-        teardown()
+        teardown(restoreSession: false)
         credential = next
+        let startAction = policy.started(inBackground: UIApplication.shared.applicationState == .background)
         status.accessRemoved = false
         status.alerting = false
         drop.reset()
@@ -111,13 +115,15 @@ final class NurseryAudioController: NSObject {
         AudioManager.shared.set(engineObservers: [playout, AudioManager.shared.audioSession, AudioManager.shared.mixer])
         activatePlaybackSession()
         startSilence()
-        installRemoteCommands()
         observeSystem()
         requestNotificationPermission()
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.onTick() }
         }
         connect()
+        // Started already in the background with Background sound off: no
+        // background transition is coming, so suspend now (resumes on return).
+        perform(startAction)
     }
 
     func stop() {
@@ -128,6 +134,85 @@ final class NurseryAudioController: NSObject {
     func setMuted(_ muted: Bool) {
         status.muted = muted
         applyVolume()
+    }
+
+    /// Background sound: on keeps playing in the background (and locked); off
+    /// plays only while the app is open.
+    func setBackgroundAudio(_ enabled: Bool) {
+        perform(policy.setBackgroundSound(enabled))
+    }
+
+    private func perform(_ action: BackgroundPolicy.Action?) {
+        switch action {
+        case .suspend: suspend()
+        case .resume: resume()
+        case nil: break
+        }
+    }
+
+    /// Leaves the room and gives the audio session back, keeping the credential
+    /// so `resume` can pick up where it left off. The drop alarm is disarmed:
+    /// leaving on purpose is not a drop.
+    private func suspend() {
+        guard credential != nil else { return }
+        generation += 1
+        retryTask?.cancel()
+        retryTask = nil
+        tick?.invalidate()
+        tick = nil
+        let old = room
+        room = nil
+        drop.reset()
+        stopAlarm()
+        silencePlayer?.stop()
+        interruptedAt = nil
+        clearPausedNotification()
+        subscribeFailures = 0
+        status = Status(state: .reconnecting, muted: status.muted)
+        releaseSession(leaving: old, then: nil)
+    }
+
+    /// Leaves the room, then gives the audio session back (other apps' audio
+    /// resumes) and optionally switches to `mode`'s category without
+    /// activating it. iOS refuses to deactivate while WebRTC's engine is still
+    /// running, so this waits for the room to finish leaving and retries a
+    /// few times. Abandoned if anything started, resumed or stopped since (the
+    /// generation moved on) or someone else took the session.
+    private func releaseSession(leaving old: Room?, then mode: AudioSessionMode?) {
+        let released = generation
+        // Finish even though the app may be about to suspend.
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "riselight-release-audio") {
+            UIApplication.shared.endBackgroundTask(task)
+        }
+        Task { @MainActor [weak self] in
+            defer { UIApplication.shared.endBackgroundTask(task) }
+            await old?.disconnect()
+            for _ in 0 ..< 5 {
+                guard self?.generation == released, AudioSessionMode.intended == .parent else { return }
+                if AudioSessionMode.deactivate() {
+                    // Inactive now, so a non-mixable category interrupts nothing.
+                    if let mode { AudioSessionMode.prepare(mode) }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            // Still active: stay mixable rather than interrupt other apps.
+            print("RiseLight: gave up deactivating the audio session")
+        }
+    }
+
+    /// Back in the foreground after a suspend: rejoin from scratch.
+    private func resume() {
+        guard credential != nil else { return }
+        drop.reset()
+        backoff.reset()
+        activatePlaybackSession()
+        startSilence()
+        tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onTick() }
+        }
+        connect()
     }
 
     // MARK: - Connection
@@ -203,7 +288,7 @@ final class NurseryAudioController: NSObject {
     }
 
     private func scheduleRetry() {
-        guard credential != nil, !status.accessRemoved else { return }
+        guard isRunning, !status.accessRemoved else { return }
         status.state = networkAvailable ? .reconnecting : .offline
         evaluate()
         let delay = backoff.nextDelay()
@@ -224,7 +309,7 @@ final class NurseryAudioController: NSObject {
     private func networkChanged(available: Bool) {
         let regained = available && !networkAvailable
         networkAvailable = available
-        guard credential != nil else { return }
+        guard isRunning else { return }
         if status.state == .reconnecting || status.state == .offline {
             status.state = available ? .reconnecting : .offline
         }
@@ -303,7 +388,7 @@ final class NurseryAudioController: NSObject {
             ).isHearingNursery
         }
         status.nurseryPresent = present
-        guard credential != nil else { return }
+        guard isRunning else { return }
         switch drop.update(healthy: present, now: ProcessInfo.processInfo.systemUptime) {
         case .alarmStarted:
             status.alerting = true
@@ -325,7 +410,7 @@ final class NurseryAudioController: NSObject {
     /// Backstop for interruptions and route changes: if the nursery's audio is
     /// subscribed but WebRTC's engine stopped, rejoin, which restarts it.
     private func ensureAudioRunning() {
-        guard credential != nil else { return }
+        guard isRunning else { return }
         // While iOS has the session (a call), don't fight it. If it never says
         // the interruption ended, probe once a minute after 5 minutes: the
         // session only reactivates once nothing more important holds it.
@@ -352,7 +437,7 @@ final class NurseryAudioController: NSObject {
     // MARK: - Audio session, keep-alive and alarm
 
     private func activatePlaybackSession() {
-        AudioSessionMode.apply(.light, force: true)
+        AudioSessionMode.apply(.parent, force: true)
         try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.02)
     }
 
@@ -417,11 +502,25 @@ final class NurseryAudioController: NSObject {
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             MainActor.assumeIsolated { self?.routeChanged(reason) }
         })
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.perform(self.policy.didEnterBackground())
+            }
+        })
+        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.perform(self.policy.didReturnToForeground())
+            }
+        })
         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             // Opening the app is the parent asking for the monitor back, even if
             // the app that interrupted us never said it was done.
             MainActor.assumeIsolated {
-                guard let self, self.interruptedAt != nil else { return }
+                guard let self else { return }
+                self.perform(self.policy.didReturnToForeground())
+                guard self.interruptedAt != nil else { return }
                 self.resumeAfterInterruption()
             }
         })
@@ -429,7 +528,7 @@ final class NurseryAudioController: NSObject {
             // Handled synchronously: a queued task could otherwise rebuild the
             // players after monitoring had been stopped or revoked.
             MainActor.assumeIsolated {
-                guard let self, self.credential != nil else { return }
+                guard let self, self.isRunning else { return }
                 self.silencePlayer = nil
                 self.alarmPlayer = nil
                 self.activatePlaybackSession()
@@ -440,16 +539,17 @@ final class NurseryAudioController: NSObject {
         })
     }
 
-    /// Another app or a call took the audio session. A call ends and we resume;
-    /// a podcast or video usually never hands it back, and iOS suspends us. Warn
-    /// the parent unless the interruption is over within 15s (Siri, a quick
-    /// sound), since after that nothing here can run until the app is opened.
+    /// A call or Siri took the audio session (other apps' media mixes with us
+    /// and does not interrupt). A call ends and we resume; if it never hands the
+    /// session back, iOS suspends us. Warn the parent unless the interruption is
+    /// over within 15s (Siri, a quick sound), since after that nothing here can
+    /// run until the app is opened.
     private func interruptionBegan() {
-        guard credential != nil else { return }
+        guard isRunning else { return }
         interruptedAt = Date()
         let content = UNMutableNotificationContent()
         content.title = "Nursery audio paused"
-        content.body = "A call or another app is using the audio. It resumes after a call; otherwise open RiseLight."
+        content.body = "A call or Siri is using the audio. It resumes when that ends; otherwise open RiseLight."
         content.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(
             identifier: Self.pausedNotificationId,
@@ -463,7 +563,7 @@ final class NurseryAudioController: NSObject {
     /// during an interruption (calls move the route around), and not for
     /// category changes, which we cause ourselves.
     private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
-        guard credential != nil, interruptedAt == nil else { return }
+        guard isRunning, interruptedAt == nil else { return }
         switch reason {
         case .categoryChange, .override, .routeConfigurationChange, .wakeFromSleep:
             return
@@ -482,7 +582,7 @@ final class NurseryAudioController: NSObject {
     }
 
     private func resumeAfterInterruption() {
-        guard credential != nil else { return }
+        guard isRunning else { return }
         interruptedAt = nil
         clearPausedNotification()
         activatePlaybackSession()
@@ -492,71 +592,23 @@ final class NurseryAudioController: NSObject {
         lastEngineCheck = Date().addingTimeInterval(-8)
     }
 
-    private func installRemoteCommands() {
-        let commands = MPRemoteCommandCenter.shared()
-        UIApplication.shared.beginReceivingRemoteControlEvents()
-        // The lock screen shows play/pause: pause mutes, play unmutes. Stop
-        // (headphones/CarPlay) ends monitoring.
-        addRemoteCommand(commands.pauseCommand) { $0.setMuted(true) }
-        addRemoteCommand(commands.playCommand) { $0.setMuted(false) }
-        addRemoteCommand(commands.togglePlayPauseCommand) { $0.setMuted(!$0.status.muted) }
-        addRemoteCommand(commands.stopCommand) { $0.stop() }
-        for command in [commands.nextTrackCommand, commands.previousTrackCommand, commands.skipForwardCommand,
-                        commands.skipBackwardCommand, commands.changePlaybackPositionCommand] {
-            command.isEnabled = false
-        }
-        updateNowPlaying()
-    }
-
-    private func addRemoteCommand(_ command: MPRemoteCommand, _ action: @escaping (NurseryAudioController) -> Void) {
-        command.isEnabled = true
-        let target = command.addTarget { [weak self] _ in
-            guard let self else { return .commandFailed }
-            action(self)
-            return .success
-        }
-        remoteCommandTargets.append((command, target))
-    }
-
-    private func updateNowPlaying() {
-        guard credential != nil else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            return
-        }
-        let subtitle: String
-        if status.alerting {
-            subtitle = "Nursery audio lost"
-        } else if status.muted {
-            subtitle = "Muted"
-        } else {
-            switch status.state {
-            case .connected: subtitle = status.nurseryPresent ? "Listening" : "Waiting for the nursery"
-            case .offline: subtitle = "Offline"
-            default: subtitle = "Reconnecting"
-            }
-        }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: "Nursery",
-            MPMediaItemPropertyArtist: subtitle,
-            MPMediaItemPropertyAlbumTitle: "RiseLight monitor",
-            MPNowPlayingInfoPropertyIsLiveStream: true,
-            MPNowPlayingInfoPropertyPlaybackRate: status.muted ? 0.0 : 1.0
-        ]
-    }
-
     // MARK: - Teardown
 
-    private func teardown() {
+    /// `restoreSession` gives the audio session back (without interrupting
+    /// other apps) and leaves it in the light-sound category; `start` skips it
+    /// because it takes the session again right away. A no-op when nothing is
+    /// running, so a repeated stop cannot cancel a release still in progress.
+    private func teardown(restoreSession: Bool = true) {
+        guard credential != nil else { return }
         generation += 1
         retryTask?.cancel()
         retryTask = nil
         tick?.invalidate()
         tick = nil
-        if let old = room {
-            room = nil
-            Task { await old.disconnect() }
-        }
+        let old = room
+        room = nil
         credential = nil
+        policy.stopped()
         drop.reset()
         stopAlarm()
         silencePlayer?.stop()
@@ -566,11 +618,13 @@ final class NurseryAudioController: NSObject {
         observers.removeAll()
         interruptedAt = nil
         clearPausedNotification()
-        for (command, target) in remoteCommandTargets {
-            command.removeTarget(target)
+        if restoreSession {
+            // Also when stopped while suspended: the session is already given
+            // back, but its category is still the mixable parent one.
+            releaseSession(leaving: old, then: .light)
+        } else if let old {
+            Task { await old.disconnect() }
         }
-        remoteCommandTargets.removeAll()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 }
 

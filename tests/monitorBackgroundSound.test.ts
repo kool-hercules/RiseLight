@@ -1,0 +1,84 @@
+// @vitest-environment happy-dom
+import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+
+const viewer = vi.hoisted(() => ({ native: true }))
+const setBackgroundSound = vi.hoisted(() => vi.fn())
+const backgroundSound = vi.hoisted(() => ({ value: true }))
+
+vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
+vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
+vi.mock('../composables/useMonitorViewer', () => ({
+  useMonitorViewer: () => ({
+    credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
+    credentialReady: ref(true),
+    state: ref('connected'),
+    error: ref(null),
+    muted: ref(false),
+    audioBlocked: ref(false),
+    videoAvailable: ref(true),
+    nativeAudio: viewer.native,
+    nativeStatus: ref(null),
+    nativeError: ref(null),
+    nativeAudioStopped: ref(false),
+    backgroundSound: ref(backgroundSound.value),
+    accessRemovedMessage: 'removed',
+    loadCredential: vi.fn(async () => undefined),
+    connect: vi.fn(async () => undefined),
+    setVideoElement: vi.fn(),
+    setAudioElement: vi.fn(),
+    setMuted: vi.fn(),
+    setBackgroundSound,
+    enableAudio: vi.fn()
+  })
+}))
+
+import Monitor from '../pages/monitor.vue'
+
+const mountPage = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+const toggleOf = (wrapper: ReturnType<typeof mountPage>) =>
+  wrapper.findAll('footer button').find(button => button.text().startsWith('Background sound'))
+
+describe('Background sound toggle on the monitor page', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    viewer.native = true
+    backgroundSound.value = true
+  })
+
+  it('shows only on native iOS, with its explanation', () => {
+    const native = mountPage()
+    expect(toggleOf(native)).toBeTruthy()
+    expect(native.find('footer').text()).toContain('keeps playing when you leave the app or lock your phone, alongside other apps')
+    expect(native.find('footer').text()).toContain('plays only while RiseLight is open')
+    native.unmount()
+
+    viewer.native = false
+    const web = mountPage()
+    expect(toggleOf(web)).toBeUndefined()
+    expect(web.find('footer').text()).not.toContain('Background sound')
+    web.unmount()
+  })
+
+  it('reads On and pressed when enabled, and flips it on click', async () => {
+    const wrapper = mountPage()
+    const toggle = toggleOf(wrapper)!
+    expect(toggle.text()).toBe('Background sound: On')
+    expect(toggle.attributes('aria-pressed')).toBe('true')
+    await toggle.trigger('click')
+    expect(setBackgroundSound).toHaveBeenCalledWith(false)
+    wrapper.unmount()
+  })
+
+  it('reads Off and not pressed when disabled, and turns it on at click', async () => {
+    backgroundSound.value = false
+    const wrapper = mountPage()
+    const toggle = toggleOf(wrapper)!
+    expect(toggle.text()).toBe('Background sound: Off')
+    expect(toggle.attributes('aria-pressed')).toBe('false')
+    await toggle.trigger('click')
+    expect(setBackgroundSound).toHaveBeenCalledWith(true)
+    wrapper.unmount()
+  })
+})

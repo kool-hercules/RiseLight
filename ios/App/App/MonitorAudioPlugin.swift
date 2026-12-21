@@ -10,6 +10,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMuted", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise)
     ]
@@ -63,6 +64,17 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    @objc func setBackgroundAudio(_ call: CAPPluginCall) {
+        guard let enabled = call.getBool("enabled") else {
+            call.reject("enabled is required")
+            return
+        }
+        onMain { [self] in
+            sharedController().setBackgroundAudio(enabled)
+            call.resolve()
+        }
+    }
+
     @objc func getStatus(_ call: CAPPluginCall) {
         onMain { [self] in
             call.resolve(sharedController().status.dictionary)
@@ -70,7 +82,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func setAudioMode(_ call: CAPPluginCall) {
-        guard let mode = AudioSessionMode(rawValue: call.getString("mode") ?? "") else {
+        // 'parent' is applied by the controller itself, never from JS.
+        guard let mode = AudioSessionMode(rawValue: call.getString("mode") ?? ""), mode != .parent else {
             call.reject("mode must be 'light' or 'nursery'")
             return
         }

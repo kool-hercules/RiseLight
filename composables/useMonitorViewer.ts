@@ -13,9 +13,30 @@ import type { PluginListenerHandle } from '@capacitor/core'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
+import { getBrowserStorage } from '../utils/settings'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
+
+export const BACKGROUND_SOUND_STORAGE_KEY = 'riselight-monitor-background-sound'
+
+// Per device, on by default. Storage can throw (private mode): then the choice
+// just lasts until reload.
+const readBackgroundSound = (): boolean => {
+  try {
+    return getBrowserStorage()?.getItem(BACKGROUND_SOUND_STORAGE_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+const writeBackgroundSound = (enabled: boolean): void => {
+  try {
+    getBrowserStorage()?.setItem(BACKGROUND_SOUND_STORAGE_KEY, enabled ? '1' : '0')
+  } catch {
+    // Private mode or a full quota.
+  }
+}
 
 // Devices the server refused while this app is open, shared by every viewer
 // instance so leaving and reopening the monitor cannot restart them. Pairing
@@ -36,10 +57,16 @@ export const useMonitorViewer = () => {
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
   const nativeError = ref<string | null>(null)
+  // iOS: keep playing with the app in the background or the phone locked.
+  const backgroundSound = ref(readBackgroundSound())
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
-  // a lock-screen stop is not undone by the video connection's own retries.
+  // a stop from native (revocation, teardown) is not undone by the video
+  // connection's own retries.
   let nativeStarted = false
+  // Bumped by every native start and stop, so a start still waiting on the
+  // Background sound call never lands after a stop (leaving, unmount).
+  let nativeAttempt = 0
   // Bumped by every connect, disconnect and revocation, so a request still in
   // flight from an earlier attempt can never overwrite a later state.
   let connectAttempt = 0
@@ -77,6 +104,7 @@ export const useMonitorViewer = () => {
   }
 
   const stopNativeAudio = (): void => {
+    nativeAttempt++
     if (nativeAudio) void MonitorAudio.stop().catch(() => undefined)
   }
 
@@ -108,6 +136,14 @@ export const useMonitorViewer = () => {
     nativeStarted = true
     nativeError.value = null
     nativeListener ??= MonitorAudio.addListener('statusChange', applyNativeStatus)
+    const current = ++nativeAttempt
+    // The setting must be in place before audio starts, so it applies from the
+    // first background transition.
+    await MonitorAudio.setBackgroundAudio({ enabled: backgroundSound.value }).catch(() => undefined)
+    // Stopped, left, unmounted, refused or re-paired while that was in flight:
+    // starting now would play with nothing left to stop it.
+    if (current !== nativeAttempt || disposed || isRefused(credential.deviceId) ||
+      credentials.credential.value?.deviceId !== credential.deviceId) return
     try {
       applyNativeStatus(await MonitorAudio.start({
         apiBase: monitorApiBase(),
@@ -267,6 +303,12 @@ export const useMonitorViewer = () => {
     if (audioElement && audioTrack) audioTrack.attach(audioElement)
   }
 
+  const setBackgroundSound = (enabled: boolean): void => {
+    backgroundSound.value = enabled
+    writeBackgroundSound(enabled)
+    if (nativeAudio) void MonitorAudio.setBackgroundAudio({ enabled }).catch(() => undefined)
+  }
+
   const setMuted = (value: boolean): void => {
     muted.value = value
     if (nativeAudio) {
@@ -308,7 +350,7 @@ export const useMonitorViewer = () => {
     nativeStatus: readonly(nativeStatus),
     /** Why native audio failed to start, if it did. */
     nativeError: readonly(nativeError),
-    /** Native audio exists but is not playing (stopped from the lock screen, say). */
+    /** Native audio exists but is not playing (it stopped, or failed to start). */
     nativeAudioStopped: computed(() => nativeAudio && state.value !== 'error' && nativeStatus.value?.state === 'stopped'),
     loadCredential: credentials.load,
     saveCredential: credentials.save,
@@ -319,6 +361,8 @@ export const useMonitorViewer = () => {
     setVideoElement,
     setAudioElement,
     setMuted,
+    backgroundSound: readonly(backgroundSound),
+    setBackgroundSound,
     enableAudio
   }
 }

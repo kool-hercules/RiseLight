@@ -2,30 +2,43 @@ import AVFoundation
 
 /// The app-wide AVAudioSession setup for each way RiseLight is used.
 enum AudioSessionMode: String {
-    /// Light sounds and the parent's nursery audio: playback only, so it plays
-    /// with the ring/silent switch on silent and keeps playing when locked
-    /// (UIBackgroundModes=audio). Bluetooth headphones (A2DP) route
-    /// automatically, and the speaker takes over when they disconnect.
+    /// Light sounds: playback only, so it plays with the ring/silent switch on
+    /// silent and keeps playing when locked (UIBackgroundModes=audio).
+    /// Bluetooth headphones (A2DP) route automatically, and the speaker takes
+    /// over when they disconnect.
     case light
+    /// The parent's nursery audio: the same playback session, but mixable, so
+    /// a video or music in another app keeps playing alongside the nursery
+    /// instead of interrupting it. Calls and Siri still do.
+    case parent
     /// Acting as the nursery: the web view captures the microphone.
     case nursery
 
     private var category: AVAudioSession.Category {
-        self == .light ? .playback : .playAndRecord
+        self == .nursery ? .playAndRecord : .playback
     }
 
     private var options: AVAudioSession.CategoryOptions {
-        self == .light ? [] : [.defaultToSpeaker, .allowBluetoothHFP]
+        switch self {
+        case .light: []
+        case .parent: [.mixWithOthers]
+        case .nursery: [.defaultToSpeaker, .allowBluetoothHFP]
+        }
     }
 
     /// The mode the app last asked for: what a media-services reset restores.
     private(set) static var intended: AudioSessionMode = .light
+
+    /// True after a successful `deactivate()` until the next `apply`: nothing
+    /// should reactivate the session (a media-services reset, say) meanwhile.
+    private(set) static var isDeactivated = false
 
     /// Applies the mode unless the session is already in it. Compares the live
     /// session (not a cached value), since iOS, WebKit and media-services
     /// resets can change the category behind our back.
     static func apply(_ mode: AudioSessionMode, force: Bool = false) {
         intended = mode
+        isDeactivated = false
         let session = AVAudioSession.sharedInstance()
         guard force || session.category != mode.category || session.categoryOptions != mode.options else { return }
         do {
@@ -34,6 +47,44 @@ enum AudioSessionMode: String {
         } catch {
             // Non-fatal: audio just won't survive backgrounding.
             print("RiseLight: failed to configure audio session for \(mode): \(error)")
+        }
+    }
+
+    /// Sets the mode's category without activating the session, so nothing
+    /// else is interrupted until something actually plays (WebKit activates it
+    /// for a light sound). Leaves `isDeactivated` as it is.
+    static func prepare(_ mode: AudioSessionMode) {
+        intended = mode
+        do {
+            try AVAudioSession.sharedInstance().setCategory(mode.category, mode: .default, options: mode.options)
+        } catch {
+            print("RiseLight: failed to set audio category for \(mode): \(error)")
+        }
+    }
+
+    /// Gives the audio session back (other apps' audio resumes) without
+    /// touching its category. iOS refuses while audio I/O is still running
+    /// (a WebRTC engine shutting down, say): returns false then, so the caller
+    /// can retry once that I/O has stopped.
+    @discardableResult
+    static func deactivate() -> Bool {
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            isDeactivated = true
+            return true
+        } catch {
+            print("RiseLight: failed to deactivate the audio session: \(error)")
+            return false
+        }
+    }
+
+    /// After a media-services reset (which drops the category): restores the
+    /// intended mode, reactivating only if the session had not been given back.
+    static func restoreAfterReset() {
+        if isDeactivated {
+            prepare(intended)
+        } else {
+            apply(intended, force: true)
         }
     }
 }
