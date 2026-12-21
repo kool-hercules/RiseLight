@@ -31,7 +31,10 @@ export interface PairingRequest {
 export interface PairingInvite {
   invite: string
   qrPayload: string
+  /** Absolute expiry on the server's clock; only a fallback for the countdown. */
   expiresAt: string
+  /** How long the invite lives from the moment the server created it (300). */
+  expiresInSeconds?: number
 }
 
 export interface MediaTokenResponse {

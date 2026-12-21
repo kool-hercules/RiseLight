@@ -205,8 +205,8 @@ onBeforeUnmount(() => {
       </p>
 
       <p v-if="pinned" class="first-run-hint mt-8" role="status">
-        <template v-if="childLock">Hold the clock for 3 seconds to open these controls later.</template>
-        <template v-else>Tap anywhere to open these controls later.</template>
+        <template v-if="childLock">Hold the top-right corner for 2 seconds to open these controls later.</template>
+        <template v-else>Tap anywhere to open these controls later. Hold the top-right corner for 2 seconds to lock the screen.</template>
       </p>
     </div>
 

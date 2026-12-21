@@ -120,6 +120,48 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect(rows[0].last_seen_at).not.toBeNull()
   })
 
+  it('retires earlier unused invitations when a new one is created', async () => {
+    const monitor = await newMonitor()
+    const make = async () => (await (await invites(post('/pairing-invites', {}, auth(monitor)), context())).json() as { invite: string }).invite
+    const tryRedeem = (invite: string) => redeem(post('/pairing-invites/redeem', {
+      invite, deviceName: 'Phone', deviceSecret: randomSecret()
+    }), context())
+
+    const a = await make()
+    const b = await make()
+    expect((await tryRedeem(a)).status).toBe(410)
+    expect((await tryRedeem(b)).status).toBe(202)
+  })
+
+  it('only retires invitations of the same household', async () => {
+    const first = await newMonitor()
+    const second = await newMonitor()
+    const make = async (who: DeviceCredential) => (await (await invites(post('/pairing-invites', {}, auth(who)), context())).json() as { invite: string }).invite
+    const a = await make(first)
+    await make(second)
+    const redeemed = await redeem(post('/pairing-invites/redeem', {
+      invite: a, deviceName: 'Phone', deviceSecret: randomSecret()
+    }), context())
+    expect(redeemed.status).toBe(202)
+  })
+
+  it('leaves an already used invitation and its request alone when a new one is created', async () => {
+    const monitor = await newMonitor()
+    const { requestId } = await requestAccess(monitor, 'Mom iPhone')
+    await invites(post('/pairing-invites', {}, auth(monitor)), context())
+    const { rows } = await pool.query('select status::text as status from pairing_requests where id = $1', [requestId])
+    expect(rows[0].status).toBe('pending')
+  })
+
+  it('returns the invitation lifetime as a duration as well as an absolute expiry', async () => {
+    const monitor = await newMonitor()
+    const response = await invites(post('/pairing-invites', {}, auth(monitor)), context())
+    const body = await response.json() as { expiresAt: string; expiresInSeconds: number }
+    expect(body.expiresInSeconds).toBe(300)
+    expect(Date.parse(body.expiresAt) - Date.now()).toBeGreaterThan(290_000)
+    expect(Date.parse(body.expiresAt) - Date.now()).toBeLessThanOrEqual(300_000)
+  })
+
   it('lets an invitation be used exactly once, even when redeemed concurrently', async () => {
     const monitor = await newMonitor()
     const inviteResponse = await invites(post('/pairing-invites', {}, auth(monitor)), context())

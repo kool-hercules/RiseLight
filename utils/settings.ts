@@ -56,7 +56,7 @@ export const createDefaultSettings = (): Settings => ({
   autoSchedule: true,
   lastNapMinutes: 60,
   ambientAutoStart: true,
-  childLock: true,
+  childLock: false,
   sceneEnabled: true,
   monitorEnabled: false,
   chimeEnabled: false,

@@ -1,5 +1,9 @@
-import { ref } from 'vue'
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { computed, defineComponent, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import NightLight from '../components/NightLight.vue'
+import { useParentLayer } from '../composables/useParentLayer'
 import { createNightLightRuntime } from '../composables/useNightLight'
 import { OVERRIDE_STORAGE_KEY } from '../utils/override'
 import { createDefaultSchedule, createDefaultSettings } from '../utils/settings'
@@ -290,3 +294,171 @@ describe('plan labels', () => {
     runtime.dispose()
   })
 })
+
+// The kid screen's tap and corner-hold rules, through the real component.
+describe('NightLight child lock', () => {
+  enableAutoUnmount(afterEach)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const screenProps = (childLock: boolean) => ({
+    currentColor: '#ff3b30',
+    brightness: 0.2,
+    isLit: true,
+    isPreview: false,
+    currentTime: new Date(2026, 9, 16, 23),
+    childLock,
+    announcement: '',
+    needsAudioUnlock: false,
+    screenMaySleep: false
+  })
+
+  const mountScreen = (childLock: boolean) => mount(NightLight, { props: screenProps(childLock), attachTo: document.body })
+
+  const corner = (wrapper: ReturnType<typeof mountScreen>) => wrapper.find('button.hold-target')
+
+  const holdCorner = async (wrapper: ReturnType<typeof mountScreen>, ms = 2_000) => {
+    const target = corner(wrapper)
+    await target.trigger('pointerdown', { clientX: 10, clientY: 10, pointerId: 1 })
+    vi.advanceTimersByTime(ms)
+    await target.trigger('pointerup')
+    await target.trigger('click')
+  }
+
+  it('locked: taps anywhere, including a short tap on the corner, do nothing', async () => {
+    const wrapper = mountScreen(true)
+    await wrapper.find('.night-light').trigger('click')
+    await wrapper.find('.time-display').trigger('click')
+    await holdCorner(wrapper, 100)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+    expect(wrapper.emitted('lock')).toBeUndefined()
+  })
+
+  it('locked: a 2 s corner hold reveals once and never asks to change the lock', async () => {
+    const wrapper = mountScreen(true)
+    await holdCorner(wrapper)
+    expect(wrapper.emitted('reveal')).toHaveLength(1)
+    expect(wrapper.emitted('lock')).toBeUndefined()
+  })
+
+  it('unlocked: a tap anywhere reveals the controls', async () => {
+    const wrapper = mountScreen(false)
+    await wrapper.find('.night-light').trigger('click')
+    expect(wrapper.emitted('reveal')).toHaveLength(1)
+  })
+
+  it('unlocked: a short tap on the corner reveals exactly once', async () => {
+    const wrapper = mountScreen(false)
+    await holdCorner(wrapper, 100)
+    expect(wrapper.emitted('reveal')).toHaveLength(1)
+    expect(wrapper.emitted('lock')).toBeUndefined()
+  })
+
+  it('unlocked: a completed corner hold asks to lock and does NOT reveal on release', async () => {
+    const wrapper = mountScreen(false)
+    await holdCorner(wrapper)
+    expect(wrapper.emitted('lock')).toHaveLength(1)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+  })
+
+  it('unlocked: the keyboard hold locks and does not reveal', async () => {
+    const wrapper = mountScreen(false)
+    await corner(wrapper).trigger('keydown', { key: 'Enter' })
+    vi.advanceTimersByTime(2_000)
+    await corner(wrapper).trigger('keyup', { key: 'Enter' })
+    expect(wrapper.emitted('lock')).toHaveLength(1)
+    expect(wrapper.emitted('reveal')).toBeUndefined()
+  })
+
+  it('locked: the keyboard hold reveals and does not change the lock', async () => {
+    const wrapper = mountScreen(true)
+    await corner(wrapper).trigger('keydown', { key: ' ' })
+    vi.advanceTimersByTime(2_000)
+    await corner(wrapper).trigger('keyup', { key: ' ' })
+    expect(wrapper.emitted('reveal')).toHaveLength(1)
+    expect(wrapper.emitted('lock')).toBeUndefined()
+  })
+
+  it('the clock is display-only: no button, no pointer events', () => {
+    const wrapper = mountScreen(false)
+    expect(wrapper.find('.clock-corner button').exists()).toBe(false)
+    expect(wrapper.find('.clock-corner .time-display').exists()).toBe(true)
+  })
+
+  // The whole visit, wired the way pages/index.vue wires it: the setting is only
+  // ever changed by `lock`, so a locked visit leaves it locked.
+  it('locked: the hold opens the controls for this visit only; once they hide a tap does nothing', async () => {
+    const settings = ref(createDefaultSettings())
+    settings.value.childLock = true
+    const parentLayer = useParentLayerHarness(settings)
+    const wrapper = mount(parentLayer.Harness, { attachTo: document.body })
+
+    await holdCorner(wrapper as never)
+    expect(parentLayer.layer.parentVisible.value).toBe(true)
+    expect(settings.value.childLock).toBe(true)
+
+    parentLayer.layer.closeParent()
+    await wrapper.vm.$nextTick()
+    expect(parentLayer.layer.parentVisible.value).toBe(false)
+    await wrapper.find('.night-light').trigger('click')
+    await holdCorner(wrapper as never, 100)
+    expect(parentLayer.layer.parentVisible.value).toBe(false)
+    expect(settings.value.childLock).toBe(true)
+  })
+
+  it('unlocked: the hold turns the lock on (persisted setting) without opening the controls', async () => {
+    const settings = ref(createDefaultSettings())
+    expect(settings.value.childLock).toBe(false)
+    const parentLayer = useParentLayerHarness(settings)
+    const wrapper = mount(parentLayer.Harness, { attachTo: document.body })
+
+    await holdCorner(wrapper as never)
+    expect(settings.value.childLock).toBe(true)
+    expect(parentLayer.layer.parentVisible.value).toBe(false)
+    // Now locked: taps do nothing.
+    await wrapper.find('.night-light').trigger('click')
+    expect(parentLayer.layer.parentVisible.value).toBe(false)
+  })
+})
+
+// NightLight + useParentLayer + a settings ref, wired like pages/index.vue.
+const useParentLayerHarness = (settings: ReturnType<typeof ref<ReturnType<typeof createDefaultSettings>>>) => {
+  const holder = {} as { layer: ReturnType<typeof useParentLayer> }
+  const Harness = defineComponent({
+    components: { NightLight },
+    setup() {
+      holder.layer = useParentLayer({
+        childLock: computed(() => settings.value!.childLock),
+        isSettingsOpen: ref(false),
+        toggleSettings: () => undefined,
+        stopPreview: () => undefined,
+        firstRun: { pinned: ref(false), dismiss: () => undefined },
+        toggleLight: () => undefined
+      })
+      return {
+        settings,
+        openParent: holder.layer.openParent,
+        lockOn: () => { settings.value!.childLock = true },
+        props: computed(() => ({
+          currentColor: '#ff3b30',
+          brightness: 0.2,
+          isLit: true,
+          isPreview: false,
+          currentTime: new Date(2026, 9, 16, 23),
+          childLock: settings.value!.childLock,
+          announcement: '',
+          needsAudioUnlock: false,
+          screenMaySleep: false
+        }))
+      }
+    },
+    template: '<NightLight v-bind="props" @reveal="openParent" @lock="lockOn" />'
+  })
+  return { Harness, get layer() { return holder.layer } }
+}

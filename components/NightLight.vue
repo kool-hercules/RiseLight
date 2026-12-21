@@ -10,14 +10,17 @@
          itself carries no text. -->
     <p class="sr-only" aria-live="polite">{{ announcement }}</p>
 
-    <!-- Dim clock, doubling as the child-lock target. Tinted by the light at
-         night (no added white/blue), near-invisible and slowly drifting while
-         idle so a plugged-in screen never burns in. -->
+    <!-- Dim clock: display only. Tinted by the light at night (no added
+         white/blue), near-invisible and slowly drifting while idle so a
+         plugged-in screen never burns in. Taps pass through it. -->
     <div class="clock-corner" :style="clockStyle">
-      <HoldToUnlock :locked="childLock" @unlock="$emit('reveal')">
-        <span class="time-display">{{ currentTimeDisplay }}</span>
-      </HoldToUnlock>
+      <span class="time-display">{{ currentTimeDisplay }}</span>
     </div>
+
+    <!-- Invisible top-right corner target. Locked: a 2 s hold opens the parent
+         controls for this visit. Unlocked: a 2 s hold turns the lock on, a
+         short tap opens the controls. -->
+    <CornerLockHold :locked="childLock" @lock="$emit('lock')" @reveal="$emit('reveal')" />
 
     <!-- Status badges: tiny and dim so they never wake anyone. -->
     <div class="status-badges">
@@ -40,7 +43,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { LightColor } from '../types'
-import HoldToUnlock from './HoldToUnlock.vue'
+import CornerLockHold from './CornerLockHold.vue'
 
 interface Props {
   currentColor: LightColor
@@ -58,6 +61,7 @@ const props = defineProps<Props>()
 
 defineEmits<{
   reveal: []
+  lock: []
 }>()
 
 const DRIFT_PERIOD_MS = 10 * 60 * 1000
@@ -101,6 +105,7 @@ const currentTimeDisplay = computed(() =>
   top: max(0.5rem, env(safe-area-inset-top, 0.5rem));
   right: max(0.5rem, env(safe-area-inset-right, 0.5rem));
   transition: transform 2s ease, opacity 1s ease, color 1s ease;
+  pointer-events: none;
 }
 
 .time-display {

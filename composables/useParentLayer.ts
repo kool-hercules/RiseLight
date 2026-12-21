@@ -73,9 +73,10 @@ export const useParentLayer = (options: {
     }
   }
 
-  // Settings and help auto-close after a minute untouched while the child lock is
-  // on, so a panel left open can't become the kid's toy. Closing settings also
-  // stops any preview. They return to the kid screen, not the parent layer.
+  // Settings and help auto-close after a minute untouched, whatever the child
+  // lock says, so a panel left open can't become the kid's toy or hold a
+  // preview. Closing settings also stops any preview. They return to the kid
+  // screen, not the parent layer.
   let panelIdleTimer: ReturnType<typeof setTimeout> | null = null
 
   const clearPanelIdle = () => {
@@ -87,7 +88,7 @@ export const useParentLayer = (options: {
 
   const armPanelIdle = () => {
     clearPanelIdle()
-    if (childLock.value && (isSettingsOpen.value || showHelp.value)) {
+    if (isSettingsOpen.value || showHelp.value) {
       panelIdleTimer = setTimeout(() => {
         closeHelp()
         closeSettings()

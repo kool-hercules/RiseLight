@@ -5,9 +5,11 @@ import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
+import { useNightView } from '../composables/useNightView'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
+const nightView = useNightView()
 const video = ref<HTMLVideoElement | null>(null)
 const audio = ref<HTMLAudioElement | null>(null)
 const scanVideo = ref<HTMLVideoElement | null>(null)
@@ -31,6 +33,7 @@ const linkInvite = ref<string | null>(null)
 const confirmingLeave = ref(false)
 let scannerControls: IScannerControls | null = null
 let statusTimer: ReturnType<typeof setTimeout> | null = null
+let familyPoll: ReturnType<typeof setInterval> | null = null
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
@@ -139,10 +142,16 @@ onMounted(async () => {
     linkInvite.value = parsePairingPayload(invited)
     if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
   }
+  // While the owner's invite code is on screen, watch for it being used so a
+  // spent code comes down and the approval card shows.
+  familyPoll = setInterval(() => {
+    if (showFamily.value && family.inviteQr.value && !family.inviteExpired.value) void family.refresh()
+  }, 5000)
   await viewer.loadCredential()
   if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
 })
 onBeforeUnmount(() => {
+  if (familyPoll) clearInterval(familyPoll)
   stopScan()
   if (statusTimer) clearTimeout(statusTimer)
 })
@@ -197,7 +206,7 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else>
-      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" autoplay playsinline muted />
+      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
@@ -230,6 +239,7 @@ onBeforeUnmount(() => {
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
           {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
         </button>
+        <button class="monitor-round-button" :aria-pressed="nightView.enabled.value" @click="nightView.toggle">Night view</button>
         <button v-if="viewer.audioBlocked.value || viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
@@ -239,8 +249,15 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">Family access</h2>
           <button @click="showFamily = false">Done</button>
         </div>
-        <button class="control-button w-full" @click="family.makeInvite">Invite another device</button>
-        <img v-if="family.inviteQr.value" :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto my-4 rounded-xl">
+        <button class="control-button w-full disabled:opacity-50" :disabled="family.busy.value" @click="family.makeInvite">Invite another device</button>
+        <div v-if="family.inviteQr.value && !family.inviteExpired.value" class="my-4 text-center">
+          <img :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto rounded-xl">
+          <p class="text-sm mt-2 tabular-nums" role="timer">Expires in {{ family.inviteCountdown.value }}</p>
+        </div>
+        <div v-else-if="family.inviteExpired.value" class="my-4 text-center">
+          <p class="text-sm" role="status">Code expired</p>
+          <button class="control-button w-full mt-2" :disabled="family.busy.value" @click="family.makeInvite">New code</button>
+        </div>
         <div v-for="request in family.pending.value" :key="request.id" class="rounded-xl bg-white/10 p-3 mt-3">
           <p>{{ request.displayName }}</p>
           <p class="font-mono text-xl tracking-widest my-2">{{ request.fingerprint }}</p>
@@ -282,6 +299,7 @@ onBeforeUnmount(() => {
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }
+.monitor-round-button[aria-pressed='true'] { @apply bg-white/25; }
 .monitor-leave { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-top: max(1.25rem, env(safe-area-inset-top)); }
 @keyframes monitor-pulse { 0%, 100% { transform: scale(.85); opacity: .45; } 50% { transform: scale(1.1); opacity: 1; } }

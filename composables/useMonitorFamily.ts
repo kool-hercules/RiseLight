@@ -1,4 +1,4 @@
-import { computed, readonly, ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, readonly, ref } from 'vue'
 import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
 import { DEVICE_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
@@ -9,10 +9,86 @@ const pending = ref<PairingRequest[]>([])
 const invite = ref<PairingInvite | null>(null)
 const inviteQr = ref<string | null>(null)
 const busy = ref(false)
+let latestInviteRequest = 0
 const error = ref<string | null>(null)
+
+// Invitations are single-use and live for five minutes (pairing-invites.ts).
+const INVITE_TTL_MS = 5 * 60_000
+// The countdown ends this much before the server's deadline (network latency
+// and the gap between the server stamping it and this device receiving it), so
+// a code is never shown alive after it has died.
+const INVITE_MARGIN_MS = 5_000
+
+// Two clocks, kept apart. The countdown runs on THIS device's clock from the
+// moment the invite arrived plus the server's duration, so a device clock that
+// is minutes fast or slow can neither hide a live code nor keep a dead one.
+// Whether a request used the code is judged on the SERVER's clock only
+// (request createdAt vs the invite's server-side creation time).
+const deadline = ref<number | null>(null)
+let createdOnServerAt: number | null = null
+
+const startInvite = (created: PairingInvite, receivedAt: number): void => {
+  const ttlMs = typeof created.expiresInSeconds === 'number' ? created.expiresInSeconds * 1000 : null
+  deadline.value = ttlMs === null ? Date.parse(created.expiresAt) : receivedAt + ttlMs - INVITE_MARGIN_MS
+  createdOnServerAt = Date.parse(created.expiresAt) - (ttlMs ?? INVITE_TTL_MS)
+}
+
+// Ticks once a second, but only while an unexpired invite is on screen.
+const now = ref(Date.now())
+let ticker: ReturnType<typeof setInterval> | null = null
+let consumers = 0
+
+const stopTicker = (): void => {
+  if (ticker) {
+    clearInterval(ticker)
+    ticker = null
+  }
+}
+
+const syncTicker = (): void => {
+  const expiry = deadline.value
+  now.value = Date.now()
+  if (expiry === null || now.value >= expiry || consumers === 0) {
+    stopTicker()
+    return
+  }
+  if (!ticker) {
+    ticker = setInterval(syncTicker, 1000)
+  }
+}
+
+const clearInvite = (): void => {
+  invite.value = null
+  inviteQr.value = null
+  deadline.value = null
+  createdOnServerAt = null
+  stopTicker()
+}
+
+const inviteSecondsLeft = computed(() => {
+  const expiry = deadline.value
+  return expiry === null ? 0 : Math.max(0, Math.ceil((expiry - now.value) / 1000))
+})
+// True only for an invite that existed and ran out; there is no "expired" with no invite.
+const inviteExpired = computed(() => invite.value !== null && inviteSecondsLeft.value === 0)
+const inviteCountdown = computed(() => {
+  const seconds = inviteSecondsLeft.value
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+})
 
 export const useMonitorFamily = () => {
   const credentials = useMonitorCredential()
+  if (getCurrentInstance()) {
+    consumers += 1
+    syncTicker()
+    onBeforeUnmount(() => {
+      consumers -= 1
+      if (consumers <= 0) {
+        consumers = 0
+        stopTicker()
+      }
+    })
+  }
   const canManage = computed(() => ['monitor', 'owner'].includes(credentials.credential.value?.role ?? ''))
 
   const initialize = async (displayName = 'Nursery'): Promise<void> => {
@@ -37,6 +113,12 @@ export const useMonitorFamily = () => {
       const response = await getFamilyDevices(credential)
       devices.value = response.devices
       pending.value = response.pending
+      // A request newer than the invitation means someone used it: the code is
+      // spent, so take it down and let the approve/reject card take its place.
+      const createdAt = createdOnServerAt
+      if (createdAt !== null && response.pending.some(request => Date.parse(request.createdAt) >= createdAt)) {
+        clearInvite()
+      }
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : 'Could not load family access'
     }
@@ -44,17 +126,33 @@ export const useMonitorFamily = () => {
 
   const makeInvite = async (): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential) return
+    if (!credential || busy.value) return
+    // Only the newest call may touch the invite or QR: busy is shared with the
+    // other family actions, so an older call can still be in flight when a
+    // newer one starts, and its late result or failure must not clobber it.
+    const requestId = ++latestInviteRequest
+    const isLatest = (): boolean => requestId === latestInviteRequest
     busy.value = true
     error.value = null
+    // Never leave an old code up: a failure below must show an error, not a
+    // QR that may already be used or expired.
+    clearInvite()
     try {
-      invite.value = await createPairingInvite(credential)
+      const created = await createPairingInvite(credential)
+      const receivedAt = Date.now()
       const { default: QRCode } = await import('qrcode')
-      inviteQr.value = await QRCode.toDataURL(invite.value.qrPayload, { width: 320, margin: 2 })
+      const qr = await QRCode.toDataURL(created.qrPayload, { width: 320, margin: 2 })
+      if (!isLatest()) return
+      inviteQr.value = qr
+      invite.value = created
+      startInvite(created, receivedAt)
+      syncTicker()
     } catch (cause) {
+      if (!isLatest()) return
+      clearInvite()
       error.value = cause instanceof Error ? cause.message : 'Could not create an invitation'
     } finally {
-      busy.value = false
+      if (isLatest()) busy.value = false
     }
   }
 
@@ -103,6 +201,9 @@ export const useMonitorFamily = () => {
     pending: readonly(pending),
     invite: readonly(invite),
     inviteQr: readonly(inviteQr),
+    inviteSecondsLeft,
+    inviteExpired,
+    inviteCountdown,
     busy: readonly(busy),
     error: readonly(error),
     loadCredential: credentials.load,

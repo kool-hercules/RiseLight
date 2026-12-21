@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, nextTick, ref } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { useParentLayer } from '../composables/useParentLayer'
+import { PANEL_IDLE_MS, useParentLayer } from '../composables/useParentLayer'
 
 const mountLayer = ({ pinned = false, childLock = true } = {}) => {
   const lock = ref(childLock)
@@ -181,12 +181,26 @@ describe('useParentLayer panel auto-close', () => {
     expect(layer.showHelp.value).toBe(false)
   })
 
-  it('never auto-closes while the child lock is off', async () => {
-    const { isSettingsOpen } = mountLayer({ childLock: false })
+  it('closes settings and the layer after 60 s while the child lock is off too', async () => {
+    const { layer, isSettingsOpen, stopPreview } = mountLayer({ childLock: false })
+    layer.openParent()
     isSettingsOpen.value = true
     await nextTick()
-    vi.advanceTimersByTime(10 * 60_000)
+    vi.advanceTimersByTime(59_999)
     expect(isSettingsOpen.value).toBe(true)
+    vi.advanceTimersByTime(PANEL_IDLE_MS - 59_999)
+    expect(isSettingsOpen.value).toBe(false)
+    expect(stopPreview).toHaveBeenCalled()
+    await nextTick()
+    expect(layer.parentVisible.value).toBe(false)
+  })
+
+  it('closes help after 60 s while the child lock is off too', async () => {
+    const { layer } = mountLayer({ childLock: false })
+    layer.openHelp()
+    await nextTick()
+    vi.advanceTimersByTime(PANEL_IDLE_MS)
+    expect(layer.showHelp.value).toBe(false)
   })
 
   it('turning the lock on arms the timer for a panel already open', async () => {
