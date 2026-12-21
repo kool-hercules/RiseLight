@@ -11,12 +11,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Playback by default: light sounds play on silent and keep playing
         // when locked. The nursery switches to play-and-record only while it
         // captures (MonitorAudio.setAudioMode), and the parent's native
-        // nursery audio keeps this playback session (NurseryAudioController).
+        // nursery audio switches to a mixable playback session while it runs
+        // (NurseryAudioController).
         AudioSessionMode.apply(.light)
         // A media-services reset drops the category: restore whichever mode
         // the app was in (the nursery keeps capturing; see also the
         // publisher, which recreates tracks the reset ended).
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+            guard !AudioSessionMode.isDeactivated else { return }
             AudioSessionMode.apply(AudioSessionMode.intended, force: true)
         }
         return true
