@@ -11,6 +11,8 @@ import {
   isValidBedtime,
   isValidOkayTime,
   loadSettingsFromStorage,
+  LOCK_DEFAULT_MIGRATION_KEY,
+  LOCK_RESET_NOTICE_KEY,
   parseSettingsJson,
   serializeSettings,
   saveSettingsToStorage
@@ -407,6 +409,126 @@ describe('child lock default', () => {
       parseSettingsJson(JSON.stringify({ version: 3, settings: { childLock } }))!.childLock
     expect(stored(true)).toBe(true)
     expect(stored(false)).toBe(false)
+  })
+})
+
+describe('one-time reset of the stored child lock', () => {
+  const lockedInstall = () => {
+    const custom = createDefaultSettings()
+    custom.childLock = true
+    custom.colors.night = '#123456'
+    custom.ambientSound = 'rain'
+    // What the previous build left behind: settings only, no reset marker
+    // (saveSettingsToStorage would now write one).
+    return new MemoryStorage({ [SETTINGS_STORAGE_KEY]: serializeSettings(custom) })
+  }
+
+  it('unlocks an existing install that saved childLock: true, keeping everything else', () => {
+    const storage = lockedInstall()
+    const loaded = loadSettingsFromStorage(storage)
+    expect(loaded.childLock).toBe(false)
+    expect(loaded.colors.night).toBe('#123456')
+    expect(loaded.ambientSound).toBe('rain')
+    // Persisted, so the next launch does not see the old value again.
+    expect(parseSettingsJson(storage.getItem(SETTINGS_STORAGE_KEY)!)!.childLock).toBe(false)
+    expect(storage.getItem(LOCK_DEFAULT_MIGRATION_KEY)).not.toBeNull()
+  })
+
+  it('runs once: a lock the parent turns on afterwards survives later launches', () => {
+    const storage = lockedInstall()
+    const first = loadSettingsFromStorage(storage)
+    first.childLock = true
+    saveSettingsToStorage(storage, first)
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+  })
+
+  it('marks a fresh install so its own lock choice is never reset', () => {
+    const storage = new MemoryStorage()
+    expect(loadSettingsFromStorage(storage).childLock).toBe(false)
+    expect(storage.getItem(LOCK_DEFAULT_MIGRATION_KEY)).not.toBeNull()
+    const settings = createDefaultSettings()
+    settings.childLock = true
+    saveSettingsToStorage(storage, settings)
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+  })
+
+  it('leaves a stored lock alone once the reset has already run', () => {
+    const storage = lockedInstall()
+    storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+  })
+
+  // A storage whose writes can be switched off, or aimed at one key.
+  const flaky = (initial: Record<string, string>) => {
+    const inner = new MemoryStorage(initial)
+    const control = { failAll: false, failKey: null as string | null }
+    const storage = {
+      getItem: (key: string) => inner.getItem(key),
+      removeItem: (key: string) => inner.removeItem(key),
+      setItem: (key: string, value: string) => {
+        if (control.failAll || control.failKey === key) {
+          throw new Error('quota')
+        }
+        inner.setItem(key, value)
+      }
+    }
+    return { storage, control }
+  }
+  const storedLocked = () => ({ [SETTINGS_STORAGE_KEY]: serializeSettings({ ...createDefaultSettings(), childLock: true }) })
+
+  it('flags a one-time notice when it actually reset a stored lock', () => {
+    const storage = lockedInstall()
+    loadSettingsFromStorage(storage)
+    expect(storage.getItem(LOCK_RESET_NOTICE_KEY)).toBe('1')
+  })
+
+  it('raises no notice for a fresh install or an install that was already unlocked', () => {
+    const fresh = new MemoryStorage()
+    loadSettingsFromStorage(fresh)
+    expect(fresh.getItem(LOCK_RESET_NOTICE_KEY)).toBeNull()
+
+    const unlocked = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: serializeSettings(createDefaultSettings()) })
+    loadSettingsFromStorage(unlocked)
+    expect(unlocked.getItem(LOCK_RESET_NOTICE_KEY)).toBeNull()
+  })
+
+  it('a failed reset save cannot later wipe a lock the parent turns on', () => {
+    const { storage, control } = flaky(storedLocked())
+    control.failAll = true
+    const first = loadSettingsFromStorage(storage)
+    expect(first.childLock).toBe(false)
+
+    // Storage recovers and the parent deliberately turns the lock on.
+    control.failAll = false
+    first.childLock = true
+    expect(saveSettingsToStorage(storage, first)).toBe(true)
+
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+    expect(loadSettingsFromStorage(storage).childLock).toBe(true)
+  })
+
+  it('a failed reset save is retried next launch when nothing was saved in between', () => {
+    const { storage, control } = flaky(storedLocked())
+    control.failAll = true
+    expect(loadSettingsFromStorage(storage).childLock).toBe(false)
+    control.failAll = false
+    expect(loadSettingsFromStorage(storage).childLock).toBe(false)
+    expect(parseSettingsJson(storage.getItem(SETTINGS_STORAGE_KEY)!)!.childLock).toBe(false)
+  })
+
+  it('what the session shows matches what was persisted when only the marker write fails', () => {
+    const { storage, control } = flaky(storedLocked())
+    control.failKey = LOCK_DEFAULT_MIGRATION_KEY
+    const loaded = loadSettingsFromStorage(storage)
+    expect(parseSettingsJson(storage.getItem(SETTINGS_STORAGE_KEY)!)!.childLock).toBe(false)
+    expect(loaded.childLock).toBe(false)
+  })
+
+  it('does not throw when storage rejects writes', () => {
+    const storage = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: serializeSettings({ ...createDefaultSettings(), childLock: true }) }, false, true)
+    expect(() => loadSettingsFromStorage(storage)).not.toThrow()
+    expect(loadSettingsFromStorage(storage).childLock).toBe(false)
   })
 })
 

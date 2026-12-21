@@ -5,6 +5,8 @@ import type { Page } from '@playwright/test'
 export const seedReturningParent = async (page: Page, extra: Record<string, unknown> = {}): Promise<void> => {
   await page.addInitScript(extra => {
     localStorage.setItem('riselight-onboarded', '1')
+    // The one-time lock reset has already run on this install, so a seeded lock stays.
+    localStorage.setItem('riselight-lock-default-v2', '1')
     localStorage.setItem('nightlight-settings', JSON.stringify({
       version: 2,
       settings: { ambientSound: 'white', ambientAutoStart: true, ...extra }

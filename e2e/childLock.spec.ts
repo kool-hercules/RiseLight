@@ -80,3 +80,28 @@ test.describe('child lock off (the default)', () => {
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
   })
 })
+
+test('an install that saved the old default (lock on) comes up unlocked', async ({ page }) => {
+  // The previous build saved childLock: true for everyone. No reset marker yet.
+  await page.addInitScript(() => {
+    if (localStorage.getItem('riselight-onboarded') === null) {
+      localStorage.setItem('riselight-onboarded', '1')
+      localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { childLock: true } }))
+    }
+  })
+  await page.goto(URL)
+  await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /to lock the screen/)
+  await page.mouse.click(200, 400)
+  await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+
+  // The parent is told once, and "Got it" keeps it gone on the next launch.
+  const notice = page.getByTestId('lock-reset-notice')
+  await expect(notice).toBeVisible()
+  await notice.getByRole('button', { name: 'Got it' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+  await page.reload()
+  await page.mouse.click(200, 400)
+  await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+  await expect(page.getByTestId('lock-reset-notice')).toHaveCount(0)
+})

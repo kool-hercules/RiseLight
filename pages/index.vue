@@ -39,6 +39,7 @@
       :is-sound-playing="isSoundPlaying"
       :screen-may-sleep="screenMaySleep"
       :pinned="showFirstRunHint"
+      :lock-reset-notice="lockResetNotice.show.value"
       :child-lock="settings.childLock"
       :brightness="isLit ? settings.brightness[currentState as LightMode] : null"
       :volume="settings.ambientVolume"
@@ -52,6 +53,7 @@
       @open-settings="handleToggleSettings"
       @open-help="openHelp"
       @close="closeParent"
+      @dismiss-lock-notice="lockResetNotice.dismiss"
     />
 
     <SettingsPanel
@@ -114,6 +116,7 @@ import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { useLockResetNotice } from '../composables/useLockResetNotice'
 
 const {
   settings,
@@ -132,6 +135,9 @@ const {
   updateLastNapMinutes,
   resetSettings
 } = useSettings()
+
+// Read after useSettings() has loaded (and possibly reset) the stored lock.
+const lockResetNotice = useLockResetNotice()
 
 const runtime = useNightLight(settings)
 const monitorPublisher = useMonitorPublisher(settings)

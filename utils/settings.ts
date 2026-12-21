@@ -2,6 +2,11 @@ import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
 import { AMBIENT_SOUND_IDS } from '../types'
 
 export const SETTINGS_STORAGE_KEY = 'nightlight-settings'
+// Written once the child lock's default flip has been applied to this install.
+export const LOCK_DEFAULT_MIGRATION_KEY = 'riselight-lock-default-v2'
+// Set when that reset actually turned a stored lock off, so the parent is told
+// once (it cannot be told apart from the old default, but they should know).
+export const LOCK_RESET_NOTICE_KEY = 'riselight-lock-reset-notice'
 export const SETTINGS_SCHEMA_VERSION = 3 as const
 
 export interface StorageLike {
@@ -352,6 +357,45 @@ export const getBrowserStorage = (): StorageLike | null => {
   }
 }
 
+// The lock used to default on, and every save writes the whole settings
+// object, so every existing install has `childLock: true` stored whether or not
+// the parent ever chose it. Once per install, that stored value is reset to the
+// new default (off) and persisted. The marker is written by every settings
+// save (before the settings themselves, see saveSettingsToStorage), so a lock
+// the parent turns on afterwards can never be mistaken for the old default,
+// even if this reset's own save failed and is being retried. The session always
+// continues with the reset value, so what it shows matches what it will save.
+const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings => {
+  try {
+    if (storage.getItem(LOCK_DEFAULT_MIGRATION_KEY) !== null) {
+      return loaded
+    }
+    if (!loaded.childLock) {
+      storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+      return loaded
+    }
+    const reset = { ...loaded, childLock: false }
+    try {
+      storage.setItem(LOCK_RESET_NOTICE_KEY, '1')
+    } catch {
+      // Best effort: a missing note must never block the reset itself.
+    }
+    if (!saveSettingsToStorage(storage, reset)) {
+      // Nothing persisted: disarm a marker that may have been written alone,
+      // so the reset is retried next launch.
+      try {
+        storage.removeItem(LOCK_DEFAULT_MIGRATION_KEY)
+      } catch {
+        // Storage is not writable at all; nothing to undo.
+      }
+    }
+    return reset
+  } catch {
+    // Unreadable or read-only storage: nothing can persist, so leave it.
+    return loaded
+  }
+}
+
 export const loadSettingsFromStorage = (storage: StorageLike | null): Settings => {
   if (!storage) {
     return createDefaultSettings()
@@ -359,11 +403,10 @@ export const loadSettingsFromStorage = (storage: StorageLike | null): Settings =
 
   try {
     const stored = storage.getItem(SETTINGS_STORAGE_KEY)
-    if (stored === null) {
-      return createDefaultSettings()
-    }
-
-    return parseSettingsJson(stored) ?? createDefaultSettings()
+    const loaded = stored === null
+      ? createDefaultSettings()
+      : parseSettingsJson(stored) ?? createDefaultSettings()
+    return applyLockDefaultOnce(storage, loaded)
   } catch (error) {
     console.warn('RiseLight: unable to read stored settings; using defaults.', error)
     return createDefaultSettings()
@@ -373,6 +416,16 @@ export const loadSettingsFromStorage = (storage: StorageLike | null): Settings =
 export const saveSettingsToStorage = (storage: StorageLike | null, settings: Settings): boolean => {
   if (!storage) {
     return false
+  }
+
+  // Any save of the user's own settings retires the lock-default reset. The
+  // marker goes first: if the settings write then fails, the reset merely stays
+  // unapplied; the other order could leave a deliberately chosen lock stored
+  // without a marker, to be wiped on the next launch.
+  try {
+    storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+  } catch {
+    // The settings write below fails the same way if storage is unusable.
   }
 
   try {

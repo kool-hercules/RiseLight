@@ -34,6 +34,7 @@ const props = defineProps<{
   isSoundPlaying: boolean
   screenMaySleep: boolean
   pinned: boolean
+  lockResetNotice?: boolean // an update turned the stored child lock off; tell the parent once
   childLock: boolean
   brightness: number | null // the current phase's brightness, null while dark
   volume: number
@@ -50,6 +51,7 @@ const emit = defineEmits<{
   'update-brightness': [value: number]
   'update-volume': [value: number]
   close: []
+  'dismiss-lock-notice': []
 }>()
 
 // The volume row's glyph moves with the sound that's playing.
@@ -204,6 +206,11 @@ onBeforeUnmount(() => {
         ● {{ monitorViewerCount }} {{ monitorViewerCount === 1 ? 'viewer' : 'viewers' }} watching
       </p>
 
+      <div v-if="lockResetNotice" class="lock-reset-notice mt-6" data-testid="lock-reset-notice" role="status">
+        <p>The child lock was turned off in this update. To lock the screen again, hold the top-right corner for 2 seconds, or switch Child lock on in Settings.</p>
+        <button type="button" class="settings-button px-4 text-sm text-white mt-2" @click="emit('dismiss-lock-notice')">Got it</button>
+      </div>
+
       <p v-if="pinned" class="first-run-hint mt-8" role="status">
         <template v-if="childLock">Hold the top-right corner for 2 seconds to open these controls later.</template>
         <template v-else>Tap anywhere to open these controls later. Hold the top-right corner for 2 seconds to lock the screen.</template>
@@ -290,6 +297,18 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(180, 83, 9, 0.5);
   border-radius: 0.6rem;
   padding: 0.5rem 0.75rem;
+}
+
+.lock-reset-notice {
+  max-width: 20rem;
+  margin-inline: auto;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: center;
 }
 
 .first-run-hint {
