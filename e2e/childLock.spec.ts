@@ -80,3 +80,17 @@ test.describe('child lock off (the default)', () => {
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
   })
 })
+
+test('an install that saved the old default (lock on) comes up unlocked', async ({ page }) => {
+  // The previous build saved childLock: true for everyone. No reset marker yet.
+  await page.addInitScript(() => {
+    if (localStorage.getItem('riselight-onboarded') === null) {
+      localStorage.setItem('riselight-onboarded', '1')
+      localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { childLock: true } }))
+    }
+  })
+  await page.goto(URL)
+  await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /to lock the screen/)
+  await page.mouse.click(200, 400)
+  await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+})

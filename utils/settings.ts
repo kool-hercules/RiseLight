@@ -2,6 +2,8 @@ import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
 import { AMBIENT_SOUND_IDS } from '../types'
 
 export const SETTINGS_STORAGE_KEY = 'nightlight-settings'
+// Written once the child lock's default flip has been applied to this install.
+export const LOCK_DEFAULT_MIGRATION_KEY = 'riselight-lock-default-v2'
 export const SETTINGS_SCHEMA_VERSION = 3 as const
 
 export interface StorageLike {
@@ -352,6 +354,32 @@ export const getBrowserStorage = (): StorageLike | null => {
   }
 }
 
+// The lock used to default on, and every save writes the whole settings
+// object, so every existing install has `childLock: true` stored whether or not
+// the parent ever chose it. Once per install, that stored value is reset to the
+// new default (off) and persisted; a marker records it so a lock the parent
+// turns on afterwards is never touched again. The settings are written first:
+// if that fails nothing is marked and the reset is retried next launch.
+const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings => {
+  try {
+    if (storage.getItem(LOCK_DEFAULT_MIGRATION_KEY) !== null) {
+      return loaded
+    }
+    if (!loaded.childLock) {
+      storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+      return loaded
+    }
+    const reset = { ...loaded, childLock: false }
+    if (saveSettingsToStorage(storage, reset)) {
+      storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+    }
+    return reset
+  } catch {
+    // Unreadable or read-only storage: nothing can persist, so leave it.
+    return loaded
+  }
+}
+
 export const loadSettingsFromStorage = (storage: StorageLike | null): Settings => {
   if (!storage) {
     return createDefaultSettings()
@@ -359,11 +387,10 @@ export const loadSettingsFromStorage = (storage: StorageLike | null): Settings =
 
   try {
     const stored = storage.getItem(SETTINGS_STORAGE_KEY)
-    if (stored === null) {
-      return createDefaultSettings()
-    }
-
-    return parseSettingsJson(stored) ?? createDefaultSettings()
+    const loaded = stored === null
+      ? createDefaultSettings()
+      : parseSettingsJson(stored) ?? createDefaultSettings()
+    return applyLockDefaultOnce(storage, loaded)
   } catch (error) {
     console.warn('RiseLight: unable to read stored settings; using defaults.', error)
     return createDefaultSettings()
