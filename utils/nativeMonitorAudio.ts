@@ -2,7 +2,8 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 
 // Bridge to ios/App/App/MonitorAudioPlugin.swift. On iOS the parent's nursery
 // audio plays natively, so it keeps going with the phone locked (the web view
-// is frozen in the background). The web view only shows video there.
+// is frozen in the background) and mixes with other apps' audio. The web view
+// only shows video there.
 
 export type NativeMonitorAudioState = 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
 
@@ -22,6 +23,12 @@ export interface MonitorAudioPlugin {
   start(options: { apiBase: string; deviceId: string; secret: string }): Promise<NativeMonitorAudioStatus>
   stop(): Promise<void>
   setMuted(options: { muted: boolean }): Promise<void>
+  /**
+   * Background sound. On: audio keeps playing when the app is in the background
+   * or the phone is locked. Off: it plays only while the app is open (it
+   * suspends in the background and resumes on return). Call before `start`.
+   */
+  setBackgroundAudio(options: { enabled: boolean }): Promise<void>
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */
   setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>
