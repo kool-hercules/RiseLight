@@ -189,7 +189,14 @@ export const useMonitorViewer = () => {
   const leave = async (): Promise<void> => {
     disconnect()
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
-    await credentials.clear()
+    try {
+      await credentials.clear()
+    } catch (cause) {
+      // The secret is still stored, so this device is still in the family:
+      // watch again, and let the caller say that leaving failed.
+      void connect()
+      throw cause
+    }
     state.value = 'disabled'
     error.value = null
     videoAvailable.value = false

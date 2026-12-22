@@ -47,13 +47,15 @@ const save = async (value: DeviceCredential): Promise<void> => {
 // Forgets this device's access: the stored secret, and any API response an
 // older service worker cached (one of them, an approved pairing request, holds
 // the same secret). The purge runs even if removing the secret fails, and that
-// failure still reaches the caller.
+// failure still reaches the caller. The credential in memory is only dropped
+// once the stored secret is gone: otherwise the page would look like it had
+// left while the next launch quietly rejoins the family.
 const clear = async (): Promise<void> => {
   try {
     await load()
     await SecureStorage.remove(STORAGE_KEY)
-  } finally {
     credential.value = null
+  } finally {
     await purgeCachedMonitorResponses()
   }
 }

@@ -105,11 +105,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (releaseSession && !previewTrack) await setNativeAudioMode('light')
   }
 
-  // Publishing is wanted only for the current, connected room of a monitor
-  // that is still on and mounted, with someone watching. Checked before each
-  // step, because any await is a chance to be switched off.
-  const wantsPublishing = (target: Room): boolean =>
-    !disposed && settings.value.monitorEnabled && room === target && target.state === 'connected' && viewerCount.value > 0
+  // Publishing is wanted only for the current room of a monitor that is still
+  // on and mounted, with someone watching. A publish starts only on a
+  // connected room; the checks after each await (any await is a chance to be
+  // switched off) let a brief LiveKit reconnect through, so a network blip
+  // mid-step does not stop the camera.
+  const stillWantsPublishing = (target: Room): boolean =>
+    !disposed && settings.value.monitorEnabled && room === target && target.state !== 'disconnected' && viewerCount.value > 0
+  const wantsPublishing = (target: Room): boolean => stillWantsPublishing(target) && target.state === 'connected'
 
   const syncPublishingNow = async (): Promise<void> => {
     const target = room
@@ -117,28 +120,39 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await stopPublishingNow()
       return
     }
+    try {
+      await publishTo(target)
+    } catch (cause) {
+      // Switched off (or the room replaced) mid-step: closing the room makes
+      // the publish in flight fail, which is not an error worth showing.
+      if (stillWantsPublishing(target)) throw cause
+      await stopPublishingNow()
+    }
+  }
+
+  const publishTo = async (target: Room): Promise<void> => {
     const { createLocalAudioTrack, createLocalVideoTrack, Track, TrackEvent, VideoPresets } = await liveKit()
-    if (!wantsPublishing(target)) return stopPublishingNow()
+    if (!stillWantsPublishing(target)) return stopPublishingNow()
     // iOS: microphone capture needs the record-capable audio session.
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
-    if (!wantsPublishing(target)) return stopPublishingNow()
+    if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (!videoTrack) {
       const created = await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
       created.on(TrackEvent.Ended, () => restartEnded(created))
       videoTrack = created
-      if (!wantsPublishing(target)) return stopPublishingNow()
+      if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
       await target.localParticipant.publishTrack(created, { source: Track.Source.Camera, simulcast: true })
-      if (!wantsPublishing(target)) return stopPublishingNow()
+      if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     if (!audioTrack) {
       const created = await createLocalAudioTrack(audioOptions())
       created.on(TrackEvent.Ended, () => restartEnded(created))
       audioTrack = created
-      if (!wantsPublishing(target)) return stopPublishingNow()
+      if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
       await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone })
-      if (!wantsPublishing(target)) return stopPublishingNow()
+      if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     void devices.refresh()
   }

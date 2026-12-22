@@ -418,6 +418,49 @@ describe('switching the nursery monitor off mid-connect', () => {
     expect(liveKit.created).toEqual({ video: 0, audio: 0 })
   })
 
+  it('stays switched off, with no error, when closing the room makes a publish in flight fail', async () => {
+    const settings = ref({ monitorEnabled: true })
+    const { publisher } = mountWith(settings)
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    let failPublish!: () => void
+    room.localParticipant.publishTrack.mockImplementationOnce(() => new Promise((_, reject) => {
+      failPublish = () => reject(new Error('engine not connected'))
+    }))
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(1))
+
+    settings.value = { monitorEnabled: false }
+    await idle()
+    failPublish()
+    await idle()
+
+    const [camera] = await videoTracks()
+    expect(camera.stop).toHaveBeenCalled()
+    expect(publisher().state.value).toBe('disabled')
+    expect(publisher().error.value).toBeNull()
+  })
+
+  it('keeps opening and publishing the camera through a brief reconnect', async () => {
+    mountWith(ref({ monitorEnabled: true }))
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    hold(liveKit.gate)
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await settle()
+
+    room.state = 'reconnecting'
+    liveKit.gate.release()
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    room.state = 'connected'
+
+    const [camera] = await videoTracks()
+    expect(camera.stop).not.toHaveBeenCalled()
+    expect(room.localParticipant.unpublishTrack).not.toHaveBeenCalled()
+  })
+
   it("does not let a replaced room's late disconnect stop the new room's camera or schedule a reconnect", async () => {
     const { publisher } = mountWith(ref({ monitorEnabled: true }))
     await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))

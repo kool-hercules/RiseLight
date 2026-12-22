@@ -10,6 +10,9 @@ const invite = ref<PairingInvite | null>(null)
 const inviteQr = ref<string | null>(null)
 const busy = ref(false)
 let latestInviteRequest = 0
+// Bumped by forget(): a family list request still in flight when this device
+// leaves must not write the old family back into memory.
+let familyGeneration = 0
 const error = ref<string | null>(null)
 
 // Invitations are single-use and live for five minutes (pairing-invites.ts).
@@ -69,6 +72,7 @@ const clearInvite = (): void => {
 // when this device leaves the family.
 const forget = (): void => {
   latestInviteRequest++
+  familyGeneration++
   clearInvite()
   devices.value = []
   pending.value = []
@@ -120,8 +124,10 @@ export const useMonitorFamily = () => {
   const refresh = async (): Promise<void> => {
     const credential = credentials.credential.value
     if (!credential || !canManage.value) return
+    const generation = familyGeneration
     try {
       const response = await getFamilyDevices(credential)
+      if (generation !== familyGeneration) return
       devices.value = response.devices
       pending.value = response.pending
       // A request newer than the invitation means someone used it: the code is
@@ -131,6 +137,7 @@ export const useMonitorFamily = () => {
         clearInvite()
       }
     } catch (cause) {
+      if (generation !== familyGeneration) return
       error.value = cause instanceof Error ? cause.message : 'Could not load family access'
     }
   }

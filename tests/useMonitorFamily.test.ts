@@ -100,4 +100,23 @@ describe('useMonitorFamily.forget', () => {
     expect(family.invite.value).toBeNull()
     expect(family.inviteQr.value).toBeNull()
   })
+
+  it('ignores a family list request that was still in flight when the device left', async () => {
+    let answer!: (value: unknown) => void
+    let fail!: (cause: unknown) => void
+    api.getFamilyDevices.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const family = useMonitorFamily()
+    const pendingRefresh = family.refresh()
+    family.forget()
+    answer({ devices: [{ id: 'phone', displayName: 'Parent iPhone', role: 'viewer' }], pending: [] })
+    await pendingRefresh
+    expect(family.devices.value).toEqual([])
+
+    api.getFamilyDevices.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const failingRefresh = family.refresh()
+    family.forget()
+    fail(new Error('offline'))
+    await failingRefresh
+    expect(family.error.value).toBeNull()
+  })
 })

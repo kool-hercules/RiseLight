@@ -100,4 +100,16 @@ describe('Leave this family', () => {
     expect(family.leave).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
+
+  it('says so and keeps the family if the stored secret could not be removed', async () => {
+    family.forget.mockClear()
+    family.leave.mockRejectedValueOnce(new Error('storage locked'))
+    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await button(wrapper as never, 'Leave this family').trigger('click')
+    await button(wrapper as never, 'Leave').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Could not leave this family. Try again.'))
+    expect(family.forget).not.toHaveBeenCalled()
+    expect(wrapper.find('[aria-label="Leave this family"][role="group"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

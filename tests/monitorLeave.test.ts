@@ -98,7 +98,7 @@ describe('forgetting this device (Leave this family)', () => {
     expect([...stores.get('riselight-v4')!]).toEqual([`${origin}/`])
   })
 
-  it('still purges the caches and forgets the credential in memory if removing the secret fails, and says so', async () => {
+  it('still purges the caches if removing the secret fails, keeps the credential it could not remove, and says so', async () => {
     const { stores, storage } = fakeCacheStorage({ 'riselight-v4': ['/pairing-requests/abc'] })
     vi.stubGlobal('caches', storage)
     const credentials = useMonitorCredential()
@@ -107,7 +107,7 @@ describe('forgetting this device (Leave this family)', () => {
 
     await expect(credentials.clear()).rejects.toThrow('storage locked')
 
-    expect(credentials.credential.value).toBeNull()
+    expect(credentials.credential.value).toEqual(credential)
     expect(stores.get('riselight-v4')!.size).toBe(0)
   })
 })
