@@ -1,0 +1,121 @@
+// @vitest-environment happy-dom
+import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+import type { NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
+
+// The monitor page's warnings for iOS native audio states that would
+// otherwise stop monitoring without the parent knowing.
+const viewer = vi.hoisted(() => ({
+  native: true,
+  state: 'connected',
+  status: null as NativeMonitorAudioStatus | null
+}))
+
+vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
+vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
+vi.mock('../composables/useMonitorViewer', () => ({
+  useMonitorViewer: () => ({
+    credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
+    credentialReady: ref(true),
+    state: ref(viewer.state),
+    error: ref(null),
+    muted: ref(false),
+    audioBlocked: ref(false),
+    videoAvailable: ref(true),
+    nativeAudio: viewer.native,
+    nativeStatus: ref(viewer.status),
+    nativeError: ref(null),
+    nativeAudioStopped: ref(false),
+    backgroundSound: ref(true),
+    accessRemovedMessage: 'removed',
+    loadCredential: vi.fn(async () => undefined),
+    connect: vi.fn(async () => undefined),
+    setVideoElement: vi.fn(),
+    setAudioElement: vi.fn(),
+    setMuted: vi.fn(),
+    setBackgroundSound: vi.fn(),
+    enableAudio: vi.fn()
+  })
+}))
+
+import Monitor from '../pages/monitor.vue'
+
+const status = (overrides: Partial<NativeMonitorAudioStatus> = {}): NativeMonitorAudioStatus => ({
+  state: 'connected',
+  muted: false,
+  nurseryPresent: true,
+  alerting: false,
+  accessRemoved: false,
+  notificationsAllowed: true,
+  ...overrides
+})
+
+const mountPage = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+const notice = (wrapper: ReturnType<typeof mountPage>) => wrapper.find('.monitor-audio-notice')
+const notificationsWarning = (wrapper: ReturnType<typeof mountPage>) => wrapper.find('.monitor-hint--warning')
+
+describe('monitor page native audio notices', () => {
+  beforeEach(() => {
+    viewer.native = true
+    viewer.state = 'connected'
+    viewer.status = status()
+  })
+
+  it('shows nothing while native audio is healthy', () => {
+    const wrapper = mountPage()
+    expect(notice(wrapper).exists()).toBe(false)
+    expect(notificationsWarning(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('says why audio is paused instead of calling it reconnecting', () => {
+    viewer.status = status({ state: 'paused', nurseryPresent: false })
+    const wrapper = mountPage()
+    expect(notice(wrapper).text()).toBe('Audio paused: Background sound is off')
+    wrapper.unmount()
+  })
+
+  it('still reports reconnecting for a real reconnect', () => {
+    viewer.status = status({ state: 'reconnecting', nurseryPresent: false })
+    const wrapper = mountPage()
+    expect(notice(wrapper).text()).toBe('Audio reconnecting')
+    wrapper.unmount()
+  })
+
+  it('warns when notifications are off, with where to turn them on', () => {
+    viewer.status = status({ notificationsAllowed: false })
+    const wrapper = mountPage()
+    const warning = notificationsWarning(wrapper)
+    expect(warning.exists()).toBe(true)
+    expect(warning.attributes('role')).toBe('status')
+    expect(warning.text()).toContain("can't warn you if the monitor stops")
+    expect(warning.text()).toContain('Settings > Notifications > RiseLight')
+    wrapper.unmount()
+  })
+
+  it('treats a build that does not report notifications as allowed', () => {
+    const { notificationsAllowed: _, ...older } = status()
+    viewer.status = older
+    const wrapper = mountPage()
+    expect(notificationsWarning(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('leaves the notifications warning to the access-removed screen once refused', () => {
+    viewer.state = 'error'
+    viewer.status = status({ state: 'stopped', accessRemoved: true, notificationsAllowed: false })
+    const wrapper = mountPage()
+    expect(notificationsWarning(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('never shows native warnings on the web', () => {
+    viewer.native = false
+    viewer.status = status({ state: 'paused', notificationsAllowed: false })
+    const wrapper = mountPage()
+    expect(notice(wrapper).exists()).toBe(false)
+    expect(notificationsWarning(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

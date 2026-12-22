@@ -109,3 +109,63 @@ jobs:
 
       - name: MonitorCore tests
         run: swift test --package-path ios/MonitorCore
+
+  # Compiles the iOS app (web bundle, Capacitor plugins via CocoaPods, LiveKit
+  # and MonitorCore via SwiftPM, our Swift) for the simulator, unsigned, so a
+  # native break shows up on the PR instead of at release time.
+  ios-build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # Same npm as the test job (see there).
+      - name: Install npm 11
+        run: npm install -g npm@11
+
+      - run: npm ci
+
+      # The Xcode project bundles the generated site and Capacitor's config;
+      # `cap sync` writes both and runs `pod install`.
+      - name: Generate static build
+        run: npm run generate
+
+      - name: Sync Capacitor
+        run: npx cap sync ios
+
+      - name: Cache Swift packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/spm
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/App.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      # Package versions come only from the committed Package.resolved.
+      - name: Build for the simulator
+        run: >-
+          xcodebuild build
+          -workspace ios/App/App.xcworkspace
+          -scheme App
+          -configuration Debug
+          -destination 'generic/platform=iOS Simulator'
+          -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm"
+          -onlyUsePackageVersionsFromResolvedFile
+          -skipPackagePluginValidation
+          -skipMacroValidation
+          CODE_SIGNING_ALLOWED=NO
+
+      # The privacy manifest must ship inside the app bundle.
+      - name: Check the built app
+        run: |
+          app="$(xcodebuild -showBuildSettings -workspace ios/App/App.xcworkspace -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" 2>/dev/null | awk -F' = ' '/ CODESIGNING_FOLDER_PATH = /{print $2; exit}')"
+          echo "$app"
+          plutil -lint "$app/PrivacyInfo.xcprivacy"

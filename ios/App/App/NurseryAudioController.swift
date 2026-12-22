@@ -17,7 +17,9 @@ import UIKit
 @MainActor
 final class NurseryAudioController: NSObject {
     enum State: String {
-        case stopped, connecting, connected, reconnecting, offline
+        /// `paused`: Background sound is off and the app is in the background,
+        /// so nothing plays and the drop alarm is off until the app is opened.
+        case stopped, connecting, connected, reconnecting, offline, paused
     }
 
     struct Status: Equatable {
@@ -26,10 +28,13 @@ final class NurseryAudioController: NSObject {
         var nurseryPresent = false
         var alerting = false
         var accessRemoved = false
+        /// False when the parent turned off RiseLight's notifications: a drop,
+        /// a removal or iOS stopping the app can then only be heard, not seen.
+        var notificationsAllowed = true
 
         var dictionary: [String: Any] {
             ["state": state.rawValue, "muted": muted, "nurseryPresent": nurseryPresent,
-             "alerting": alerting, "accessRemoved": accessRemoved]
+             "alerting": alerting, "accessRemoved": accessRemoved, "notificationsAllowed": notificationsAllowed]
         }
     }
 
@@ -41,6 +46,12 @@ final class NurseryAudioController: NSObject {
 
     private static let dropNotificationId = "riselight-monitor-drop"
     private static let pausedNotificationId = "riselight-monitor-paused"
+    /// The Background sound setting suspended monitoring.
+    private static let suspendedNotificationId = "riselight-monitor-suspended"
+    /// The server refused this device: monitoring stopped for good.
+    private static let removedNotificationId = "riselight-monitor-removed"
+    /// The dead man's switch (StopWatchdog): fires only if the app dies.
+    private static let stoppedNotificationId = "riselight-monitor-stopped"
 
     var onStatus: ((Status) -> Void)?
     private(set) var status = Status() {
@@ -65,7 +76,9 @@ final class NurseryAudioController: NSObject {
     private var retryTask: Task<Void, Never>?
     private let drop = DropAlertTimer(threshold: 30)
     private var tick: Timer?
-    private var lastEngineCheck = Date.distantPast
+    /// Rejoins (which restart a stopped playout engine) with their own backoff.
+    private var playoutRestarts = PlayoutRestartPolicy()
+    private var watchdog = StopWatchdog()
     /// Set while iOS has taken the audio session (a phone call, Siri).
     private var interruptedAt: Date?
     private var lastResumeProbe = Date.distantPast
@@ -98,7 +111,7 @@ final class NurseryAudioController: NSObject {
         if next == credential, status.state != .stopped { return }
         guard !refusedDeviceIds.contains(deviceId) else {
             teardown()
-            status = Status(muted: status.muted, accessRemoved: true)
+            status = Status(muted: status.muted, accessRemoved: true, notificationsAllowed: status.notificationsAllowed)
             return
         }
         teardown(restoreSession: false)
@@ -108,6 +121,10 @@ final class NurseryAudioController: NSObject {
         status.alerting = false
         drop.reset()
         backoff.reset()
+        playoutRestarts.reset()
+        // A warning from an earlier run (the app was killed, or this device was
+        // removed and re-paired) no longer applies.
+        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId])
 
         // We own the session: LiveKit's automatic handling would deactivate it
         // whenever the room drops, which suspends the app before the alarm.
@@ -117,6 +134,7 @@ final class NurseryAudioController: NSObject {
         startSilence()
         observeSystem()
         requestNotificationPermission()
+        refreshNotificationPermission()
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.onTick() }
         }
@@ -128,7 +146,7 @@ final class NurseryAudioController: NSObject {
 
     func stop() {
         teardown()
-        status = Status(muted: status.muted, accessRemoved: status.accessRemoved)
+        status = Status(muted: status.muted, accessRemoved: status.accessRemoved, notificationsAllowed: status.notificationsAllowed)
     }
 
     func setMuted(_ muted: Bool) {
@@ -167,8 +185,16 @@ final class NurseryAudioController: NSObject {
         silencePlayer?.stop()
         interruptedAt = nil
         clearPausedNotification()
+        disarmWatchdog()
         subscribeFailures = 0
-        status = Status(state: .reconnecting, muted: status.muted)
+        status = Status(state: .paused, muted: status.muted, notificationsAllowed: status.notificationsAllowed)
+        // Leaving the app on purpose, but the parent may be locking the phone
+        // for the night: say plainly that it is not listening.
+        postAlert(
+            id: Self.suspendedNotificationId,
+            title: "Nursery monitor paused",
+            body: "Background sound is off, so RiseLight only listens while it is open. Open RiseLight to resume, or turn Background sound on."
+        )
         releaseSession(leaving: old, then: nil)
     }
 
@@ -205,8 +231,10 @@ final class NurseryAudioController: NSObject {
     /// Back in the foreground after a suspend: rejoin from scratch.
     private func resume() {
         guard credential != nil else { return }
+        removeNotifications([Self.suspendedNotificationId])
         drop.reset()
         backoff.reset()
+        playoutRestarts.reset()
         activatePlaybackSession()
         startSilence()
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -227,7 +255,7 @@ final class NurseryAudioController: NSObject {
             room = nil
             Task { await old.disconnect() }
         }
-        status.state = status.state == .stopped || status.state == .connecting ? .connecting : (networkAvailable ? .reconnecting : .offline)
+        status.state = [.stopped, .connecting, .paused].contains(status.state) ? .connecting : (networkAvailable ? .reconnecting : .offline)
         evaluate()
 
         Task { @MainActor in
@@ -301,9 +329,17 @@ final class NurseryAudioController: NSObject {
     }
 
     private func accessRemoved() {
+        let wasMonitoring = credential != nil
         if let credential { refusedDeviceIds.insert(credential.deviceId) }
         teardown()
-        status = Status(muted: status.muted, accessRemoved: true)
+        status = Status(muted: status.muted, accessRemoved: true, notificationsAllowed: status.notificationsAllowed)
+        // Often happens with the phone locked overnight: never stop silently.
+        guard wasMonitoring else { return }
+        postAlert(
+            id: Self.removedNotificationId,
+            title: "Nursery monitor stopped",
+            body: "This phone no longer has access to the nursery, so it is not listening. Ask the family to invite it again."
+        )
     }
 
     private func networkChanged(available: Bool) {
@@ -405,6 +441,25 @@ final class NurseryAudioController: NSObject {
         retryFailedSubscriptions()
         evaluate()
         ensureAudioRunning()
+        rearmWatchdog()
+    }
+
+    /// Keeps the "monitor stopped" notification pushed into the future while
+    /// this runs. Not during an interruption: the "paused" warning covers it.
+    private func rearmWatchdog() {
+        guard isRunning, interruptedAt == nil,
+              watchdog.shouldRearm(now: ProcessInfo.processInfo.systemUptime) else { return }
+        postAlert(
+            id: Self.stoppedNotificationId,
+            title: "Nursery monitor stopped",
+            body: "iOS closed RiseLight, so this phone is not listening to the nursery. Open RiseLight to resume.",
+            after: watchdog.fireAfter
+        )
+    }
+
+    private func disarmWatchdog() {
+        watchdog.disarm()
+        removeNotifications([Self.stoppedNotificationId])
     }
 
     /// Backstop for interruptions and route changes: if the nursery's audio is
@@ -415,6 +470,9 @@ final class NurseryAudioController: NSObject {
         // the interruption ended, probe once a minute after 5 minutes: the
         // session only reactivates once nothing more important holds it.
         if let interruptedAt {
+            // The engine is meant to be stopped meanwhile: once the call ends,
+            // WebRTC gets the full grace to restart it before we rejoin.
+            _ = playoutRestarts.update(expected: false, running: false, now: ProcessInfo.processInfo.systemUptime)
             guard Date().timeIntervalSince(interruptedAt) > 300,
                   Date().timeIntervalSince(lastResumeProbe) > 60 else { return }
             lastResumeProbe = Date()
@@ -424,11 +482,13 @@ final class NurseryAudioController: NSObject {
         }
         if silencePlayer?.isPlaying == false { silencePlayer?.play() }
         if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
-        guard status.state == .connected, Date().timeIntervalSince(lastEngineCheck) > 10,
-              let room, let nursery = nursery(in: room),
-              nursery.audioTracks.contains(where: { $0.track != nil }) else { return }
-        lastEngineCheck = Date()
-        if !playout.isRunning {
+        var subscribed = false
+        if status.state == .connected, let room, let nursery = nursery(in: room) {
+            subscribed = nursery.audioTracks.contains { $0.track != nil }
+        }
+        // Backs off on its own: rejoining cannot fix an engine that can't run,
+        // and the drop alarm already tells the parent.
+        if playoutRestarts.update(expected: subscribed, running: playout.isRunning, now: ProcessInfo.processInfo.systemUptime) {
             activatePlaybackSession()
             connect()
         }
@@ -458,29 +518,55 @@ final class NurseryAudioController: NSObject {
         alarmPlayer?.currentTime = 0
         alarmPlayer?.play()
 
-        let content = UNMutableNotificationContent()
-        content.title = "Nursery monitor lost"
-        content.body = status.state == .connected
-            ? "The nursery stopped sending audio. Check the nursery device."
-            : "This phone lost its connection to the nursery."
-        content.sound = .default
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: Self.dropNotificationId, content: content, trigger: nil)
+        postAlert(
+            id: Self.dropNotificationId,
+            title: "Nursery monitor lost",
+            body: status.state == .connected
+                ? "The nursery stopped sending audio. Check the nursery device."
+                : "This phone lost its connection to the nursery."
         )
     }
 
     private func stopAlarm() {
         alarmPlayer?.stop()
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [Self.dropNotificationId])
-        center.removeDeliveredNotifications(withIdentifiers: [Self.dropNotificationId])
+        removeNotifications([Self.dropNotificationId])
     }
 
     private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
             guard settings.authorizationStatus == .notDetermined else { return }
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
+                Task { @MainActor in self?.refreshNotificationPermission() }
+            }
         }
+    }
+
+    /// Reports whether the parent turned RiseLight's notifications off, so the
+    /// app can say so instead of the warnings going nowhere.
+    private func refreshNotificationPermission() {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let allowed = settings.authorizationStatus != .denied && settings.alertSetting != .disabled
+            Task { @MainActor in self?.status.notificationsAllowed = allowed }
+        }
+    }
+
+    /// Warnings about the monitor are time-sensitive: they break through Focus
+    /// and Sleep, because a phone that stopped listening overnight is exactly
+    /// what the parent must not miss. `after` nil delivers now.
+    private func postAlert(id: String, title: String, body: String, after delay: TimeInterval? = nil) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+    }
+
+    private func removeNotifications(_ ids: [String]) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     // MARK: - System events
@@ -520,6 +606,8 @@ final class NurseryAudioController: NSObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.perform(self.policy.didReturnToForeground())
+                // Back from Settings, maybe with notifications turned on.
+                self.refreshNotificationPermission()
                 guard self.interruptedAt != nil else { return }
                 self.resumeAfterInterruption()
             }
@@ -547,15 +635,15 @@ final class NurseryAudioController: NSObject {
     private func interruptionBegan() {
         guard isRunning else { return }
         interruptedAt = Date()
-        let content = UNMutableNotificationContent()
-        content.title = "Nursery audio paused"
-        content.body = "A call or Siri is using the audio. It resumes when that ends; otherwise open RiseLight."
-        content.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(
-            identifier: Self.pausedNotificationId,
-            content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 15, repeats: false)
-        ))
+        // iOS may suspend us now; this warning says why, so the watchdog's
+        // "stopped" one would only repeat it.
+        disarmWatchdog()
+        postAlert(
+            id: Self.pausedNotificationId,
+            title: "Nursery audio paused",
+            body: "A call or Siri is using the audio. It resumes when that ends; otherwise open RiseLight.",
+            after: 15
+        )
     }
 
     /// Headphones connecting or disconnecting: .playback falls back to the
@@ -572,13 +660,11 @@ final class NurseryAudioController: NSObject {
         }
         startSilence()
         if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
-        lastEngineCheck = Date().addingTimeInterval(-8)
+        playoutRestarts.allowRestartNow()
     }
 
     private func clearPausedNotification() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [Self.pausedNotificationId])
-        center.removeDeliveredNotifications(withIdentifiers: [Self.pausedNotificationId])
+        removeNotifications([Self.pausedNotificationId])
     }
 
     private func resumeAfterInterruption() {
@@ -588,8 +674,9 @@ final class NurseryAudioController: NSObject {
         activatePlaybackSession()
         startSilence()
         if status.alerting { alarmPlayer?.play() }
-        // Give WebRTC a moment to restart its own engine before forcing it.
-        lastEngineCheck = Date().addingTimeInterval(-8)
+        // WebRTC gets the policy's grace to restart its own engine; after that
+        // a rejoin forces it, without waiting out earlier backoff.
+        playoutRestarts.allowRestartNow()
     }
 
     // MARK: - Teardown
@@ -618,6 +705,8 @@ final class NurseryAudioController: NSObject {
         observers.removeAll()
         interruptedAt = nil
         clearPausedNotification()
+        disarmWatchdog()
+        removeNotifications([Self.suspendedNotificationId])
         if restoreSession {
             // Also when stopped while suspended: the session is already given
             // back, but its category is still the mixable parent one.

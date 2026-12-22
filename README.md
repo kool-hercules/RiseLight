@@ -127,7 +127,8 @@ if the nursery or the connection is gone for 30 seconds. The monitor has a
 app or lock your phone; off plays only while RiseLight is open and resumes when
 you return. Mute is in the app; there are no lock-screen controls. A phone call
 or Siri still pauses it, and it resumes when they end. Force-quitting the app
-stops it, and the nursery device must stay open and plugged in. Android and
+stops it (a "Nursery monitor stopped" notification follows within about 90
+seconds), and the nursery device must stay open and plugged in. Android and
 browser parents hear audio only while the page is in the foreground. See
 CAPACITOR.md for building and shipping to TestFlight (`npm run release:ios`).
 

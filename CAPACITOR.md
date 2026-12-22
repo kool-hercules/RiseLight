@@ -29,8 +29,17 @@ native apps are an additional target that reuses 100% of it.
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
   web view is frozen in the background, reconnects with backoff to 30s, stops
-  for good on 401/403 ("access removed"), and recovers after calls, Siri and
-  headphone changes. Mute is in the app only: there are no lock-screen
+  for good on 401/403 ("access removed", with a notification so a locked phone
+  doesn't stop silently), and recovers after calls, Siri and headphone
+  changes. If WebRTC's playout engine stops, the app rejoins to restart it,
+  backing off 10s, 20s, 40s ... up to 5 minutes until the engine stays up for
+  a minute (`PlayoutRestartPolicy`), so an engine that can't run doesn't
+  rejoin every 10s all night; the drop alarm covers the gap. While monitoring
+  runs, a "Nursery monitor stopped" notification is kept scheduled 90s out and
+  pushed back every 20s (`StopWatchdog`): if iOS kills or suspends the app it
+  fires, and stopping on purpose cancels it. All monitor warnings are
+  time-sensitive (`App.entitlements`), so Focus and Sleep don't hold them
+  back. With RiseLight's notifications turned off, the monitor page says so. Mute is in the app only: there are no lock-screen
   controls, because iOS shows none for a mixable session. Once the nursery
   has been heard, if its microphone or our
   connection is gone for 30s it loops an alarm through the playback session
@@ -52,8 +61,9 @@ native apps are an additional target that reuses 100% of it.
   the drop alarm stays armed. Off: when the app enters the background it
   suspends completely (leaves the room, stops the players and keep-alive,
   disarms the drop alarm and cancels its notifications, and deactivates the
-  session so other apps get the audio back), keeping the credential, and
-  resumes by itself on return. Starting while already in the background
+  session so other apps get the audio back), keeping the credential, reports
+  `paused`, posts a "Nursery monitor paused" notification so a parent locking
+  the phone knows it isn't listening, and resumes by itself on return. Starting while already in the background
   (Listen tapped just before locking) suspends at once. A stop or "access
   removed" is never undone by a resume. The suspend/resume decision is `BackgroundPolicy` in
   `ios/MonitorCore`. It uses LiveKit's Swift SDK through Swift
@@ -61,7 +71,13 @@ native apps are an additional target that reuses 100% of it.
   drop-alarm timer, backoff and token handling live in the `ios/MonitorCore`
   package, tested with `swift test --package-path ios/MonitorCore`.
 - Camera and microphone privacy descriptions are present for nursery streaming
-  and family-invitation scanning. Monitor credentials use the system Keychain
+  and family-invitation scanning. `ios/App/App/PrivacyInfo.xcprivacy` is the
+  app's privacy manifest: `systemUptime` (system boot time, reason 35F9.1) and
+  the pairing data the backend stores (user ID, the device name as other user
+  content; app functionality, linked, no tracking). Live audio and video are
+  relayed, never stored, so they are not "collected". Capacitor and LiveKit
+  ship their own manifests. `tests/iosProject.test.ts` fails if our Swift
+  starts using a required-reason API the manifest doesn't declare. Monitor credentials use the system Keychain
   through `@aparajita/capacitor-secure-storage`.
 - npm scripts: `build:native`, `cap:sync`, `cap:ios`, `cap:android`.
 
@@ -125,11 +141,19 @@ offset (6.x/7.x target Capacitor 7).
 
 ## TestFlight
 
-`npm run release:ios` builds the web app against production
-(`NUXT_PUBLIC_MONITOR_API_BASE`, default `https://riselight.netlify.app`), runs
-`cap sync ios`, archives a signed Release build and uploads it to App Store
-Connect with `xcodebuild -allowProvisioningUpdates` (Xcode must be signed in to
-the developer team). The build number starts from the UTC time
+```
+NUXT_PUBLIC_MONITOR_API_BASE=https://riselight.netlify.app npm run release:ios
+```
+
+The API base is required (https origin, no default). An upload is refused
+unless the tree is a clean `main` matching `origin/main`; `--no-upload` builds
+skip that check. It then runs `npm test` and the MonitorCore `swift test`,
+builds the web app against the API base, runs `cap sync ios`, archives a signed
+Release build and uploads it to App Store Connect with
+`xcodebuild -allowProvisioningUpdates` (Xcode must be signed in to the
+developer team). The version (`CFBundleShortVersionString`) is package.json's
+`version`, passed as `MARKETING_VERSION`; bump it there (the project's own
+`MARKETING_VERSION` must match, which `tests/releaseIos.test.ts` checks). The build number starts from the UTC time
 (`YYMMDD.HHMMSS`), and on upload Xcode raises it past the latest build in App
 Store Connect, so it always increases. `--no-upload` exports an .ipa locally instead.
 The build shows up in TestFlight once processing finishes. Uploads are not
@@ -150,11 +174,17 @@ latency; 8 hours locked on the charger without false alarms; airplane mode for
 the nursery tab raises the alarm; audio resumes after a phone call (a call
 still pauses it, and it resumes when the call ends); AirPods
 connecting/disconnecting keeps it playing; revoking the phone from the nursery
-stops it with "access removed" and no reconnect loop; light sounds with the
+stops it with "access removed", a notification and no reconnect loop;
+force-quitting the app while monitoring posts "Nursery monitor stopped" within
+about 90s; light sounds with the
 monitor off are unchanged. Playing a YouTube video in another app while
 monitoring keeps both audible. With Background sound Off, audio stops when you
-leave the app and resumes on return (and no drop alarm or notification fires
-while away); with it On, audio continues locked and in other apps.
+leave the app and resumes on return (a "Nursery monitor paused" notification
+posts on leaving, and no drop alarm fires while away); with it On, audio
+continues locked and in other apps.
+
+CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, on
+every PR, so a native break shows up before release.
 
 ## Notes
 

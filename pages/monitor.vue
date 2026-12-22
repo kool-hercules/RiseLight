@@ -48,9 +48,17 @@ const nativeAudioNotice = computed(() => {
   if (status.alerting) return 'Nursery audio lost'
   if (viewer.nativeError.value) return 'Audio unavailable'
   if (status.state === 'stopped') return 'Audio stopped'
+  if (status.state === 'paused') return 'Audio paused: Background sound is off'
   if (status.state !== 'connected') return 'Audio reconnecting'
   return null
 })
+// iOS: with notifications off, a drop or a stopped monitor can't reach a
+// locked phone. Say so while it can still be fixed.
+const notificationsOffNotice = computed(() =>
+  viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.notificationsAllowed === false
+    ? "Notifications are off for RiseLight, so this phone can't warn you if the monitor stops. Turn them on in Settings > Notifications > RiseLight."
+    : null
+)
 
 const stopScan = (): void => {
   scannerControls?.stop()
@@ -248,6 +256,7 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="monitor-toolbar monitor-toolbar--bottom">
+        <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
           {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
@@ -317,6 +326,7 @@ onBeforeUnmount(() => {
 .monitor-toolbar--top { top: max(1rem, env(safe-area-inset-top)); }
 .monitor-toolbar--bottom { bottom: max(1rem, env(safe-area-inset-bottom)); @apply flex-wrap justify-center gap-3; }
 .monitor-hint { @apply order-first basis-full max-w-sm mx-auto rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white/80; }
+.monitor-hint--warning { @apply bg-amber-600/85 text-white; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }

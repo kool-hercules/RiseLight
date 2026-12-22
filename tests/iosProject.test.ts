@@ -1,0 +1,84 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+// Static checks on the iOS project for what App Store review and TestFlight
+// processing reject, which no simulator build catches.
+
+const root = join(__dirname, '..')
+const read = (path: string): string => readFileSync(join(root, path), 'utf8')
+const project = read('ios/App/App.xcodeproj/project.pbxproj')
+const manifest = read('ios/App/App/PrivacyInfo.xcprivacy')
+
+const swiftFiles = (dir: string): string[] =>
+  readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? swiftFiles(join(dir, entry.name)) : entry.name.endsWith('.swift') ? [join(dir, entry.name)] : []
+  )
+// Everything compiled into the app binary that we write ourselves (MonitorCore
+// links in statically). Not the tests.
+const ourSwift = [...swiftFiles('ios/App/App'), ...swiftFiles('ios/MonitorCore/Sources')]
+  .map(path => ({ path, source: read(path) }))
+
+// Apple's required-reason APIs (https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api),
+// by the category the manifest must declare.
+const requiredReasonApis: Record<string, RegExp> = {
+  NSPrivacyAccessedAPICategorySystemBootTime: /\bsystemUptime\b|\bmach_absolute_time\b/,
+  NSPrivacyAccessedAPICategoryUserDefaults: /\bUserDefaults\b|\bNSUserDefaults\b/,
+  NSPrivacyAccessedAPICategoryFileTimestamp: /\bcreationDate\b|\bmodificationDate\b|\bcontentModificationDate\b|\bfileModificationDate\b|\bgetattrlist\b|\bstat\(|\bfstat\(|\blstat\(/,
+  NSPrivacyAccessedAPICategoryDiskSpace: /volumeAvailableCapacity|systemFreeSize|systemSize\b|\bstatfs\(|\bstatvfs\(/,
+  NSPrivacyAccessedAPICategoryActiveKeyboards: /\bactiveInputModes\b/
+}
+
+const declaredCategories = [...manifest.matchAll(/<key>NSPrivacyAccessedAPIType<\/key>\s*<string>([^<]+)<\/string>/g)].map(match => match[1])
+
+describe('iOS privacy manifest', () => {
+  it('is bundled with the app', () => {
+    const fileRef = project.match(/(\w{24}) \/\* PrivacyInfo\.xcprivacy \*\/ = \{isa = PBXFileReference/)
+    expect(fileRef).toBeTruthy()
+    expect(project).toMatch(/\w{24} \/\* PrivacyInfo\.xcprivacy in Resources \*\/ = \{isa = PBXBuildFile; fileRef = (\w{24})/)
+    const resources = project.match(/\/\* Resources \*\/ = \{\s*isa = PBXResourcesBuildPhase;[\s\S]*?\);/)?.[0] ?? ''
+    expect(resources).toContain('PrivacyInfo.xcprivacy in Resources')
+  })
+
+  it('declares every required-reason API our code uses, and nothing it does not', () => {
+    const used = Object.entries(requiredReasonApis)
+      .filter(([, pattern]) => ourSwift.some(({ source }) => pattern.test(source)))
+      .map(([category]) => category)
+    expect(used).toContain('NSPrivacyAccessedAPICategorySystemBootTime')
+    expect(new Set(declaredCategories)).toEqual(new Set(used))
+  })
+
+  it('gives the elapsed-time reason for systemUptime', () => {
+    expect(manifest).toMatch(/NSPrivacyAccessedAPICategorySystemBootTime<\/string>\s*<key>NSPrivacyAccessedAPITypeReasons<\/key>\s*<array>\s*<string>35F9\.1<\/string>/)
+  })
+
+  it('declares no tracking', () => {
+    expect(manifest).toMatch(/<key>NSPrivacyTracking<\/key>\s*<false\/>/)
+    expect(manifest).toMatch(/<key>NSPrivacyTrackingDomains<\/key>\s*<array\/>/)
+    expect(manifest).not.toMatch(/<key>NSPrivacyCollectedDataTypeTracking<\/key>\s*<true\/>/)
+  })
+
+  it('declares the pairing data the monitor backend stores, for app functionality only', () => {
+    const types = [...manifest.matchAll(/<key>NSPrivacyCollectedDataType<\/key>\s*<string>([^<]+)<\/string>/g)].map(match => match[1])
+    expect(types.sort()).toEqual(['NSPrivacyCollectedDataTypeOtherUserContent', 'NSPrivacyCollectedDataTypeUserID'])
+    const purposes = [...manifest.matchAll(/<string>(NSPrivacyCollectedDataTypePurpose\w+)<\/string>/g)].map(match => match[1])
+    expect(new Set(purposes)).toEqual(new Set(['NSPrivacyCollectedDataTypePurposeAppFunctionality']))
+  })
+})
+
+describe('iOS time-sensitive notifications', () => {
+  it('has the entitlement, wired into both configurations', () => {
+    expect(read('ios/App/App/App.entitlements')).toMatch(/<key>com\.apple\.developer\.usernotifications\.time-sensitive<\/key>\s*<true\/>/)
+    expect(project.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)).toHaveLength(2)
+  })
+
+  it('sends every monitor warning as time-sensitive', () => {
+    const controller = read('ios/App/App/NurseryAudioController.swift')
+    // One place builds notification content, and it sets the level.
+    expect(controller.match(/UNMutableNotificationContent\(\)/g)).toHaveLength(1)
+    expect(controller).toContain('content.interruptionLevel = .timeSensitive')
+    for (const id of ['dropNotificationId', 'pausedNotificationId', 'suspendedNotificationId', 'removedNotificationId', 'stoppedNotificationId']) {
+      expect(controller).toMatch(new RegExp(`postAlert\\(\\s*id: Self\\.${id}`))
+    }
+  })
+})
