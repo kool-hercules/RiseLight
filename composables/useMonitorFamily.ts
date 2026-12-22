@@ -13,6 +13,8 @@ let latestInviteRequest = 0
 // Bumped by forget(): a family list request still in flight when this device
 // leaves must not write the old family back into memory.
 let familyGeneration = 0
+// Pairing requests with an approve/reject call in flight.
+const deciding = new Set<string>()
 const error = ref<string | null>(null)
 
 // Invitations are single-use and live for five minutes (pairing-invites.ts).
@@ -176,12 +178,26 @@ export const useMonitorFamily = () => {
 
   const decide = async (requestId: string, action: 'approve' | 'reject'): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential) return
+    // A double tap must not decide the same request twice. Other family
+    // actions may still run meanwhile (approving while a code is being made).
+    if (!credential || deciding.has(requestId)) return
+    deciding.add(requestId)
     busy.value = true
+    error.value = null
     try {
       await decidePairing(requestId, action, credential)
+    } catch (cause) {
+      error.value = cause instanceof Error
+        ? cause.message
+        : action === 'approve' ? 'Could not approve this device' : 'Could not reject this device'
+      deciding.delete(requestId)
+      busy.value = false
+      return
+    }
+    try {
       await refresh()
     } finally {
+      deciding.delete(requestId)
       busy.value = false
     }
   }

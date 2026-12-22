@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
+import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNightView } from '../composables/useNightView'
@@ -33,7 +34,16 @@ const linkInvite = ref<string | null>(null)
 const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
 let scannerControls: IScannerControls | null = null
-let statusTimer: ReturnType<typeof setTimeout> | null = null
+let pairingPoll: PairingPoll | null = null
+// Bumped whenever a pairing attempt is abandoned (leave, unmount) so a redeem
+// still in flight cannot start polling afterwards.
+let pairingAttempt = 0
+
+const cancelPairing = (): void => {
+  pairingAttempt += 1
+  pairingPoll?.cancel()
+  pairingPoll = null
+}
 let familyPoll: ReturnType<typeof setInterval> | null = null
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
@@ -70,37 +80,46 @@ const stopScan = (): void => {
 }
 
 const submitInvite = async (payload: string): Promise<void> => {
+  // A double tap, or the scanner reporting the same QR twice before it stops,
+  // must not redeem the invitation twice.
+  if (pairing.value) return
   const invite = parsePairingPayload(payload)
   if (!invite) {
     pairingError.value = 'That is not a RiseLight family invitation.'
     return
   }
   stopScan()
+  cancelPairing()
+  const attempt = pairingAttempt
   pairing.value = true
   pairingError.value = null
   const secret = randomSecret()
   try {
     const response = await redeemPairingInvite(invite, deviceName.value, secret)
+    if (attempt !== pairingAttempt) return
     fingerprint.value = response.fingerprint
-    const poll = async (): Promise<void> => {
-      const status = await getPairingStatus(response.requestId, secret)
-      if (status.status === 'approved' && status.credential) {
-        await viewer.saveCredential(status.credential)
+    pairingPoll = createPairingPoll({
+      getStatus: () => getPairingStatus(response.requestId, secret),
+      onApproved: async credential => {
+        await viewer.saveCredential(credential)
         pairing.value = false
         fingerprint.value = null
         await viewer.connect()
-        return
-      }
-      if (status.status === 'rejected') {
+      },
+      onRejected: () => {
         pairing.value = false
         pairingError.value = 'The family invitation was rejected.'
-        return
-      }
-      statusTimer = setTimeout(() => void poll().catch(handlePairingError), 2000)
-    }
-    statusTimer = setTimeout(() => void poll().catch(handlePairingError), 1000)
+      },
+      onTimeout: () => {
+        pairing.value = false
+        fingerprint.value = null
+        pairingError.value = 'The nursery did not answer in time. Ask for a new invitation and try again.'
+      },
+      onError: handlePairingError
+    })
+    pairingPoll.start()
   } catch (cause) {
-    handlePairingError(cause)
+    if (attempt === pairingAttempt) handlePairingError(cause)
   }
 }
 
@@ -127,8 +146,7 @@ const startScan = async (): Promise<void> => {
 
 const leaveFamily = async (): Promise<void> => {
   stopScan()
-  if (statusTimer) clearTimeout(statusTimer)
-  statusTimer = null
+  cancelPairing()
   leaveError.value = null
   try {
     await viewer.leave()
@@ -174,7 +192,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (familyPoll) clearInterval(familyPoll)
   stopScan()
-  if (statusTimer) clearTimeout(statusTimer)
+  cancelPairing()
 })
 </script>
 
@@ -204,7 +222,7 @@ onBeforeUnmount(() => {
         <label class="block text-sm mb-2" for="device-name">Name this device</label>
         <input id="device-name" v-model="deviceName" maxlength="40" class="monitor-input mb-4" autocomplete="off">
 
-        <button v-if="linkInvite && !pairing" class="control-button w-full" @click="submitInvite(linkInvite)">Join</button>
+        <button v-if="linkInvite && !pairing" class="control-button w-full" :disabled="pairing" @click="submitInvite(linkInvite)">Join</button>
 
         <template v-if="!linkInvite">
         <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
@@ -214,7 +232,7 @@ onBeforeUnmount(() => {
         <details class="mt-5 text-sm text-white/60">
           <summary>Enter invitation manually</summary>
           <textarea v-model="inviteText" class="monitor-input mt-3 h-20" aria-label="Invitation code" />
-          <button class="control-button w-full mt-2" @click="submitInvite(inviteText)">Request access</button>
+          <button class="control-button w-full mt-2" :disabled="pairing" @click="submitInvite(inviteText)">Request access</button>
         </details>
         </template>
 
