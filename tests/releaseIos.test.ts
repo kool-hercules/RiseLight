@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { gitProblems, marketingVersion, resolveApiBase } from '../scripts/release-ios-checks.mjs'
+import { gitProblems, marketingVersion, missingEntitlements, resolveApiBase } from '../scripts/release-ios-checks.mjs'
 
 const root = join(__dirname, '..')
 const read = (path: string): string => readFileSync(join(root, path), 'utf8')
@@ -60,6 +60,19 @@ describe('release:ios git gate', () => {
 
   it('reports every problem at once', () => {
     expect(gitProblems({ branch: 'x', porcelain: '?? y', head: 'b'.repeat(40), originMain: 'a'.repeat(40) })).toHaveLength(3)
+  })
+})
+
+describe('release:ios entitlements', () => {
+  const plist = (body: string) => `<?xml version="1.0"?><plist version="1.0"><dict>${body}</dict></plist>`
+
+  it('passes an archive signed with Time Sensitive notifications', () => {
+    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.usernotifications.time-sensitive</key><true/>'))).toEqual([])
+  })
+
+  it('refuses one without it, or with it set to false', () => {
+    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
+    expect(missingEntitlements(plist('<key>com.apple.developer.usernotifications.time-sensitive</key><false/>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
   })
 })
 

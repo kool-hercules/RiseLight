@@ -93,14 +93,14 @@ final class PlayoutRestartPolicyTests: XCTestCase {
         XCTAssertTrue(policy.update(expected: true, running: false, now: 121))
     }
 
-    func testOnlyOneRestartPerSteadyRunSkipsTheBackoff() {
+    func testOnlyOneRouteChangePerSteadyRunSkipsTheBackoff() {
         var policy = PlayoutRestartPolicy(grace: 5, interval: 10)
         XCTAssertEqual(restarts(&policy, running: false, from: 0, to: 40), [5, 15, 35])
         // Headphones flapping every few seconds: the first change skips the
         // wait, later ones do not, so the engine is not rejoined every 5s.
         var requested: [Int] = []
         for second in 41 ... 120 {
-            if second % 3 == 0 { policy.allowRestartNow() }
+            if second % 3 == 0 { policy.allowRestartAfterRouteChange() }
             if policy.update(expected: true, running: false, now: TimeInterval(second)) { requested.append(second) }
         }
         XCTAssertEqual(requested, [42])
@@ -108,8 +108,31 @@ final class PlayoutRestartPolicyTests: XCTestCase {
         _ = restarts(&policy, running: true, from: 121, to: 181)
         XCTAssertEqual(policy.restarts, 0)
         _ = restarts(&policy, running: false, from: 182, to: 200)
-        policy.allowRestartNow()
+        policy.allowRestartAfterRouteChange()
         XCTAssertTrue(policy.update(expected: true, running: false, now: 205))
+    }
+
+    func testTheEndOfAnInterruptionAlwaysSkipsTheBackoff() {
+        var policy = PlayoutRestartPolicy(grace: 5, interval: 10)
+        XCTAssertEqual(restarts(&policy, running: false, from: 0, to: 40), [5, 15, 35])
+        policy.allowRestartAfterRouteChange()
+        XCTAssertEqual(restarts(&policy, running: false, from: 41, to: 50), [41])
+        // The route skip is spent (the next step is at 121), but a call
+        // ending still restarts right away.
+        policy.allowRestartNow()
+        XCTAssertEqual(restarts(&policy, running: false, from: 51, to: 60), [51])
+    }
+
+    func testASkipOnlyCoversAStopThatFollowsIt() {
+        var policy = PlayoutRestartPolicy(grace: 5, interval: 10)
+        XCTAssertEqual(restarts(&policy, running: false, from: 0, to: 40), [5, 15, 35])
+        // Headphones change while the engine runs, and it keeps running.
+        policy.allowRestartAfterRouteChange()
+        XCTAssertEqual(restarts(&policy, running: true, from: 41, to: 60), [])
+        // A later, unrelated stop waits out the backoff (next step at 75),
+        // not just the grace (66).
+        XCTAssertEqual(restarts(&policy, running: false, from: 61, to: 74), [])
+        XCTAssertTrue(policy.update(expected: true, running: false, now: 75))
     }
 
     func testASkippedWaitStillWaitsOutTheGrace() {

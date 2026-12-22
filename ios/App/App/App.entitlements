@@ -3,9 +3,10 @@
 <plist version="1.0">
 <dict>
 	<!--
-	Time Sensitive Notifications: the monitor's failure warnings (nursery audio
-	lost, access removed, the app no longer running, a call pausing it) use
-	interruptionLevel .timeSensitive so Focus and Sleep don't hold them back.
+	Time Sensitive Notifications: the monitor's warnings (nursery audio lost,
+	access removed, the app no longer running, paused by a call or by
+	Background sound off) use interruptionLevel .timeSensitive so Focus and
+	Sleep don't hold them back. release:ios checks the archive is signed with it.
 	Automatic signing adds the capability to the App ID on the next archive.
 	-->
 	<key>com.apple.developer.usernotifications.time-sensitive</key>

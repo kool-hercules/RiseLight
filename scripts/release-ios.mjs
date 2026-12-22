@@ -26,7 +26,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { gitProblems, marketingVersion, resolveApiBase } from './release-ios-checks.mjs'
+import { gitProblems, marketingVersion, missingEntitlements, resolveApiBase } from './release-ios-checks.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const upload = !process.argv.includes('--no-upload')
@@ -114,6 +114,12 @@ run('xcodebuild', [
   `CURRENT_PROJECT_VERSION=${buildNumber}`,
   'archive'
 ])
+
+// Automatic signing adds a new capability to the App ID on archive; check it
+// really did before anything ships without it.
+const archivedApp = join(archivePath, 'Products', 'Applications', 'App.app')
+const missing = missingEntitlements(execFileSync('codesign', ['-d', '--entitlements', '-', '--xml', archivedApp], { encoding: 'utf8' }))
+if (missing.length) fail(`the archive is not signed with ${missing.join(', ')}. Check the App ID's capabilities in the developer portal.`)
 
 writeFileSync(exportOptions, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

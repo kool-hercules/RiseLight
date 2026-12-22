@@ -59,7 +59,7 @@ const nativeAudioNotice = computed(() => {
 const notificationsOffNotice = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
   viewer.nativeStatus.value?.notificationsAllowed === false
-    ? "RiseLight's notifications are off or hidden from the Lock Screen, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
+    ? "RiseLight's notifications are off, hidden from the Lock Screen, or not Time Sensitive, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
     : null
 )
 

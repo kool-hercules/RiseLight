@@ -23,11 +23,15 @@ public struct PlayoutRestartPolicy: Equatable {
     private var stoppedSince: TimeInterval?
     private var runningSince: TimeInterval?
     private var nextRestartAt = -TimeInterval.infinity
-    /// `allowRestartNow` may skip the backoff once, then not again until the
-    /// engine has run steadily: otherwise headphones flapping on and off would
-    /// rejoin every `grace` seconds, the loop the backoff exists to stop.
-    private var skipAvailable = true
-    private var skipRequested = false
+    /// `allowRestartAfterRouteChange` may skip the backoff once, then not
+    /// again until the engine has run steadily: otherwise headphones flapping
+    /// on and off would rejoin every `grace` seconds, the loop the backoff
+    /// exists to stop.
+    private var routeSkipAvailable = true
+    /// A skip asked for and not yet used. It covers only a stop that follows
+    /// the change: seeing the engine run (or not expected to) drops it.
+    private var skipRequested: SkipReason?
+    private enum SkipReason { case interruption, routeChange }
 
     public init(grace: TimeInterval = 5, interval: TimeInterval = 10, maximumInterval: TimeInterval = 300, stableAfter: TimeInterval = 60) {
         self.grace = grace
@@ -44,38 +48,46 @@ public struct PlayoutRestartPolicy: Equatable {
         guard expected else {
             stoppedSince = nil
             runningSince = nil
+            skipRequested = nil
             return false
         }
         if running {
             stoppedSince = nil
+            skipRequested = nil
             let since = runningSince ?? now
             runningSince = since
             if now - since >= stableAfter {
                 restarts = 0
                 nextRestartAt = -.infinity
-                skipAvailable = true
+                routeSkipAvailable = true
             }
             return false
         }
         runningSince = nil
         let since = stoppedSince ?? now
         stoppedSince = since
-        guard now - since >= grace, now >= nextRestartAt || skipRequested else { return false }
-        if now < nextRestartAt { skipAvailable = false }
-        skipRequested = false
+        guard now - since >= grace, now >= nextRestartAt || skipRequested != nil else { return false }
+        if now < nextRestartAt, skipRequested == .routeChange { routeSkipAvailable = false }
+        skipRequested = nil
         nextRestartAt = now + min(maximumInterval, interval * pow(2, Double(min(restarts, 16))))
         restarts += 1
         stoppedSince = nil
         return true
     }
 
-    /// Something just changed that may have stopped the engine or may let it
-    /// run again (an interruption ended, headphones came or went): allow the
-    /// next restart without waiting out the backoff. The count is kept, so
-    /// later restarts still back off, and only one restart per steady run may
-    /// skip the wait this way.
+    /// An interruption (a call) ended, so the engine may run again: allow the
+    /// next restart without waiting out the backoff, so the nursery is heard
+    /// right after hanging up. The count is kept, so later restarts still back
+    /// off.
     public mutating func allowRestartNow() {
-        if skipAvailable { skipRequested = true }
+        skipRequested = .interruption
+    }
+
+    /// Headphones came or went, which may have stopped the engine: like
+    /// `allowRestartNow`, but only one restart per steady run may skip the
+    /// wait this way.
+    public mutating func allowRestartAfterRouteChange() {
+        if routeSkipAvailable, skipRequested == nil { skipRequested = .routeChange }
     }
 
     /// Monitoring (re)started: forget everything.

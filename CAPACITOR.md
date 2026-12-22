@@ -38,11 +38,11 @@ native apps are an additional target that reuses 100% of it.
   runs, a "Nursery monitor stopped" notification is kept scheduled 90s out and
   pushed back every 20s (`StopWatchdog`): if iOS kills or suspends the app it
   fires, and stopping on purpose cancels it (a delivered one is taken down
-  once the app runs again). Monitor warnings about failures are
+  once the parent is back in the app). All monitor warnings are
   time-sensitive (`App.entitlements`), so Focus and Sleep don't hold them
-  back; the "paused" notice for leaving with Background sound off is silent
-  and not time-sensitive, since the parent chose it. A route change or the
-  end of an interruption may skip the restart backoff once per steady run.
+  back; the "paused" notice for leaving with Background sound off is silent,
+  since the parent chose it. The end of an interruption always skips the
+  restart backoff; a route change may skip it once per steady run.
   With RiseLight's notifications turned off, kept off the Lock Screen or out
   of Time Sensitive, the monitor page says so while monitoring runs. Mute is in the app only: there are no lock-screen
   controls, because iOS shows none for a mixable session. Once the nursery

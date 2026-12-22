@@ -73,18 +73,18 @@ describe('iOS time-sensitive notifications', () => {
     expect(project.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)).toHaveLength(2)
   })
 
-  it('sends every failure warning as time-sensitive, and the chosen pause quietly', () => {
+  it('sends every monitor warning as time-sensitive, and the chosen pause without sound', () => {
     const controller = read('ios/App/App/NurseryAudioController.swift')
     // One place builds notification content, and it sets the level.
     expect(controller.match(/UNMutableNotificationContent\(\)/g)).toHaveLength(1)
-    expect(controller).toContain('content.interruptionLevel = urgent ? .timeSensitive : .active')
-    expect(controller).toMatch(/private func postAlert\([^)]*urgent: Bool = true\)/)
-    const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: Self\\.${id}[^)]*\\)`))?.[0]
+    expect(controller).toContain('content.interruptionLevel = .timeSensitive')
+    // The whole call, up to the `)` that closes it on its own line.
+    const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: Self\\.${id}[\\s\\S]*?\\n\\s*\\)`))?.[0]
     for (const id of ['dropNotificationId', 'pausedNotificationId', 'removedNotificationId', 'stoppedNotificationId']) {
       expect(call(id), id).toBeTruthy()
-      expect(call(id), id).not.toContain('urgent: false')
+      expect(call(id), id).not.toContain('sound: false')
     }
     // Leaving with Background sound off was the parent's own choice.
-    expect(call('suspendedNotificationId')).toContain('urgent: false')
+    expect(call('suspendedNotificationId')).toContain('sound: false')
   })
 })

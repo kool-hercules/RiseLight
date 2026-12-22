@@ -190,13 +190,13 @@ final class NurseryAudioController: NSObject {
         status = Status(state: .paused, muted: status.muted, notificationsAllowed: status.notificationsAllowed)
         // Leaving the app on purpose, but the parent may be locking the phone
         // for the night: say plainly that it is not listening.
-        // The parent left on purpose: shown, but silent and not breaking
-        // through Focus, unlike the warnings about real failures.
+        // The parent left on purpose, so no sound; still time-sensitive, so a
+        // Sleep Focus doesn't hide that the nursery is unmonitored tonight.
         postAlert(
             id: Self.suspendedNotificationId,
             title: "Nursery monitor paused",
             body: "Background sound is off, so RiseLight only listens while it is open. Open RiseLight to resume, or turn Background sound on.",
-            urgent: false
+            sound: false
         )
         releaseSession(leaving: old, then: nil)
     }
@@ -452,9 +452,12 @@ final class NurseryAudioController: NSObject {
     private func rearmWatchdog() {
         guard isRunning, interruptedAt == nil,
               watchdog.shouldRearm(now: ProcessInfo.processInfo.systemUptime) else { return }
-        // If iOS held the app long enough for the last one to fire, it is
-        // running again now: take the delivered "stopped" banner down.
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.stoppedNotificationId])
+        // If the last one fired (iOS held the app long enough), take the
+        // delivered banner down once the parent is back in the app, not while
+        // it only got time in the background: the gap stays visible until seen.
+        if UIApplication.shared.applicationState == .active {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.stoppedNotificationId])
+        }
         postAlert(
             id: Self.stoppedNotificationId,
             title: "Nursery monitor stopped",
@@ -556,22 +559,24 @@ final class NurseryAudioController: NSObject {
             let allowed = settings.authorizationStatus != .denied
                 && settings.alertSetting != .disabled
                 && settings.lockScreenSetting != .disabled
+                // .notSupported means the signed build lacks the Time Sensitive
+                // entitlement, which no Settings switch fixes; release:ios
+                // refuses to ship such a build.
                 && settings.timeSensitiveSetting != .disabled
             Task { @MainActor in self?.status.notificationsAllowed = allowed }
         }
     }
 
-    /// Warnings about the monitor are time-sensitive, with sound: they break
-    /// through Focus and Sleep, because a phone that stopped listening
-    /// overnight is exactly what the parent must not miss. `urgent: false` is
-    /// for news the parent caused themselves: shown, silently, Focus allowing.
-    /// `after` nil delivers now.
-    private func postAlert(id: String, title: String, body: String, after delay: TimeInterval? = nil, urgent: Bool = true) {
+    /// Warnings about the monitor are time-sensitive: they break through Focus
+    /// and Sleep, because a phone that stopped listening overnight is exactly
+    /// what the parent must not miss. `sound: false` is for news the parent
+    /// caused themselves. `after` nil delivers now.
+    private func postAlert(id: String, title: String, body: String, after delay: TimeInterval? = nil, sound: Bool = true) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.sound = urgent ? .default : nil
-        content.interruptionLevel = urgent ? .timeSensitive : .active
+        content.sound = sound ? .default : nil
+        content.interruptionLevel = .timeSensitive
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }
@@ -673,7 +678,7 @@ final class NurseryAudioController: NSObject {
         }
         startSilence()
         if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
-        playoutRestarts.allowRestartNow()
+        playoutRestarts.allowRestartAfterRouteChange()
     }
 
     private func clearPausedNotification() {

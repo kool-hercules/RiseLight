@@ -41,6 +41,20 @@ export const marketingVersion = (pkg) => {
   return version
 }
 
+/** Entitlements every shipped build must be signed with. */
+export const REQUIRED_ENTITLEMENTS = ['com.apple.developer.usernotifications.time-sensitive']
+
+/**
+ * The required entitlements missing from a signed app, given its entitlements
+ * as `codesign -d --entitlements - --xml` prints them. Without Time Sensitive
+ * the monitor's overnight warnings are held back by Focus, and the app can't
+ * tell the parent (iOS reports the setting as not supported).
+ * @param {string} entitlementsXml
+ * @returns {string[]}
+ */
+export const missingEntitlements = (entitlementsXml) =>
+  REQUIRED_ENTITLEMENTS.filter(key => !new RegExp(`<key>${key.replaceAll('.', '\\.')}</key>\\s*<true\\s*/>`).test(entitlementsXml))
+
 /**
  * Why the working tree can't be uploaded, if it can't. Uploads come only from
  * a clean `main` that matches origin/main, so every TestFlight build is a
