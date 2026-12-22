@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './fixtures'
 import { CORNER, seedReturningParent } from './helpers'
 
 // The static e2e server has no API, so the monitor routes are answered here.

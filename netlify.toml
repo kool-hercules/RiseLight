@@ -2,6 +2,11 @@
   command = "npm run generate"
   publish = ".output/public"
   functions = "netlify/functions"
+  # Security headers (CSP, HSTS, framing, Permissions-Policy, ...) are not set
+  # here: `npm run generate` writes them to .output/public/_headers, because
+  # the CSP pins the build's inline script by hash. See
+  # scripts/security-headers.mjs. Keep them in one place: Netlify applies
+  # matching rules from both files, and two CSPs would both be enforced.
 
 [[redirects]]
   from = "/monitor-bootstrap"
