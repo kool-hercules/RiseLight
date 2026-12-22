@@ -50,6 +50,7 @@ beforeAll(async () => {
     '',
     '/exact',
     '  X-Exact: yes',
+    '  X-Frame-Options: SAMEORIGIN',
     ''
   ].join('\n'))
   writeFileSync(join(dir, 'public-secret', 'key.txt'), 'secret')
@@ -102,7 +103,10 @@ describe('e2e static server', () => {
       expect(headers['x-frame-options'], path).toBe('DENY')
       expect(headers['x-exact'], path).toBeUndefined()
     }
-    expect((await get('/exact')).headers['x-exact']).toBe('yes')
+    const exact = (await get('/exact')).headers
+    expect(exact['x-exact']).toBe('yes')
+    // Two matching rules set it: Netlify sends both values, comma-joined.
+    expect(exact['x-frame-options']).toBe('DENY, SAMEORIGIN')
   })
 
   it('answers a malformed escape with 400 and keeps serving', async () => {
@@ -124,6 +128,25 @@ describe('e2e static server without a build', () => {
       expect(run.stderr).toContain('npm run generate')
     } finally {
       rmSync(empty, { recursive: true, force: true })
+    }
+  })
+
+  it('exits with an error on a _headers line it cannot read, instead of serving other headers', () => {
+    for (const lines of [['  X-Orphan: yes', '/*'], ['/*', '  not a header']]) {
+      const broken = mkdtempSync(join(tmpdir(), 'riselight-serve-broken-'))
+      try {
+        writeFileSync(join(broken, 'index.html'), '<title>shell</title>')
+        writeFileSync(join(broken, '_headers'), lines.join('\n'))
+        const run = spawnSync(process.execPath, ['e2e/serve.mjs', broken], {
+          env: { ...process.env, E2E_PORT: '0' },
+          encoding: 'utf8',
+          timeout: 5_000
+        })
+        expect(run.status, lines.join(' | ')).not.toBe(0)
+        expect(run.stderr).toContain('_headers line')
+      } finally {
+        rmSync(broken, { recursive: true, force: true })
+      }
     }
   })
 
