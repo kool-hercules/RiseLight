@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
+import type { AmbientSoundId } from '../types'
 import { enableAutoUnmount } from '@vue/test-utils'
 import { createFakePlayers, mountRoutineAudio } from './helpers/audioHarness'
 
@@ -273,5 +274,59 @@ describe('useRoutineAudio', () => {
     wrapper.unmount()
     await tap()
     expect(players.ambient.prime).not.toHaveBeenCalled()
+  })
+})
+
+describe('useRoutineAudio after an OS audio interruption', () => {
+  const withInterruption = () => {
+    const players = createFakePlayers()
+    const interruptedSound = ref<AmbientSoundId | null>(null)
+    const ambient = Object.assign(players.ambient, { interruptedSound })
+    return { players: { ...players, ambient }, interruptedSound }
+  }
+
+  it('raises the badge and restarts the sound on the next tap', async () => {
+    const { players, interruptedSound } = withInterruption()
+    const { api, ambient, chime } = mountRoutineAudio('night', {}, players)
+    await flush()
+    ambient.selectSound.mockClear()
+
+    ambient.isPlaying.value = false
+    interruptedSound.value = 'white'
+    await flush()
+    expect(api.needsAudioUnlock.value).toBe(true)
+
+    ambient.prime.mockResolvedValue(true)
+    chime.prime.mockResolvedValue(true)
+    await tap()
+    expect(ambient.selectSound).toHaveBeenCalledWith('white')
+    expect(api.needsAudioUnlock.value).toBe(false)
+  })
+
+  it('drops the badge it raised when audio comes back by itself', async () => {
+    const { players, interruptedSound } = withInterruption()
+    const { api, ambient } = mountRoutineAudio('night', {}, players)
+    await flush()
+    ambient.selectSound.mockClear()
+
+    ambient.isPlaying.value = false
+    interruptedSound.value = 'white'
+    await flush()
+    ambient.isPlaying.value = true
+    interruptedSound.value = null
+    await flush()
+    expect(api.needsAudioUnlock.value).toBe(false)
+
+    await tap()
+    expect(ambient.selectSound).not.toHaveBeenCalled()
+  })
+
+  it('ignores an interruption outside the sleep phases', async () => {
+    const { players, interruptedSound } = withInterruption()
+    const { api } = mountRoutineAudio('awake', {}, players)
+    await flush()
+    interruptedSound.value = 'white'
+    await flush()
+    expect(api.needsAudioUnlock.value).toBe(false)
   })
 })

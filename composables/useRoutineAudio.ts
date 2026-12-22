@@ -15,6 +15,8 @@ export interface RoutineAmbient {
   selectSound: (id: AmbientSoundId) => Promise<boolean>
   stopPlayback: () => void
   isPlaying: Readonly<Ref<boolean>>
+  // Set while the OS has silenced a sound that needs a tap to restart.
+  interruptedSound?: Readonly<Ref<AmbientSoundId | null>>
 }
 
 // Everything the routine does with sound: auto-start at story time or
@@ -108,6 +110,32 @@ export const useRoutineAudio = (options: {
       })
     }
   })
+
+  // An OS interruption (iOS call, Siri) silenced the bedtime sound and the
+  // browser will not resume it without a gesture: treat it like a blocked
+  // auto-start, so the badge shows and the next tap restarts it. If audio comes
+  // back by itself, drop the retry, and the badge too if this raised it.
+  let badgeRaisedByInterruption = false
+  if (ambient.interruptedSound) {
+    watch(ambient.interruptedSound, (id, previous) => {
+      if (id !== null) {
+        if (!isSleepPhase(currentState.value)) {
+          return
+        }
+        pendingSound = id
+        badgeRaisedByInterruption = !needsAudioUnlock.value
+        needsAudioUnlock.value = true
+        return
+      }
+      if (previous !== null && pendingSound === previous && ambient.isPlaying.value) {
+        pendingSound = null
+        if (badgeRaisedByInterruption) {
+          needsAudioUnlock.value = false
+        }
+      }
+      badgeRaisedByInterruption = false
+    })
+  }
 
   // Turning the chime on is a tap, so try to unlock right away.
   watch(() => settings.value.chimeEnabled, enabled => {
