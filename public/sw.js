@@ -8,13 +8,19 @@
 //   • Fingerprinted build assets (/_nuxt/<hash>.js|css) → cache-first with a
 //     background refresh (stale-while-revalidate); their names change on every
 //     build, so a cached copy is never wrong.
-//   • Everything else same-origin (icons, manifest, and un-fingerprinted dev
-//     modules) → network-first with a cache fallback. Serving those cache-first
-//     handed a dev server stale Vite modules and left the page blank.
+//   • Other static files on an allow-list (icons, manifest, sounds, any other
+//     /_nuxt file) → network-first with a cache fallback. Serving those
+//     cache-first handed a dev server stale Vite modules and left the page blank.
+//   • Everything else, above all the monitor API → not handled at all, so the
+//     browser goes to the network. API responses carry device secrets (an
+//     approved GET /pairing-requests/:id returns the new device's secret) and
+//     family data. The Cache API ignores `cache-control: no-store`, so anything
+//     stored here would outlive "Leave this family" and be served stale offline.
 //
 // The cache is versioned; bump CACHE_VERSION to invalidate on a shell change.
+// v5 drops every v4 cache, which could hold cached API responses.
 
-const CACHE_VERSION = 'riselight-v4'
+const CACHE_VERSION = 'riselight-v5'
 const FINGERPRINTED = /^\/_nuxt\/[\w.-]+\.(?:js|css)$/
 const CORE_SHELL_URLS = [
   '/',
@@ -25,6 +31,16 @@ const CORE_SHELL_URLS = [
   '/apple-touch-icon.png'
 ]
 const OPTIONAL_SHELL_URLS = ['/monitor/']
+
+// The monitor API routes (netlify.toml redirects) and the functions behind
+// them. Keep in step with utils/monitorCache.ts; tests/serviceWorker.test.ts
+// checks both against netlify.toml.
+const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|media-token)(?:\/|$))/
+const SECRET_HEADERS = ['authorization', 'x-pairing-device-secret']
+const STATIC_PREFIXES = ['/_nuxt/', '/icons/', '/sounds/']
+const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/').concat(['/icon-maskable.svg', '/favicon.ico']))
+
+const isStaticAsset = pathname => STATIC_FILES.has(pathname) || STATIC_PREFIXES.some(prefix => pathname.startsWith(prefix))
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -93,6 +109,12 @@ self.addEventListener('fetch', event => {
     return
   }
 
+  // Network only: never cache, never answer from a cache. A request that
+  // carries a device or pairing secret is private whatever its path.
+  if (MONITOR_API.test(url.pathname) || SECRET_HEADERS.some(name => request.headers?.has(name))) {
+    return
+  }
+
   // App launch / navigations: prefer the network, fall back to the cached shell.
   if (request.mode === 'navigate') {
     event.respondWith(
@@ -117,6 +139,10 @@ self.addEventListener('fetch', event => {
       caches.open(CACHE_VERSION).then(cache => cache.put(request, copy))
     }
     return response
+  }
+
+  if (!isStaticAsset(url.pathname)) {
+    return
   }
 
   if (!FINGERPRINTED.test(url.pathname) || url.search) {

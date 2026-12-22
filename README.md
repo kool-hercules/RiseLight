@@ -154,7 +154,9 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   `composables/useRoutineAudio.ts` and `composables/useParentLayer.ts`, which
   take their players as arguments so tests can pass fakes.
 - **Browser tests** (`e2e/`, Playwright, Chromium only): the child lock, the
-  first-run hand-off, offline launch from the service worker, and the mobile
+  first-run hand-off, offline launch from the service worker, the monitor's
+  privacy rules (the worker never caches API responses; leaving a family
+  removes the device secret and any cached API response), and the mobile
   audio-unlock tap. They run against the static `nuxt generate` build, served
   on a port in 4310-4909 picked from the checkout's path, so parallel
   worktrees don't collide (override with `E2E_PORT`).

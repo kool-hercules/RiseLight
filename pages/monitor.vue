@@ -118,6 +118,7 @@ const leaveFamily = async (): Promise<void> => {
   if (statusTimer) clearTimeout(statusTimer)
   statusTimer = null
   await viewer.leave()
+  family.forget()
   confirmingLeave.value = false
   linkInvite.value = null
   pairingError.value = null

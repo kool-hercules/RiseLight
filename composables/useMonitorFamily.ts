@@ -65,6 +65,17 @@ const clearInvite = (): void => {
   stopTicker()
 }
 
+// Drops the family list, pending requests and any invite held in memory, for
+// when this device leaves the family.
+const forget = (): void => {
+  latestInviteRequest++
+  clearInvite()
+  devices.value = []
+  pending.value = []
+  error.value = null
+  busy.value = false
+}
+
 const inviteSecondsLeft = computed(() => {
   const expiry = deadline.value
   return expiry === null ? 0 : Math.max(0, Math.ceil((expiry - now.value) / 1000))
@@ -211,6 +222,7 @@ export const useMonitorFamily = () => {
     refresh,
     makeInvite,
     decide,
-    revoke
+    revoke,
+    forget
   }
 }

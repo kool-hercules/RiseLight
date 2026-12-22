@@ -81,3 +81,23 @@ describe('useMonitorFamily.revoke', () => {
     expect(api.revokeFamilyDevice).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('useMonitorFamily.forget', () => {
+  it('drops the family list, pending requests and invite held in memory', async () => {
+    api.getFamilyDevices.mockResolvedValue({
+      devices: [{ id: 'phone', displayName: 'Parent iPhone', role: 'viewer' }],
+      pending: [{ id: 'req', displayName: 'Tablet', fingerprint: 'ab', createdAt: new Date().toISOString() }]
+    })
+    const family = useMonitorFamily()
+    await family.refresh()
+    expect(family.devices.value).toHaveLength(1)
+    expect(family.pending.value).toHaveLength(1)
+
+    family.forget()
+
+    expect(family.devices.value).toEqual([])
+    expect(family.pending.value).toEqual([])
+    expect(family.invite.value).toBeNull()
+    expect(family.inviteQr.value).toBeNull()
+  })
+})

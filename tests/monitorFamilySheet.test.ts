@@ -6,7 +6,9 @@ import { ref } from 'vue'
 const family = vi.hoisted(() => ({
   busyFlag: { value: false },
   expired: { value: false },
-  makeInvite: vi.fn(async () => undefined)
+  makeInvite: vi.fn(async () => undefined),
+  forget: vi.fn(),
+  leave: vi.fn(async () => undefined)
 }))
 
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
@@ -22,7 +24,8 @@ vi.mock('../composables/useMonitorFamily', () => ({
     refresh: vi.fn(async () => undefined),
     makeInvite: family.makeInvite,
     decide: vi.fn(),
-    revoke: vi.fn()
+    revoke: vi.fn(),
+    forget: family.forget
   })
 }))
 vi.mock('../composables/useMonitorViewer', () => ({
@@ -44,7 +47,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
     setVideoElement: vi.fn(),
     setAudioElement: vi.fn(),
     setMuted: vi.fn(),
-    enableAudio: vi.fn()
+    enableAudio: vi.fn(),
+    leave: family.leave
   })
 }))
 
@@ -84,5 +88,16 @@ describe('owner family sheet invite buttons', () => {
     expect(button(idle, 'New code').attributes('disabled')).toBeUndefined()
     idle.unmount()
     family.expired.value = false
+  })
+})
+
+describe('Leave this family', () => {
+  it('forgets the credential (and with it the cached API responses) and the family data in memory', async () => {
+    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await button(wrapper as never, 'Leave this family').trigger('click')
+    await button(wrapper as never, 'Leave').trigger('click')
+    await vi.waitFor(() => expect(family.forget).toHaveBeenCalledTimes(1))
+    expect(family.leave).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 })

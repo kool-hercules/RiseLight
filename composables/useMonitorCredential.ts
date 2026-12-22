@@ -2,6 +2,7 @@ import { readonly, ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { KeychainAccess, SecureStorage } from '@aparajita/capacitor-secure-storage'
 import type { DeviceCredential } from '../types/monitor'
+import { purgeCachedMonitorResponses } from '../utils/monitorCache'
 
 const STORAGE_KEY = 'riselight-monitor-credential-v1'
 const credential = ref<DeviceCredential | null>(null)
@@ -43,10 +44,18 @@ const save = async (value: DeviceCredential): Promise<void> => {
   error.value = null
 }
 
+// Forgets this device's access: the stored secret, and any API response an
+// older service worker cached (one of them, an approved pairing request, holds
+// the same secret). The purge runs even if removing the secret fails, and that
+// failure still reaches the caller.
 const clear = async (): Promise<void> => {
-  await load()
-  await SecureStorage.remove(STORAGE_KEY)
-  credential.value = null
+  try {
+    await load()
+    await SecureStorage.remove(STORAGE_KEY)
+  } finally {
+    credential.value = null
+    await purgeCachedMonitorResponses()
+  }
 }
 
 export const useMonitorCredential = () => ({
