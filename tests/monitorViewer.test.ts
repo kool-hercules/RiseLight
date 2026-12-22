@@ -344,6 +344,8 @@ describe('parent viewer on native iOS', () => {
     expect(viewer.credential.value).not.toBeNull()
     await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(first))
     expect(liveKit.FakeRoom.last!.connect).toHaveBeenCalled()
+    // Native audio, stopped for the leave, starts again too.
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
   })
 
   it('leave from the access-removed state clears the credential and resets state', async () => {

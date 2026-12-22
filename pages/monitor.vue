@@ -123,8 +123,7 @@ const leaveFamily = async (): Promise<void> => {
     await viewer.leave()
   } catch {
     // The stored secret could not be removed, so this device is still in the
-    // family. Say so and keep the confirmation open for another try.
-    confirmingLeave.value = true
+    // family. Say so where the user asked to leave, for another try.
     leaveError.value = 'Could not leave this family. Try again.'
     return
   }
@@ -225,6 +224,7 @@ onBeforeUnmount(() => {
         <p class="mt-5 capitalize">{{ statusLabel }}</p>
         <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
+        <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
       <p v-if="nativeAudioNotice" class="monitor-audio-notice" role="status">{{ nativeAudioNotice }}</p>

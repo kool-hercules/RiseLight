@@ -123,10 +123,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     try {
       await publishTo(target)
     } catch (cause) {
+      // Never leave a track open that may not have been published: the next
+      // sync then captures and publishes afresh instead of skipping it.
+      await stopPublishingNow()
       // Switched off (or the room replaced) mid-step: closing the room makes
       // the publish in flight fail, which is not an error worth showing.
       if (stillWantsPublishing(target)) throw cause
-      await stopPublishingNow()
     }
   }
 

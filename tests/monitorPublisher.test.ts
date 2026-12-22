@@ -442,6 +442,23 @@ describe('switching the nursery monitor off mid-connect', () => {
     expect(publisher().error.value).toBeNull()
   })
 
+  it('stops a camera whose publish failed, and publishes a fresh one after the reconnect', async () => {
+    const { publisher } = mountWith(ref({ monitorEnabled: true }))
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    room.localParticipant.publishTrack.mockRejectedValueOnce(new Error('engine not connected'))
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(publisher().state.value).toBe('error'))
+    const [failed] = await videoTracks()
+    expect(failed.stop).toHaveBeenCalled()
+
+    room.emit('reconnected')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(3))
+    expect(liveKit.created.video).toBe(2)
+    expect(publisher().state.value).toBe('connected')
+  })
+
   it('keeps opening and publishing the camera through a brief reconnect', async () => {
     mountWith(ref({ monitorEnabled: true }))
     await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
