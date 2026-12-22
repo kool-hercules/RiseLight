@@ -43,8 +43,7 @@ const devices = computed(() => family.devices.value.filter(device => !device.rev
           </span>
           <button
             v-if="!device.current"
-            class="text-xs text-red-300 disabled:opacity-50 px-2"
-            style="min-height: 44px"
+            class="people-revoke"
             :disabled="family.busy.value"
             @click="family.revoke(device.id)"
           >
@@ -63,6 +62,11 @@ const devices = computed(() => family.devices.value.filter(device => !device.rev
 </template>
 
 <style scoped>
+.people-revoke {
+  @apply text-xs text-red-300 disabled:opacity-50 px-2;
+  min-height: 44px;
+}
+
 .people-off {
   @apply rounded-2xl bg-gray-800/50 border border-gray-700/60 flex flex-col items-center justify-center text-center gap-2 px-6;
   min-height: 22rem;
