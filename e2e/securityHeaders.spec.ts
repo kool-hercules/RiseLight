@@ -46,7 +46,8 @@ test('every response carries the security headers', async ({ page, request }) =>
   const csp = (await request.get('/')).headers()['content-security-policy']
   const directive = (name: string) => csp.split('; ').find(part => part.startsWith(`${name} `))
   expect(directive('script-src')).toMatch(/^script-src 'self'( 'sha256-[A-Za-z0-9+/=]+')+$/)
-  expect(directive('connect-src')).toBe(`connect-src 'self' https://*.livekit.cloud wss://*.livekit.cloud`)
+  // LIVEKIT_URL or NUXT_PUBLIC_MONITOR_API_BASE in the build may add origins.
+  expect(directive('connect-src')).toMatch(/^connect-src 'self' https:\/\/\*\.livekit\.cloud wss:\/\/\*\.livekit\.cloud(?: |$)/)
   expect(csp).not.toContain('unsafe-eval')
   expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/)
 

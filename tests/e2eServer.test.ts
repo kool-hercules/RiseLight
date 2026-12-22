@@ -132,7 +132,7 @@ describe('e2e static server without a build', () => {
   })
 
   it('exits with an error on a _headers line it cannot read, instead of serving other headers', () => {
-    for (const lines of [['  X-Orphan: yes', '/*'], ['/*', '  not a header']]) {
+    for (const lines of [['  X-Orphan: yes', '/*'], ['/*', '  not a header'], ['/*', 'X-Frame-Options: DENY']]) {
       const broken = mkdtempSync(join(tmpdir(), 'riselight-serve-broken-'))
       try {
         writeFileSync(join(broken, 'index.html'), '<title>shell</title>')

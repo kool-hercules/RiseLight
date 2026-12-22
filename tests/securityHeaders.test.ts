@@ -24,11 +24,16 @@ describe('inlineScripts', () => {
       '<script type="importmap">{"imports":{}}</script>',
       '<script type="speculationrules">{"prerender":[]}</script>',
       '<script type="text/ecmascript">b()</script>',
-      '<script type="text/javascript; charset=utf-8">c()</script>',
+      '<script type=" text/javascript ">c()</script>',
+      '<script language="javascript">d()</script>',
+      // Not an exact essence match, so the browser never runs it.
+      '<script type="text/javascript; charset=utf-8">skip()</script>',
+      '<script type=" application/json">{}</script>',
+      '<script type="  ">spaces()</script>',
       '<script type="application/ld+json">{"@type":"WebApp"}</script>',
       '<script type="text/template"><p>x</p></script>'
     ].join('\n')
-    expect(inlineScripts(html)).toEqual(['{"imports":{}}', '{"prerender":[]}', 'b()', 'c()'])
+    expect(inlineScripts(html)).toEqual(['{"imports":{}}', '{"prerender":[]}', 'b()', 'c()', 'd()'])
   })
 })
 
@@ -62,6 +67,7 @@ describe('apiOrigins', () => {
     expect(apiOrigins('')).toEqual([])
     expect(apiOrigins('https://riselight.netlify.app/')).toEqual(['https://riselight.netlify.app'])
     expect(() => apiOrigins('riselight.netlify.app')).toThrow('NUXT_PUBLIC_MONITOR_API_BASE')
+    expect(() => apiOrigins('capacitor://localhost')).toThrow('http(s)')
   })
 })
 

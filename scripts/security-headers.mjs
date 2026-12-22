@@ -7,7 +7,7 @@
 // buildId every build). The CSP allows exactly that script by its SHA-256
 // hash, so no 'unsafe-inline' is needed for scripts.
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,9 +17,10 @@ import { fileURLToPath } from 'node:url'
 export const LIVEKIT_CLOUD_ORIGINS = ['https://*.livekit.cloud', 'wss://*.livekit.cloud']
 
 // Inline script types the browser runs, so script-src governs them: every
-// JavaScript MIME type in the HTML spec, modules, import maps and speculation
-// rules. Anything else (`application/json`, `application/ld+json`, ...) is a
-// data block that never runs, and CSP ignores it.
+// JavaScript MIME type essence in the HTML spec (an exact match, so no
+// parameters), modules, import maps and speculation rules. Anything else
+// (`application/json`, `application/ld+json`, ...) is a data block that
+// never runs, and CSP ignores it.
 const EXECUTABLE_TYPES = new Set([
   '', 'module', 'importmap', 'speculationrules',
   'application/ecmascript', 'application/javascript', 'application/x-ecmascript', 'application/x-javascript',
@@ -28,14 +29,29 @@ const EXECUTABLE_TYPES = new Set([
   'text/x-ecmascript', 'text/x-javascript'
 ])
 
+const attribute = (attributes, name) => {
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attributes)
+  return match ? (match[1] ?? match[2] ?? match[3]).toLowerCase() : null
+}
+
+// The HTML spec's script type: '' (classic JavaScript) for a missing or empty
+// `type`, `text/<language>` for a legacy `language` attribute when `type` is
+// missing, else `type` stripped of whitespace (all whitespace never runs).
+const scriptType = attributes => {
+  const type = attribute(attributes, 'type')
+  if (type === '') return ''
+  if (type !== null) return type.trim() || ' '
+  const language = attribute(attributes, 'language')
+  return language ? `text/${language}` : ''
+}
+
 /** The contents of every inline (no `src`) executable script in an HTML document. */
 export const inlineScripts = html => {
   const scripts = []
   for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     const attributes = match[1]
     if (/\ssrc\s*=/i.test(attributes)) continue
-    const type = (/\stype\s*=\s*["']?([^"'\s>]+)/i.exec(attributes)?.[1] ?? '').split(';')[0].trim().toLowerCase()
-    if (!EXECUTABLE_TYPES.has(type)) continue
+    if (!EXECUTABLE_TYPES.has(scriptType(attributes))) continue
     scripts.push(match[2])
   }
   return scripts
@@ -70,11 +86,16 @@ export const liveKitOrigins = liveKitUrl => {
  */
 export const apiOrigins = apiBase => {
   if (!apiBase) return []
+  let url
   try {
-    return [new URL(apiBase).origin]
+    url = new URL(apiBase)
   } catch {
     throw new Error(`NUXT_PUBLIC_MONITOR_API_BASE is not a valid URL: ${apiBase}`)
   }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error(`NUXT_PUBLIC_MONITOR_API_BASE must be an http(s) URL for a web build: ${apiBase}`)
+  }
+  return [url.origin]
 }
 
 // Deploy previews and branch deploys get Netlify's review Drawer: its loader
@@ -125,9 +146,10 @@ export const PERMISSIONS_POLICY = [
 
 export const securityHeaders = ({ scriptHashes, connectOrigins, frameOrigins }) => ({
   'Content-Security-Policy': contentSecurityPolicy({ scriptHashes, connectOrigins, frameOrigins }),
-  // This host only. *.netlify.app is already on the browsers' preload list
-  // (subdomains included), and a custom domain's owner should opt its other
-  // subdomains and the preload list in deliberately, not through this app.
+  // This host only: a custom domain's owner should opt its other subdomains
+  // and the preload list in deliberately, not through this app. On
+  // *.netlify.app Netlify replaces it with its own preloaded value (checked
+  // on a deploy preview), so nothing is merged or weakened there.
   'Strict-Transport-Security': 'max-age=31536000',
   // Legacy twin of frame-ancestors 'none' for browsers that predate CSP 2.
   'X-Frame-Options': 'DENY',
@@ -174,6 +196,9 @@ export const writeSecurityHeaders = (publicDir, env = process.env) => {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // `nuxt generate` reads .env, so the policy must too, or it would disagree
+  // with the app it was built for. Variables already set win, as in Nuxt.
+  if (existsSync('.env')) process.loadEnvFile?.('.env')
   const publicDir = resolve(process.argv[2] ?? '.output/public')
   const { files, scriptHashes } = writeSecurityHeaders(publicDir)
   console.log(`security headers: wrote ${join(publicDir, '_headers')} (${scriptHashes.length} inline script hash(es) from ${files.length} HTML file(s))`)

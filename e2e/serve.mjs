@@ -29,6 +29,7 @@ const headerRules = []
 for (const [index, line] of readFileSync(join(root, '_headers'), 'utf8').split('\n').entries()) {
   if (!line.trim() || line.trim().startsWith('#')) continue
   if (!/^\s/.test(line)) {
+    if (!line.startsWith('/')) throw new Error(`e2e: _headers line ${index + 1} is neither a path nor an indented header: ${line}`)
     headerRules.push({ pattern: line.trim(), headers: [] })
     continue
   }
