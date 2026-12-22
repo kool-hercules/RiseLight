@@ -3,9 +3,12 @@ import {
   LOCK_DEFAULT_MIGRATION_KEY,
   SETTINGS_STORAGE_KEY,
   createDefaultSettings,
-  loadSettingsFromStorage,
-  type StorageLike
+  loadSettingsFromStorage
 } from '../utils/settings'
+
+// Taken from the loader's signature rather than imported, so this file does not
+// depend on which module declares the storage type.
+type StorageLike = NonNullable<Parameters<typeof loadSettingsFromStorage>[0]>
 
 // A self-contained storage so this file does not depend on shared helpers.
 const storageWith = (values: Record<string, string>): StorageLike => {
