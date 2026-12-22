@@ -1,5 +1,5 @@
 import { readonly, ref, watch } from 'vue'
-import type { AmbientSoundId, DaySchedule, Settings } from '../types'
+import type { AmbientSoundId, DaySchedule, PictureChoice, Settings } from '../types'
 import {
   createDefaultSettings,
   getBrowserStorage,
@@ -12,6 +12,7 @@ import {
   isValidDuration,
   isValidOkayTime,
   isValidNapMinutes,
+  isValidSceneStyle,
   isValidSleepTimer,
   isValidWindDown,
   loadSettingsFromStorage,
@@ -110,6 +111,18 @@ const updateToggle = (key: ToggleKey, enabled: boolean): void => {
   settingsState.value[key] = Boolean(enabled)
 }
 
+// Off keeps the saved style, so turning the picture back on brings back the
+// one the parent had.
+
+const updatePicture = (choice: PictureChoice): void => {
+  if (choice === 'off') {
+    settingsState.value.sceneEnabled = false
+  } else if (isValidSceneStyle(choice)) {
+    settingsState.value.sceneStyle = choice
+    settingsState.value.sceneEnabled = true
+  }
+}
+
 const updateWakeDuration = (duration: number): void => {
   if (isValidDuration(duration)) {
     settingsState.value.wakeDuration = duration
@@ -186,6 +199,7 @@ const settingsApi = {
   updateAwakeHoldMinutes,
   updateLastNapMinutes,
   updateToggle,
+  updatePicture,
   updateBrightness,
   updateColor,
   updateChimeEnabled,

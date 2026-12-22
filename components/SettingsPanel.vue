@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
+import type { AmbientSoundId, DaySchedule, LightMode, PictureChoice, Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { SLEEP_TIMER_OPTIONS } from '../types'
 import { useSoundLevels } from '../composables/useSoundLevels'
@@ -34,6 +34,7 @@ const emit = defineEmits<{
   'update-wind-down': [minutes: number]
   'update-awake-hold': [minutes: number]
   'update-toggle': [key: 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled' | 'monitorEnabled', enabled: boolean]
+  'update-picture': [choice: PictureChoice]
   'flip-monitor-camera': []
   'preview-monitor-camera': [element: HTMLVideoElement]
   'stop-monitor-camera-preview': []
@@ -53,6 +54,20 @@ const emit = defineEmits<{
 const modes = MODE_ORDER.map(key => ({ key, ...MODE_PRESENTATION[key] }))
 const ambientSounds = AMBIENT_SOUNDS
 const sleepOptions = SLEEP_TIMER_OPTIONS
+
+const pictureOptions: { key: PictureChoice, label: string }[] = [
+  { key: 'painted', label: 'Bunny' },
+  { key: 'lines', label: 'Line drawing' },
+  { key: 'off', label: 'Off' }
+]
+const picture = computed<PictureChoice>(() =>
+  props.settings.sceneEnabled ? props.settings.sceneStyle : 'off'
+)
+const pictureHelp = computed(() => ({
+  painted: 'A painted bunny in bed that shows little ones what time it is.',
+  lines: 'A simple line drawing in the light colour: a moon that sets and a sun that rises.',
+  off: 'Just the glow.'
+})[picture.value])
 
 // Read the analyser only while settings are open and audio is playing.
 const soundLevels = useSoundLevels(computed(() => props.isOpen && !props.previewMode && Boolean(props.isSoundPlaying)))
@@ -392,22 +407,23 @@ const confirmReset = () => {
           <h3 class="text-sm font-medium mb-1">Colors &amp; brightness</h3>
           <p class="text-xs text-gray-500 mb-3">Tap Preview to see any color fill the screen.</p>
 
-          <label class="flex items-center justify-between gap-4 cursor-pointer mb-4">
-            <span>
-              <span class="block text-sm font-medium">Show picture</span>
-              <span class="block text-xs text-gray-500 mt-1">
-                A bunny in bed that shows little ones what time it is. Off: just the glow.
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              :checked="settings.sceneEnabled"
-              @change="emit('update-toggle', 'sceneEnabled', checked($event))"
-              class="chime-toggle shrink-0"
-              aria-label="Show picture"
-            >
-          </label>
+          <div class="mb-4">
+            <span id="picture-label" class="block text-sm font-medium mb-2">Picture</span>
+            <div class="timer-row" role="radiogroup" aria-labelledby="picture-label">
+              <button
+                v-for="option in pictureOptions"
+                :key="option.key"
+                role="radio"
+                :aria-checked="picture === option.key"
+                class="timer-chip"
+                :class="{ 'timer-chip--active': picture === option.key }"
+                @click="emit('update-picture', option.key)"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+            <p class="text-xs text-gray-500 mt-2">{{ pictureHelp }}</p>
+          </div>
 
           <div
             v-for="mode in modes"

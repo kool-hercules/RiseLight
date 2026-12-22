@@ -63,6 +63,7 @@ export const createDefaultSettings = (): Settings => ({
   ambientAutoStart: true,
   childLock: false,
   sceneEnabled: true,
+  sceneStyle: 'painted',
   monitorEnabled: false,
   chimeEnabled: false,
   ambientSound: null,
@@ -156,6 +157,10 @@ export const isValidBrightness = (brightness: unknown): brightness is number => 
 
 export const isValidAmbientSound = (value: unknown): value is AmbientSoundId | null => {
   return value === null || (typeof value === 'string' && AMBIENT_SOUND_IDS.includes(value as AmbientSoundId))
+}
+
+export const isValidSceneStyle = (value: unknown): value is Settings['sceneStyle'] => {
+  return value === 'painted' || value === 'lines'
 }
 
 // A whole number of minutes, 0 (off) through 480 (8h). We accept the full range
@@ -310,6 +315,8 @@ export const parseSettings = (stored: unknown): Settings => {
     ambientAutoStart: bool(source.ambientAutoStart, defaults.ambientAutoStart),
     childLock: bool(source.childLock, defaults.childLock),
     sceneEnabled: bool(source.sceneEnabled, defaults.sceneEnabled),
+    // Saved before the choice existed: everyone gets the painted bunny.
+    sceneStyle: isValidSceneStyle(source.sceneStyle) ? source.sceneStyle : defaults.sceneStyle,
     monitorEnabled: bool(source.monitorEnabled, defaults.monitorEnabled),
     chimeEnabled: typeof source.chimeEnabled === 'boolean'
       ? source.chimeEnabled

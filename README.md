@@ -32,7 +32,8 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
   and stretching in the sun). While it sleeps and stirs, the bunny breathes
   slowly under its blanket (still with reduced motion). At story time and
   overnight the picture is tinted to the light colour; its real colours return
-  with the morning. Parent
+  with the morning. Settings can swap it for the original line drawing (a moon
+  that sets and a sun that rises), or turn the picture off. Parent
   controls open with a tap and hide themselves again. The child lock (off by
   default, a Settings switch) makes taps do nothing: a 2-second hold in the
   top-right corner opens the controls for that visit, and the screen locks
