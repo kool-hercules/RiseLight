@@ -83,6 +83,28 @@ describe('device authentication', () => {
     expect(result.member).toBeNull()
   })
 
+  it('never treats a member device missing its member data as the nursery', async () => {
+    for (const broken of [
+      { ...row('owner'), member_id: null },
+      { ...row('owner'), access_role: null },
+      { ...row(null), kind: 'member' },
+      { ...row(null), kind: 'unknown' }
+    ]) {
+      query.mockResolvedValueOnce([broken])
+      await expect(authenticate(request())).rejects.toMatchObject({ status: 401 })
+      query.mockResolvedValueOnce([broken])
+      await expect(authenticate(request(), 'request.decide')).rejects.toMatchObject({ status: 401 })
+    }
+  })
+
+  it('gives a nursery device the nursery actor even if member columns are present', async () => {
+    query.mockResolvedValue([{ ...row('owner'), kind: 'nursery' }])
+    const result = await authenticate(request())
+    expect(result.actor).toEqual({ kind: 'nursery' })
+    expect(result.member).toBeNull()
+    expect(result.device.role).toBe('monitor')
+  })
+
   it('records a well-formed client version and ignores a malformed one', async () => {
     query.mockResolvedValue([row('owner')])
     await authenticate(request({ 'x-riselight-client': 'riselight-ios; api=1' }))

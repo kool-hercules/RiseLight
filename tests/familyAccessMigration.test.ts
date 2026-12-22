@@ -191,6 +191,12 @@ describe.skipIf(!url)('0002 family access migration', () => {
     expect((await one(client, 'select role::text as role from devices where id = $1', [next])).role).toBe('owner')
     // And the lonely nursery is untouched.
     expect((await one(client, 'select count(*)::int as count from devices where household_id = $1', [lonely.householdId])).count).toBe(1)
+
+    // The new revoke_device may leave a pre-0002 member with no phone on
+    // purpose; the post-deploy check must not call that a failure.
+    await client.query('select revoke_device($1, $2)', [ownerless.nurseryDeviceId, keptViewer])
+    expect((await memberOf(client, keptViewer)).removed_at).toBeNull()
+    expect((await runChecks(client)).failures).toEqual([])
   })
 
   it('aborts the whole migration when a family would end up with two owners', async () => {

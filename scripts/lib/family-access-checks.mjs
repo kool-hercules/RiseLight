@@ -36,9 +36,14 @@ export const INVARIANTS = {
     "select monitor_id from devices where kind = 'nursery' and revoked_at is null group by monitor_id having count(*) > 1",
   'no active device of a removed member':
     'select d.id from devices d join members m on m.id = d.member_id where d.revoked_at is null and m.removed_at is not null',
+  // Holds right after the migration. Later, revoke_device may leave a member
+  // with no phone on purpose, so a member who lost a device after 0002 is not
+  // counted.
   'no active member without an active device (0001 families only)':
-    `select m.id from members m where m.removed_at is null and m.created_at < (select applied_at from schema_migrations where name = '0002_family_access.sql')
-       and not exists (select 1 from devices d where d.member_id = m.id and d.revoked_at is null)`,
+    `with migrated as (select applied_at from schema_migrations where name = '0002_family_access.sql')
+     select m.id from members m where m.removed_at is null and m.created_at < (select applied_at from migrated)
+       and not exists (select 1 from devices d where d.member_id = m.id and d.revoked_at is null)
+       and not exists (select 1 from devices d where d.member_id = m.id and d.revoked_at >= (select applied_at from migrated))`,
   'every join request has an expiry': 'select id from pairing_requests where expires_at is null',
   'approved requests point at their member':
     "select r.id from pairing_requests r join devices d on d.id = r.approved_device_id where r.status = 'approved' and r.created_member_id is distinct from d.member_id",

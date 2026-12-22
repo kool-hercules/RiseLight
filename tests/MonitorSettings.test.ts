@@ -49,7 +49,9 @@ describe('MonitorSettings', () => {
     family.devices.value = [
       { ...base, id: 'me', displayName: 'This phone', current: true, revokedAt: null },
       { ...base, id: 'old', displayName: 'Old iPad', current: false, revokedAt: null },
-      { ...base, id: 'gone', displayName: 'Gone phone', current: false, revokedAt: '2026-12-01T00:00:00Z' }
+      { ...base, id: 'gone', displayName: 'Gone phone', current: false, revokedAt: '2026-12-01T00:00:00Z' },
+      // The server says this device may not revoke it (an admin looking at the owner).
+      { ...base, role: 'owner', id: 'boss', displayName: 'Owner phone', current: false, revokedAt: null, canRevoke: false }
     ] as never
     const wrapper = mount(MonitorSettings, {
       props: { enabled: true, state: 'connected', viewerCount: 0, cameraFacing: 'user' },

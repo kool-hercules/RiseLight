@@ -86,6 +86,11 @@ export const validName = (name: unknown): string => {
  * device, a removed member, a member whose access has expired, a removed
  * nursery and a deleted family, all in the same statement that records
  * last-seen and the client version. With an action, also checks permission.
+ *
+ * An expired sitter is refused here the moment the window ends.
+ * expire_sitters() (0002) then revokes their devices and rotates rooms, but
+ * nothing schedules it yet: no flow can create a sitter until sitter invites
+ * ship (F3), which must add the schedule along with them.
  */
 export const authenticate = async (request: Request, action?: FamilyAction): Promise<AuthContext> => {
   const header = request.headers.get('authorization') ?? ''
@@ -134,10 +139,19 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
   )
   if (!row) throw new HttpError(401, 'Device authorization failed')
 
-  const member: MemberRecord | null = row.kind === 'member' && row.member_id && row.access_role
-    ? { id: row.member_id, display_name: row.member_display_name ?? row.display_name, access_role: row.access_role, access_expires_at: row.access_expires_at }
-    : null
-  const actor: Actor = member ? { kind: 'member', memberId: member.id, role: member.access_role } : { kind: 'nursery' }
+  // The actor comes from the device's kind, never from what happens to be
+  // missing: a member device without its member data is refused rather than
+  // treated as the (more powerful) nursery.
+  let member: MemberRecord | null = null
+  let actor: Actor
+  if (row.kind === 'nursery') {
+    actor = { kind: 'nursery' }
+  } else if (row.kind === 'member' && row.member_id && row.access_role) {
+    member = { id: row.member_id, display_name: row.member_display_name ?? row.display_name, access_role: row.access_role, access_expires_at: row.access_expires_at }
+    actor = { kind: 'member', memberId: member.id, role: member.access_role }
+  } else {
+    throw new HttpError(401, 'Device authorization failed')
+  }
   const context: AuthContext = {
     device: {
       id: row.id,

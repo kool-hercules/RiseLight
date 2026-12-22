@@ -11,7 +11,7 @@ export default endpoint(async request => {
     const deviceSecret = request.headers.get('x-pairing-device-secret') ?? ''
     if (!isSecret(deviceSecret)) throw new HttpError(401, 'Pairing credential required')
     // The credential is only handed out while the approved device and its
-    // member are both still active.
+    // member are both still active, and a sitter's access window is open.
     const [pairing] = await query<{
       status: 'pending' | 'approved' | 'rejected'
       approved_device_id: string | null
@@ -25,6 +25,7 @@ export default endpoint(async request => {
          from pairing_requests r
          left join devices d on d.id = r.approved_device_id and d.revoked_at is null
          left join members m on m.id = d.member_id and m.removed_at is null
+               and (m.access_expires_at is null or m.access_expires_at > now())
         where r.id = $1 and r.requested_credential_hash = $2`,
       [requestId, credentialHash(deviceSecret)]
     )
@@ -46,7 +47,10 @@ export default endpoint(async request => {
   }
 
   only(request, ['POST'])
-  const { device: approver } = await authenticate(request, 'request.decide')
+  // No action check here: decide_join_request authorizes per purpose under
+  // the household lock (any member may approve a request to add their own
+  // phone; the in-person code needs the nursery, the owner or an admin).
+  const { device: approver } = await authenticate(request)
   const body = await readJson<{ action?: 'approve' | 'reject' }>(request)
   if (body.action !== 'approve' && body.action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
 
@@ -64,7 +68,10 @@ export default endpoint(async request => {
       'not authorized': new HttpError(403, 'This device cannot approve that request'),
       'invite was cancelled': new HttpError(410, 'That invitation was cancelled'),
       'inviter no longer has access': new HttpError(410, 'Whoever sent that invitation no longer has access'),
-      'access window has ended': new HttpError(410, 'That invitation’s access window has already ended')
+      'access window has ended': new HttpError(410, 'That invitation’s access window has already ended'),
+      'no nursery in scope': new HttpError(409, 'That invitation no longer covers any nursery'),
+      'member not found': new HttpError(404, 'That family member no longer has access'),
+      'unsupported pairing purpose': new HttpError(400, 'That request cannot be approved here')
     })
   }
 })

@@ -1,12 +1,13 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
 import { authenticate, databaseRule, isUuid, newRoomName, roomService } from './_lib/server'
+import { can, type MemberRole } from './_lib/permissions'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND } from '../../types/monitor'
 
 export default endpoint(async request => {
   only(request, ['GET', 'DELETE'])
-  const { device: current } = await authenticate(request, 'family.view_devices')
+  const { device: current, actor } = await authenticate(request, 'family.view_devices')
 
   if (request.method === 'DELETE') {
     const targetId = routeId(request, 'family-devices')
@@ -47,10 +48,13 @@ export default endpoint(async request => {
     id: string
     display_name: string
     role: string
+    member_id: string
+    access_role: MemberRole
     last_seen_at: string | null
     revoked_at: string | null
   }>(
-    `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, d.last_seen_at, d.revoked_at
+    `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, m.id as member_id,
+            m.access_role::text as access_role, d.last_seen_at, d.revoked_at
        from devices d
        join members m on m.id = d.member_id and m.removed_at is null
       where d.household_id = $1 and d.kind = 'member' and d.revoked_at is null
@@ -82,7 +86,11 @@ export default endpoint(async request => {
       lastSeenAt: device.last_seen_at,
       online: onlineIds.has(device.id),
       current: device.id === current.id,
-      revokedAt: device.revoked_at
+      revokedAt: device.revoked_at,
+      // The legacy role shows an admin as 'owner', so the client can't tell
+      // whom it may revoke. Mirrors revoke_monitor_device.
+      canRevoke: device.id !== current.id && !device.revoked_at
+        && can(actor, 'device.revoke', { memberId: device.member_id, role: device.access_role })
     })),
     pending: pending.map(item => ({
       id: item.id,
