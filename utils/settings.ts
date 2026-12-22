@@ -39,12 +39,12 @@ const legacyColors: Partial<Record<LightMode, string>> = {
 }
 
 // Bedroom-tuned defaults: a dim, soft warm white for "stay in bed",
-// easing to amber during the wake window, then a gentle green for "okay to get
-// up". Brightness climbs with the cycle but stays low enough not to light up a
+// easing through blue during the wake window, then a soft coral pink for "okay
+// to get up". Brightness climbs with the cycle but stays low enough not to light up a
 // dark room.
 // The okay-to-get-up time is the one parents set; the sunrise ramp starts one
 // wake-up window before it. (v2 stored the ramp start: 06:30 + 30 min, so the
-// default green is unchanged.)
+// default okay-to-get-up time is unchanged.)
 export const DEFAULT_OKAY_TIME = '07:00'
 export const DEFAULT_BEDTIME = '19:30'
 
@@ -77,8 +77,8 @@ export const createDefaultSettings = (): Settings => ({
   colors: {
     bedtime: '#ffb347',
     night: '#ffe6c7',
-    wake: '#ff9500',
-    awake: '#34c759'
+    wake: '#3b82f6',
+    awake: '#ff8a80'
   }
 })
 

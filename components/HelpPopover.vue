@@ -63,7 +63,7 @@ onMounted(() => titleRef.value?.focus())
 
       <ul class="text-xs text-gray-400 mb-4 leading-relaxed space-y-2 list-disc pl-4">
         <li>With the gear icon, set each day’s bedtime and the time it’s okay to get up (the light
-          turns green then, after a short sunrise), plus sounds and colors.</li>
+          changes to its get-up colour then, after a short sunrise), plus sounds and colors.</li>
         <li>
           <span class="text-gray-300">Child lock:</span> tap the night light to open the parent controls;
           they hide again on their own. To keep little hands out, hold the top-right corner for

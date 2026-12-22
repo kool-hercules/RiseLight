@@ -219,7 +219,7 @@ const onWakeDuration = (event: Event) => {
       </div>
     </div>
     <p v-if="timeError" class="text-xs text-amber-300 mb-5" role="alert">{{ timeError }}</p>
-    <p v-else class="text-xs text-gray-500 mb-5">The sunrise eases in over the wake-up window and turns green right on time. Okay to get up between 4 AM and 1 PM; bedtime between 3 PM and midnight.</p>
+    <p v-else class="text-xs text-gray-500 mb-5">The sunrise eases in over the wake-up window and changes to the get-up colour right on time. Okay to get up between 4 AM and 1 PM; bedtime between 3 PM and midnight.</p>
 
     <label class="block text-sm font-medium mb-2">Story time before bed</label>
     <div class="timer-row mb-1">
@@ -250,7 +250,7 @@ const onWakeDuration = (event: Event) => {
       aria-label="Wake-up window in minutes"
     >
     <p class="text-xs text-gray-500 mt-1 mb-5">
-      How long the sunrise eases in before “okay to get up”. Green stays at the time you set.
+      How long the sunrise eases in before “okay to get up”. Okay to get up stays at the time you set.
     </p>
 
     <label class="block text-sm font-medium mb-2">Show “okay to get up” for</label>

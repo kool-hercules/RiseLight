@@ -77,8 +77,8 @@ describe('settings persistence', () => {
       colors: {
         bedtime: '#ffb347',
         night: '#112233',
-        wake: '#ff9500',
-        awake: '#34c759'
+        wake: '#3b82f6',
+        awake: '#ff8a80'
       }
     })
   })
@@ -106,7 +106,7 @@ describe('settings persistence', () => {
     expect(settings.schedule).toEqual(createDefaultSchedule('07:00'))
     expect(settings.wakeDuration).toBe(30)
     expect(settings.brightness).toEqual({ bedtime: 35, night: 20, wake: 35, awake: 65 })
-    expect(settings.colors).toEqual({ bedtime: '#ffb347', night: '#abcdef', wake: '#ff9500', awake: '#123456' })
+    expect(settings.colors).toEqual({ bedtime: '#ffb347', night: '#abcdef', wake: '#3b82f6', awake: '#123456' })
   })
 
   it('migrates legacy white/blue/pink brightness without losing zero', () => {

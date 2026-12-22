@@ -35,7 +35,7 @@ export const MODE_PRESENTATION: Record<LightMode, ModePresentation> = {
   },
   awake: {
     label: 'Okay to get up!',
-    blurb: 'Turns green at the time you set. Rise and shine!',
+    blurb: 'Changes to the get-up colour at the time you set. Rise and shine!',
     settingHelp: 'Shows from the okay-to-get-up time you set.',
     icon: 'sun'
   }

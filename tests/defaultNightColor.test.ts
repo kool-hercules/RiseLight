@@ -22,6 +22,26 @@ const stored = (colors: Record<string, string>) => storageWith({
   [SETTINGS_STORAGE_KEY]: JSON.stringify({ version: 3, settings: { colors } })
 })
 
+describe('default morning colours', () => {
+  it('runs blue through almost time and a soft coral pink for okay to get up', () => {
+    const { wake, awake } = createDefaultSettings().colors
+    expect(wake).toBe('#3b82f6')
+    expect(awake).toBe('#ff8a80')
+  })
+
+  it('never replaces saved morning colours, including the old orange and green defaults', () => {
+    const loaded = loadSettingsFromStorage(stored({ wake: '#ff9500', awake: '#34c759' }))
+    expect(loaded.colors.wake).toBe('#ff9500')
+    expect(loaded.colors.awake).toBe('#34c759')
+  })
+
+  it('fills in only the morning colours that were never saved', () => {
+    const loaded = loadSettingsFromStorage(stored({ night: '#ff3b30', wake: '#ff9500' }))
+    expect(loaded.colors.wake).toBe('#ff9500')
+    expect(loaded.colors.awake).toBe('#ff8a80')
+  })
+})
+
 describe('default "stay in bed" colour', () => {
   it('is a soft warm white: every channel high, with red above green above blue', () => {
     const night = createDefaultSettings().colors.night
