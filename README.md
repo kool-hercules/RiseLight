@@ -157,9 +157,12 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   first-run hand-off, offline launch from the service worker, the monitor's
   privacy rules (the worker never caches API responses; leaving a family
   removes the device secret and any cached API response), and the mobile
-  audio-unlock tap. They run against the static `nuxt generate` build, served
-  on a port in 4310-4909 picked from the checkout's path, so parallel
-  worktrees don't collide (override with `E2E_PORT`).
+  audio-unlock tap, plus the security headers (`e2e/securityHeaders.spec.ts`).
+  They run against the static `npm run generate` build, served with its
+  `_headers` (so under the production CSP) on a port in 4310-4909 picked from
+  the checkout's path, so parallel worktrees don't collide (override with
+  `E2E_PORT`). Every spec fails on any Content-Security-Policy violation
+  (`e2e/fixtures.ts`).
 
 ```bash
 npm test            # first two layers
@@ -182,6 +185,13 @@ re-running a single spec; with no build at all the server refuses to start.
 
 - **Vue 3 Composition API + Nuxt 3**, statically generated (`ssr: false`,
   Nitro `static` preset) and deployed to Netlify.
+- **Security headers** (CSP, HSTS, `frame-ancestors`/X-Frame-Options,
+  nosniff, Referrer-Policy, Permissions-Policy) are written to
+  `.output/public/_headers` by `scripts/security-headers.mjs` as part of
+  `npm run generate`, not in `netlify.toml`: the CSP allows Nuxt's one inline
+  config script by its SHA-256 hash, which changes every build. A new
+  third-party origin (an API, font or analytics host) needs adding there, or
+  the browser will block it.
 - **Tailwind CSS**, **TypeScript**.
 - The routine is a **pure function** (`utils/routine.ts`): `resolvePhase(now,
   settings, override)` derives the phase on every tick from the weekly schedule
