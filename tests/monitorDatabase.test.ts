@@ -2,7 +2,6 @@
 // the plpgsql functions and every handler's SQL. Runs only when
 // MONITOR_TEST_DATABASE_URL points at a disposable database (CI provides one).
 // Requests use the same /route/:id URLs the app sends, as Netlify delivers them.
-import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,6 +28,7 @@ import family from '../netlify/functions/family-devices'
 import mediaToken from '../netlify/functions/media-token'
 import { randomSecret } from '../utils/monitorSecurity'
 import type { DeviceCredential } from '../types/monitor'
+import { migrate } from '../scripts/lib/migrations.mjs'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `monitor_test_${randomUUID().replace(/-/g, '')}`
@@ -96,7 +96,7 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     await admin.connect()
     await admin.query(`create schema ${schema}`)
     await admin.query(`set search_path to ${schema}`)
-    await admin.query(readFileSync('db/migrations/0001_live_monitor.sql', 'utf8'))
+    await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
     useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
@@ -182,18 +182,56 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect(response.status).toBe(410)
   })
 
-  it('caps the household at two family devices, including under concurrent approvals', async () => {
+  it('has no family device cap, even under concurrent approvals', async () => {
     const monitor = await newMonitor()
     await pair(monitor, 'Parent iPhone')
-    const second = await requestAccess(monitor, 'Second phone')
-    const third = await requestAccess(monitor, 'Third phone')
-    const results = await Promise.all([decide(monitor, second.requestId, 'approve'), decide(monitor, third.requestId, 'approve')])
-    expect(results.map(response => response.status).sort()).toEqual([200, 409])
+    // One live pairing code at a time, so the requests are made one by one.
+    const waiting = []
+    for (const name of ['Second', 'Third', 'Fourth', 'Fifth']) waiting.push(await requestAccess(monitor, `${name} phone`))
+    const results = await Promise.all(waiting.map(item => decide(monitor, item.requestId, 'approve')))
+    expect(results.map(response => response.status)).toEqual([200, 200, 200, 200])
     const { rows } = await pool.query(
-      `select count(*)::int as count from devices where household_id = $1 and role <> 'monitor' and revoked_at is null`,
+      `select access_role::text as role, count(*)::int as count from members
+        where household_id = $1 and removed_at is null group by 1 order by 1`,
       [monitor.householdId]
     )
-    expect(rows[0].count).toBe(2)
+    expect(rows).toEqual([{ role: 'caregiver', count: 4 }, { role: 'owner', count: 1 }])
+  })
+
+  it('does not let a viewer (caregiver) create invitations', async () => {
+    const monitor = await newMonitor()
+    await pair(monitor, 'Parent iPhone')
+    const viewer = await pair(monitor, 'Grandma iPad')
+    expect((await invites(post('/pairing-invites', {}, auth(viewer)), context())).status).toBe(403)
+  })
+
+  it('records the client version header, and requests without it as legacy', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    await mediaToken(post('/media-token', { purpose: 'audio' }, auth(owner)), context())
+    let { rows } = await pool.query('select client_version, legacy_client_seen_at from devices where id = $1', [owner.deviceId])
+    expect(rows[0].client_version).toBeNull()
+    expect(rows[0].legacy_client_seen_at).not.toBeNull()
+
+    await mediaToken(post('/media-token', {}, { ...auth(owner), 'x-riselight-client': 'riselight-web; api=1' }), context())
+    ;({ rows } = await pool.query('select client_version, client_version_seen_at from devices where id = $1', [owner.deviceId]))
+    expect(rows[0]).toEqual(expect.objectContaining({ client_version: 'riselight-web; api=1' }))
+    expect(rows[0].client_version_seen_at).not.toBeNull()
+  })
+
+  it('refuses a device whose member was removed, whose access expired or whose family was deleted', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    const viewer = await pair(monitor, 'Sitter phone')
+    expect((await token(viewer)).status).toBe(200)
+
+    await pool.query(`update members set access_role = 'sitter', access_expires_at = now() - interval '1 second'
+                       where id = (select member_id from devices where id = $1)`, [viewer.deviceId])
+    expect((await token(viewer)).status).toBe(401)
+
+    await pool.query('update households set deleted_at = now() where id = $1', [monitor.householdId])
+    expect((await token(owner)).status).toBe(401)
+    expect((await token(monitor)).status).toBe(401)
   })
 
   it('only lets the nursery or the owner approve devices', async () => {

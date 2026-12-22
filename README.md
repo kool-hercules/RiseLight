@@ -106,9 +106,10 @@ count against Netlify's limits.
    The native apps load from the device, so they need the deployed address;
    the build refuses to run without it.
 
-Up to two family devices can be paired. Revoking a device closes the live
-room, so everyone else reconnects within a few seconds and the revoked device
-cannot rejoin.
+There is no limit on how many family devices can be paired; invites and
+pairing are rate limited instead. Revoking a device closes the live room, so
+everyone else reconnects within a few seconds and the revoked device cannot
+rejoin.
 
 The nursery device enables **Baby monitor** in Settings. The first approved
 parent becomes the family owner and can approve or revoke other devices. A

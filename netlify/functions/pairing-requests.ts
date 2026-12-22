@@ -1,14 +1,7 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import {
-  authenticate,
-  credentialHash,
-  databaseRule,
-  isSecret,
-  isUuid,
-  MAXIMUM_VIEWERS,
-  PAIRING_REQUEST_LIFETIME_SECONDS
-} from './_lib/server'
+import { authenticate, credentialHash, databaseRule, isSecret, isUuid } from './_lib/server'
+import type { MonitorDeviceRole } from '../../types/monitor'
 
 export default endpoint(async request => {
   const requestId = routeId(request, 'pairing-requests')
@@ -17,17 +10,21 @@ export default endpoint(async request => {
   if (request.method === 'GET') {
     const deviceSecret = request.headers.get('x-pairing-device-secret') ?? ''
     if (!isSecret(deviceSecret)) throw new HttpError(401, 'Pairing credential required')
+    // The credential is only handed out while the approved device and its
+    // member are both still active.
     const [pairing] = await query<{
       status: 'pending' | 'approved' | 'rejected'
       approved_device_id: string | null
       household_id: string
       monitor_id: string
       display_name: string
-      role: string | null
+      role: MonitorDeviceRole | null
     }>(
-      `select r.status::text as status, r.approved_device_id, r.household_id, r.monitor_id, r.display_name, d.role::text as role
+      `select r.status::text as status, d.id as approved_device_id, r.household_id, d.monitor_id, r.display_name,
+              case when d.id is null or m.id is null then null else legacy_member_role(m.access_role)::text end as role
          from pairing_requests r
          left join devices d on d.id = r.approved_device_id and d.revoked_at is null
+         left join members m on m.id = d.member_id and m.removed_at is null
         where r.id = $1 and r.requested_credential_hash = $2`,
       [requestId, credentialHash(deviceSecret)]
     )
@@ -49,20 +46,25 @@ export default endpoint(async request => {
   }
 
   only(request, ['POST'])
-  const approver = await authenticate(request, ['monitor', 'owner'])
+  const { device: approver } = await authenticate(request, 'request.decide')
   const body = await readJson<{ action?: 'approve' | 'reject' }>(request)
   if (body.action !== 'approve' && body.action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
 
   try {
-    const [row] = await query<{ result: unknown }>(
-      'select decide_monitor_pairing($1, $2, $3, $4, $5) as result',
-      [requestId, approver.id, body.action, MAXIMUM_VIEWERS, PAIRING_REQUEST_LIFETIME_SECONDS]
+    const [row] = await query<{ result: { status: string; deviceId?: string; role?: string } }>(
+      'select decide_join_request($1, $2, $3) as result',
+      [requestId, approver.id, body.action]
     )
-    return json(row.result)
+    // The legacy response shape: older bundles read status, deviceId and role.
+    const { status, deviceId, role } = row.result
+    return json(deviceId ? { status, deviceId, role } : { status })
   } catch (error) {
     return databaseRule(error, {
       'not pending': new HttpError(404, 'Pending pairing request not found'),
-      'viewer limit reached': new HttpError(409, `Only ${MAXIMUM_VIEWERS} family devices can be paired. Remove one first.`)
+      'not authorized': new HttpError(403, 'This device cannot approve that request'),
+      'invite was cancelled': new HttpError(410, 'That invitation was cancelled'),
+      'inviter no longer has access': new HttpError(410, 'Whoever sent that invitation no longer has access'),
+      'access window has ended': new HttpError(410, 'That invitation’s access window has already ended')
     })
   }
 })

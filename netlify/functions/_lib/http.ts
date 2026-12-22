@@ -73,7 +73,7 @@ export const endpoint = (
     const preflight = new Response(null, { status: 204 })
     if (allowedOrigin(request)) {
       preflight.headers.set('access-control-allow-methods', 'GET, POST, DELETE')
-      preflight.headers.set('access-control-allow-headers', 'authorization, content-type, x-pairing-device-secret')
+      preflight.headers.set('access-control-allow-headers', 'authorization, content-type, x-pairing-device-secret, x-riselight-client')
       preflight.headers.set('access-control-max-age', '600')
     }
     return withCors(request, preflight)
