@@ -53,10 +53,13 @@ const nativeAudioNotice = computed(() => {
   return null
 })
 // iOS: with notifications off, a drop or a stopped monitor can't reach a
-// locked phone. Say so while it can still be fixed.
+// locked phone. Say so while it can still be fixed. Not once native audio has
+// stopped: nothing is listening to warn about, and the setting is only
+// re-read while it runs.
 const notificationsOffNotice = computed(() =>
-  viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.notificationsAllowed === false
-    ? "Notifications are off for RiseLight, so this phone can't warn you if the monitor stops. Turn them on in Settings > Notifications > RiseLight."
+  viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
+  viewer.nativeStatus.value?.notificationsAllowed === false
+    ? "RiseLight's notifications are off or hidden from the Lock Screen, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
     : null
 )
 

@@ -93,6 +93,32 @@ final class PlayoutRestartPolicyTests: XCTestCase {
         XCTAssertTrue(policy.update(expected: true, running: false, now: 121))
     }
 
+    func testOnlyOneRestartPerSteadyRunSkipsTheBackoff() {
+        var policy = PlayoutRestartPolicy(grace: 5, interval: 10)
+        XCTAssertEqual(restarts(&policy, running: false, from: 0, to: 40), [5, 15, 35])
+        // Headphones flapping every few seconds: the first change skips the
+        // wait, later ones do not, so the engine is not rejoined every 5s.
+        var requested: [Int] = []
+        for second in 41 ... 120 {
+            if second % 3 == 0 { policy.allowRestartNow() }
+            if policy.update(expected: true, running: false, now: TimeInterval(second)) { requested.append(second) }
+        }
+        XCTAssertEqual(requested, [42])
+        // After running steadily, the next change may skip the wait again.
+        _ = restarts(&policy, running: true, from: 121, to: 181)
+        XCTAssertEqual(policy.restarts, 0)
+        _ = restarts(&policy, running: false, from: 182, to: 200)
+        policy.allowRestartNow()
+        XCTAssertTrue(policy.update(expected: true, running: false, now: 205))
+    }
+
+    func testASkippedWaitStillWaitsOutTheGrace() {
+        var policy = PlayoutRestartPolicy(grace: 5, interval: 10)
+        XCTAssertEqual(restarts(&policy, running: false, from: 0, to: 35), [5, 15, 35])
+        policy.allowRestartNow()
+        XCTAssertEqual(restarts(&policy, running: false, from: 36, to: 45), [41])
+    }
+
     func testResetForgetsEverything() {
         var policy = PlayoutRestartPolicy(grace: 5, interval: 10)
         _ = restarts(&policy, running: false, from: 0, to: 100)

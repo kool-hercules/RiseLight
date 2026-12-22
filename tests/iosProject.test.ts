@@ -35,7 +35,8 @@ describe('iOS privacy manifest', () => {
   it('is bundled with the app', () => {
     const fileRef = project.match(/(\w{24}) \/\* PrivacyInfo\.xcprivacy \*\/ = \{isa = PBXFileReference/)
     expect(fileRef).toBeTruthy()
-    expect(project).toMatch(/\w{24} \/\* PrivacyInfo\.xcprivacy in Resources \*\/ = \{isa = PBXBuildFile; fileRef = (\w{24})/)
+    const buildFile = project.match(/\w{24} \/\* PrivacyInfo\.xcprivacy in Resources \*\/ = \{isa = PBXBuildFile; fileRef = (\w{24})/)
+    expect(buildFile?.[1]).toBe(fileRef?.[1])
     const resources = project.match(/\/\* Resources \*\/ = \{\s*isa = PBXResourcesBuildPhase;[\s\S]*?\);/)?.[0] ?? ''
     expect(resources).toContain('PrivacyInfo.xcprivacy in Resources')
   })
@@ -72,13 +73,18 @@ describe('iOS time-sensitive notifications', () => {
     expect(project.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)).toHaveLength(2)
   })
 
-  it('sends every monitor warning as time-sensitive', () => {
+  it('sends every failure warning as time-sensitive, and the chosen pause quietly', () => {
     const controller = read('ios/App/App/NurseryAudioController.swift')
     // One place builds notification content, and it sets the level.
     expect(controller.match(/UNMutableNotificationContent\(\)/g)).toHaveLength(1)
-    expect(controller).toContain('content.interruptionLevel = .timeSensitive')
-    for (const id of ['dropNotificationId', 'pausedNotificationId', 'suspendedNotificationId', 'removedNotificationId', 'stoppedNotificationId']) {
-      expect(controller).toMatch(new RegExp(`postAlert\\(\\s*id: Self\\.${id}`))
+    expect(controller).toContain('content.interruptionLevel = urgent ? .timeSensitive : .active')
+    expect(controller).toMatch(/private func postAlert\([^)]*urgent: Bool = true\)/)
+    const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: Self\\.${id}[^)]*\\)`))?.[0]
+    for (const id of ['dropNotificationId', 'pausedNotificationId', 'removedNotificationId', 'stoppedNotificationId']) {
+      expect(call(id), id).toBeTruthy()
+      expect(call(id), id).not.toContain('urgent: false')
     }
+    // Leaving with Background sound off was the parent's own choice.
+    expect(call('suspendedNotificationId')).toContain('urgent: false')
   })
 })

@@ -21,9 +21,10 @@ export interface NativeMonitorAudioStatus {
   /** The server refused this device (401/403); the plugin stopped for good. */
   accessRemoved: boolean
   /**
-   * False when RiseLight's notifications are turned off in iOS Settings, so
-   * the monitor's warnings (drop, removal, iOS closing the app) can't be
-   * shown. Absent from builds before it was added: treat that as allowed.
+   * False when RiseLight's notifications are turned off in iOS Settings (or
+   * kept off the Lock Screen, or out of Time Sensitive), so the monitor's
+   * warnings (drop, removal, the app no longer running) can't reach a locked
+   * phone. Re-read on start and whenever the app becomes active while running. Absent from builds before it was added: treat that as allowed.
    */
   notificationsAllowed?: boolean
 }

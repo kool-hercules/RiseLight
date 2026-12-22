@@ -94,6 +94,13 @@ describe('monitor page native audio notices', () => {
     wrapper.unmount()
   })
 
+  it('drops the notifications warning once native audio has stopped', () => {
+    viewer.status = status({ state: 'stopped', notificationsAllowed: false })
+    const wrapper = mountPage()
+    expect(notificationsWarning(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('treats a build that does not report notifications as allowed', () => {
     const { notificationsAllowed: _, ...older } = status()
     viewer.status = older

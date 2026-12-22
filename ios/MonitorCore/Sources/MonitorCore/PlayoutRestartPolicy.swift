@@ -23,6 +23,11 @@ public struct PlayoutRestartPolicy: Equatable {
     private var stoppedSince: TimeInterval?
     private var runningSince: TimeInterval?
     private var nextRestartAt = -TimeInterval.infinity
+    /// `allowRestartNow` may skip the backoff once, then not again until the
+    /// engine has run steadily: otherwise headphones flapping on and off would
+    /// rejoin every `grace` seconds, the loop the backoff exists to stop.
+    private var skipAvailable = true
+    private var skipRequested = false
 
     public init(grace: TimeInterval = 5, interval: TimeInterval = 10, maximumInterval: TimeInterval = 300, stableAfter: TimeInterval = 60) {
         self.grace = grace
@@ -48,13 +53,16 @@ public struct PlayoutRestartPolicy: Equatable {
             if now - since >= stableAfter {
                 restarts = 0
                 nextRestartAt = -.infinity
+                skipAvailable = true
             }
             return false
         }
         runningSince = nil
         let since = stoppedSince ?? now
         stoppedSince = since
-        guard now - since >= grace, now >= nextRestartAt else { return false }
+        guard now - since >= grace, now >= nextRestartAt || skipRequested else { return false }
+        if now < nextRestartAt { skipAvailable = false }
+        skipRequested = false
         nextRestartAt = now + min(maximumInterval, interval * pow(2, Double(min(restarts, 16))))
         restarts += 1
         stoppedSince = nil
@@ -64,9 +72,10 @@ public struct PlayoutRestartPolicy: Equatable {
     /// Something just changed that may have stopped the engine or may let it
     /// run again (an interruption ended, headphones came or went): allow the
     /// next restart without waiting out the backoff. The count is kept, so
-    /// later restarts still back off.
+    /// later restarts still back off, and only one restart per steady run may
+    /// skip the wait this way.
     public mutating func allowRestartNow() {
-        nextRestartAt = -.infinity
+        if skipAvailable { skipRequested = true }
     }
 
     /// Monitoring (re)started: forget everything.

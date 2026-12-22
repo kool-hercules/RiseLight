@@ -56,7 +56,8 @@ if (upload) {
   }
   const problems = gitProblems({
     branch: git('branch', '--show-current'),
-    porcelain: git('status', '--porcelain'),
+    // Untrimmed: each porcelain line starts with a status column that may be a space.
+    porcelain: execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }),
     head: git('rev-parse', 'HEAD'),
     originMain
   })

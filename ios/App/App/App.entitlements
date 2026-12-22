@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
 	<!--
-	Time Sensitive Notifications: the monitor's warnings (nursery audio lost,
-	access removed, iOS closed the app, Background sound paused it) use
+	Time Sensitive Notifications: the monitor's failure warnings (nursery audio
+	lost, access removed, the app no longer running, a call pausing it) use
 	interruptionLevel .timeSensitive so Focus and Sleep don't hold them back.
 	Automatic signing adds the capability to the App ID on the next archive.
 	-->
