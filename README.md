@@ -132,6 +132,20 @@ seconds), and the nursery device must stay open and plugged in. Android and
 browser parents hear audio only while the page is in the foreground. See
 CAPACITOR.md for building and shipping to TestFlight (`npm run release:ios`).
 
+The parent's toolbar has **Volume** (Normal, Loud, Louder, Max; default
+Louder, saved per device) because a nursery's microphone arrives far quieter
+than speech on a call. In a browser each level adds 12 dB ahead of a leveller,
+a limiter and a soft clip, so quiet stirring comes up while a cry stays under
+full scale. In the iOS app the gain tops out at 10x (+20 dB) and backs off
+whenever a loud sound would clip. Keep the parent device out of the nursery at
+the higher levels, or the nursery will pick it up and feed back. **Night view**
+(Off, On, Strong) is a display-only gamma curve that lifts dark parts of the
+picture without blowing out a lit room; Strong is greyscale. It cannot add
+detail the camera did not capture: the nursery device has no infrared light,
+so in a truly dark room the picture stays black. The night light's own glow
+(red by default) is the only light the camera gets, so a little more night
+brightness helps the picture more than any setting here.
+
 QA tips:
 
 - `?clock=06:29&rate=120` starts the simulated clock at 06:29 today and runs it
