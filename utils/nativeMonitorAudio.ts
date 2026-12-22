@@ -40,6 +40,11 @@ export interface MonitorAudioPlugin {
    * suspends in the background and resumes on return). Call before `start`.
    */
   setBackgroundAudio(options: { enabled: boolean }): Promise<void>
+  /**
+   * Listening boost: linear gain on the nursery's audio, 1 (as sent) to 10
+   * (+20 dB). Native backs it off whenever a loud sound would clip.
+   */
+  setBoost(options: { gain: number }): Promise<void>
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */
   setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>

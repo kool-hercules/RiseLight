@@ -69,6 +69,9 @@ final class NurseryAudioController: NSObject {
     private var refusedDeviceIds: Set<String> = []
     /// Watches the real AVAudioEngine that plays the nursery.
     private let playout = PlayoutProbe()
+    /// Listening boost: watches the nursery's level and picks a gain that
+    /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
+    private let boostMeter = BoostMeter()
     private var room: Room?
     /// Bumped on every connect/stop so a stale async connect cannot win.
     private var generation = 0
@@ -97,6 +100,9 @@ final class NurseryAudioController: NSObject {
 
     override init() {
         super.init()
+        boostMeter.onChange = { [weak self] in
+            Task { @MainActor in self?.applyVolume() }
+        }
         path.pathUpdateHandler = { [weak self] update in
             let available = update.status == .satisfied
             Task { @MainActor in self?.networkChanged(available: available) }
@@ -151,6 +157,13 @@ final class NurseryAudioController: NSObject {
 
     func setMuted(_ muted: Bool) {
         status.muted = muted
+        applyVolume()
+    }
+
+    /// Listening boost, a linear gain from 1 (as sent) to 10 (+20 dB),
+    /// backed off automatically while a loud sound would clip.
+    func setBoost(_ gain: Double) {
+        boostMeter.setBoost(gain)
         applyVolume()
     }
 
@@ -404,9 +417,13 @@ final class NurseryAudioController: NSObject {
 
     private func applyVolume() {
         guard let room else { return }
+        let volume = status.muted ? 0 : boostMeter.gain
         for participant in room.remoteParticipants.values {
             for publication in participant.audioTracks {
-                (publication.track as? RemoteAudioTrack)?.volume = status.muted ? 0 : 1
+                guard let track = publication.track as? RemoteAudioTrack else { continue }
+                // Idempotent: renderers are a set.
+                track.add(audioRenderer: boostMeter)
+                track.volume = volume
             }
         }
     }
@@ -789,6 +806,68 @@ extension NurseryAudioController: RoomDelegate {
         guard room === self.room else { return }
         subscribeToNurseryAudio()
         evaluate()
+    }
+}
+
+// MARK: - Listening boost
+
+/// Measures each decoded buffer of the nursery's audio (WebRTC hands sinks the
+/// audio before the track's volume is applied) and keeps the boost under
+/// clipping with `BoostGuard`. Runs on LiveKit's renderer queue; `onChange`
+/// asks the controller to apply the new gain on the main actor.
+final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
+    var onChange: (@Sendable () -> Void)?
+    private let lock = NSLock()
+    private var guardrail = BoostGuard()
+    private var boost: Double = 1
+    private var applied: Double = 1
+    private var lastBuffer: TimeInterval?
+
+    /// The gain to play at now.
+    var gain: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return applied
+    }
+
+    func setBoost(_ value: Double) {
+        lock.lock()
+        boost = min(10, max(1, value.isFinite ? value : 1))
+        applied = guardrail.gain(boost: boost)
+        lock.unlock()
+    }
+
+    func render(pcmBuffer: AVAudioPCMBuffer) {
+        let peak = Self.peak(of: pcmBuffer)
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let elapsed = lastBuffer.map { now - $0 } ?? 0
+        lastBuffer = now
+        let next = guardrail.gain(boost: boost, bufferPeak: peak, elapsed: elapsed)
+        let changed = BoostGuard.shouldApply(current: applied, next: next)
+        if changed { applied = next }
+        lock.unlock()
+        if changed { onChange?() }
+    }
+
+    private static func peak(of buffer: AVAudioPCMBuffer) -> Double {
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        var peak: Float = 0
+        if let data = buffer.floatChannelData {
+            for channel in 0 ..< channels {
+                for frame in 0 ..< frames { peak = max(peak, abs(data[channel][frame])) }
+            }
+            return Double(peak)
+        }
+        if let data = buffer.int16ChannelData {
+            var maxSample: Int32 = 0
+            for channel in 0 ..< channels {
+                for frame in 0 ..< frames { maxSample = max(maxSample, abs(Int32(data[channel][frame]))) }
+            }
+            return Double(maxSample) / Double(Int16.max)
+        }
+        return 0
     }
 }
 
