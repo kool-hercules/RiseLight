@@ -94,7 +94,9 @@ count against Netlify's limits.
    it applies each file in `db/migrations` once). Deploy previews share this
    database.
 3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
-   `LIVEKIT_API_SECRET` in Netlify.
+   `LIVEKIT_API_SECRET` in Netlify. `LIVEKIT_URL` needs the Builds scope as
+   well as Functions: the build writes its origin into the CSP (and fails
+   without it), so redeploy after changing it.
 4. Set `CREDENTIAL_PEPPER` in Netlify (`openssl rand -base64 48`) and keep a
    copy somewhere safe. Changing it signs out every paired device.
 5. Run `netlify dev` when testing API calls locally. `npm run dev` still works
@@ -189,9 +191,11 @@ re-running a single spec; with no build at all the server refuses to start.
   nosniff, Referrer-Policy, Permissions-Policy) are written to
   `.output/public/_headers` by `scripts/security-headers.mjs` as part of
   `npm run generate`, not in `netlify.toml`: the CSP allows Nuxt's one inline
-  config script by its SHA-256 hash, which changes every build. A new
-  third-party origin (an API, font or analytics host) needs adding there, or
-  the browser will block it.
+  config script by its SHA-256 hash, which changes every build. `connect-src`
+  also gets the `LIVEKIT_URL` origin (when it is not LiveKit Cloud) and the
+  `NUXT_PUBLIC_MONITOR_API_BASE` origin (when set), and deploy previews may
+  frame Netlify's review Drawer. A new third-party origin (an API, font or
+  analytics host) needs adding there, or the browser will block it.
 - **Tailwind CSS**, **TypeScript**.
 - The routine is a **pure function** (`utils/routine.ts`): `resolvePhase(now,
   settings, override)` derives the phase on every tick from the weekly schedule

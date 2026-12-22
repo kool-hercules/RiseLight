@@ -16,7 +16,17 @@ import { fileURLToPath } from 'node:url'
 // validation); regional hosts are deeper subdomains, which `*.` covers.
 export const LIVEKIT_CLOUD_ORIGINS = ['https://*.livekit.cloud', 'wss://*.livekit.cloud']
 
-const JS_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript'])
+// Inline script types the browser runs, so script-src governs them: every
+// JavaScript MIME type in the HTML spec, modules, import maps and speculation
+// rules. Anything else (`application/json`, `application/ld+json`, ...) is a
+// data block that never runs, and CSP ignores it.
+const EXECUTABLE_TYPES = new Set([
+  '', 'module', 'importmap', 'speculationrules',
+  'application/ecmascript', 'application/javascript', 'application/x-ecmascript', 'application/x-javascript',
+  'text/ecmascript', 'text/javascript', 'text/javascript1.0', 'text/javascript1.1', 'text/javascript1.2',
+  'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5', 'text/jscript', 'text/livescript',
+  'text/x-ecmascript', 'text/x-javascript'
+])
 
 /** The contents of every inline (no `src`) executable script in an HTML document. */
 export const inlineScripts = html => {
@@ -24,9 +34,8 @@ export const inlineScripts = html => {
   for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     const attributes = match[1]
     if (/\ssrc\s*=/i.test(attributes)) continue
-    const type = /\stype\s*=\s*["']?([^"'\s>]+)/i.exec(attributes)?.[1]?.toLowerCase() ?? ''
-    // JSON data blocks (`type="application/json"`) never execute, so CSP ignores them.
-    if (!JS_TYPES.has(type)) continue
+    const type = (/\stype\s*=\s*["']?([^"'\s>]+)/i.exec(attributes)?.[1] ?? '').split(';')[0].trim().toLowerCase()
+    if (!EXECUTABLE_TYPES.has(type)) continue
     scripts.push(match[2])
   }
   return scripts
@@ -54,7 +63,26 @@ export const liveKitOrigins = liveKitUrl => {
   return origins
 }
 
-export const contentSecurityPolicy = ({ scriptHashes, connectOrigins }) => [
+/**
+ * The monitor API's origin when a web build points it somewhere else with
+ * NUXT_PUBLIC_MONITOR_API_BASE (utils/monitorApi.ts); [] when it is unset,
+ * which means this site's own functions.
+ */
+export const apiOrigins = apiBase => {
+  if (!apiBase) return []
+  try {
+    return [new URL(apiBase).origin]
+  } catch {
+    throw new Error(`NUXT_PUBLIC_MONITOR_API_BASE is not a valid URL: ${apiBase}`)
+  }
+}
+
+// Deploy previews and branch deploys get Netlify's review Drawer: its loader
+// is same-origin (/.netlify/scripts/cdp) and it mounts an iframe from here.
+export const NETLIFY_DRAWER_ORIGIN = 'https://app.netlify.com'
+const REVIEW_CONTEXTS = new Set(['deploy-preview', 'branch-deploy'])
+
+export const contentSecurityPolicy = ({ scriptHashes, connectOrigins, frameOrigins = [] }) => [
   "default-src 'self'",
   `script-src 'self' ${scriptHashes.join(' ')}`.trim(),
   "style-src 'self'",
@@ -70,7 +98,7 @@ export const contentSecurityPolicy = ({ scriptHashes, connectOrigins }) => [
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
-  "frame-src 'none'",
+  frameOrigins.length ? `frame-src ${frameOrigins.join(' ')}` : "frame-src 'none'",
   "frame-ancestors 'none'"
 ].join('; ')
 
@@ -95,11 +123,12 @@ export const PERMISSIONS_POLICY = [
   'browsing-topics=()'
 ].join(', ')
 
-export const securityHeaders = ({ scriptHashes, connectOrigins }) => ({
-  'Content-Security-Policy': contentSecurityPolicy({ scriptHashes, connectOrigins }),
-  // Same value Netlify sends by default on *.netlify.app, so declaring it
-  // here never weakens it, and a custom domain gets it too.
-  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+export const securityHeaders = ({ scriptHashes, connectOrigins, frameOrigins }) => ({
+  'Content-Security-Policy': contentSecurityPolicy({ scriptHashes, connectOrigins, frameOrigins }),
+  // This host only. *.netlify.app is already on the browsers' preload list
+  // (subdomains included), and a custom domain's owner should opt its other
+  // subdomains and the preload list in deliberately, not through this app.
+  'Strict-Transport-Security': 'max-age=31536000',
   // Legacy twin of frame-ancestors 'none' for browsers that predate CSP 2.
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
@@ -120,11 +149,26 @@ const htmlFiles = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry
   return entry.name.endsWith('.html') ? [path] : []
 })
 
-export const writeSecurityHeaders = (publicDir, liveKitUrl = process.env.LIVEKIT_URL) => {
+/**
+ * Reads the build in `publicDir` and writes its `_headers`. `env` is the build
+ * environment: LIVEKIT_URL and NUXT_PUBLIC_MONITOR_API_BASE widen connect-src,
+ * and Netlify's CONTEXT lets previews frame the review Drawer.
+ */
+export const writeSecurityHeaders = (publicDir, env = process.env) => {
+  // The media server is chosen at runtime (media-token sends LIVEKIT_URL as
+  // wsUrl), but the CSP is fixed at build time. A Netlify build that can't see
+  // LIVEKIT_URL would write a policy blocking a self-hosted server, so it
+  // fails instead: give the variable the Builds scope (and redeploy after
+  // changing it).
+  if (env.NETLIFY === 'true' && !env.LIVEKIT_URL) {
+    throw new Error('LIVEKIT_URL is not visible to the build. Give it the Builds scope in Netlify so the CSP allows the media server.')
+  }
   const files = htmlFiles(publicDir)
   if (files.length === 0) throw new Error(`No HTML found in ${publicDir}; run \`nuxt generate\` first.`)
   const scriptHashes = [...new Set(files.flatMap(file => inlineScripts(readFileSync(file, 'utf8')).map(scriptHash)))].sort()
-  const headers = securityHeaders({ scriptHashes, connectOrigins: liveKitOrigins(liveKitUrl) })
+  const connectOrigins = [...new Set([...liveKitOrigins(env.LIVEKIT_URL), ...apiOrigins(env.NUXT_PUBLIC_MONITOR_API_BASE)])]
+  const frameOrigins = REVIEW_CONTEXTS.has(env.CONTEXT) ? [NETLIFY_DRAWER_ORIGIN] : []
+  const headers = securityHeaders({ scriptHashes, connectOrigins, frameOrigins })
   writeFileSync(join(publicDir, '_headers'), headersFile(headers))
   return { files, scriptHashes, headers }
 }

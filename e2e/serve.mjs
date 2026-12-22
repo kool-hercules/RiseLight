@@ -26,19 +26,29 @@ if (!existsSync(join(root, '_headers'))) {
 // `Name: value` lines. Only the patterns the build writes (exact paths and a
 // trailing `/*`) are supported.
 const headerRules = []
-for (const line of readFileSync(join(root, '_headers'), 'utf8').split('\n')) {
+for (const [index, line] of readFileSync(join(root, '_headers'), 'utf8').split('\n').entries()) {
   if (!line.trim() || line.trim().startsWith('#')) continue
   if (!/^\s/.test(line)) {
-    headerRules.push({ pattern: line.trim(), headers: {} })
+    headerRules.push({ pattern: line.trim(), headers: [] })
     continue
   }
   const colon = line.indexOf(':')
-  headerRules.at(-1).headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim()
+  const rule = headerRules.at(-1)
+  if (!rule || colon <= 0) throw new Error(`e2e: _headers line ${index + 1} is not \`  Name: value\` under a path: ${line}`)
+  rule.headers.push([line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()])
 }
 
-const headersFor = pathname => Object.assign({}, ...headerRules
-  .filter(({ pattern }) => pattern.endsWith('/*') ? pathname.startsWith(pattern.slice(0, -1)) : pathname === pattern)
-  .map(rule => rule.headers))
+// Like Netlify, a header set by several matching rules (or twice in one)
+// gets every value, comma-joined.
+const headersFor = pathname => {
+  const headers = {}
+  for (const rule of headerRules) {
+    const matches = rule.pattern.endsWith('/*') ? pathname.startsWith(rule.pattern.slice(0, -1)) : pathname === rule.pattern
+    if (!matches) continue
+    for (const [name, value] of rule.headers) headers[name] = name in headers ? `${headers[name]}, ${value}` : value
+  }
+  return headers
+}
 
 const types = {
   '.html': 'text/html; charset=utf-8',

@@ -34,7 +34,7 @@ test('every response carries the security headers', async ({ page, request }) =>
   for (const path of ['/', '/monitor/', '/sw.js', '/manifest.webmanifest', '/no-such-page']) {
     const response = await request.get(path)
     const headers = response.headers()
-    expect(headers['strict-transport-security'], path).toBe('max-age=31536000; includeSubDomains; preload')
+    expect(headers['strict-transport-security'], path).toBe('max-age=31536000')
     expect(headers['x-frame-options'], path).toBe('DENY')
     expect(headers['x-content-type-options'], path).toBe('nosniff')
     expect(headers['referrer-policy'], path).toBe('no-referrer')
@@ -79,16 +79,18 @@ test('a parent device connects to LiveKit and shows an invitation QR under the C
     liveKitHttp.push(new URL(route.request().url()).pathname)
     return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' } })
   })
-  const signalling = new Promise<string>(resolve => {
-    void page.routeWebSocket(new RegExp(`^wss://${LIVEKIT_HOST.replaceAll('.', '\\.')}/`), socket => {
-      resolve(socket.url())
-      socket.close()
-    })
+  let signalled!: (url: string) => void
+  const signalling = new Promise<string>(resolve => { signalled = resolve })
+  // Registered (awaited) before the page loads, so the socket can't beat it.
+  await page.routeWebSocket(new RegExp(`^wss://${LIVEKIT_HOST.replaceAll('.', '\\.')}/`), socket => {
+    signalled(socket.url())
+    socket.close()
   })
 
   await page.goto('/monitor/')
   expect(new URL(await signalling).host).toBe(LIVEKIT_HOST)
-  expect(liveKitHttp.length).toBeGreaterThan(0)
+  // The client's HTTP calls run alongside the socket, so wait for them.
+  await expect.poll(() => liveKitHttp.length).toBeGreaterThan(0)
 
   await page.getByRole('button', { name: 'Family access' }).click()
   await page.getByRole('button', { name: 'Invite another device' }).click()
