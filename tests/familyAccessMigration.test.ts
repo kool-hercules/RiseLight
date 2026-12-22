@@ -133,7 +133,7 @@ describe.skipIf(!url)('0002 family access migration', () => {
     const before = await countRows(client)
     expect(before).toEqual(expect.objectContaining({ households: 5, monitors: 5, members: 8, devices: 13 }))
 
-    expect(await migrate(client)).toEqual(['0002_family_access.sql'])
+    expect(await migrate(client, { through: '0002_family_access.sql' })).toEqual(['0002_family_access.sql'])
 
     expect(compareCounts(before, await countRows(client))).toEqual([])
     const { failures, notes } = await runChecks(client)

@@ -389,6 +389,56 @@ describe.skipIf(!url)('family functions on Postgres', () => {
     })
   })
 
+  describe('0003 fixes', () => {
+    it('lets only the nursery make a new owner in an ownerless family', async () => {
+      const family = await newFamily()
+      const admin = await addMember(family, 'admin')
+      const byAdmin = await call('decide_join_request', await newRequest(family, await newInvite(family, { byDeviceId: admin.deviceId, byMemberId: admin.memberId })), admin.deviceId, 'approve')
+      expect(byAdmin.accessRole).toBe('caregiver')
+      const byNursery = await call('decide_join_request', await newRequest(family, await newInvite(family)), family.nurseryDeviceId, 'approve')
+      expect(byNursery.accessRole).toBe('owner')
+    })
+
+    it('refuses to add a phone to a sitter whose window has ended', async () => {
+      const family = await newFamily()
+      const owner = await addMember(family, 'owner')
+      const sitter = await addMember(family, 'sitter', new Date(Date.now() + 3600_000).toISOString())
+      const request = await newRequest(family, await newInvite(family, { purpose: 'device', byDeviceId: owner.deviceId, byMemberId: owner.memberId, targetMemberId: sitter.memberId }))
+      await pool.query(`update members set access_expires_at = now() - interval '1 second' where id = $1`, [sitter.memberId])
+      await expect(call('decide_join_request', request, owner.deviceId, 'approve')).rejects.toThrow('not authorized')
+      await expect(call('decide_join_request', request, family.nurseryDeviceId, 'approve')).rejects.toThrow('member not found')
+      expect(await activeDevices(sitter.memberId)).toBe(1)
+    })
+
+    it('clears nursery scoping when someone becomes an admin or the owner', async () => {
+      const family = await newFamily()
+      const second = await addNursery(family)
+      const owner = await addMember(family, 'owner')
+      const toAdmin = await addMember(family, 'caregiver')
+      const toOwner = await addMember(family, 'caregiver')
+      const stays = await addMember(family, 'caregiver')
+      for (const person of [toAdmin, toOwner, stays]) {
+        await pool.query('insert into member_nurseries (member_id, monitor_id) values ($1, $2)', [person.memberId, second])
+      }
+      const scope = async (memberId: string) =>
+        (await pool.query('select member_nursery_ids($1) as id', [memberId])).rows.map(row => row.id).sort()
+      const everything = [family.monitorId, second].sort()
+
+      await call('change_member_role', owner.deviceId, toAdmin.memberId, 'admin', null)
+      await call('change_member_role', owner.deviceId, stays.memberId, 'sitter', new Date(Date.now() + 3600_000).toISOString())
+      await call('transfer_ownership', owner.deviceId, toOwner.memberId)
+      expect(await scope(toAdmin.memberId)).toEqual(everything)
+      expect(await scope(toOwner.memberId)).toEqual(everything)
+      expect(await scope(stays.memberId)).toEqual([second])
+    })
+
+    it('does not let the nursery device of a removed nursery act', async () => {
+      const family = await newFamily()
+      await pool.query('update monitors set removed_at = now() where id = $1', [family.monitorId])
+      await expect(call('decide_join_request', await newRequest(family, await newInvite(family)), family.nurseryDeviceId, 'approve')).rejects.toThrow('not authorized')
+    })
+  })
+
   describe('expire_sitters', () => {
     it('removes sitters whose window ended, revokes their devices and returns their rooms', async () => {
       const family = await newFamily()
