@@ -27,8 +27,12 @@ describe('KidScene', () => {
   it('breathes only in the two sleeping paintings, and pauses under the parent controls', async () => {
     const wrapper = mount(KidScene, { props })
     await flushPromises()
-    const breathing = wrapper.findAll('.kid-scene__breath').map(part => part.element.closest('[data-scene]')?.getAttribute('data-scene'))
-    expect(breathing).toEqual(['night', 'wake'])
+    const breathing = wrapper.findAll('.kid-scene__frames').map(frames => frames.element.closest('[data-scene]')?.getAttribute('data-scene'))
+    // A set of frames in both the tinted and the true-colour copy.
+    expect(breathing).toEqual(['night', 'night', 'wake', 'wake'])
+    for (const frames of wrapper.findAll('.kid-scene__frames')) {
+      expect(frames.findAll('img')).toHaveLength(4)
+    }
     expect(wrapper.find('.kid-scene').classes()).not.toContain('kid-scene--muted')
     await wrapper.setProps({ muted: true })
     expect(wrapper.find('.kid-scene').classes()).toContain('kid-scene--muted')
@@ -44,7 +48,9 @@ describe('KidScene', () => {
     await flushPromises()
     expect(wrapper.find('.kid-scene').classes()).toContain('kid-scene--idle')
     expect(wrapper.find('.kid-scene__layer--active').exists()).toBe(false)
-    expect(wrapper.findAll('img').length).toBe(12)
+    // Two copies of each painting, plus four breathing frames in each copy of
+    // the two sleeping ones.
+    expect(wrapper.findAll('img').length).toBe(8 + 2 * 2 * 4)
   })
 
   it('tints with the light colour and is hidden from assistive tech', () => {

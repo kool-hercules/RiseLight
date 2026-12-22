@@ -12,6 +12,14 @@ import wakeSmall from '../assets/scenes/bedroom/wake-640.webp'
 import wakeLarge from '../assets/scenes/bedroom/wake-1024.webp'
 import awakeSmall from '../assets/scenes/bedroom/awake-640.webp'
 import awakeLarge from '../assets/scenes/bedroom/awake-1024.webp'
+import nightBreath1 from '../assets/scenes/bedroom/breath/night-1.webp'
+import nightBreath2 from '../assets/scenes/bedroom/breath/night-2.webp'
+import nightBreath3 from '../assets/scenes/bedroom/breath/night-3.webp'
+import nightBreath4 from '../assets/scenes/bedroom/breath/night-4.webp'
+import wakeBreath1 from '../assets/scenes/bedroom/breath/wake-1.webp'
+import wakeBreath2 from '../assets/scenes/bedroom/breath/wake-2.webp'
+import wakeBreath3 from '../assets/scenes/bedroom/breath/wake-3.webp'
+import wakeBreath4 from '../assets/scenes/bedroom/breath/wake-4.webp'
 
 // The kid-readable picture: one bunny in its own bedroom, and its pose is the
 // rule.
@@ -40,10 +48,16 @@ const ART: Record<LightMode, string> = {
   awake: `${awakeSmall} 640w, ${awakeLarge} 1024w`
 }
 
-// The two sleeping paintings breathe: a feathered oval copy over the bunny and
-// its blanket rises and falls very slightly (see .kid-scene__breath).
-const BREATHING: ReadonlySet<LightMode> = new Set(['night', 'wake'])
-const partsFor = (mode: LightMode) => (BREATHING.has(mode) ? ['base', 'breath'] : ['base'])
+// The two sleeping paintings breathe. Each frame is a crop of the painting
+// around the bunny's chest, warped so the chest, paws and blanket sit a quarter
+// step higher than the last (about 11 px of the 1024 px painting at the top of
+// the breath; the head and ears stay still). The frames crossfade in turn, so
+// the warp, not a blend of offset copies, carries the movement and nothing
+// ghosts. See .kid-scene__frames.
+const BREATH_FRAMES: Partial<Record<LightMode, readonly string[]>> = {
+  night: [nightBreath1, nightBreath2, nightBreath3, nightBreath4],
+  wake: [wakeBreath1, wakeBreath2, wakeBreath3, wakeBreath4]
+}
 
 // Mirrors .kid-scene__art's width so the browser picks the right file.
 const SIZES = 'min(96vw, 88vh, 40rem)'
@@ -87,17 +101,18 @@ onMounted(async () => {
         :data-scene="mode"
       >
         <template v-if="loadArt && !failed[mode]">
-          <div
-            v-for="part in partsFor(mode)"
-            :key="part"
-            class="kid-scene__painting"
-            :class="{ 'kid-scene__breath': part === 'breath' }"
-          >
-            <div class="kid-scene__tinted">
-              <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false" @error="failed[mode] = true">
-              <div class="kid-scene__tint" />
+          <div class="kid-scene__tinted">
+            <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false" @error="failed[mode] = true">
+            <div v-if="BREATH_FRAMES[mode]" class="kid-scene__frames">
+              <img v-for="frame in BREATH_FRAMES[mode]" :key="frame" :src="frame" alt="" decoding="async" draggable="false">
             </div>
-            <img class="kid-scene__colour" :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false">
+            <div class="kid-scene__tint" />
+          </div>
+          <div class="kid-scene__colour">
+            <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false">
+            <div v-if="BREATH_FRAMES[mode]" class="kid-scene__frames">
+              <img v-for="frame in BREATH_FRAMES[mode]" :key="frame" :src="frame" alt="" decoding="async" draggable="false">
+            </div>
           </div>
         </template>
       </div>
@@ -155,35 +170,6 @@ onMounted(async () => {
   opacity: 1;
 }
 
-.kid-scene__painting {
-  position: absolute;
-  inset: 0;
-}
-
-/* Breathing: a copy of the painting, feathered to an oval over the bunny and
-   its blanket, rises about 1.5% from the foot of the bed and settles again,
-   roughly ten breaths a minute. The copy sits exactly on the painting at rest,
-   so only the slow swell is visible. Still with reduced motion, and while the
-   parent controls are open. */
-.kid-scene__breath {
-  -webkit-mask-image: radial-gradient(ellipse 30% 20% at 47.5% 58%, #000 55%, transparent 100%);
-  mask-image: radial-gradient(ellipse 30% 20% at 47.5% 58%, #000 55%, transparent 100%);
-  transform-origin: 47.5% 82%;
-}
-
-.kid-scene__layer--active .kid-scene__breath {
-  animation: kid-scene-breathe 6s ease-in-out infinite;
-}
-
-.kid-scene--muted .kid-scene__breath {
-  animation-play-state: paused;
-}
-
-@keyframes kid-scene-breathe {
-  0%, 100% { transform: scale(1, 1); }
-  42% { transform: scale(1.004, 1.015); }
-}
-
 .kid-scene__layer img {
   position: absolute;
   inset: 0;
@@ -191,6 +177,122 @@ onMounted(async () => {
   height: 100%;
   user-select: none;
   -webkit-user-drag: none;
+}
+
+/* Breathing frames: crops of the painting at (205, 451)-(758, 829) of 1024,
+   laid exactly over it. Each fades in over the one before as the breath rises
+   and back out as it falls: a 2.4 s inhale and a 3.6 s exhale, about ten
+   breaths a minute. At rest every frame is clear and the painting shows as
+   is. The edges are feathered, where the warp is zero, so the crops' own
+   compression never shows as a seam. Only the visible painting breathes; it
+   pauses while the parent controls are open and is still with reduced
+   motion. */
+.kid-scene__frames {
+  position: absolute;
+  left: calc(205 / 1024 * 100%);
+  top: calc(451 / 1024 * 100%);
+  width: calc(553 / 1024 * 100%);
+  height: calc(378 / 1024 * 100%);
+  -webkit-mask-image:
+    linear-gradient(to right, transparent, #000 3%, #000 97%, transparent),
+    linear-gradient(to bottom, transparent, #000 12%, #000 96%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent, #000 3%, #000 97%, transparent),
+    linear-gradient(to bottom, transparent, #000 12%, #000 96%, transparent);
+  mask-composite: intersect;
+}
+
+.kid-scene__frames img {
+  opacity: 0;
+}
+
+.kid-scene__layer--active .kid-scene__frames img {
+  animation: 6s linear infinite;
+}
+
+.kid-scene__layer--active .kid-scene__frames img:nth-child(1) { animation-name: kid-scene-breath-1; }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(2) { animation-name: kid-scene-breath-2; }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(3) { animation-name: kid-scene-breath-3; }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(4) { animation-name: kid-scene-breath-4; }
+
+.kid-scene--muted .kid-scene__frames img {
+  animation-play-state: paused;
+}
+
+/* Frame n's opacity as the breath passes its quarter, on a cosine-eased
+   inhale (0 to 40%) and exhale (40% to 100%). */
+@keyframes kid-scene-breath-1 {
+  0% { opacity: 0; }
+  5.23% { opacity: 0.17; }
+  7.46% { opacity: 0.33; }
+  9.2% { opacity: 0.5; }
+  10.71% { opacity: 0.67; }
+  12.07% { opacity: 0.83; }
+  13.33% { opacity: 1; }
+  80% { opacity: 1; }
+  81.9% { opacity: 0.83; }
+  83.94% { opacity: 0.67; }
+  86.2% { opacity: 0.5; }
+  88.81% { opacity: 0.33; }
+  92.15% { opacity: 0.17; }
+  100% { opacity: 0; }
+}
+
+@keyframes kid-scene-breath-2 {
+  0% { opacity: 0; }
+  13.33% { opacity: 0; }
+  14.53% { opacity: 0.17; }
+  15.67% { opacity: 0.33; }
+  16.78% { opacity: 0.5; }
+  17.87% { opacity: 0.67; }
+  18.94% { opacity: 0.83; }
+  20% { opacity: 1; }
+  70% { opacity: 1; }
+  71.59% { opacity: 0.83; }
+  73.2% { opacity: 0.67; }
+  74.83% { opacity: 0.5; }
+  76.49% { opacity: 0.33; }
+  78.21% { opacity: 0.17; }
+  80% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes kid-scene-breath-3 {
+  0% { opacity: 0; }
+  20% { opacity: 0; }
+  21.06% { opacity: 0.17; }
+  22.13% { opacity: 0.33; }
+  23.22% { opacity: 0.5; }
+  24.33% { opacity: 0.67; }
+  25.47% { opacity: 0.83; }
+  26.67% { opacity: 1; }
+  60% { opacity: 1; }
+  61.79% { opacity: 0.83; }
+  63.51% { opacity: 0.67; }
+  65.17% { opacity: 0.5; }
+  66.8% { opacity: 0.33; }
+  68.41% { opacity: 0.17; }
+  70% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes kid-scene-breath-4 {
+  0% { opacity: 0; }
+  26.67% { opacity: 0; }
+  27.93% { opacity: 0.17; }
+  29.29% { opacity: 0.33; }
+  30.8% { opacity: 0.5; }
+  32.54% { opacity: 0.67; }
+  34.77% { opacity: 0.83; }
+  40% { opacity: 1; }
+  47.85% { opacity: 0.83; }
+  51.19% { opacity: 0.67; }
+  53.8% { opacity: 0.5; }
+  56.06% { opacity: 0.33; }
+  58.1% { opacity: 0.17; }
+  60% { opacity: 0; }
+  100% { opacity: 0; }
 }
 
 /* The painting's light and dark only, multiplied by the light colour. */
@@ -214,6 +316,8 @@ onMounted(async () => {
 
 /* The true colours, faded in across the wake ramp. */
 .kid-scene__colour {
+  position: absolute;
+  inset: 0;
   opacity: var(--scene-colour-amount, 0);
   transition: opacity 1s ease;
 }
@@ -226,7 +330,7 @@ onMounted(async () => {
     transition: none;
   }
 
-  .kid-scene__layer--active .kid-scene__breath {
+  .kid-scene__layer--active .kid-scene__frames img {
     animation: none;
   }
 }
