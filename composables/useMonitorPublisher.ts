@@ -23,6 +23,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let reconnectAttempt = 0
   let disposed = false
+  // Every connect() takes a number; disconnect() takes one too. A connect
+  // whose number is no longer the latest was overtaken (switched off,
+  // unmounted, or replaced by a newer connect) and must stop at its next step.
+  let connectAttempt = 0
+  // The room the live tracks were published to, so they are unpublished from
+  // that room even after `room` has moved on.
+  let publishedTo: Room | null = null
 
   const liveKit = () => import('livekit-client')
 
@@ -83,36 +90,55 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // `releaseSession` is false when a restart (flip, re-preview) is about to
   // capture again, so iOS doesn't flip the audio session back and forth.
   const stopPublishingNow = async (releaseSession = true): Promise<void> => {
-    const currentRoom = room
-    if (currentRoom && videoTrack) await currentRoom.localParticipant.unpublishTrack(videoTrack).catch(() => undefined)
-    if (currentRoom && audioTrack) await currentRoom.localParticipant.unpublishTrack(audioTrack).catch(() => undefined)
-    videoTrack?.stop()
-    audioTrack?.stop()
+    // Stop the hardware first: an unpublish can be slow, and the camera and
+    // microphone must not stay on while it runs.
+    const from = publishedTo ?? room
+    const video = videoTrack
+    const audio = audioTrack
     videoTrack = null
     audioTrack = null
+    publishedTo = null
+    video?.stop()
+    audio?.stop()
+    if (from && video) await from.localParticipant.unpublishTrack(video).catch(() => undefined)
+    if (from && audio) await from.localParticipant.unpublishTrack(audio).catch(() => undefined)
     if (releaseSession && !previewTrack) await setNativeAudioMode('light')
   }
 
+  // Publishing is wanted only for the current, connected room of a monitor
+  // that is still on and mounted, with someone watching. Checked before each
+  // step, because any await is a chance to be switched off.
+  const wantsPublishing = (target: Room): boolean =>
+    !disposed && settings.value.monitorEnabled && room === target && target.state === 'connected' && viewerCount.value > 0
+
   const syncPublishingNow = async (): Promise<void> => {
     const target = room
-    if (!target || target.state !== 'connected' || viewerCount.value === 0) {
+    if (!target || !wantsPublishing(target)) {
       await stopPublishingNow()
       return
     }
     const { createLocalAudioTrack, createLocalVideoTrack, Track, TrackEvent, VideoPresets } = await liveKit()
+    if (!wantsPublishing(target)) return stopPublishingNow()
     // iOS: microphone capture needs the record-capable audio session.
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
+    if (!wantsPublishing(target)) return stopPublishingNow()
     if (!videoTrack) {
       const created = await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
       created.on(TrackEvent.Ended, () => restartEnded(created))
       videoTrack = created
+      if (!wantsPublishing(target)) return stopPublishingNow()
+      publishedTo = target
       await target.localParticipant.publishTrack(created, { source: Track.Source.Camera, simulcast: true })
+      if (!wantsPublishing(target)) return stopPublishingNow()
     }
     if (!audioTrack) {
       const created = await createLocalAudioTrack(audioOptions())
       created.on(TrackEvent.Ended, () => restartEnded(created))
       audioTrack = created
+      if (!wantsPublishing(target)) return stopPublishingNow()
+      publishedTo = target
       await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone })
+      if (!wantsPublishing(target)) return stopPublishingNow()
     }
     void devices.refresh()
   }
@@ -152,46 +178,84 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
 
   const disconnect = async (): Promise<void> => {
+    // Any connect still in flight is now stale and stops at its next step.
+    connectAttempt++
     if (reconnectTimer) clearTimeout(reconnectTimer)
     reconnectTimer = null
-    // Stopping waits its turn behind any publish in progress (a camera
-    // prompt, say). If monitoring was switched back on meanwhile, the new
-    // room belongs to that connect; only this one's room is closed.
+    // Leave the room at once, so nothing more can be published to it. If
+    // monitoring is switched back on, that connect opens a new room.
     const closing = room
-    await stopPublishing()
-    if (room !== closing) return
-    closing?.disconnect()
     room = null
     viewerCount.value = 0
     state.value = 'disabled'
+    closing?.disconnect()
+    // Stopping the tracks waits its turn behind any publish in progress (a
+    // camera prompt, say); that publish sees it is no longer wanted and stops
+    // what it opened.
+    await stopPublishing()
   }
 
   const connect = async (): Promise<void> => {
+    const attempt = ++connectAttempt
+    // Re-checked after every await: the monitor can be switched off, or the
+    // page left, while a token, the SDK or the room connection is on its way.
+    const current = (): boolean => attempt === connectAttempt && !disposed && settings.value.monitorEnabled
     await credentials.load()
     const credential = credentials.credential.value
-    if (!settings.value.monitorEnabled || !credential || credential.role !== 'monitor' || disposed) return
-    room?.disconnect()
+    if (!current() || !credential || credential.role !== 'monitor') return
+    if (room) {
+      // A reconnect replaces the room: its tracks stop with it.
+      const previous = room
+      room = null
+      viewerCount.value = 0
+      void stopPublishing()
+      previous.disconnect()
+    }
     state.value = 'connecting'
     error.value = null
+    let nextRoom: Room | null = null
+    // Leaves without a trace: closes the room this attempt opened, if it is
+    // not already gone.
+    const abandon = (): void => {
+      nextRoom?.disconnect()
+      if (nextRoom && room === nextRoom) {
+        room = null
+        viewerCount.value = 0
+        void stopPublishing()
+      }
+    }
     try {
       const { DisconnectReason, Room, RoomEvent } = await liveKit()
+      if (!current()) return abandon()
       const media = await getMediaToken(credential)
-      const nextRoom = new Room({ adaptiveStream: true, dynacast: true })
-      room = nextRoom
-      nextRoom.on(RoomEvent.ParticipantConnected, updateViewers)
-      nextRoom.on(RoomEvent.ParticipantDisconnected, updateViewers)
-      nextRoom.on(RoomEvent.Reconnecting, () => { state.value = 'reconnecting' })
-      nextRoom.on(RoomEvent.Reconnected, () => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() })
-      nextRoom.on(RoomEvent.Disconnected, reason => {
-        void stopPublishing()
+      if (!current()) return abandon()
+      const opened = new Room({ adaptiveStream: true, dynacast: true })
+      nextRoom = opened
+      room = opened
+      // Events from a room that has been replaced or closed are ignored: the
+      // room in use owns the state, the viewer count and the tracks.
+      const own = <A extends unknown[]>(handler: (...args: A) => void) => (...args: A): void => {
+        if (room === opened) handler(...args)
+      }
+      opened.on(RoomEvent.ParticipantConnected, own(updateViewers))
+      opened.on(RoomEvent.ParticipantDisconnected, own(updateViewers))
+      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
+      opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() }))
+      opened.on(RoomEvent.Disconnected, own(reason => {
+        room = null
         viewerCount.value = 0
+        void stopPublishing()
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
-      })
-      await nextRoom.connect(media.wsUrl, media.token, { autoSubscribe: false })
+      }))
+      await opened.connect(media.wsUrl, media.token, { autoSubscribe: false })
+      if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
       updateViewers()
     } catch (cause) {
+      // Overtaken while failing: the newer attempt (or the switch-off) owns
+      // the state now, so neither report this failure nor retry it.
+      if (!current()) return abandon()
       error.value = cause instanceof Error ? cause.message : 'Monitor could not connect'
       // A revoked or unknown device will never succeed; stop retrying.
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
