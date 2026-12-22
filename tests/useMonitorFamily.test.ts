@@ -81,3 +81,42 @@ describe('useMonitorFamily.revoke', () => {
     expect(api.revokeFamilyDevice).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('useMonitorFamily.forget', () => {
+  it('drops the family list, pending requests and invite held in memory', async () => {
+    api.getFamilyDevices.mockResolvedValue({
+      devices: [{ id: 'phone', displayName: 'Parent iPhone', role: 'viewer' }],
+      pending: [{ id: 'req', displayName: 'Tablet', fingerprint: 'ab', createdAt: new Date().toISOString() }]
+    })
+    const family = useMonitorFamily()
+    await family.refresh()
+    expect(family.devices.value).toHaveLength(1)
+    expect(family.pending.value).toHaveLength(1)
+
+    family.forget()
+
+    expect(family.devices.value).toEqual([])
+    expect(family.pending.value).toEqual([])
+    expect(family.invite.value).toBeNull()
+    expect(family.inviteQr.value).toBeNull()
+  })
+
+  it('ignores a family list request that was still in flight when the device left', async () => {
+    let answer!: (value: unknown) => void
+    let fail!: (cause: unknown) => void
+    api.getFamilyDevices.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const family = useMonitorFamily()
+    const pendingRefresh = family.refresh()
+    family.forget()
+    answer({ devices: [{ id: 'phone', displayName: 'Parent iPhone', role: 'viewer' }], pending: [] })
+    await pendingRefresh
+    expect(family.devices.value).toEqual([])
+
+    api.getFamilyDevices.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const failingRefresh = family.refresh()
+    family.forget()
+    fail(new Error('offline'))
+    await failingRefresh
+    expect(family.error.value).toBeNull()
+  })
+})

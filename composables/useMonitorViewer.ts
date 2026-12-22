@@ -187,9 +187,21 @@ export const useMonitorViewer = () => {
   // Forget this family so the device can pair with another. Refused device IDs
   // stay refused: a new pairing issues a new device ID.
   const leave = async (): Promise<void> => {
+    const wasWatching = state.value !== 'disabled'
     disconnect()
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
-    await credentials.clear()
+    try {
+      await credentials.clear()
+    } catch (cause) {
+      // The secret is still stored, so this device is still in the family:
+      // go back to watching (native audio included) if it was, and let the
+      // caller say that leaving failed.
+      nativeStarted = false
+      nativeStatus.value = null
+      nativeError.value = null
+      if (wasWatching) void connect()
+      throw cause
+    }
     state.value = 'disabled'
     error.value = null
     videoAvailable.value = false

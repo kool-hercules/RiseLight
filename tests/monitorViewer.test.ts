@@ -335,6 +335,19 @@ describe('parent viewer on native iOS', () => {
     expect(plugin.start).toHaveBeenLastCalledWith({ apiBase: 'https://riselight.test', deviceId: next.deviceId, secret: next.secret })
   })
 
+  it('watches again and reports the failure if the stored secret could not be removed', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    const first = liveKit.FakeRoom.last
+    storage.clear.mockImplementationOnce(() => { throw new Error('storage locked') })
+    await expect(viewer.leave()).rejects.toThrow('storage locked')
+    expect(viewer.credential.value).not.toBeNull()
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(first))
+    expect(liveKit.FakeRoom.last!.connect).toHaveBeenCalled()
+    // Native audio, stopped for the leave, starts again too.
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+  })
+
   it('leave from the access-removed state clears the credential and resets state', async () => {
     api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
     const { viewer } = mountViewer()

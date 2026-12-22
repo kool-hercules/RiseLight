@@ -29,6 +29,8 @@ const liveKit = vi.hoisted(() => {
   // Opening a camera or microphone takes a while (permission, hardware). Tests
   // hold the devices closed with `gate` to line concurrent work up exactly.
   const gate = { open: Promise.resolve(), release: () => {} }
+  // Joining the room takes a while too; `roomGate` holds it the same way.
+  const roomGate = { open: Promise.resolve(), release: () => {} }
   const later = async <T>(value: T) => {
     await gate.open
     return value
@@ -39,17 +41,18 @@ const liveKit = vi.hoisted(() => {
     handlers = new Map<string, ((...args: unknown[]) => void)[]>()
     remoteParticipants = new Map<string, object>()
     localParticipant = { publishTrack: vi.fn(async () => undefined), unpublishTrack: vi.fn(async () => undefined) }
-    connect = vi.fn(async () => { this.state = 'connected' })
+    connect = vi.fn(async () => { await roomGate.open; this.state = 'connected' })
     disconnect = vi.fn()
     constructor() { FakeRoom.last = this }
     on(event: string, handler: (...args: unknown[]) => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler])
       return this
     }
-    emit(event: string) { for (const handler of this.handlers.get(event) ?? []) handler() }
+    emit(event: string, ...args: unknown[]) { for (const handler of this.handlers.get(event) ?? []) handler(...args) }
   }
   return {
     gate,
+    roomGate,
     created,
     FakeRoom,
     module: {
@@ -81,6 +84,7 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { getMediaToken } from '../utils/monitorApi'
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
 const settle = () => vi.waitFor(() => expect(liveKit.created.video + liveKit.created.audio).toBeGreaterThan(0))
@@ -105,6 +109,7 @@ describe('nursery publishing', () => {
     liveKit.created.audio = 0
     liveKit.FakeRoom.last = null
     liveKit.gate.open = Promise.resolve()
+    liveKit.roomGate.open = Promise.resolve()
     modes.length = 0
   })
 
@@ -280,5 +285,220 @@ describe('nursery publishing', () => {
       await publisher.flipCamera()
       expect(videoCalls()[2][0]).toMatchObject({ facingMode: 'environment', frameRate: range })
     })
+  })
+})
+
+describe('switching the nursery monitor off mid-connect', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    liveKit.created.video = 0
+    liveKit.created.audio = 0
+    liveKit.FakeRoom.last = null
+    liveKit.gate.open = Promise.resolve()
+    liveKit.roomGate.open = Promise.resolve()
+    modes.length = 0
+  })
+
+  const hold = (target: { open: Promise<void>; release: () => void }) => {
+    target.open = new Promise(resolve => { target.release = () => resolve() })
+  }
+  const videoTracks = async () => Promise.all(
+    (liveKit.module.createLocalVideoTrack as unknown as { mock: { results: { value: Promise<{ stop: ReturnType<typeof vi.fn> }> }[] } })
+      .mock.results.map(result => result.value)
+  )
+
+  const mountWith = (settings: { value: { monitorEnabled: boolean } }) => {
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    const wrapper = mount(defineComponent({
+      setup() {
+        publisher = useMonitorPublisher(settings as never)
+        return () => null
+      }
+    }))
+    return { wrapper, publisher: () => publisher }
+  }
+
+  it('never opens a room when switched off while the media token is on its way', async () => {
+    let sendToken!: () => void
+    vi.mocked(getMediaToken).mockImplementationOnce(() => new Promise(resolve => {
+      sendToken = () => resolve({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'monitor', purpose: 'video' } as never)
+    }))
+    const settings = ref({ monitorEnabled: true })
+    const { publisher } = mountWith(settings)
+    await vi.waitFor(() => expect(getMediaToken).toHaveBeenCalledTimes(1))
+
+    settings.value = { monitorEnabled: false }
+    await idle()
+    sendToken()
+    await idle()
+
+    expect(liveKit.FakeRoom.last).toBeNull()
+    expect(liveKit.created).toEqual({ video: 0, audio: 0 })
+    expect(publisher().state.value).toBe('disabled')
+  })
+
+  it('leaves the room, and never starts the camera, when switched off while the room is connecting', async () => {
+    hold(liveKit.roomGate)
+    const settings = ref({ monitorEnabled: true })
+    const { publisher } = mountWith(settings)
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.connect).toHaveBeenCalled())
+    const room = liveKit.FakeRoom.last!
+
+    settings.value = { monitorEnabled: false }
+    await idle()
+    liveKit.roomGate.release()
+    await idle()
+    expect(room.disconnect).toHaveBeenCalled()
+
+    // A parent joining that room afterwards must not turn the camera on.
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await idle()
+
+    expect(liveKit.created).toEqual({ video: 0, audio: 0 })
+    expect(room.localParticipant.publishTrack).not.toHaveBeenCalled()
+    expect(publisher().state.value).toBe('disabled')
+    expect(publisher().viewerCount.value).toBe(0)
+  })
+
+  it('never opens a room or the camera when the page closes while the media token is on its way', async () => {
+    let sendToken!: () => void
+    vi.mocked(getMediaToken).mockImplementationOnce(() => new Promise(resolve => {
+      sendToken = () => resolve({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'monitor', purpose: 'video' } as never)
+    }))
+    const { wrapper } = mountWith(ref({ monitorEnabled: true }))
+    await vi.waitFor(() => expect(getMediaToken).toHaveBeenCalledTimes(1))
+
+    wrapper.unmount()
+    await idle()
+    sendToken()
+    await idle()
+
+    expect(liveKit.FakeRoom.last).toBeNull()
+    expect(liveKit.created).toEqual({ video: 0, audio: 0 })
+  })
+
+  it('stops a camera that was still opening when switched off, without publishing it', async () => {
+    const settings = ref({ monitorEnabled: true })
+    const { publisher } = mountWith(settings)
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    hold(liveKit.gate)
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await settle()
+
+    settings.value = { monitorEnabled: false }
+    await idle()
+    liveKit.gate.release()
+    await idle()
+
+    const [camera] = await videoTracks()
+    expect(camera.stop).toHaveBeenCalled()
+    expect(room.localParticipant.publishTrack).not.toHaveBeenCalled()
+    expect(liveKit.created.audio).toBe(0)
+    expect(modes.at(-1)).toBe('light')
+    expect(publisher().state.value).toBe('disabled')
+  })
+
+  it('ignores a parent joining the old room after the monitor is switched off', async () => {
+    const settings = ref({ monitorEnabled: true })
+    mountWith(settings)
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+
+    settings.value = { monitorEnabled: false }
+    await idle()
+    // The fake room still reports itself connected, as a real one can while
+    // its disconnect is in flight.
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await idle()
+
+    expect(liveKit.created).toEqual({ video: 0, audio: 0 })
+  })
+
+  it('stays switched off, with no error, when closing the room makes a publish in flight fail', async () => {
+    const settings = ref({ monitorEnabled: true })
+    const { publisher } = mountWith(settings)
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    let failPublish!: () => void
+    room.localParticipant.publishTrack.mockImplementationOnce(() => new Promise((_, reject) => {
+      failPublish = () => reject(new Error('engine not connected'))
+    }))
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(1))
+
+    settings.value = { monitorEnabled: false }
+    await idle()
+    failPublish()
+    await idle()
+
+    const [camera] = await videoTracks()
+    expect(camera.stop).toHaveBeenCalled()
+    expect(publisher().state.value).toBe('disabled')
+    expect(publisher().error.value).toBeNull()
+  })
+
+  it('stops a camera whose publish failed, and publishes a fresh one after the reconnect', async () => {
+    const { publisher } = mountWith(ref({ monitorEnabled: true }))
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    room.localParticipant.publishTrack.mockRejectedValueOnce(new Error('engine not connected'))
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(publisher().state.value).toBe('error'))
+    const [failed] = await videoTracks()
+    expect(failed.stop).toHaveBeenCalled()
+
+    room.emit('reconnected')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(3))
+    expect(liveKit.created.video).toBe(2)
+    expect(publisher().state.value).toBe('connected')
+  })
+
+  it('keeps opening and publishing the camera through a brief reconnect', async () => {
+    mountWith(ref({ monitorEnabled: true }))
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    hold(liveKit.gate)
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await settle()
+
+    room.state = 'reconnecting'
+    liveKit.gate.release()
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    room.state = 'connected'
+
+    const [camera] = await videoTracks()
+    expect(camera.stop).not.toHaveBeenCalled()
+    expect(room.localParticipant.unpublishTrack).not.toHaveBeenCalled()
+  })
+
+  it("does not let a replaced room's late disconnect stop the new room's camera or schedule a reconnect", async () => {
+    const { publisher } = mountWith(ref({ monitorEnabled: true }))
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+    const first = liveKit.FakeRoom.last!
+
+    await publisher().connect()
+    const second = liveKit.FakeRoom.last!
+    expect(second).not.toBe(first)
+    expect(first.disconnect).toHaveBeenCalled()
+    second.remoteParticipants.set(`${phone}:video`, {})
+    second.emit('join')
+    await vi.waitFor(() => expect(second.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+
+    // The server's word that the first room is gone arrives late.
+    first.emit('disconnected', 2)
+    await idle()
+
+    const [camera] = await videoTracks()
+    expect(camera.stop).not.toHaveBeenCalled()
+    expect(second.localParticipant.unpublishTrack).not.toHaveBeenCalled()
+    expect(publisher().state.value).toBe('connected')
+    expect(publisher().viewerCount.value).toBe(1)
   })
 })

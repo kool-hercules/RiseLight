@@ -31,6 +31,7 @@ const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 const confirmingLeave = ref(false)
+const leaveError = ref<string | null>(null)
 let scannerControls: IScannerControls | null = null
 let statusTimer: ReturnType<typeof setTimeout> | null = null
 let familyPoll: ReturnType<typeof setInterval> | null = null
@@ -117,7 +118,16 @@ const leaveFamily = async (): Promise<void> => {
   stopScan()
   if (statusTimer) clearTimeout(statusTimer)
   statusTimer = null
-  await viewer.leave()
+  leaveError.value = null
+  try {
+    await viewer.leave()
+  } catch {
+    // The stored secret could not be removed, so this device is still in the
+    // family. Say so where the user asked to leave, for another try.
+    leaveError.value = 'Could not leave this family. Try again.'
+    return
+  }
+  family.forget()
   confirmingLeave.value = false
   linkInvite.value = null
   pairingError.value = null
@@ -214,6 +224,7 @@ onBeforeUnmount(() => {
         <p class="mt-5 capitalize">{{ statusLabel }}</p>
         <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
+        <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
       <p v-if="nativeAudioNotice" class="monitor-audio-notice" role="status">{{ nativeAudioNotice }}</p>
@@ -231,8 +242,9 @@ onBeforeUnmount(() => {
         <p class="text-sm">Leave this family? This phone stops watching. The nursery can remove it from its list.</p>
         <div class="flex gap-2 mt-3">
           <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily">Leave</button>
-          <button class="monitor-round-button flex-1" @click="confirmingLeave = false">Cancel</button>
+          <button class="monitor-round-button flex-1" @click="confirmingLeave = false; leaveError = null">Cancel</button>
         </div>
+        <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
       <footer class="monitor-toolbar monitor-toolbar--bottom">
