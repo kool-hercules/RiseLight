@@ -20,6 +20,7 @@ const family = {
   refresh: vi.fn(async () => undefined),
   makeInvite: vi.fn(async () => undefined),
   decide: vi.fn(async () => undefined),
+  isDeciding: vi.fn(() => false),
   revoke: vi.fn(async () => undefined)
 }
 

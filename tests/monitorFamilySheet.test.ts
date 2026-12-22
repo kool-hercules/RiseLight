@@ -24,6 +24,7 @@ vi.mock('../composables/useMonitorFamily', () => ({
     refresh: vi.fn(async () => undefined),
     makeInvite: family.makeInvite,
     decide: vi.fn(),
+    isDeciding: vi.fn(() => false),
     revoke: vi.fn(),
     forget: family.forget
   })

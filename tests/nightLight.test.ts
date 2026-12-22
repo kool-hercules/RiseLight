@@ -88,6 +88,45 @@ describe('night-light clock lifecycle', () => {
     expect(clock.setIntervalCalls).toBe(1)
     runtime.dispose()
   })
+
+  it('keeps ticking while the light is off', () => {
+    const { clock, runtime } = createRuntime(localDate(16, 12))
+    runtime.startClock()
+    expect(runtime.isLit.value).toBe(false)
+    const start = runtime.currentTime.value.getTime()
+    for (let second = 0; second < 90; second += 1) {
+      clock.advanceOneSecond()
+    }
+    expect(runtime.currentTime.value.getTime()).toBe(start + 90_000)
+    expect(runtime.isLit.value).toBe(false)
+    runtime.dispose()
+  })
+
+  it('keeps ticking after Off for now', () => {
+    const { clock, runtime, goTo } = createRuntime(localDate(16, 23))
+    runtime.startClock()
+    runtime.turnOffForNow()
+    expect(runtime.isLit.value).toBe(false)
+    const start = runtime.currentTime.value.getTime()
+    clock.advanceOneSecond()
+    expect(runtime.currentTime.value.getTime()).toBe(start + 1000)
+    goTo(localDate(17, 6, 45))
+    expect(runtime.currentState.value).toBe('wake')
+    runtime.dispose()
+  })
+
+  it('stop/start cycles and repeated disposal never stack intervals', () => {
+    const { clock, runtime } = createRuntime()
+    runtime.startClock()
+    runtime.stopClock()
+    runtime.stopClock()
+    runtime.startClock()
+    runtime.startClock()
+    runtime.dispose()
+    runtime.dispose()
+    expect(clock.setIntervalCalls).toBe(2)
+    expect(clock.clearIntervalCalls).toBe(2)
+  })
 })
 
 describe('the routine runs by itself', () => {
@@ -117,6 +156,32 @@ describe('the routine runs by itself', () => {
     expect(runtime.currentState.value).toBe('wake')
     settings.value.schedule = createDefaultSchedule('07:30')
     expect(runtime.currentState.value).toBe('night')
+    runtime.dispose()
+  })
+
+  it('recalculates an active wake window when its length changes mid-session', () => {
+    const { runtime, settings, goTo } = createRuntime(localDate(16, 23))
+    goTo(localDate(17, 6, 40))
+    expect(runtime.currentState.value).toBe('wake')
+    const before = runtime.progress.value
+
+    // A 10-minute window now starts at 06:50: 06:40 is back to night.
+    settings.value.wakeDuration = 10
+    expect(runtime.currentState.value).toBe('night')
+
+    // A 60-minute window started at 06:00: 06:40 is two thirds through.
+    settings.value.wakeDuration = 60
+    expect(runtime.currentState.value).toBe('wake')
+    expect(runtime.progress.value).not.toBe(before)
+    runtime.dispose()
+  })
+
+  it('moves the green time the moment today’s okay time is edited', () => {
+    const { runtime, settings, goTo } = createRuntime(localDate(16, 23))
+    goTo(localDate(17, 7, 5))
+    expect(runtime.currentState.value).toBe('awake')
+    settings.value.schedule = settings.value.schedule.map((day, index) => index === 6 ? { ...day, okayTime: '07:30' } : day)
+    expect(runtime.currentState.value).toBe('wake')
     runtime.dispose()
   })
 
@@ -270,6 +335,22 @@ describe('previews', () => {
     expect(runtime.displayColor.value).toBe(settings.value.colors.bedtime)
     settings.value.brightness.bedtime = 25
     expect(runtime.displayBrightness.value).toBe(0.25)
+    runtime.dispose()
+  })
+
+  it('pairs brightness with the mode, even when two modes share a colour', () => {
+    const { runtime, settings } = createRuntime(localDate(16, 12))
+    settings.value.colors.night = '#ff0000'
+    settings.value.colors.awake = '#ff0000'
+    settings.value.brightness.night = 0
+    settings.value.brightness.awake = 80
+
+    runtime.startPreview('night')
+    expect(runtime.displayColor.value).toBe('#ff0000')
+    expect(runtime.displayBrightness.value).toBe(0)
+    runtime.startPreview('awake')
+    expect(runtime.displayColor.value).toBe('#ff0000')
+    expect(runtime.displayBrightness.value).toBe(0.8)
     runtime.dispose()
   })
 

@@ -16,6 +16,7 @@ interface Props {
   settings: Settings
   previewMode: LightMode | null
   saveFailed?: boolean
+  newerSettingsStored?: boolean
   activeSoundId?: AmbientSoundId | null
   isSoundPlaying?: boolean
   monitorState?: MonitorConnectionState
@@ -220,7 +221,16 @@ const confirmReset = () => {
         </div>
 
         <div
-          v-if="saveFailed"
+          v-if="newerSettingsStored"
+          class="mb-6 text-xs text-amber-300 bg-amber-900/30 border border-amber-700/50 rounded-lg p-3"
+        >
+          This device has settings from a newer version of RiseLight. This copy
+          is using defaults and won't save over them: reload to get the update.
+          Reset here replaces them.
+        </div>
+
+        <div
+          v-else-if="saveFailed"
           class="mb-6 text-xs text-amber-300 bg-amber-900/30 border border-amber-700/50 rounded-lg p-3"
         >
           Settings may not be saved on this device — storage looks unavailable

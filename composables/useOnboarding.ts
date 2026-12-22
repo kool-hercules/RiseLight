@@ -1,5 +1,5 @@
 import { readonly, ref } from 'vue'
-import { getBrowserStorage } from '../utils/settings'
+import { getBrowserStorage } from '../utils/safeStorage'
 import { readOnboardingComplete, writeOnboardingComplete } from '../utils/onboarding'
 
 // Module singleton, mirroring useSettings: the intro shows once on first run,

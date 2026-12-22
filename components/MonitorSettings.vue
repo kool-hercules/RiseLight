@@ -163,8 +163,8 @@ onBeforeUnmount(() => {
           <div class="text-sm">{{ request.displayName }}</div>
           <div class="font-mono text-lg tracking-widest my-2">{{ request.fingerprint }}</div>
           <div class="flex gap-2">
-            <button class="control-button flex-1 text-sm" @click="family.decide(request.id, 'approve')">Approve</button>
-            <button class="rounded-lg bg-red-900/60 px-3 text-sm" @click="family.decide(request.id, 'reject')">Reject</button>
+            <button class="control-button flex-1 text-sm disabled:opacity-50" :disabled="family.isDeciding(request.id)" @click="family.decide(request.id, 'approve')">Approve</button>
+            <button class="rounded-lg bg-red-900/60 px-3 text-sm disabled:opacity-50" :disabled="family.isDeciding(request.id)" @click="family.decide(request.id, 'reject')">Reject</button>
           </div>
         </div>
       </div>

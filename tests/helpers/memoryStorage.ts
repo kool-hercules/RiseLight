@@ -1,4 +1,4 @@
-import type { StorageLike } from '../../utils/settings'
+import type { StorageLike } from '../../utils/safeStorage'
 
 export class MemoryStorage implements StorageLike {
   private readonly values = new Map<string, string>()
