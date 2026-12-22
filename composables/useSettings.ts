@@ -30,17 +30,17 @@ const sharedSettings = readonly(settingsState)
 // quota) so the UI can warn that customizations may not survive a reload.
 const saveFailed = ref(false)
 // True when storage holds settings from a newer RiseLight (an older cached
-// bundle running after an update). This session runs on defaults and never
-// writes, so the newer data is still there when the newer bundle loads again.
-let persistenceBlocked = false
+// bundle running after an update). This session runs on defaults and doesn't
+// write, so the newer data is still there when the newer bundle loads again,
+// until the parent deliberately resets or imports, which replaces it.
+const newerSettingsStored = ref(false)
 let hasInitialized = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 const SAVE_DEBOUNCE_MS = 150
 
 const saveSettings = (): boolean => {
-  if (persistenceBlocked) {
-    saveFailed.value = true
+  if (newerSettingsStored.value) {
     return false
   }
 
@@ -98,9 +98,8 @@ const attachLifecycleListeners = (): void => {
 
 const loadSettings = (): void => {
   const { settings, status } = readStoredSettings(getBrowserStorage())
-  persistenceBlocked = status === 'newer'
-  saveFailed.value = persistenceBlocked
-  if (persistenceBlocked) {
+  newerSettingsStored.value = status === 'newer'
+  if (newerSettingsStored.value) {
     console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
   }
   settingsState.value = settings
@@ -204,7 +203,10 @@ const toggleSettings = (): void => {
   isSettingsOpen.value = !isSettingsOpen.value
 }
 
+// Reset and import are the parent replacing the settings on purpose, so they
+// may also replace settings a newer version stored.
 const resetSettings = (): void => {
+  newerSettingsStored.value = false
   settingsState.value = createDefaultSettings()
 }
 
@@ -219,6 +221,7 @@ const importSettings = (settingsJson: string): boolean => {
     return false
   }
 
+  newerSettingsStored.value = false
   settingsState.value = parsed
   return true
 }
@@ -227,6 +230,7 @@ const settingsApi = {
   settings: sharedSettings,
   isSettingsOpen,
   saveFailed: readonly(saveFailed),
+  newerSettingsStored: readonly(newerSettingsStored),
   loadSettings,
   saveSettings,
   flushPendingSave,

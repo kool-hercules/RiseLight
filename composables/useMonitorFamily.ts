@@ -1,4 +1,4 @@
-import { computed, getCurrentInstance, onBeforeUnmount, readonly, ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, reactive, readonly, ref } from 'vue'
 import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
 import { DEVICE_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
@@ -13,8 +13,12 @@ let latestInviteRequest = 0
 // Bumped by forget(): a family list request still in flight when this device
 // leaves must not write the old family back into memory.
 let familyGeneration = 0
-// Pairing requests with an approve/reject call in flight.
-const deciding = new Set<string>()
+// Pairing requests with an approve/reject call in flight. Kept apart from
+// `busy`, which the other family actions share: deciding runs alongside them.
+const deciding = reactive(new Set<string>())
+// The last error decide() showed, so its own success can clear it without
+// wiping another action's error.
+let decideError: string | null = null
 const error = ref<string | null>(null)
 
 // Invitations are single-use and live for five minutes (pairing-invites.ts).
@@ -182,23 +186,22 @@ export const useMonitorFamily = () => {
     // actions may still run meanwhile (approving while a code is being made).
     if (!credential || deciding.has(requestId)) return
     deciding.add(requestId)
-    busy.value = true
-    error.value = null
     try {
       await decidePairing(requestId, action, credential)
     } catch (cause) {
-      error.value = cause instanceof Error
+      decideError = cause instanceof Error
         ? cause.message
         : action === 'approve' ? 'Could not approve this device' : 'Could not reject this device'
+      error.value = decideError
       deciding.delete(requestId)
-      busy.value = false
       return
     }
+    if (decideError !== null && error.value === decideError) error.value = null
+    decideError = null
     try {
       await refresh()
     } finally {
       deciding.delete(requestId)
-      busy.value = false
     }
   }
 
@@ -245,6 +248,7 @@ export const useMonitorFamily = () => {
     refresh,
     makeInvite,
     decide,
+    isDeciding: (requestId: string): boolean => deciding.has(requestId),
     revoke,
     forget
   }

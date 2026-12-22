@@ -100,8 +100,11 @@ const submitInvite = async (payload: string): Promise<void> => {
     fingerprint.value = response.fingerprint
     pairingPoll = createPairingPoll({
       getStatus: () => getPairingStatus(response.requestId, secret),
-      onApproved: async credential => {
+      onApproved: async (credential, stillWanted) => {
         await viewer.saveCredential(credential)
+        // Left the page (or started over) while the credential was saving:
+        // keep it, but don't open a connection nobody is watching.
+        if (!stillWanted()) return
         pairing.value = false
         fingerprint.value = null
         await viewer.connect()
@@ -121,6 +124,15 @@ const submitInvite = async (payload: string): Promise<void> => {
   } catch (cause) {
     if (attempt === pairingAttempt) handlePairingError(cause)
   }
+}
+
+// Gives up on the request in progress (a wrong invitation, or a nursery that
+// isn't answering) so another invitation can be used.
+const startOver = (): void => {
+  cancelPairing()
+  pairing.value = false
+  fingerprint.value = null
+  pairingError.value = null
 }
 
 const handlePairingError = (cause: unknown): void => {
@@ -239,6 +251,7 @@ onBeforeUnmount(() => {
         <div v-if="pairing" class="mt-5 rounded-xl bg-white/10 p-4 text-center" role="status">
           <p class="text-sm text-white/70">Confirm this fingerprint on the approving device:</p>
           <p class="font-mono text-3xl tracking-widest mt-2">{{ fingerprint }}</p>
+          <button class="monitor-round-button mt-4" @click="startOver">Cancel</button>
         </div>
         <p v-if="pairingError" class="text-red-300 text-sm mt-4" role="alert">{{ pairingError }}</p>
       </div>
@@ -313,8 +326,8 @@ onBeforeUnmount(() => {
           <p>{{ request.displayName }}</p>
           <p class="font-mono text-xl tracking-widest my-2">{{ request.fingerprint }}</p>
           <div class="flex gap-2">
-            <button class="control-button flex-1" @click="family.decide(request.id, 'approve')">Approve</button>
-            <button class="px-3 text-red-300" @click="family.decide(request.id, 'reject')">Reject</button>
+            <button class="control-button flex-1 disabled:opacity-50" :disabled="family.isDeciding(request.id)" @click="family.decide(request.id, 'approve')">Approve</button>
+            <button class="px-3 text-red-300 disabled:opacity-50" :disabled="family.isDeciding(request.id)" @click="family.decide(request.id, 'reject')">Reject</button>
           </div>
         </div>
         <div v-for="device in family.devices.value" :key="device.id" class="flex items-center gap-3 border-b border-white/10 py-3">

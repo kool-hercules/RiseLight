@@ -60,6 +60,22 @@ const armSleepTimer = (minutes: number): void => {
   sleepHandle = setTimeout(fireSleepTimer, ms)
 }
 
+// Restarting the interrupted sound keeps the sleep timer it already had, so
+// the time played before the interruption counts.
+const resumeSleepTimer = (endsAt: number): void => {
+  clearSleepTimer()
+  if (!isPlaying.value) {
+    return
+  }
+  const remaining = endsAt - Date.now()
+  if (remaining <= 0) {
+    fireSleepTimer()
+    return
+  }
+  sleepTimerEndsAt.value = endsAt
+  sleepHandle = setTimeout(fireSleepTimer, remaining)
+}
+
 // Audio is running again: if it was the interrupted sound, it is audible again.
 const markResumed = (): void => {
   const id = interruptedSound.value
@@ -161,12 +177,17 @@ export const useAmbient = () => {
 
   // Resolves false when audio is blocked pending a user gesture.
   const selectSound = async (id: AmbientSoundId): Promise<boolean> => {
+    const resumeEndsAt = interruptedSound.value === id ? sleepTimerEndsAt.value : null
     settings.updateAmbientSound(id)
     interruptedSound.value = null
     const unlocked = await player.play(id)
     activeSoundId.value = id
     isPlaying.value = player.isPlaying()
-    armSleepTimer(settings.settings.value.sleepTimerMinutes)
+    if (resumeEndsAt !== null) {
+      resumeSleepTimer(resumeEndsAt)
+    } else {
+      armSleepTimer(settings.settings.value.sleepTimerMinutes)
+    }
     return unlocked
   }
 

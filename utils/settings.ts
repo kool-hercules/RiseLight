@@ -390,10 +390,12 @@ export type LoadedSettings = {
 const isNewerSchema = (raw: string): boolean => {
   try {
     const parsed: unknown = JSON.parse(raw)
+    // Shaped like a stored payload, not just any blob with a big number in it.
     return isRecord(parsed)
       && typeof parsed.version === 'number'
       && Number.isFinite(parsed.version)
       && parsed.version > SETTINGS_SCHEMA_VERSION
+      && isRecord(parsed.settings)
   } catch {
     return false
   }

@@ -9,9 +9,11 @@ export type PairingStatus = {
 // Waits for the nursery to approve or reject a pairing request. One poll runs
 // at a time; cancel() (leaving the page, leaving the family, starting over) is
 // final for that poll, even when a status request is already in flight, so a
-// late answer can never save a credential or reschedule after the user left.
-// Polling gives up after `timeoutMs` so an unanswered request does not poll
-// forever in the background.
+// late answer can never start saving a credential or reschedule after the user
+// left; onApproved gets `stillWanted` to check after its own awaits. Polling
+// gives up after `timeoutMs` so an unanswered request does not poll forever in
+// the background, but asks once more first: timers stop while the app is in
+// the background, so the deadline can pass with an approval waiting.
 
 export const PAIRING_FIRST_POLL_MS = 1000
 export const PAIRING_POLL_INTERVAL_MS = 2000
@@ -21,7 +23,7 @@ type TimerHandle = unknown
 
 export type PairingPollOptions = {
   getStatus: () => Promise<PairingStatus>
-  onApproved: (credential: DeviceCredential) => Promise<void> | void
+  onApproved: (credential: DeviceCredential, stillWanted: () => boolean) => Promise<void> | void
   onRejected: () => void
   onTimeout: () => void
   onError: (cause: unknown) => void
@@ -39,7 +41,10 @@ export const createPairingPoll = (options: PairingPollOptions) => {
   const timeoutMs = options.timeoutMs ?? PAIRING_TIMEOUT_MS
 
   let timer: TimerHandle | null = null
+  // Finished: an answer arrived, it timed out or failed, or cancel().
   let cancelled = false
+  // cancel() only: the user no longer wants this pairing.
+  let abandoned = false
   let deadline = 0
 
   const schedule = (milliseconds: number): void => {
@@ -53,11 +58,7 @@ export const createPairingPoll = (options: PairingPollOptions) => {
     if (cancelled) {
       return
     }
-    if (now() >= deadline) {
-      cancelled = true
-      options.onTimeout()
-      return
-    }
+    const expired = now() >= deadline
 
     let status: PairingStatus
     try {
@@ -76,7 +77,7 @@ export const createPairingPoll = (options: PairingPollOptions) => {
     if (status.status === 'approved' && status.credential) {
       cancelled = true
       try {
-        await options.onApproved(status.credential)
+        await options.onApproved(status.credential, () => !abandoned)
       } catch (cause) {
         options.onError(cause)
       }
@@ -85,6 +86,11 @@ export const createPairingPoll = (options: PairingPollOptions) => {
     if (status.status === 'rejected') {
       cancelled = true
       options.onRejected()
+      return
+    }
+    if (expired) {
+      cancelled = true
+      options.onTimeout()
       return
     }
     schedule(PAIRING_POLL_INTERVAL_MS)
@@ -97,6 +103,7 @@ export const createPairingPoll = (options: PairingPollOptions) => {
 
   const cancel = (): void => {
     cancelled = true
+    abandoned = true
     if (timer !== null) {
       clearTimer(timer)
       timer = null

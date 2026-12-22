@@ -62,22 +62,41 @@ describe('settings store persistence', () => {
     expect(stored().settings).toEqual(custom)
   })
 
-  it('never saves over settings written by a newer version', async () => {
+  it('never saves edits over settings written by a newer version', async () => {
     const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { futureField: true } })
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, newer)
 
     const store = await freshStore()
     expect(store.settings.value).toEqual(createDefaultSettings())
-    expect(store.saveFailed.value).toBe(true)
+    // Its own warning, not the storage-unavailable one.
+    expect(store.newerSettingsStored.value).toBe(true)
+    expect(store.saveFailed.value).toBe(false)
 
     store.updateBrightness('night', 5)
-    store.resetSettings()
     await settle()
     store.flushPendingSave()
     expect(store.saveSettings()).toBe(false)
     expect(window.localStorage.getItem(SETTINGS_STORAGE_KEY)).toBe(newer)
     // The lock reset is skipped too: it would also have saved over it.
     expect(window.localStorage.getItem(LOCK_DEFAULT_MIGRATION_KEY)).toBeNull()
+  })
+
+  it('lets an explicit reset or import replace settings from a newer version', async () => {
+    const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { futureField: true } })
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, newer)
+    const store = await freshStore()
+    store.resetSettings()
+    await settle()
+    expect(store.newerSettingsStored.value).toBe(false)
+    expect(stored().version).toBe(SETTINGS_SCHEMA_VERSION)
+
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, newer)
+    const again = await freshStore()
+    const imported = createDefaultSettings()
+    imported.colors.night = '#123456'
+    expect(again.importSettings(JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, settings: imported }))).toBe(true)
+    await settle()
+    expect(stored().settings.colors.night).toBe('#123456')
   })
 
   it('debounces a burst of edits into one write', async () => {

@@ -95,7 +95,9 @@ export const useRoutineAudio = (options: {
 
     if (state === 'awake' || (state === 'inactive' && previous !== 'awake')) {
       pendingSound = null
-      if (ambient.isPlaying.value) {
+      // Also a sound an interruption silenced: left alone, a later resume of
+      // the audio context would bring it back in the morning.
+      if (ambient.isPlaying.value || (ambient.interruptedSound?.value ?? null) !== null) {
         ambient.stopPlayback()
       }
     }
@@ -113,8 +115,11 @@ export const useRoutineAudio = (options: {
 
   // An OS interruption (iOS call, Siri) silenced the bedtime sound and the
   // browser will not resume it without a gesture: treat it like a blocked
-  // auto-start, so the badge shows and the next tap restarts it. If audio comes
-  // back by itself, drop the retry, and the badge too if this raised it.
+  // auto-start, so the badge shows and the next tap restarts it. Once the
+  // interruption is over for any reason (audio came back by itself, the sleep
+  // timer ended the sound, morning or a stop), drop the retry, and the badge
+  // too if this raised it. Synchronous, so it settles before anything that
+  // runs right after (the morning chime may raise the badge for itself).
   let badgeRaisedByInterruption = false
   if (ambient.interruptedSound) {
     watch(ambient.interruptedSound, (id, previous) => {
@@ -127,14 +132,14 @@ export const useRoutineAudio = (options: {
         needsAudioUnlock.value = true
         return
       }
-      if (previous !== null && pendingSound === previous && ambient.isPlaying.value) {
+      if (previous !== null && pendingSound === previous) {
         pendingSound = null
-        if (badgeRaisedByInterruption) {
-          needsAudioUnlock.value = false
-        }
+      }
+      if (badgeRaisedByInterruption && pendingSound === null) {
+        needsAudioUnlock.value = false
       }
       badgeRaisedByInterruption = false
-    })
+    }, { flush: 'sync' })
   }
 
   // Turning the chime on is a tap, so try to unlock right away.

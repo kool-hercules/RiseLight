@@ -321,6 +321,42 @@ describe('useRoutineAudio after an OS audio interruption', () => {
     expect(ambient.selectSound).not.toHaveBeenCalled()
   })
 
+  it('drops the retry and its badge when the sleep timer ends the interrupted sound', async () => {
+    const { players, interruptedSound } = withInterruption()
+    const { api, ambient } = mountRoutineAudio('night', {}, players)
+    await flush()
+    ambient.selectSound.mockClear()
+
+    ambient.isPlaying.value = false
+    interruptedSound.value = 'white'
+    await flush()
+    expect(api.needsAudioUnlock.value).toBe(true)
+    // The sleep timer fires: still not playing, and no longer interrupted.
+    interruptedSound.value = null
+    await flush()
+    expect(api.needsAudioUnlock.value).toBe(false)
+
+    await tap()
+    expect(ambient.selectSound).not.toHaveBeenCalled()
+  })
+
+  it('stops an interrupted sound in the morning so a later resume cannot bring it back', async () => {
+    const { players, interruptedSound } = withInterruption()
+    players.ambient.stopPlayback.mockImplementation(() => { interruptedSound.value = null })
+    const { api, ambient, currentState } = mountRoutineAudio('night', {}, players)
+    await flush()
+
+    ambient.isPlaying.value = false
+    interruptedSound.value = 'white'
+    await flush()
+    currentState.value = 'awake'
+    await flush()
+    expect(ambient.stopPlayback).toHaveBeenCalled()
+    expect(interruptedSound.value).toBeNull()
+    // The badge it raised for the sound is gone (the chime may raise its own).
+    expect(api.needsAudioUnlock.value).toBe(false)
+  })
+
   it('ignores an interruption outside the sleep phases', async () => {
     const { players, interruptedSound } = withInterruption()
     const { api } = mountRoutineAudio('awake', {}, players)

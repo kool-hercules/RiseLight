@@ -59,7 +59,7 @@ describe('pairing poll', () => {
     h.poll.start()
     await h.advance(PAIRING_FIRST_POLL_MS)
     await h.advance(PAIRING_POLL_INTERVAL_MS)
-    expect(h.onApproved).toHaveBeenCalledWith(credential)
+    expect(h.onApproved).toHaveBeenCalledWith(credential, expect.any(Function))
     expect(h.timers.size).toBe(0)
     expect(h.poll.isActive()).toBe(false)
   })
@@ -83,6 +83,43 @@ describe('pairing poll', () => {
     const calls = h.getStatus.mock.calls.length
     await h.advance(10_000)
     expect(h.getStatus).toHaveBeenCalledTimes(calls)
+  })
+
+  it('asks once more when the deadline passed while timers were paused, and takes a waiting approval', async () => {
+    const h = harness([{ status: 'pending' }, { status: 'approved', credential }], 10_000)
+    h.poll.start()
+    await h.advance(PAIRING_FIRST_POLL_MS)
+    // Backgrounded: the next timer only runs long after the deadline.
+    await h.advance(60_000)
+    expect(h.getStatus).toHaveBeenCalledTimes(2)
+    expect(h.onApproved).toHaveBeenCalledTimes(1)
+    expect(h.onTimeout).not.toHaveBeenCalled()
+  })
+
+  it('times out after that last ask if the request is still pending', async () => {
+    const h = harness([{ status: 'pending' }, { status: 'pending' }], 10_000)
+    h.poll.start()
+    await h.advance(PAIRING_FIRST_POLL_MS)
+    await h.advance(60_000)
+    expect(h.getStatus).toHaveBeenCalledTimes(2)
+    expect(h.onTimeout).toHaveBeenCalledTimes(1)
+    expect(h.timers.size).toBe(0)
+  })
+
+  it('tells onApproved when the user cancelled while it was still saving', async () => {
+    const h = harness([{ status: 'approved', credential }])
+    let wanted: (() => boolean) | null = null
+    let saved!: () => void
+    h.onApproved.mockImplementationOnce((_credential: DeviceCredential, stillWanted: () => boolean) => {
+      wanted = stillWanted
+      return new Promise<void>(resolve => { saved = resolve })
+    })
+    h.poll.start()
+    await h.advance(PAIRING_FIRST_POLL_MS)
+    expect(wanted!()).toBe(true)
+    h.poll.cancel()
+    expect(wanted!()).toBe(false)
+    saved()
   })
 
   it('a status that arrives after cancel is ignored and nothing is rescheduled', async () => {

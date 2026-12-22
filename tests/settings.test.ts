@@ -685,6 +685,9 @@ describe('readStoredSettings', () => {
     expect(readStoredSettings(old).status).toBe('stored')
     const text = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: JSON.stringify({ version: '9', settings: {} }) })
     expect(readStoredSettings(text).status).toBe('invalid')
+    // A stray blob with a big version but no settings is not a newer payload.
+    const stray = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: JSON.stringify({ version: 9 }) })
+    expect(readStoredSettings(stray).status).not.toBe('newer')
   })
 })
 

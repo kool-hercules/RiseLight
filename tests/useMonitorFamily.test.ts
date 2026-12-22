@@ -136,6 +136,25 @@ describe('useMonitorFamily.decide', () => {
     expect(api.getFamilyDevices).not.toHaveBeenCalled()
   })
 
+  it("leaves another action's error and busy flag alone, and clears only its own error", async () => {
+    const family = useMonitorFamily()
+    api.revokeFamilyDevice.mockRejectedValueOnce(new Error('Could not remove this device'))
+    await family.revoke('phone')
+    expect(family.error.value).toBe('Could not remove this device')
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-1', 'approve')
+    expect(family.error.value).toBe('Could not remove this device')
+    expect(family.busy.value).toBe(false)
+
+    api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
+    await family.decide('request-2', 'approve')
+    expect(family.error.value).toBe('Request expired')
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-2', 'approve')
+    expect(family.error.value).toBeNull()
+    expect(family.isDeciding('request-2')).toBe(false)
+  })
+
   it('ignores a second tap on the same request while the first is in flight', async () => {
     let finish!: () => void
     api.decidePairing.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
