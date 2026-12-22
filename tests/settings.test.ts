@@ -14,6 +14,7 @@ import {
   LOCK_DEFAULT_MIGRATION_KEY,
   LOCK_RESET_NOTICE_KEY,
   parseSettingsJson,
+  readStoredSettings,
   serializeSettings,
   saveSettingsToStorage
 } from '../utils/settings'
@@ -654,5 +655,68 @@ describe('a v2 blob with an override stored mid-night', () => {
     expect(resolvePhase(at(17, 6, 14), settings, override).state).toBe('inactive')
     expect(resolvePhase(at(17, 6, 15), settings, override).state).toBe('wake')
     expect(resolvePhase(at(17, 6, 35), settings, override).state).toBe('awake')
+  })
+})
+
+describe('readStoredSettings', () => {
+  const v3 = (settings: unknown) => JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, settings })
+
+  it('reports what it found so callers know whether saving is safe', () => {
+    expect(readStoredSettings(null).status).toBe('unavailable')
+    expect(readStoredSettings(new MemoryStorage({}, true)).status).toBe('unavailable')
+    expect(readStoredSettings(new MemoryStorage()).status).toBe('empty')
+    expect(readStoredSettings(new MemoryStorage({ [SETTINGS_STORAGE_KEY]: '{oops' })).status).toBe('invalid')
+    expect(readStoredSettings(new MemoryStorage({ [SETTINGS_STORAGE_KEY]: v3({}) })).status).toBe('stored')
+  })
+
+  it('flags data from a newer schema and leaves storage untouched', () => {
+    const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { childLock: true } })
+    const storage = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: newer })
+    const loaded = readStoredSettings(storage)
+    expect(loaded.status).toBe('newer')
+    expect(loaded.settings).toEqual(createDefaultSettings())
+    expect(storage.getItem(SETTINGS_STORAGE_KEY)).toBe(newer)
+    expect(storage.getItem(LOCK_DEFAULT_MIGRATION_KEY)).toBeNull()
+    expect(storage.getItem(LOCK_RESET_NOTICE_KEY)).toBeNull()
+  })
+
+  it('does not mistake an older or malformed version for a newer one', () => {
+    const old = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: JSON.stringify({ version: 2, settings: {} }) })
+    expect(readStoredSettings(old).status).toBe('stored')
+    const text = new MemoryStorage({ [SETTINGS_STORAGE_KEY]: JSON.stringify({ version: '9', settings: {} }) })
+    expect(readStoredSettings(text).status).toBe('invalid')
+  })
+})
+
+describe('zero brightness through every migration path', () => {
+  it('keeps 0% for v1, v2 and v3 payloads', () => {
+    const zeros = { bedtime: 0, night: 0, wake: 0, awake: 0 }
+    for (const version of [1, 2, 3]) {
+      const parsed = parseSettingsJson(JSON.stringify({ version, settings: { brightness: zeros } }))!
+      expect(parsed.brightness).toEqual(zeros)
+    }
+  })
+})
+
+describe('createDefaultSettings', () => {
+  it('returns a deep, independent copy every time', () => {
+    const first = createDefaultSettings()
+    first.brightness.night = 1
+    first.colors.night = '#000000'
+    first.schedule[0].okayTime = '05:00'
+
+    const second = createDefaultSettings()
+    expect(second.brightness.night).not.toBe(1)
+    expect(second.colors.night).not.toBe('#000000')
+    expect(second.schedule[0].okayTime).toBe('07:00')
+    expect(new Set(second.schedule).size).toBe(7)
+  })
+
+  it('is not aliased by a parse that falls back to defaults', () => {
+    const parsed = parseSettingsJson(JSON.stringify({ version: 3, settings: {} }))!
+    parsed.schedule[3].bedtime = '21:00'
+    parsed.brightness.wake = 3
+    expect(createDefaultSettings().schedule[3].bedtime).toBe('19:30')
+    expect(createDefaultSettings().brightness.wake).toBe(45)
   })
 })

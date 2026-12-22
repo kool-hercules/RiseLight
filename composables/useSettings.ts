@@ -2,7 +2,6 @@ import { readonly, ref, watch } from 'vue'
 import type { AmbientSoundId, DaySchedule, Settings } from '../types'
 import {
   createDefaultSettings,
-  getBrowserStorage,
   isValidAmbientSound,
   isValidAwakeHold,
   isValidBedtime,
@@ -14,12 +13,13 @@ import {
   isValidNapMinutes,
   isValidSleepTimer,
   isValidWindDown,
-  loadSettingsFromStorage,
   normalizeWakeTime,
   parseSettingsJson,
+  readStoredSettings,
   saveSettingsToStorage,
   serializeSettings
 } from '../utils/settings'
+import { getBrowserStorage } from '../utils/safeStorage'
 
 // RiseLight is client-only, so a module singleton is the smallest shared store.
 // Every consumer receives this same ref and mutations stay behind this API.
@@ -29,10 +29,21 @@ const sharedSettings = readonly(settingsState)
 // True when storage exists but the last write was rejected (private mode / full
 // quota) so the UI can warn that customizations may not survive a reload.
 const saveFailed = ref(false)
+// True when storage holds settings from a newer RiseLight (an older cached
+// bundle running after an update). This session runs on defaults and never
+// writes, so the newer data is still there when the newer bundle loads again.
+let persistenceBlocked = false
 let hasInitialized = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
+const SAVE_DEBOUNCE_MS = 150
+
 const saveSettings = (): boolean => {
+  if (persistenceBlocked) {
+    saveFailed.value = true
+    return false
+  }
+
   const storage = getBrowserStorage()
   if (!storage) {
     return false
@@ -50,12 +61,51 @@ const scheduleSave = (): void => {
     clearTimeout(saveTimer)
   }
 
-  saveTimer = setTimeout(saveSettings, 150)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    saveSettings()
+  }, SAVE_DEBOUNCE_MS)
+}
+
+// Write a pending debounced save now. Called when the page is hidden or torn
+// down, so an edit made in the last 150 ms is not lost to a closed tab, an app
+// switch, or iOS killing a backgrounded PWA.
+const flushPendingSave = (): void => {
+  if (!saveTimer) {
+    return
+  }
+  clearTimeout(saveTimer)
+  saveTimer = null
+  saveSettings()
+}
+
+const handleVisibilityChange = (): void => {
+  if (document.visibilityState === 'hidden') {
+    flushPendingSave()
+  }
+}
+
+let lifecycleListenersAttached = false
+
+const attachLifecycleListeners = (): void => {
+  if (lifecycleListenersAttached || typeof window === 'undefined') {
+    return
+  }
+  lifecycleListenersAttached = true
+  window.addEventListener('pagehide', flushPendingSave)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 }
 
 const loadSettings = (): void => {
-  settingsState.value = loadSettingsFromStorage(getBrowserStorage())
+  const { settings, status } = readStoredSettings(getBrowserStorage())
+  persistenceBlocked = status === 'newer'
+  saveFailed.value = persistenceBlocked
+  if (persistenceBlocked) {
+    console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
+  }
+  settingsState.value = settings
   hasInitialized = true
+  attachLifecycleListeners()
 }
 
 watch(settingsState, scheduleSave, { deep: true })
@@ -179,6 +229,7 @@ const settingsApi = {
   saveFailed: readonly(saveFailed),
   loadSettings,
   saveSettings,
+  flushPendingSave,
   updateDaySchedule,
   updateSchedule,
   updateWakeDuration,

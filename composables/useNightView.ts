@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { getBrowserStorage } from '../utils/settings'
+import { getBrowserStorage } from '../utils/safeStorage'
 
 export const NIGHT_VIEW_STORAGE_KEY = 'riselight-monitor-night-view'
 

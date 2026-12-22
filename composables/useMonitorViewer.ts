@@ -13,7 +13,7 @@ import type { PluginListenerHandle } from '@capacitor/core'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
-import { getBrowserStorage } from '../utils/settings'
+import { getBrowserStorage } from '../utils/safeStorage'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
