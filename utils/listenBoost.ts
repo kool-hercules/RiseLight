@@ -227,13 +227,14 @@ export const setPlaybackAudioSession = (playback: boolean): boolean => {
  */
 export const createListenContext = (): AudioContext | null => {
   if (typeof window === 'undefined') return null
-  if (!setPlaybackAudioSession(true)) return null
   const Ctor = window.AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Ctor) return null
+  if (!setPlaybackAudioSession(true)) return null
   try {
     return new Ctor({ latencyHint: 'playback' })
   } catch {
+    setPlaybackAudioSession(false)
     return null
   }
 }

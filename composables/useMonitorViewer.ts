@@ -120,11 +120,11 @@ export const useMonitorViewer = () => {
     audioElement.volume = listenGraph ? 0 : 1
   }
   // LiveKit's startAudio (on Listen, and on its own when an iOS page becomes
-  // visible again) unmutes every attached element. With the graph playing,
-  // that would double the sound and leave Mute unable to silence it, so put
-  // the element back. Setting the same values fires no further event.
+  // visible again) unmutes every attached element. With the graph playing
+  // that would double the sound; without it, it would undo Mute. Put the
+  // element back either way. Setting the same values fires no further event.
   const onElementVolumeChange = (): void => {
-    if (listenGraph) applyElementOutput()
+    applyElementOutput()
   }
 
   const syncListenContextState = (): void => {
@@ -409,6 +409,7 @@ export const useMonitorViewer = () => {
       // The track arrived before the element: build the graph now.
       if (!listenGraph) connectListenGraph()
       applyElementOutput()
+      syncListenContextState()
     }
   }
 
@@ -471,8 +472,8 @@ export const useMonitorViewer = () => {
       listenContext.onstatechange = null
       void listenContext.close().catch(() => undefined)
       listenContext = null
-      setPlaybackAudioSession(false)
     }
+    if (!nativeAudio) setPlaybackAudioSession(false)
     audioElement?.removeEventListener('volumechange', onElementVolumeChange)
     void nativeListener?.then(handle => handle.remove()).catch(() => undefined)
   })

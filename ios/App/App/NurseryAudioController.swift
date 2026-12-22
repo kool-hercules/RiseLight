@@ -103,7 +103,7 @@ final class NurseryAudioController: NSObject {
         // At most one apply is queued at a time (each sets the track volume,
         // which blocks on WebRTC's signaling thread); it applies the latest gain.
         boostMeter.onChange = { [weak self] in
-            Task { @MainActor in self?.applyVolume() }
+            Task { @MainActor in self?.applyVolume(meterChange: true) }
         }
         path.pathUpdateHandler = { [weak self] update in
             let available = update.status == .satisfied
@@ -381,8 +381,13 @@ final class NurseryAudioController: NSObject {
 
     /// The nursery's participant. Prefers one with a microphone published, in
     /// case a stale connection from the same nursery lingers in the room.
+    /// The nursery to play. With a stale connection still in the room, the
+    /// newest one that publishes audio, picked the same way on every call
+    /// (the participants dictionary has no order).
     private func nursery(in room: Room) -> RemoteParticipant? {
-        let nurseries = room.remoteParticipants.values.filter { isNurseryMetadata($0.metadata) }
+        let nurseries = room.remoteParticipants.values
+            .filter { isNurseryMetadata($0.metadata) }
+            .sorted { ($0.joinedAt ?? .distantPast, $0.identity?.stringValue ?? "") > ($1.joinedAt ?? .distantPast, $1.identity?.stringValue ?? "") }
         return nurseries.first { !$0.audioTracks.isEmpty } ?? nurseries.first
     }
 
@@ -420,23 +425,26 @@ final class NurseryAudioController: NSObject {
         }
     }
 
-    private func applyVolume() {
-        let gain = boostMeter.takeGain()
+    /// `meterChange`: called for the meter's queued onChange, which this
+    /// consumes, so the next change can queue another.
+    private func applyVolume(meterChange: Bool = false) {
+        let gain = boostMeter.takeGain(consumingChange: meterChange)
         guard let room else { return }
-        let volume = status.muted ? 0 : gain
         let measured = nursery(in: room)
         for participant in room.remoteParticipants.values {
+            let isNursery = participant === measured
             for publication in participant.audioTracks {
                 guard let track = publication.track as? RemoteAudioTrack else { continue }
-                // Only the nursery that plays drives the clip guard: a stale
-                // connection's audio would hold the gain down and skew its
-                // timing. Idempotent: renderers are a set.
-                if participant === measured {
+                // Only the nursery that plays is boosted, and it alone drives
+                // the clip guard: anything else (a stale connection) plays as
+                // sent, so it can neither clip nor hold the gain down.
+                // Idempotent: renderers are a set.
+                if isNursery {
                     track.add(audioRenderer: boostMeter)
                 } else {
                     track.remove(audioRenderer: boostMeter)
                 }
-                track.volume = volume
+                track.volume = status.muted ? 0 : (isNursery ? gain : 1)
             }
         }
     }
@@ -839,12 +847,12 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     /// An onChange is on its way to the main actor; later changes ride on it.
     private var changeQueued = false
 
-    /// The gain to play at now. The caller applies it, so a later change
-    /// queues a fresh onChange.
-    func takeGain() -> Double {
+    /// The gain to play at now. `consumingChange` is true only for the
+    /// queued onChange's own apply, which lets the next change queue again.
+    func takeGain(consumingChange: Bool) -> Double {
         lock.lock()
         defer { lock.unlock() }
-        changeQueued = false
+        if consumingChange { changeQueued = false }
         return applied
     }
 

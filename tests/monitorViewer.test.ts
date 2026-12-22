@@ -608,6 +608,17 @@ describe('parent viewer on the web: listening boost', () => {
     expect(viewer.listenBoost.value).toBe('max')
   })
 
+  it('keeps Mute on the element fallback when LiveKit unmutes it on returning to the page', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const { viewer, audio } = await listen()
+    viewer.setMuted(true)
+    audio.muted = false
+    audio.dispatchEvent(new Event('volumechange'))
+    expect(audio.muted).toBe(true)
+    viewer.setMuted(false)
+    expect(audio.muted).toBe(false)
+  })
+
   it('falls back to the element if building the graph throws, leaving no nodes behind', async () => {
     vi.stubGlobal('AudioContext', class extends FakeContext {
       override createDynamicsCompressor(): never { throw new Error('no') }
