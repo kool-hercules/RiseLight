@@ -108,7 +108,8 @@ Up to two family devices can be paired. Revoking a device closes the live
 room, so everyone else reconnects within a few seconds and the revoked device
 cannot rejoin.
 
-The nursery device enables **Baby monitor** in Settings. The first approved
+The nursery device enables **Baby monitor** in Settings > Nurseries, then
+invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
 parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
 for the displayed fingerprint to be approved.
@@ -208,6 +209,8 @@ later; it needs no rewrite.
 ```
 ├── components/        NightLight (kid layer), KidScene, ParentControls, CornerLockHold,
 │                      SettingsPanel, ScheduleEditor, HelpPopover, icons
+│   └── settings/      SettingsShell (sidebar on iPad, one page at a time on phones),
+│                      one component per section, PairingSlot
 ├── composables/       useNightLight, useSettings, useAmbient, useSoundLevels, useChime, useWakeLock,
 │                      useKeepAwake, useWakeAlarm, useOnboarding,
 │                      useRoutineAudio, useParentLayer

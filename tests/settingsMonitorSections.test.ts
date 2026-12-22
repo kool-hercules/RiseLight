@@ -1,0 +1,191 @@
+// @vitest-environment happy-dom
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+import NurserySection from '../components/settings/NurserySection.vue'
+import PeopleSection from '../components/settings/PeopleSection.vue'
+import PairingSlot from '../components/settings/PairingSlot.vue'
+import { DECISION_CONFIRMATION_MS } from '../utils/pairingSlot'
+
+const family = {
+  credential: ref<unknown>({
+    deviceId: 'monitor', secret: 'secret', role: 'monitor', monitorId: 'room', householdId: 'home', displayName: 'Nursery'
+  }),
+  devices: ref<unknown[]>([]),
+  pending: ref<unknown[]>([]),
+  invite: ref<unknown>(null),
+  inviteQr: ref<string | null>(null),
+  inviteExpired: ref(false),
+  inviteCountdown: ref('5:00'),
+  busy: ref(false),
+  error: ref<string | null>(null),
+  loadCredential: vi.fn(async () => undefined),
+  initialize: vi.fn(async () => undefined),
+  refresh: vi.fn(async () => undefined),
+  makeInvite: vi.fn(async () => undefined),
+  decide: vi.fn(async (_id: string, _action: string) => undefined),
+  revoke: vi.fn(async () => undefined)
+}
+
+vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => family }))
+
+const stubs = { NuxtLink: { template: '<a><slot /></a>' } }
+const request = { id: 'r1', displayName: 'Parent iPhone', fingerprint: '4821 0937', status: 'pending', createdAt: '2026-12-20T20:01:00Z' }
+const buttonNamed = (wrapper: ReturnType<typeof mount>, name: string) =>
+  wrapper.findAll('button').find(button => button.text() === name)
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  family.devices.value = []
+  family.pending.value = []
+  family.invite.value = null
+  family.inviteQr.value = null
+  family.inviteExpired.value = false
+  family.error.value = null
+})
+
+describe('NurserySection', () => {
+  it('opens an explicit framing preview before nightly use', async () => {
+    const wrapper = mount(NurserySection, {
+      props: { enabled: true, state: 'connected', viewerCount: 0, cameraFacing: 'user' },
+      global: { stubs }
+    })
+
+    const previewButton = wrapper.findAll('button').find(button => button.text().includes('camera and microphone'))!
+    await previewButton.trigger('click')
+    expect(wrapper.find('video').exists()).toBe(true)
+    expect(wrapper.emitted('preview-camera')).toHaveLength(1)
+
+    await previewButton.trigger('click')
+    expect(wrapper.emitted('stop-camera-preview')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('shows an error in place of the status line, not as a new line above the controls', async () => {
+    const wrapper = mount(NurserySection, {
+      props: { enabled: true, state: 'reconnecting', viewerCount: 0, cameraFacing: 'user' },
+      global: { stubs }
+    })
+    expect(wrapper.find('.monitor-status').text()).toBe('reconnecting')
+    await wrapper.setProps({ publisherError: 'Camera blocked' })
+    expect(wrapper.find('.monitor-status').text()).toBe('Camera blocked')
+    expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+})
+
+describe('PeopleSection', () => {
+  it('offers Revoke only for other active devices and revokes the chosen one', async () => {
+    const base = { role: 'viewer', lastSeenAt: null, online: false }
+    family.devices.value = [
+      { ...base, id: 'me', displayName: 'This phone', current: true, revokedAt: null },
+      { ...base, id: 'old', displayName: 'Old iPad', current: false, revokedAt: null },
+      { ...base, id: 'gone', displayName: 'Gone phone', current: false, revokedAt: '2026-12-01T00:00:00Z' }
+    ]
+    const wrapper = mount(PeopleSection, { props: { enabled: true }, global: { stubs } })
+    const revokeButtons = wrapper.findAll('button').filter(button => button.text() === 'Revoke')
+    expect(revokeButtons).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Gone phone')
+    await revokeButtons[0].trigger('click')
+    expect(family.revoke).toHaveBeenCalledWith('old')
+    wrapper.unmount()
+  })
+
+  it('points to Nurseries while the monitor is off', async () => {
+    const wrapper = mount(PeopleSection, { props: { enabled: false }, global: { stubs } })
+    expect(wrapper.findComponent(PairingSlot).exists()).toBe(false)
+    await buttonNamed(wrapper, 'Go to Nurseries')!.trigger('click')
+    expect(wrapper.emitted('open-section')).toEqual([['nurseries']])
+    wrapper.unmount()
+  })
+})
+
+describe('PairingSlot', () => {
+  it('shows the countdown while the QR is live, then Code expired with a New code button', async () => {
+    const wrapper = mount(PairingSlot)
+    expect(buttonNamed(wrapper, 'Invite family')).toBeTruthy()
+
+    family.inviteQr.value = 'data:image/png;qr'
+    family.invite.value = { invite: 'x', qrPayload: 'https://riselight.test/?invite=x', expiresAt: '2026-12-20T20:05:00Z' }
+    family.inviteCountdown.value = '4:07'
+    await flushPromises()
+    expect(wrapper.find('img[alt="One-time family pairing QR code"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Expires in 4:07')
+
+    family.inviteExpired.value = true
+    await flushPromises()
+    expect(wrapper.find('img[alt="One-time family pairing QR code"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Code expired')
+    await buttonNamed(wrapper, 'New code')!.trigger('click')
+    expect(family.makeInvite).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('swaps the code for the approval card, confirms the approval in place, then resets', async () => {
+    vi.useFakeTimers()
+    family.inviteQr.value = 'data:image/png;qr'
+    family.invite.value = { invite: 'x', qrPayload: 'q', expiresAt: '2026-12-20T20:05:00Z' }
+    const wrapper = mount(PairingSlot)
+    expect(wrapper.attributes('data-view')).toBe('qr')
+
+    family.pending.value = [request]
+    await flushPromises()
+    expect(wrapper.attributes('data-view')).toBe('request')
+    expect(wrapper.text()).toContain('4821 0937')
+
+    family.decide.mockImplementationOnce(async () => { family.pending.value = [] })
+    family.inviteQr.value = null
+    family.invite.value = null
+    await buttonNamed(wrapper, 'Approve')!.trigger('click')
+    await flushPromises()
+    expect(family.decide).toHaveBeenCalledWith('r1', 'approve')
+    expect(wrapper.attributes('data-view')).toBe('done')
+    expect(wrapper.text()).toContain('Parent iPhone can watch now')
+
+    vi.advanceTimersByTime(DECISION_CONFIRMATION_MS)
+    await flushPromises()
+    expect(wrapper.attributes('data-view')).toBe('idle')
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('keeps the card and shows the error in its reserved line when a decision fails', async () => {
+    family.pending.value = [request]
+    family.decide.mockRejectedValueOnce(new Error('Network down'))
+    const wrapper = mount(PairingSlot)
+    const errorLine = wrapper.find('.pairing-slot__error')
+    expect(errorLine.exists()).toBe(true)
+    expect(errorLine.text()).toBe('')
+
+    await buttonNamed(wrapper, 'Approve')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.attributes('data-view')).toBe('request')
+    expect(wrapper.find('.pairing-slot__error').text()).toBe('Network down')
+    expect(wrapper.find('.pairing-slot__error').attributes('role')).toBe('alert')
+    wrapper.unmount()
+  })
+
+  it('treats a request still waiting after decide as not done (the family error explains)', async () => {
+    family.pending.value = [request]
+    family.decide.mockImplementationOnce(async () => { family.error.value = 'Could not approve this device' })
+    const wrapper = mount(PairingSlot)
+    await buttonNamed(wrapper, 'Approve')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.attributes('data-view')).toBe('request')
+    expect(wrapper.find('.pairing-slot__error').text()).toBe('Could not approve this device')
+    wrapper.unmount()
+  })
+
+  it('ignores a second tap while a decision is in flight', async () => {
+    family.pending.value = [request]
+    let finish: () => void = () => undefined
+    family.decide.mockImplementationOnce(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined) }))
+    const wrapper = mount(PairingSlot)
+    await buttonNamed(wrapper, 'Approve')!.trigger('click')
+    await buttonNamed(wrapper, 'Reject')!.trigger('click')
+    expect(family.decide).toHaveBeenCalledTimes(1)
+    finish()
+    await flushPromises()
+    wrapper.unmount()
+  })
+})
