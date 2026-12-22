@@ -9,7 +9,8 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **A daily routine that runs itself**: no nightly tap. Every day the light
   moves through
   - **Story time**: a warm, soft amber to wind down before lights out.
-  - **Stay in bed**: a dim, low-blue-light red through the night.
+  - **Stay in bed**: a dim, soft warm white through the night (any colour can
+    be picked in Settings; a red keeps blue light lowest).
   - **Almost time**: a continuous sunrise ramp through amber during the wake-up
     window just before green.
   - **Okay to get up!**: a gentle green at the time you set, held for a set

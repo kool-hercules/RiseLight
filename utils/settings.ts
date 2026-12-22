@@ -38,7 +38,7 @@ const legacyColors: Partial<Record<LightMode, string>> = {
   awake: '#ec4899'
 }
 
-// Bedroom-tuned defaults: a dim warm red for "stay in bed" (low blue light),
+// Bedroom-tuned defaults: a dim, soft warm white for "stay in bed",
 // easing to amber during the wake window, then a gentle green for "okay to get
 // up". Brightness climbs with the cycle but stays low enough not to light up a
 // dark room.
@@ -76,7 +76,7 @@ export const createDefaultSettings = (): Settings => ({
   },
   colors: {
     bedtime: '#ffb347',
-    night: '#ff3b30',
+    night: '#ffe6c7',
     wake: '#ff9500',
     awake: '#34c759'
   }

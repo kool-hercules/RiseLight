@@ -308,7 +308,7 @@ describe('NightLight child lock', () => {
   })
 
   const screenProps = (childLock: boolean) => ({
-    currentColor: '#ff3b30',
+    currentColor: '#ffe6c7',
     brightness: 0.2,
     isLit: true,
     isPreview: false,
@@ -446,7 +446,7 @@ const useParentLayerHarness = (settings: ReturnType<typeof ref<ReturnType<typeof
         openParent: holder.layer.openParent,
         lockOn: () => { settings.value!.childLock = true },
         props: computed(() => ({
-          currentColor: '#ff3b30',
+          currentColor: '#ffe6c7',
           brightness: 0.2,
           isLit: true,
           isPreview: false,
