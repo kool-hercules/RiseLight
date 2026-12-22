@@ -9,7 +9,8 @@ const player = vi.hoisted(() => {
   return {
     resumeResult: false,
     play: vi.fn(async (id: string) => { current = id; playing = true; return true }),
-    isPlaying: () => playing,
+    isPlayingOverride: null as boolean | null,
+    isPlaying: () => player.isPlayingOverride ?? playing,
     currentId: () => current,
     stop: vi.fn(async () => { current = null; playing = false }),
     fadeOutAndStop: vi.fn(async () => { current = null; playing = false }),
@@ -68,6 +69,25 @@ describe('useAmbient sleep timer across an interruption', () => {
     vi.advanceTimersByTime(5 * MINUTE)
     expect(ambient.isPlaying.value).toBe(false)
     expect(player.fadeOutAndStop).toHaveBeenCalled()
+  })
+
+  it('keeps that time when the first restart is blocked and a later tap restarts it', async () => {
+    const ambient = await freshAmbient()
+    ambient.setSleepTimer(45)
+    await ambient.selectSound('white')
+    const endsAt = ambient.sleepTimerEndsAt.value
+    vi.advanceTimersByTime(40 * MINUTE)
+    await interrupt()
+
+    // No gesture yet: play() reports blocked and nothing plays.
+    player.play.mockImplementationOnce(async () => false)
+    player.isPlayingOverride = false
+    await ambient.selectSound('white')
+    player.isPlayingOverride = null
+    vi.advanceTimersByTime(MINUTE)
+
+    await ambient.selectSound('white')
+    expect(ambient.sleepTimerEndsAt.value).toBe(endsAt)
   })
 
   it('a different sound gets a fresh timer', async () => {

@@ -79,7 +79,8 @@ export const createPairingPoll = (options: PairingPollOptions) => {
       try {
         await options.onApproved(status.credential, () => !abandoned)
       } catch (cause) {
-        options.onError(cause)
+        // Not for an attempt the user already left: it could clobber a newer one.
+        if (!abandoned) options.onError(cause)
       }
       return
     }

@@ -47,7 +47,9 @@ test('a pending pairing request can be cancelled to use another invitation', asy
   const settled = polls
   await page.waitForTimeout(2500)
   expect(polls).toBe(settled)
-  await expect(page.getByRole('button', { name: 'Join' })).toBeEnabled()
+  // The link's invitation is spent, so its Join goes; scan or paste another.
+  await expect(page.getByRole('button', { name: 'Join' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Scan invitation QR' })).toBeVisible()
 })
 
 test('the optional media engine is not loaded by the bedside light', async ({ page }) => {

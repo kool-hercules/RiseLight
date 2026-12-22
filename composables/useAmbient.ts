@@ -60,6 +60,10 @@ const armSleepTimer = (minutes: number): void => {
   sleepHandle = setTimeout(fireSleepTimer, ms)
 }
 
+// The sleep timer of an interrupted sound whose restart was blocked (no
+// gesture yet), kept for the retry so the time played before still counts.
+let blockedResume: { id: AmbientSoundId; endsAt: number } | null = null
+
 // Restarting the interrupted sound keeps the sleep timer it already had, so
 // the time played before the interruption counts.
 const resumeSleepTimer = (endsAt: number): void => {
@@ -177,13 +181,17 @@ export const useAmbient = () => {
 
   // Resolves false when audio is blocked pending a user gesture.
   const selectSound = async (id: AmbientSoundId): Promise<boolean> => {
-    const resumeEndsAt = interruptedSound.value === id ? sleepTimerEndsAt.value : null
+    const resumeEndsAt = (interruptedSound.value === id ? sleepTimerEndsAt.value : null)
+      ?? (blockedResume?.id === id ? blockedResume.endsAt : null)
+    blockedResume = null
     settings.updateAmbientSound(id)
     interruptedSound.value = null
     const unlocked = await player.play(id)
     activeSoundId.value = id
     isPlaying.value = player.isPlaying()
     if (resumeEndsAt !== null) {
+      // Blocked until a gesture: the retry must find the same deadline.
+      if (!unlocked || !isPlaying.value) blockedResume = { id, endsAt: resumeEndsAt }
       resumeSleepTimer(resumeEndsAt)
     } else {
       armSleepTimer(settings.settings.value.sleepTimerMinutes)
@@ -194,6 +202,7 @@ export const useAmbient = () => {
   // Stop playback but keep the saved selection (used when the light is turned
   // off — the device goes quiet, but the user's sound choice is remembered).
   const stopPlayback = (): void => {
+    blockedResume = null
     void player.stop()
     activeSoundId.value = null
     isPlaying.value = false

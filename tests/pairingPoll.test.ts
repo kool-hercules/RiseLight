@@ -122,6 +122,18 @@ describe('pairing poll', () => {
     saved()
   })
 
+  it('does not report a save failure from an attempt the user already cancelled', async () => {
+    const h = harness([{ status: 'approved', credential }])
+    let failSave!: (cause: Error) => void
+    h.onApproved.mockImplementationOnce(() => new Promise<void>((_, reject) => { failSave = reject }))
+    h.poll.start()
+    await h.advance(PAIRING_FIRST_POLL_MS)
+    h.poll.cancel()
+    failSave(new Error('secure storage unavailable'))
+    await h.advance(0)
+    expect(h.onError).not.toHaveBeenCalled()
+  })
+
   it('a status that arrives after cancel is ignored and nothing is rescheduled', async () => {
     let answer!: (status: PairingStatus) => void
     const h = harness([])

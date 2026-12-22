@@ -28,6 +28,8 @@ const defaultDeviceName = (): string => {
 }
 const deviceName = ref(defaultDeviceName())
 const fingerprint = ref<string | null>(null)
+// The nursery approved and the credential is being saved: too late to cancel.
+const approving = ref(false)
 const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
@@ -101,9 +103,14 @@ const submitInvite = async (payload: string): Promise<void> => {
     pairingPoll = createPairingPoll({
       getStatus: () => getPairingStatus(response.requestId, secret),
       onApproved: async (credential, stillWanted) => {
-        await viewer.saveCredential(credential)
-        // Left the page (or started over) while the credential was saving:
-        // keep it, but don't open a connection nobody is watching.
+        approving.value = true
+        try {
+          await viewer.saveCredential(credential)
+        } finally {
+          approving.value = false
+        }
+        // Left the page while the credential was saving: keep it, but don't
+        // open a connection nobody is watching.
         if (!stillWanted()) return
         pairing.value = false
         fingerprint.value = null
@@ -127,12 +134,14 @@ const submitInvite = async (payload: string): Promise<void> => {
 }
 
 // Gives up on the request in progress (a wrong invitation, or a nursery that
-// isn't answering) so another invitation can be used.
+// isn't answering) so another invitation can be used. An invitation link is
+// single-use and already redeemed, so its Join button goes too.
 const startOver = (): void => {
   cancelPairing()
   pairing.value = false
   fingerprint.value = null
   pairingError.value = null
+  linkInvite.value = null
 }
 
 const handlePairingError = (cause: unknown): void => {
@@ -251,7 +260,7 @@ onBeforeUnmount(() => {
         <div v-if="pairing" class="mt-5 rounded-xl bg-white/10 p-4 text-center" role="status">
           <p class="text-sm text-white/70">Confirm this fingerprint on the approving device:</p>
           <p class="font-mono text-3xl tracking-widest mt-2">{{ fingerprint }}</p>
-          <button class="monitor-round-button mt-4" @click="startOver">Cancel</button>
+          <button v-if="!approving" class="monitor-round-button mt-4" @click="startOver">Cancel</button>
         </div>
         <p v-if="pairingError" class="text-red-300 text-sm mt-4" role="alert">{{ pairingError }}</p>
       </div>

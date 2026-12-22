@@ -155,6 +155,26 @@ describe('useMonitorFamily.decide', () => {
     expect(family.isDeciding('request-2')).toBe(false)
   })
 
+  it("does not let one request's success clear another request's error", async () => {
+    const family = useMonitorFamily()
+    api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
+    await family.decide('request-a', 'approve')
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-b', 'approve')
+    expect(family.error.value).toBe('Request expired')
+  })
+
+  it('drops the error of a decision that fails after the device left the family', async () => {
+    const family = useMonitorFamily()
+    let fail!: (cause: Error) => void
+    api.decidePairing.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const pending = family.decide('request-c', 'approve')
+    family.forget()
+    fail(new Error('Request expired'))
+    await pending
+    expect(family.error.value).toBeNull()
+  })
+
   it('ignores a second tap on the same request while the first is in flight', async () => {
     let finish!: () => void
     api.decidePairing.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))

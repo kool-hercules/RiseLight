@@ -16,9 +16,9 @@ let familyGeneration = 0
 // Pairing requests with an approve/reject call in flight. Kept apart from
 // `busy`, which the other family actions share: deciding runs alongside them.
 const deciding = reactive(new Set<string>())
-// The last error decide() showed, so its own success can clear it without
-// wiping another action's error.
-let decideError: string | null = null
+// The error each request's decide() showed, so that request's own success can
+// clear it without wiping another request's or action's error.
+const decideErrors = new Map<string, string>()
 const error = ref<string | null>(null)
 
 // Invitations are single-use and live for five minutes (pairing-invites.ts).
@@ -79,6 +79,7 @@ const clearInvite = (): void => {
 const forget = (): void => {
   latestInviteRequest++
   familyGeneration++
+  decideErrors.clear()
   clearInvite()
   devices.value = []
   pending.value = []
@@ -186,18 +187,23 @@ export const useMonitorFamily = () => {
     // actions may still run meanwhile (approving while a code is being made).
     if (!credential || deciding.has(requestId)) return
     deciding.add(requestId)
+    const generation = familyGeneration
     try {
       await decidePairing(requestId, action, credential)
     } catch (cause) {
-      decideError = cause instanceof Error
+      deciding.delete(requestId)
+      // Left the family meanwhile: the error is about a family it's not in.
+      if (generation !== familyGeneration) return
+      const message = cause instanceof Error
         ? cause.message
         : action === 'approve' ? 'Could not approve this device' : 'Could not reject this device'
-      error.value = decideError
-      deciding.delete(requestId)
+      decideErrors.set(requestId, message)
+      error.value = message
       return
     }
-    if (decideError !== null && error.value === decideError) error.value = null
-    decideError = null
+    const earlier = decideErrors.get(requestId)
+    decideErrors.delete(requestId)
+    if (earlier !== undefined && error.value === earlier) error.value = null
     try {
       await refresh()
     } finally {

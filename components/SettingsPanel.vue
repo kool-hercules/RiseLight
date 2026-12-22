@@ -226,7 +226,7 @@ const confirmReset = () => {
         >
           This device has settings from a newer version of RiseLight. This copy
           is using defaults and won't save over them: reload to get the update.
-          Reset or Import here replaces them.
+          Reset here replaces them.
         </div>
 
         <div
