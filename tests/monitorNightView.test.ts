@@ -3,6 +3,8 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
+const viewerMock = vi.hoisted(() => ({ setListenBoost: vi.fn() }))
+
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
 vi.mock('../composables/useMonitorViewer', () => ({
@@ -24,49 +26,89 @@ vi.mock('../composables/useMonitorViewer', () => ({
     setVideoElement: vi.fn(),
     setAudioElement: vi.fn(),
     setMuted: vi.fn(),
-    enableAudio: vi.fn()
+    enableAudio: vi.fn(),
+    listenBoost: ref('louder'),
+    setListenBoost: viewerMock.setListenBoost
   })
 }))
 
 import Monitor from '../pages/monitor.vue'
-import { NIGHT_VIEW_FILTER, NIGHT_VIEW_STORAGE_KEY } from '../composables/useNightView'
+import {
+  applyNightViewCurve,
+  NIGHT_VIEW_CURVES,
+  NIGHT_VIEW_STORAGE_KEY,
+  nightViewFilterId
+} from '../composables/useNightView'
 
 const mountPage = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
 const toggleOf = (wrapper: ReturnType<typeof mountPage>) =>
-  wrapper.findAll('button').find(button => button.text() === 'Night view')!
+  wrapper.findAll('button').find(button => button.text().startsWith('Night view'))!
+const videoFilter = (wrapper: ReturnType<typeof mountPage>) =>
+  (wrapper.find('video.monitor-video').element as HTMLElement).style.filter
 
 describe('night view on the parent screen', () => {
   beforeEach(() => localStorage.clear())
 
-  it('is off by default and sits between Mute and Full screen', () => {
+  it('is off by default and sits between Volume and Full screen', () => {
     const wrapper = mountPage()
     const labels = wrapper.findAll('footer button').map(button => button.text())
-    expect(labels).toEqual(['Mute', 'Night view', 'Full screen'])
+    expect(labels).toEqual(['Mute', 'Volume: Louder', 'Night view: Off', 'Full screen'])
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('false')
     expect(wrapper.find('video.monitor-video').attributes('style') ?? '').not.toContain('filter')
     wrapper.unmount()
   })
 
-  it('flips aria-pressed and applies or removes the filter', async () => {
+  it('cycles Off, On, Strong and back, applying the matching SVG filter', async () => {
     const wrapper = mountPage()
     await toggleOf(wrapper).trigger('click')
+    expect(toggleOf(wrapper).text()).toBe('Night view: On')
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('true')
-    expect((wrapper.find('video.monitor-video').element as HTMLElement).style.filter).toBe(NIGHT_VIEW_FILTER)
+    expect(videoFilter(wrapper)).toContain(`#${nightViewFilterId('on')}`)
+
     await toggleOf(wrapper).trigger('click')
+    expect(toggleOf(wrapper).text()).toBe('Night view: Strong')
+    expect(videoFilter(wrapper)).toContain(`#${nightViewFilterId('strong')}`)
+
+    await toggleOf(wrapper).trigger('click')
+    expect(toggleOf(wrapper).text()).toBe('Night view: Off')
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('false')
-    expect((wrapper.find('video.monitor-video').element as HTMLElement).style.filter).toBe('')
+    expect(videoFilter(wrapper)).toBe('')
     wrapper.unmount()
   })
 
-  it('persists per device across remounts', async () => {
+  it('renders each filter from the tuned curve, so the maths and the page agree', () => {
+    const wrapper = mountPage()
+    for (const level of ['on', 'strong'] as const) {
+      const curve = NIGHT_VIEW_CURVES[level]
+      const filter = wrapper.find(`filter#${nightViewFilterId(level)}`)
+      expect(filter.exists()).toBe(true)
+      expect(filter.attributes('color-interpolation-filters')).toBe('sRGB')
+      expect(filter.find('feColorMatrix').attributes('values')).toBe(String(curve.saturation))
+      const funcs = filter.findAll('feComponentTransfer')
+      for (const func of funcs[0].findAll('*')) {
+        expect(func.attributes('type')).toBe('linear')
+        expect(func.attributes('slope')).toBe(String(curve.slope))
+        expect(func.attributes('intercept')).toBe(String(curve.intercept))
+      }
+      for (const func of funcs[1].findAll('*')) {
+        expect(func.attributes('type')).toBe('gamma')
+        expect(func.attributes('exponent')).toBe(String(curve.exponent))
+      }
+    }
+    wrapper.unmount()
+  })
+
+  it('persists per device across remounts, and reads the old on/off value as On', async () => {
+    localStorage.setItem(NIGHT_VIEW_STORAGE_KEY, '1')
     const first = mountPage()
+    expect(toggleOf(first).text()).toBe('Night view: On')
     await toggleOf(first).trigger('click')
-    expect(localStorage.getItem(NIGHT_VIEW_STORAGE_KEY)).toBe('1')
+    expect(localStorage.getItem(NIGHT_VIEW_STORAGE_KEY)).toBe('2')
     first.unmount()
 
     const second = mountPage()
-    expect(toggleOf(second).attributes('aria-pressed')).toBe('true')
-    expect((second.find('video.monitor-video').element as HTMLElement).style.filter).toBe(NIGHT_VIEW_FILTER)
+    expect(toggleOf(second).text()).toBe('Night view: Strong')
+    expect(videoFilter(second)).toContain(nightViewFilterId('strong'))
     await toggleOf(second).trigger('click')
     second.unmount()
 
@@ -85,5 +127,38 @@ describe('night view on the parent screen', () => {
     wrapper.unmount()
     getItem.mockRestore()
     setItem.mockRestore()
+  })
+
+  it('Volume steps to the next boost level', async () => {
+    const wrapper = mountPage()
+    await wrapper.findAll('footer button').find(button => button.text().startsWith('Volume'))!.trigger('click')
+    expect(viewerMock.setListenBoost).toHaveBeenCalledWith('max')
+    wrapper.unmount()
+  })
+})
+
+describe('night view curves', () => {
+  const levels = [0.02, 0.05, 0.1, 0.2, 0.4, 0.8]
+
+  it('lift shadows well beyond the old 2.2x multiplier without clipping a lit room', () => {
+    for (const curve of Object.values(NIGHT_VIEW_CURVES)) {
+      // A dark-room value of 5% shows at least 3x brighter.
+      expect(applyNightViewCurve(curve, 0.05)).toBeGreaterThan(0.15)
+      // The old filter hit white at 0.45; these stay below it through 0.8.
+      expect(applyNightViewCurve(curve, 0.4)).toBeLessThan(0.75)
+      expect(applyNightViewCurve(curve, 0.8)).toBeLessThan(0.95)
+      expect(applyNightViewCurve(curve, 0)).toBe(0)
+      expect(applyNightViewCurve(curve, 1)).toBe(1)
+    }
+  })
+
+  it('keep the picture in order (monotonic), and Strong lifts mid-shadows more than On', () => {
+    for (const curve of Object.values(NIGHT_VIEW_CURVES)) {
+      const shown = levels.map(level => applyNightViewCurve(curve, level))
+      for (let index = 1; index < shown.length; index++) expect(shown[index]).toBeGreaterThan(shown[index - 1] - 1e-12)
+    }
+    for (const level of [0.05, 0.1, 0.2, 0.4]) {
+      expect(applyNightViewCurve(NIGHT_VIEW_CURVES.strong, level)).toBeGreaterThan(applyNightViewCurve(NIGHT_VIEW_CURVES.on, level))
+    }
   })
 })

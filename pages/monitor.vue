@@ -6,11 +6,14 @@ import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
-import { useNightView } from '../composables/useNightView'
+import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
+import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
 const nightView = useNightView()
+const nightViewFilters = (['on', 'strong'] as const).map(level => ({ id: nightViewFilterId(level), ...NIGHT_VIEW_CURVES[level] }))
+const listenBoostLabel = computed(() => LISTEN_BOOST_LABELS[viewer.listenBoost.value])
 const video = ref<HTMLVideoElement | null>(null)
 const audio = ref<HTMLAudioElement | null>(null)
 const scanVideo = ref<HTMLVideoElement | null>(null)
@@ -267,6 +270,22 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else>
+      <!-- Night view curves (see useNightView): drop the noise floor, then gamma. -->
+      <svg class="night-view-filters" aria-hidden="true" focusable="false">
+        <filter v-for="curve in nightViewFilters" :id="curve.id" :key="curve.id" color-interpolation-filters="sRGB">
+          <feColorMatrix type="saturate" :values="String(curve.saturation)" />
+          <feComponentTransfer>
+            <feFuncR type="linear" :slope="curve.slope" :intercept="curve.intercept" />
+            <feFuncG type="linear" :slope="curve.slope" :intercept="curve.intercept" />
+            <feFuncB type="linear" :slope="curve.slope" :intercept="curve.intercept" />
+          </feComponentTransfer>
+          <feComponentTransfer>
+            <feFuncR type="gamma" amplitude="1" :exponent="curve.exponent" offset="0" />
+            <feFuncG type="gamma" amplitude="1" :exponent="curve.exponent" offset="0" />
+            <feFuncB type="gamma" amplitude="1" :exponent="curve.exponent" offset="0" />
+          </feComponentTransfer>
+        </filter>
+      </svg>
       <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
@@ -304,7 +323,8 @@ onBeforeUnmount(() => {
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
           {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
         </button>
-        <button class="monitor-round-button" :aria-pressed="nightView.enabled.value" @click="nightView.toggle">Night view</button>
+        <button class="monitor-round-button" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
+        <button class="monitor-round-button" :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
         <button
           v-if="viewer.nativeAudio"
           class="monitor-round-button"
@@ -362,6 +382,7 @@ onBeforeUnmount(() => {
 .monitor-card { @apply w-full max-w-md mx-5 rounded-2xl bg-white/10 p-6 shadow-2xl; }
 .monitor-input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-white outline-none focus:border-blue-400; }
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
+.night-view-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 .monitor-video { @apply absolute inset-0 w-full h-full object-contain bg-black; }
 .monitor-empty { @apply absolute inset-0 flex flex-col items-center justify-center text-white/75; }
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
