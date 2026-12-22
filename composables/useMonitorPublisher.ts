@@ -153,7 +153,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       audioTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
-      await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone })
+      // No Opus DTX: it swaps whatever its voice detector calls silence for
+      // comfort noise, and quiet stirring in a dark nursery is exactly that.
+      await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone, dtx: false })
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     void devices.refresh()

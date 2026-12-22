@@ -213,6 +213,15 @@ describe('nursery publishing', () => {
     })
   })
 
+  it('publishes the microphone without Opus DTX, so quiet sound is sent rather than comfort noise', async () => {
+    const { room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    expect(room.localParticipant.publishTrack).toHaveBeenCalledWith(expect.anything(), { source: 'microphone', dtx: false })
+    expect(room.localParticipant.publishTrack).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ source: 'camera' }))
+  })
+
   it('uses the same microphone constraints for the setup check', async () => {
     const { publisher } = await mountNursery()
     await publisher.previewCamera(document.createElement('video'))
