@@ -109,8 +109,11 @@ const currentTimeDisplay = computed(() =>
 }
 
 .time-display {
+  /* SF Pro Rounded on Apple devices: soft and friendly at a glance. */
+  font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: 0.01em;
   margin: 0;
 }
 

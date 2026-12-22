@@ -25,8 +25,10 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
   morning cue still comes), or start the night early. Start now right after
   Off for now is an undo: the schedule carries on where it was.
 - **Kid-first screen with a child lock**: the kid screen is purely visual -- a
-  glow and a simple scene (lamp and book, moon and sleeping friend, sun rising
-  over hills, full sun) painted only in the current light colour. Parent
+  glow and a painted bunny in its bedroom whose pose is the rule (reading by
+  the lamp, tucked in asleep under the moon, stirring as the window warms, up
+  and stretching in the sun). At story time and overnight the picture is
+  tinted to the light colour; its real colours return with the morning. Parent
   controls open with a tap and hide themselves again. The child lock (off by
   default, a Settings switch) makes taps do nothing: a 2-second hold in the
   top-right corner opens the controls for that visit, and the screen locks

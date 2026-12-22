@@ -396,7 +396,7 @@ const confirmReset = () => {
             <span>
               <span class="block text-sm font-medium">Show picture</span>
               <span class="block text-xs text-gray-500 mt-1">
-                A simple moon-and-sun scene little ones can read. Off: just the glow.
+                A bunny in bed that shows little ones what time it is. Off: just the glow.
               </span>
             </span>
             <input
