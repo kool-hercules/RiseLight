@@ -16,8 +16,8 @@ import awakeLarge from '../assets/scenes/bedroom/awake-1024.webp'
 // The kid-readable picture: one bunny in its own bedroom, and its pose is the
 // rule.
 //   story time      sitting up in bed with a book, the lamp on
-//   stay in bed     tucked in asleep, lamp off, moon in the window
-//   almost time     eyes opening, one ear up, the window warming
+//   stay in bed     tucked in asleep, lamp off, moon in the window; breathing
+//   almost time     eyes opening, one ear up, the window warming; breathing
 //   okay to get up  out of bed and stretching, sun in the window
 //   idle            nothing
 // All four paintings stay mounted (hidden while idle) and crossfade, so a phase
@@ -39,6 +39,11 @@ const ART: Record<LightMode, string> = {
   wake: `${wakeSmall} 640w, ${wakeLarge} 1024w`,
   awake: `${awakeSmall} 640w, ${awakeLarge} 1024w`
 }
+
+// The two sleeping paintings breathe: a feathered oval copy over the bunny and
+// its blanket rises and falls very slightly (see .kid-scene__breath).
+const BREATHING: ReadonlySet<LightMode> = new Set(['night', 'wake'])
+const partsFor = (mode: LightMode) => (BREATHING.has(mode) ? ['base', 'breath'] : ['base'])
 
 // Mirrors .kid-scene__art's width so the browser picks the right file.
 const SIZES = 'min(96vw, 88vh, 40rem)'
@@ -72,7 +77,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="kid-scene" :class="{ 'kid-scene--idle': scene === 'inactive' }" aria-hidden="true">
+  <div class="kid-scene" :class="{ 'kid-scene--idle': scene === 'inactive', 'kid-scene--muted': muted }" aria-hidden="true">
     <div class="kid-scene__art" :style="artStyle">
       <div
         v-for="mode in SCENE_MODES"
@@ -82,11 +87,18 @@ onMounted(async () => {
         :data-scene="mode"
       >
         <template v-if="loadArt && !failed[mode]">
-          <div class="kid-scene__tinted">
-            <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false" @error="failed[mode] = true">
-            <div class="kid-scene__tint" />
+          <div
+            v-for="part in partsFor(mode)"
+            :key="part"
+            class="kid-scene__painting"
+            :class="{ 'kid-scene__breath': part === 'breath' }"
+          >
+            <div class="kid-scene__tinted">
+              <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false" @error="failed[mode] = true">
+              <div class="kid-scene__tint" />
+            </div>
+            <img class="kid-scene__colour" :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false">
           </div>
-          <img class="kid-scene__colour" :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false">
         </template>
       </div>
     </div>
@@ -143,6 +155,35 @@ onMounted(async () => {
   opacity: 1;
 }
 
+.kid-scene__painting {
+  position: absolute;
+  inset: 0;
+}
+
+/* Breathing: a copy of the painting, feathered to an oval over the bunny and
+   its blanket, rises about 1.5% from the foot of the bed and settles again,
+   roughly ten breaths a minute. The copy sits exactly on the painting at rest,
+   so only the slow swell is visible. Still with reduced motion, and while the
+   parent controls are open. */
+.kid-scene__breath {
+  -webkit-mask-image: radial-gradient(ellipse 30% 20% at 47.5% 58%, #000 55%, transparent 100%);
+  mask-image: radial-gradient(ellipse 30% 20% at 47.5% 58%, #000 55%, transparent 100%);
+  transform-origin: 47.5% 82%;
+}
+
+.kid-scene__layer--active .kid-scene__breath {
+  animation: kid-scene-breathe 6s ease-in-out infinite;
+}
+
+.kid-scene--muted .kid-scene__breath {
+  animation-play-state: paused;
+}
+
+@keyframes kid-scene-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  42% { transform: scale(1.004, 1.015); }
+}
+
 .kid-scene__layer img {
   position: absolute;
   inset: 0;
@@ -183,6 +224,10 @@ onMounted(async () => {
   .kid-scene__tint,
   .kid-scene__colour {
     transition: none;
+  }
+
+  .kid-scene__layer--active .kid-scene__breath {
+    animation: none;
   }
 }
 </style>
