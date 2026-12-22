@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const platform = vi.hoisted(() => ({ name: 'ios' }))
 const plugin = vi.hoisted(() => {
@@ -553,10 +553,48 @@ describe('parent viewer on the web: listening boost', () => {
     viewer.setAudioElement(audio)
     expect(FakeContext.created).toHaveLength(1)
     expect(audio.muted).toBe(true)
-    // Vue re-runs the ref callback (null, then the element): still one graph.
+    // Vue re-runs the ref callback (null, then the element): the graph goes
+    // silent with the element and comes back with it, on the same context.
     viewer.setAudioElement(null)
+    expect(FakeContext.created[0].sources[0].disconnected).toBe(true)
+    expect(FakeContext.created[0].gains.every(node => node.disconnected)).toBe(true)
     viewer.setAudioElement(audio)
-    expect(FakeContext.created[0].sources).toHaveLength(1)
+    expect(FakeContext.created).toHaveLength(1)
+    expect(FakeContext.created[0].sources).toHaveLength(2)
+    expect(FakeContext.created[0].sources[1].disconnected).toBe(false)
+    expect(audio.muted).toBe(true)
+  })
+
+  it('keeps the element silent when LiveKit unmutes it (Listen, or iOS returning to the page)', async () => {
+    const { viewer, audio, context } = await listen()
+    // What room.startAudio() does to every attached element.
+    audio.muted = false
+    audio.volume = 1
+    audio.dispatchEvent(new Event('volumechange'))
+    expect(audio.muted).toBe(true)
+    expect(audio.volume).toBe(0)
+
+    const room = liveKit.FakeRoom.last!
+    room.startAudio.mockImplementationOnce(async () => { audio.muted = false })
+    viewer.setMuted(true)
+    await viewer.enableAudio()
+    expect(audio.muted).toBe(true)
+    expect(muteGain(context)).toBe(0)
+  })
+
+  it('resumes the context first on Listen, while the tap still counts as a gesture', async () => {
+    FakeContext.startState = 'suspended'
+    const { viewer, context } = await listen()
+    const room = liveKit.FakeRoom.last!
+    context.resume.mockClear()
+    await viewer.enableAudio()
+    expect(context.resume.mock.invocationCallOrder[0]).toBeLessThan(room.startAudio.mock.invocationCallOrder.at(-1)!)
+  })
+
+  it('does not throw from Listen when resuming the context fails', async () => {
+    const { viewer, context } = await listen()
+    context.resume.mockRejectedValueOnce(new Error('not allowed'))
+    await expect(viewer.enableAudio()).resolves.toBeUndefined()
   })
 
   it('falls back to the element at volume 1 where Web Audio is missing', async () => {
@@ -570,13 +608,38 @@ describe('parent viewer on the web: listening boost', () => {
     expect(viewer.listenBoost.value).toBe('max')
   })
 
-  it('falls back to the element if building the graph throws', async () => {
+  it('falls back to the element if building the graph throws, leaving no nodes behind', async () => {
     vi.stubGlobal('AudioContext', class extends FakeContext {
       override createDynamicsCompressor(): never { throw new Error('no') }
     })
-    const { audio } = await listen()
+    const { audio, context } = await listen()
     expect(audio.muted).toBe(false)
     expect(audio.volume).toBe(1)
+    expect(context.sources[0].disconnected).toBe(true)
+    expect(context.gains.every(node => node.disconnected)).toBe(true)
+    expect(context.onstatechange).toBeNull()
+  })
+
+  it('keeps the element on iOS Safari without the Audio Session API (Web Audio would obey the silent switch)', async () => {
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)')
+    onTestFinished(() => ua.mockRestore())
+    const { audio } = await listen()
+    expect(FakeContext.created).toHaveLength(0)
+    expect(audio.muted).toBe(false)
+    expect(audio.volume).toBe(1)
+  })
+
+  it("asks for a 'playback' audio session where Safari has one, and gives it back on leaving the page", async () => {
+    const session = { type: 'auto' }
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)')
+    onTestFinished(() => ua.mockRestore())
+    Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true })
+    onTestFinished(() => { delete (navigator as { audioSession?: unknown }).audioSession })
+    const { wrapper } = await listen()
+    expect(FakeContext.created).toHaveLength(1)
+    expect(session.type).toBe('playback')
+    wrapper.unmount()
+    expect(session.type).toBe('auto')
   })
 })
 
@@ -589,14 +652,16 @@ describe('parent viewer on native iOS: listening boost', () => {
     platform.name = 'ios'
   })
 
-  it('sends the boost (capped at 10x) before native audio starts, and every change after', async () => {
+  it('sends the boost (a distinct step per level, up to 10x) before native audio starts, and every change after', async () => {
     const { viewer } = mountViewer()
     await viewer.connect()
     await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
-    expect(plugin.setBoost).toHaveBeenCalledWith({ gain: 10 })
+    expect(plugin.setBoost).toHaveBeenCalledWith({ gain: expect.closeTo(10 ** (15 / 20), 5) })
     expect(plugin.setBoost.mock.invocationCallOrder[0]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
+    viewer.setListenBoost('max')
+    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: 10 })
     viewer.setListenBoost('loud')
-    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: expect.closeTo(10 ** (12 / 20), 5) })
+    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: expect.closeTo(10 ** (10 / 20), 5) })
     viewer.setListenBoost('normal')
     expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: 1 })
   })

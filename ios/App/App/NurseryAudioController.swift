@@ -100,6 +100,8 @@ final class NurseryAudioController: NSObject {
 
     override init() {
         super.init()
+        // At most one apply is queued at a time (each sets the track volume,
+        // which blocks on WebRTC's signaling thread); it applies the latest gain.
         boostMeter.onChange = { [weak self] in
             Task { @MainActor in self?.applyVolume() }
         }
@@ -128,6 +130,8 @@ final class NurseryAudioController: NSObject {
         drop.reset()
         backoff.reset()
         playoutRestarts.reset()
+        // A loud sound from the last session must not hold this one's gain down.
+        boostMeter.reset()
         // A warning from an earlier run (the app was killed, or this device was
         // removed and re-paired) no longer applies.
         removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId])
@@ -251,6 +255,7 @@ final class NurseryAudioController: NSObject {
         drop.reset()
         backoff.reset()
         playoutRestarts.reset()
+        boostMeter.reset()
         activatePlaybackSession()
         startSilence()
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -416,13 +421,21 @@ final class NurseryAudioController: NSObject {
     }
 
     private func applyVolume() {
+        let gain = boostMeter.takeGain()
         guard let room else { return }
-        let volume = status.muted ? 0 : boostMeter.gain
+        let volume = status.muted ? 0 : gain
+        let measured = nursery(in: room)
         for participant in room.remoteParticipants.values {
             for publication in participant.audioTracks {
                 guard let track = publication.track as? RemoteAudioTrack else { continue }
-                // Idempotent: renderers are a set.
-                track.add(audioRenderer: boostMeter)
+                // Only the nursery that plays drives the clip guard: a stale
+                // connection's audio would hold the gain down and skew its
+                // timing. Idempotent: renderers are a set.
+                if participant === measured {
+                    track.add(audioRenderer: boostMeter)
+                } else {
+                    track.remove(audioRenderer: boostMeter)
+                }
                 track.volume = volume
             }
         }
@@ -732,6 +745,7 @@ final class NurseryAudioController: NSObject {
         credential = nil
         policy.stopped()
         drop.reset()
+        boostMeter.reset()
         stopAlarm()
         silencePlayer?.stop()
         for observer in observers {
@@ -822,12 +836,26 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     private var boost: Double = 1
     private var applied: Double = 1
     private var lastBuffer: TimeInterval?
+    /// An onChange is on its way to the main actor; later changes ride on it.
+    private var changeQueued = false
 
-    /// The gain to play at now.
-    var gain: Double {
+    /// The gain to play at now. The caller applies it, so a later change
+    /// queues a fresh onChange.
+    func takeGain() -> Double {
         lock.lock()
         defer { lock.unlock() }
+        changeQueued = false
         return applied
+    }
+
+    /// A new session: forget the last one's peaks and timing.
+    func reset() {
+        lock.lock()
+        guardrail.reset()
+        applied = boost
+        lastBuffer = nil
+        changeQueued = false
+        lock.unlock()
     }
 
     func setBoost(_ value: Double) {
@@ -844,10 +872,12 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         let elapsed = lastBuffer.map { now - $0 } ?? 0
         lastBuffer = now
         let next = guardrail.gain(boost: boost, bufferPeak: peak, elapsed: elapsed)
-        let changed = BoostGuard.shouldApply(current: applied, next: next)
+        let changed = BoostGuard.shouldApply(current: applied, next: next, boost: boost)
         if changed { applied = next }
+        let notify = changed && !changeQueued
+        if notify { changeQueued = true }
         lock.unlock()
-        if changed { onChange?() }
+        if notify { onChange?() }
     }
 
     private static func peak(of buffer: AVAudioPCMBuffer) -> Double {

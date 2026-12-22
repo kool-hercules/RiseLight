@@ -64,4 +64,11 @@ final class BoostGuardTests: XCTestCase {
         XCTAssertFalse(BoostGuard.shouldApply(current: 5, next: 5))
         XCTAssertTrue(BoostGuard.shouldApply(current: 0, next: 1))
     }
+
+    func testTheLastSmallStepBackToTheChosenBoostIsApplied() {
+        // 9.5 -> 10 is 0.45 dB: too small on its own, but it is the target.
+        XCTAssertTrue(BoostGuard.shouldApply(current: 9.5, next: 10, boost: 10))
+        XCTAssertFalse(BoostGuard.shouldApply(current: 9.0, next: 9.4, boost: 10))
+        XCTAssertFalse(BoostGuard.shouldApply(current: 10, next: 10, boost: 10))
+    }
 }

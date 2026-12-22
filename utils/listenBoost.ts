@@ -36,11 +36,23 @@ export const LISTEN_BOOST_STORAGE_KEY = 'riselight-monitor-listen-boost'
 /** The iOS app's ceiling: LiveKit's remote track volume stops at 10x (+20 dB). */
 export const NATIVE_MAX_GAIN = 10
 
+/**
+ * Gain per level in the iOS app, in dB. The web's steps would put Louder and
+ * Max both at the +20 dB ceiling, so here the four levels share the range the
+ * app has and each one is louder than the last.
+ */
+export const NATIVE_BOOST_DB: Record<ListenBoost, number> = {
+  normal: 0,
+  loud: 10,
+  louder: 15,
+  max: 20
+}
+
 export const dbToGain = (db: number): number => 10 ** (db / 20)
 
 /** The linear gain the iOS app applies for a level (it has its own clip guard). */
 export const nativeBoostGain = (boost: ListenBoost): number =>
-  Math.min(NATIVE_MAX_GAIN, dbToGain(LISTEN_BOOST_DB[boost]))
+  Math.min(NATIVE_MAX_GAIN, dbToGain(NATIVE_BOOST_DB[boost]))
 
 export const nextListenBoost = (boost: ListenBoost): ListenBoost =>
   LISTEN_BOOSTS[(LISTEN_BOOSTS.indexOf(boost) + 1) % LISTEN_BOOSTS.length]
@@ -119,13 +131,25 @@ const setParam = (param: AudioParam, value: number, context: ChainContext): void
   param.setTargetAtTime(value, context.currentTime, 0.05)
 }
 
+// Runs `build`, and if it throws, disconnects every node it had created so a
+// half-built graph leaves nothing behind.
+const buildAll = <T>(build: (track: <N extends AudioNode>(node: N) => N) => T): T => {
+  const created: AudioNode[] = []
+  try {
+    return build(node => { created.push(node); return node })
+  } catch (cause) {
+    for (const node of created) node.disconnect()
+    throw cause
+  }
+}
+
 /** boost -> leveller -> limiter -> soft clip -> mute, connected in order. */
-export const createBoostChain = (context: ChainContext, boost: ListenBoost, muted: boolean): BoostChain => {
-  const gain = context.createGain()
-  const leveller = context.createDynamicsCompressor()
-  const limiter = context.createDynamicsCompressor()
-  const clip = context.createWaveShaper()
-  const output = context.createGain()
+export const createBoostChain = (context: ChainContext, boost: ListenBoost, muted: boolean): BoostChain => buildAll(track => {
+  const gain = track(context.createGain())
+  const leveller = track(context.createDynamicsCompressor())
+  const limiter = track(context.createDynamicsCompressor())
+  const clip = track(context.createWaveShaper())
+  const output = track(context.createGain())
 
   gain.gain.value = dbToGain(LISTEN_BOOST_DB[boost])
   for (const [node, settings] of [[leveller, LEVELLER], [limiter, LIMITER]] as const) {
@@ -144,7 +168,7 @@ export const createBoostChain = (context: ChainContext, boost: ListenBoost, mute
   limiter.connect(clip)
   clip.connect(output)
   return { input: gain, output, nodes: [gain, leveller, limiter, clip, output] }
-}
+})
 
 /**
  * The nursery's stream -> boost chain -> speakers. The caller keeps the
@@ -157,10 +181,14 @@ export const createListenGraph = (
   boost: ListenBoost,
   muted: boolean
 ): ListenGraph => {
-  const source = context.createMediaStreamSource(stream)
-  const chain = createBoostChain(context, boost, muted)
-  source.connect(chain.input)
-  chain.output.connect(context.destination)
+  const { source, chain } = buildAll(track => {
+    const source = track(context.createMediaStreamSource(stream))
+    const chain = createBoostChain(context, boost, muted)
+    for (const node of chain.nodes) track(node)
+    source.connect(chain.input)
+    chain.output.connect(context.destination)
+    return { source, chain }
+  })
   return {
     setBoost: next => setParam(chain.input.gain, dbToGain(LISTEN_BOOST_DB[next]), context),
     setMuted: next => setParam(chain.output.gain, next ? 0 : 1, context),
@@ -170,9 +198,36 @@ export const createListenGraph = (
   }
 }
 
-/** A fresh AudioContext, or null where Web Audio is missing (the element plays instead). */
+type AudioSessionNavigator = Navigator & { audioSession?: { type: string } }
+
+const isIOSWebKit = (): boolean =>
+  /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+
+/**
+ * Lets Web Audio play with the iPhone's ring/silent switch on silent, as the
+ * media element did: 'playback' where Safari has the Audio Session API, and
+ * 'auto' again when the monitor is done. False on iOS without the API, where
+ * Web Audio would go quiet on silent, so the caller keeps the element instead.
+ */
+export const setPlaybackAudioSession = (playback: boolean): boolean => {
+  if (typeof navigator === 'undefined') return true
+  const session = (navigator as AudioSessionNavigator).audioSession
+  if (!session) return !isIOSWebKit()
+  try {
+    session.type = playback ? 'playback' : 'auto'
+  } catch {
+    return !isIOSWebKit()
+  }
+  return true
+}
+
+/**
+ * A fresh AudioContext, or null where Web Audio is missing or would obey the
+ * silent switch (the element plays instead, without the boost).
+ */
 export const createListenContext = (): AudioContext | null => {
   if (typeof window === 'undefined') return null
+  if (!setPlaybackAudioSession(true)) return null
   const Ctor = window.AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Ctor) return null

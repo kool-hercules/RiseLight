@@ -136,8 +136,11 @@ The parent's toolbar has **Volume** (Normal, Loud, Louder, Max; default
 Louder, saved per device) because a nursery's microphone arrives far quieter
 than speech on a call. In a browser each level adds 12 dB ahead of a leveller,
 a limiter and a soft clip, so quiet stirring comes up while a cry stays under
-full scale. In the iOS app the gain tops out at 10x (+20 dB) and backs off
-whenever a loud sound would clip. Keep the parent device out of the nursery at
+full scale. iOS Safari plays it with a 'playback' audio session so the silent
+switch doesn't mute it; an older iOS without that API keeps the unboosted
+audio element instead. In the iOS app the levels are +0, +10, +15 and +20 dB
+(10x, the most it can apply), and the gain backs off whenever a loud sound
+would clip. Keep the parent device out of the nursery at
 the higher levels, or the nursery will pick it up and feed back. **Night view**
 (Off, On, Strong) is a display-only gamma curve that lifts dark parts of the
 picture without blowing out a lit room; Strong is greyscale. It cannot add

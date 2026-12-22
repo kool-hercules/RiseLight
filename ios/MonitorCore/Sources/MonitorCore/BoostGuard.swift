@@ -47,9 +47,13 @@ public struct BoostGuard: Equatable {
 
     /// Whether moving from `current` to `next` is worth a call into WebRTC
     /// (each one blocks on its signaling thread): always for a reduction, so
-    /// clipping is caught at once, and for an increase of at least 0.5 dB.
-    public static func shouldApply(current: Double, next: Double) -> Bool {
+    /// clipping is caught at once, for an increase of at least 0.5 dB, and for
+    /// the last step back up to `boost` (the level the parent chose), however
+    /// small, so recovery never settles just below it.
+    public static func shouldApply(current: Double, next: Double, boost: Double = .infinity) -> Bool {
+        if next == current { return false }
         if next < current { return true }
+        if next >= max(1, boost) { return true }
         guard current > 0 else { return next > 0 }
         return 20 * log10(next / current) >= 0.5
     }

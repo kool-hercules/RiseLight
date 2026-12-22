@@ -17,6 +17,7 @@ import { getBrowserStorage } from '../utils/safeStorage'
 import {
   createListenContext,
   createListenGraph,
+  setPlaybackAudioSession,
   nativeBoostGain,
   readListenBoost,
   writeListenBoost,
@@ -118,6 +119,13 @@ export const useMonitorViewer = () => {
     audioElement.muted = listenGraph ? true : muted.value
     audioElement.volume = listenGraph ? 0 : 1
   }
+  // LiveKit's startAudio (on Listen, and on its own when an iOS page becomes
+  // visible again) unmutes every attached element. With the graph playing,
+  // that would double the sound and leave Mute unable to silence it, so put
+  // the element back. Setting the same values fires no further event.
+  const onElementVolumeChange = (): void => {
+    if (listenGraph) applyElementOutput()
+  }
 
   const syncListenContextState = (): void => {
     if (!listenContext || !listenGraph) return
@@ -145,6 +153,7 @@ export const useMonitorViewer = () => {
       )
     } catch {
       listenGraph = null
+      if (listenContext) listenContext.onstatechange = null
       return
     }
     void listenContext.resume().catch(() => undefined).finally(syncListenContextState)
@@ -389,7 +398,12 @@ export const useMonitorViewer = () => {
   const setAudioElement = (element: HTMLAudioElement | null): void => {
     if (element === audioElement) return
     if (audioElement && audioTrack) audioTrack.detach(audioElement)
+    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
     audioElement = element
+    audioElement?.addEventListener('volumechange', onElementVolumeChange)
+    // No element, no sound: detaching it must silence the graph too (Safari
+    // keeps feeding it from the stream). A new element rebuilds it below.
+    if (!audioElement) disconnectListenGraph()
     if (audioElement && audioTrack) {
       audioTrack.attach(audioElement)
       // The track arrived before the element: build the graph now.
@@ -433,11 +447,14 @@ export const useMonitorViewer = () => {
       if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
       return
     }
+    // A tap is the user gesture iOS needs to start (or restart) Web Audio, so
+    // resume before any await, while the gesture still counts.
+    const resuming = listenGraph && listenContext ? listenContext.resume().catch(() => undefined) : null
     await room?.startAudio()
     if (audioElement) await audioElement.play()
-    // A tap is the user gesture iOS needs to start (or restart) Web Audio.
-    if (listenGraph && listenContext) {
-      await listenContext.resume()
+    applyElementOutput()
+    if (resuming) {
+      await resuming
       syncListenContextState()
       return
     }
@@ -454,7 +471,9 @@ export const useMonitorViewer = () => {
       listenContext.onstatechange = null
       void listenContext.close().catch(() => undefined)
       listenContext = null
+      setPlaybackAudioSession(false)
     }
+    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
     void nativeListener?.then(handle => handle.remove()).catch(() => undefined)
   })
 

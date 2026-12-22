@@ -7,6 +7,7 @@ import {
   LISTEN_BOOST_STORAGE_KEY,
   LISTEN_BOOSTS,
   nativeBoostGain,
+  createListenGraph,
   nextListenBoost,
   readListenBoost,
   softClip,
@@ -29,9 +30,13 @@ describe('listening boost levels', () => {
 
   it('maps to native gains within LiveKit iOS range (1 to 10)', () => {
     expect(nativeBoostGain('normal')).toBe(1)
-    expect(nativeBoostGain('loud')).toBeCloseTo(3.98, 2)
-    expect(nativeBoostGain('louder')).toBe(10)
+    expect(nativeBoostGain('loud')).toBeCloseTo(3.16, 2)
+    expect(nativeBoostGain('louder')).toBeCloseTo(5.62, 2)
     expect(nativeBoostGain('max')).toBe(10)
+    // Every level is a distinct step up to the ceiling.
+    const gains = (['normal', 'loud', 'louder', 'max'] as const).map(nativeBoostGain)
+    expect(new Set(gains).size).toBe(4)
+    expect([...gains].sort((a, b) => a - b)).toEqual(gains)
   })
 
   it('adds 12 dB per level on the web', () => {
@@ -79,5 +84,27 @@ describe('listening boost storage', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
     expect(readListenBoost()).toBe('louder')
     expect(() => writeListenBoost('loud')).not.toThrow()
+  })
+})
+
+describe('building the listen graph', () => {
+  it('disconnects every node it made if a later one fails', () => {
+    const made: { disconnect: ReturnType<typeof vi.fn> }[] = []
+    const node = () => {
+      const created = { connect: vi.fn(), disconnect: vi.fn(), gain: { value: 1 } }
+      made.push(created)
+      return created
+    }
+    const context = {
+      currentTime: 0,
+      destination: {},
+      createMediaStreamSource: node,
+      createGain: node,
+      createDynamicsCompressor: () => { throw new Error('unsupported') },
+      createWaveShaper: node
+    }
+    expect(() => createListenGraph(context as never, {} as MediaStream, 'louder', false)).toThrow('unsupported')
+    expect(made.length).toBeGreaterThan(0)
+    for (const created of made) expect(created.disconnect).toHaveBeenCalled()
   })
 })
