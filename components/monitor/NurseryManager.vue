@@ -131,7 +131,7 @@ onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | nu
           <template v-else>
             <p class="font-medium">Remove {{ confirming.displayName }}?</p>
             <p class="mt-1">The device in that room loses access and stops being a monitor. {{ confirming.displayName }} disappears for everyone in your family, and anyone watching it now is stopped.</p>
-            <p v-if="leftWithout.length" class="mt-1 text-amber-200">{{ leftWithout.join(' and ') }} can only watch {{ confirming.displayName }}, so will have no nursery left.</p>
+            <p v-if="leftWithout.length" class="mt-1 text-amber-200">{{ leftWithout.join(' and ') }} can only watch {{ confirming.displayName }}, so they will have no nursery left.</p>
             <div class="flex gap-2 mt-2">
               <button class="nursery-action text-red-300 font-medium" :disabled="removing" @click="remove">{{ removing ? 'Removing…' : `Remove ${confirming.displayName}` }}</button>
               <button class="nursery-action" :disabled="removing" @click="confirming = null">Keep it</button>
