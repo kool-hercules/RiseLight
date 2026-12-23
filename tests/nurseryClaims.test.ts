@@ -362,6 +362,46 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(api.redeemNurseryClaim).toHaveBeenCalledWith(code, { replaceNurseryId: 'maya' }, owner)
   })
 
+  it.each([
+    [true, 'Turn the old device’s monitor off'],
+    [false, "Leo's room may take up to 15 minutes to connect"]
+  ])('warns when the old room could not be closed (replacing: %s)', async (replacing, warning) => {
+    await reachConfirm()
+    if (replacing) {
+      wrapper.unmount()
+      api.getUnfinishedNurseryClaim.mockResolvedValue({
+        request: { id: 'r1', nurseryName: 'Maya', fingerprint: '123 456', replaces: true, status: 'confirm' }
+      })
+      wrapper = mount(NurseryAdd, { props: { credential: owner } })
+      await flushPromises()
+    }
+    // Closing takes a while when it fails, and polls must not get in first.
+    let answer: (value: unknown) => void = () => undefined
+    api.decideNurseryClaim.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await press(wrapper, 'Confirm')
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'approved' })
+    await pass(11_000)
+    expect(wrapper.text()).not.toContain('is in your family now')
+    answer({ status: 'approved', nursery: { id: 'maya', displayName: 'x' }, disconnected: false })
+    await flushPromises()
+    expect(wrapper.text()).toContain('is in your family now')
+    expect(wrapper.find('[data-testid="nursery-still-open"]').text()).toContain(warning)
+  })
+
+  it('stops waiting for an answer that never comes, and still shows a warning that comes late', async () => {
+    await reachConfirm()
+    let answer: (value: unknown) => void = () => undefined
+    api.decideNurseryClaim.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await press(wrapper, 'Confirm')
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'approved' })
+    await pass(20_000)
+    expect(wrapper.text()).toContain('is in your family now')
+    expect(wrapper.find('[data-testid="nursery-still-open"]').exists()).toBe(false)
+    answer({ status: 'approved', nursery: { id: 'temp', displayName: 'x' }, disconnected: false })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="nursery-still-open"]').exists()).toBe(true)
+  })
+
   it('keeps the code when only the name was refused, and asks for a new one when it is used up', async () => {
     await show()
     await wrapper.find('#nursery-name').setValue('Maya')

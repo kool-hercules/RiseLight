@@ -16,6 +16,9 @@ const props = defineProps<{
 }>()
 
 const POLL_MS = 2000
+// How many polls the confirmation's own answer gets: longer than the server
+// spends closing the old room (rooms.ts), and only that answer says if it did.
+const POLLS_TO_WAIT = 7
 const NEW_ROOM = ''
 
 const nurseries = useNurseries()
@@ -32,6 +35,8 @@ const added = ref('')
 const replacing = ref(false)
 /** Turned down here, so finding it added anyway is news. */
 const unwanted = ref(false)
+/** Added, but the room from before could not be closed. */
+const stillOpen = ref(false)
 const scanVideo = ref<HTMLVideoElement | null>(null)
 const scanning = ref(false)
 let scanner: IScannerControls | null = null
@@ -51,6 +56,7 @@ const reset = (): void => {
   poll = null
   requestId = null
   unwanted.value = false
+  stillOpen.value = false
   offline.value = false
   stopScan()
   error.value = null
@@ -115,10 +121,11 @@ const finish = (status: NurseryClaimStatus['status']): void => {
   error.value = status === 'rejected' ? 'The nursery turned this down.' : 'Nobody answered in time. Make a new code on the nursery.'
 }
 
-const watchDecision = (id: string, mine: number): void => {
+const watchDecision = (id: string, mine: number, waited = 0): void => {
   if (poll) clearTimeout(poll)
   poll = setTimeout(async () => {
     poll = null
+    if (busy.value && waited < POLLS_TO_WAIT) return watchDecision(id, mine, waited + 1)
     try {
       const { status } = await getNurseryClaimStatus(id, props.credential as DeviceCredential)
       // Left, or an answer to the confirmation got here first.
@@ -148,8 +155,11 @@ const confirm = async (): Promise<void> => {
   error.value = null
   unwanted.value = false
   try {
-    const { status } = await decideNurseryClaim(id, 'approve', props.credential as DeviceCredential)
-    if (mine === attempt && requestId === id && status !== 'confirm') finish(status)
+    const decision = await decideNurseryClaim(id, 'approve', props.credential as DeviceCredential)
+    if (mine !== attempt) return
+    // Even if a poll heard of the approval first.
+    if (decision.status === 'approved') stillOpen.value = decision.disconnected === false
+    if (requestId === id && decision.status !== 'confirm') finish(decision.status)
   } catch (cause) {
     if (mine !== attempt || requestId !== id) return
     // The answer got lost, or an earlier one did and this is the second try:
@@ -293,6 +303,11 @@ onBeforeUnmount(reset)
         <p class="font-medium break-words">{{ added }} is in your family now</p>
         <p class="text-sm text-white/70 mt-1">Open it once to check the picture and sound before you rely on it.</p>
       </div>
+      <p v-if="step === 'done' && stillOpen" class="text-sm text-amber-200 mt-3" role="alert" data-testid="nursery-still-open">
+        {{ replacing
+          ? `The old device could not be disconnected yet. A phone already watching ${added} may keep showing it for up to 15 minutes. Turn the old device’s monitor off, and reopen RiseLight on each phone.`
+          : `${added} may take up to 15 minutes to connect. To speed it up, turn its monitor off and on.` }}
+      </p>
 
       <p v-if="error || offline" class="text-red-300 text-sm mt-3" role="alert">{{ error ?? 'No connection. Still checking…' }}</p>
       <button class="add-row w-full text-sm mt-2" :disabled="step === 'confirm' && busy" @click="giveUp">{{ step === 'done' ? 'Done' : step === 'waiting' ? 'Stop waiting' : step === 'confirm' ? "Don't add it" : 'Cancel' }}</button>

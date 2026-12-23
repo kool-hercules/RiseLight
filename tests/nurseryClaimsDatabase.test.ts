@@ -128,7 +128,7 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     expect((await call(claims, `/nursery-claims/${asked.body.requestId}`, owner)).body).toEqual({ status: 'confirm' })
 
     expect((await decide(owner, asked.body.requestId)).body).toEqual({
-      status: 'approved', nursery: { id: ipad.monitorId, displayName: "Leo's room" }
+      status: 'approved', nursery: { id: ipad.monitorId, displayName: "Leo's room" }, disconnected: true
     })
     expect((await call(claims, `/nursery-claims/${asked.body.requestId}`, owner)).body).toEqual({ status: 'approved' })
     // The iPad learns it from its next look.

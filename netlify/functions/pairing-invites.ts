@@ -1,4 +1,4 @@
-import { endpoint, json, only } from './_lib/http'
+import { endpoint, HttpError, json, only } from './_lib/http'
 import { query } from './_lib/db'
 import { authenticate, credentialHash, enforceRateLimit, opaqueSecret } from './_lib/server'
 
@@ -15,16 +15,22 @@ export default endpoint(async request => {
   const expiresAt = new Date(Date.now() + expiresInSeconds * 1000).toISOString()
   // One live pairing code per household: creating one retires the earlier
   // unused, unexpired ones in the same statement, so a code that was replaced
-  // on screen cannot still be redeemed. Other invite kinds are left alone.
-  await query(
-    `with retired as (
+  // on screen cannot still be redeemed. Other invite kinds are left alone. The
+  // household is locked first, as claim_nursery does, so the two can't deadlock.
+  const [created] = await query<{ id: string }>(
+    `with family as materialized (
+       select id from households where id = $1 and deleted_at is null for key share
+     ), retired as (
        update pairing_invites set expires_at = now()
-        where household_id = $1 and purpose = 'nursery_pairing' and consumed_at is null and expires_at > now()
+        where household_id = (select id from family) and purpose = 'nursery_pairing' and consumed_at is null and expires_at > now()
      )
      insert into pairing_invites (household_id, monitor_id, created_by_device_id, created_by_member_id, invite_hash, expires_at, purpose)
-     values ($1, $2, $3, $4, $5, $6, 'nursery_pairing')`,
+     select id, $2, $3, $4, $5, $6, 'nursery_pairing' from family
+     returning id`,
     [device.household_id, device.monitor_id, device.id, member?.id ?? null, credentialHash(invite), expiresAt]
   )
+  // This nursery joined another family while the code was being made.
+  if (!created) throw new HttpError(409, 'This device has just moved to another family. Try again.')
   // A plain web link: any phone camera opens it straight into the join
   // screen with the invitation filled in, and a laptop can paste it.
   const link = new URL('/monitor/', new URL(request.url).origin)

@@ -1,8 +1,9 @@
 import { endpoint, HttpError, json, only, readJson, routeId, clientIp } from './_lib/http'
 import { query } from './_lib/db'
+import { closeRooms } from './_lib/rooms'
 import {
   authenticate, credentialHash, databaseRule, enforceRateLimit, fingerprint, isSecret, isUuid,
-  opaqueSecret, PAIRING_REQUEST_LIFETIME_SECONDS, roomService, validName, type AuthContext
+  opaqueSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName, type AuthContext
 } from './_lib/server'
 import {
   CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, CLAIM_HAS_PHONES_THERE, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND,
@@ -24,6 +25,9 @@ import {
 //   GET  /nursery-claims              its unfinished request, if any
 //   GET  /nursery-claims/:id          'confirm' once the nursery approved
 //   POST /nursery-claims/:id          { action } confirms, or rejects
+
+// Every statement here that writes locks the family's household row first, as
+// claim_nursery and the other family functions do, so none can deadlock.
 
 const CLAIM_LIFETIME_SECONDS = 300
 
@@ -58,18 +62,23 @@ const createClaim = async (request: Request): Promise<Response> => {
   const expiresAt = new Date(Date.now() + CLAIM_LIFETIME_SECONDS * 1000).toISOString()
   // One live claim at a time: a new code retires the last one, and turns down
   // whoever had already used it.
-  await query(
-    `with retired as (
+  const [created] = await query<{ id: string }>(
+    `with family as materialized (
+       select id from households where id = $1 and deleted_at is null for key share
+     ), retired as (
        update pairing_invites set expires_at = now()
-        where household_id = $1 and purpose = 'nursery_claim' and consumed_at is null and expires_at > now()
+        where household_id = (select id from family) and purpose = 'nursery_claim' and consumed_at is null and expires_at > now()
      ), dropped as (
        update pairing_requests set status = 'rejected', decided_by_device_id = $3, decided_at = now()
-        where household_id = $1 and purpose = 'nursery_claim' and status = 'pending'
+        where household_id = (select id from family) and purpose = 'nursery_claim' and status = 'pending'
      )
      insert into pairing_invites (household_id, monitor_id, created_by_device_id, invite_hash, expires_at, purpose)
-     values ($1, $2, $3, $4, $5, 'nursery_claim')`,
+     select id, $2, $3, $4, $5, 'nursery_claim' from family
+     returning id`,
     [auth.device.household_id, auth.device.monitor_id, auth.device.id, credentialHash(claim), expiresAt]
   )
+  // The phone confirmed at this very moment, and that family is gone.
+  if (!created) throw new HttpError(409, 'This nursery has just joined another family')
   const link = new URL('/monitor/', new URL(request.url).origin)
   link.searchParams.set('claim', claim)
   return json({ claim, qrPayload: link.toString(), expiresAt, expiresInSeconds: CLAIM_LIFETIME_SECONDS }, 201)
@@ -159,11 +168,14 @@ const redeem = async (request: Request, ip: string): Promise<Response> => {
   // requested_credential_hash is for a joining phone's own secret. A nursery
   // keeps the credential it has, so this one matches nothing.
   const [created] = await query<{ id: string }>(
-    `with invite as (
+    `with family as materialized (
+       select h.id from households h
+        where h.id = (select household_id from pairing_invites where invite_hash = $1) and h.id <> $7 and h.deleted_at is null
+          for key share
+     ), invite as (
        update pairing_invites i set consumed_at = now()
-        where invite_hash = $1 and purpose = 'nursery_claim' and consumed_at is null and revoked_at is null
-          and expires_at > now() and household_id <> $7
-          and exists (select 1 from households h where h.id = i.household_id and h.deleted_at is null)
+        where household_id = (select id from family) and invite_hash = $1 and purpose = 'nursery_claim'
+          and consumed_at is null and revoked_at is null and expires_at > now()
         returning id, household_id, monitor_id
      )
      insert into pairing_requests (
@@ -220,10 +232,16 @@ const decide = async (request: Request, requestId: string): Promise<Response> =>
       'not authorized': new HttpError(403, 'This device cannot approve that request')
     })
   }
-  // The rooms were renamed, so an old media token only opens an empty one.
-  await Promise.all((result.previousRooms ?? []).map(room => roomService().deleteRoom(room).catch(() => undefined)))
+  // The rooms were renamed, so an old media token only opens an empty one. If
+  // closing fails the nursery has still joined, but whoever is in the old room
+  // stays there, perhaps watching the replaced device: say so, and
+  // expire-sitters.ts keeps trying.
   return json((result.status === 'approved'
-    ? { status: 'approved', nursery: { id: result.monitorId!, displayName: result.nurseryName! } }
+    ? {
+        status: 'approved',
+        nursery: { id: result.monitorId!, displayName: result.nurseryName! },
+        disconnected: await closeRooms(result.previousRooms ?? [])
+      }
     : { status: result.status }) satisfies NurseryClaimDecision)
 }
 

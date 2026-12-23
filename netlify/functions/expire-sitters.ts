@@ -13,7 +13,9 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 // when something could be wrong. It then goes by the database alone, and
 // closes a room only if someone in it has lost access, or if it is no longer
 // a nursery's room (closing it failed earlier, and whoever is left in it,
-// perhaps the nursery itself, must move to the current one). Nothing here
+// perhaps the nursery itself, must move to the current one). A family can have
+// several nurseries: each room is judged by who is in it, whichever nursery
+// they started from, and the family's other rooms are left alone. Nothing here
 // remembers earlier runs: a room that would not close is found again.
 //
 // Postgres is not asked on every run, because that would keep the
@@ -82,7 +84,8 @@ const RETIRE_EXPIRED = `
   )
   select count(*)::int as expired from expired`
 
-// Rooms to close, among those with someone in them. Devices this database
+// Rooms to close, among those with someone in them: rooms that are no longer a
+// nursery's, and rooms holding someone who may not be in that one. Devices this database
 // doesn't know are ignored: they belong to another environment.
 const WRONG_ROOMS = `
   select distinct seen.room, n.id as nursery_id
@@ -92,9 +95,11 @@ const WRONG_ROOMS = `
    where n.id is null
       or d.revoked_at is not null
       or not exists (select 1 from households h where h.id = d.household_id and h.deleted_at is null)
+      or (d.kind = 'nursery' and n.id <> d.monitor_id)
       or (d.kind = 'member' and not exists (
         select 1 from members m
          where m.id = d.member_id and m.removed_at is null and (m.access_expires_at is null or m.access_expires_at > now())
+           and n.id in (select member_nursery_ids(m.id))
       ))`
 
 // Only nurseries still in the room this run saw. An overlapping run (or a

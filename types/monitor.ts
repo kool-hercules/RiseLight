@@ -193,7 +193,12 @@ export interface NurseryClaimResume {
 }
 
 export type NurseryClaimDecision =
-  | { status: 'approved'; nursery: Pick<Nursery, 'id' | 'displayName'> }
+  | {
+      status: 'approved'
+      nursery: Pick<Nursery, 'id' | 'displayName'>
+      /** False: an old room could not be closed, so a phone may still be showing the device from before. */
+      disconnected: boolean
+    }
   | { status: 'confirm' | 'rejected' }
 
 export interface NurseryClaimStatus {
