@@ -121,10 +121,12 @@ export const cancelFamilyInvite = (id: string, credential: DeviceCredential): Pr
 export const decidePairing = (
   requestId: string,
   action: 'approve' | 'reject',
-  credential: DeviceCredential
+  credential: DeviceCredential,
+  /** The six digits on the new phone; needed to approve a remote request. */
+  code?: string
 ): Promise<{ status: string; deviceId?: string; role?: string }> => request(
   `/pairing-requests/${encodeURIComponent(requestId)}`,
-  { method: 'POST', body: JSON.stringify({ action }) },
+  { method: 'POST', body: JSON.stringify({ action, code }) },
   credential
 )
 

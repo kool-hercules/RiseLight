@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useCodeEntry, useSteady } from '../../composables/useCodeEntry'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { isInPersonRequest } from '../../utils/pairingSlot'
 import FamilyInvites from '../family/FamilyInvites.vue'
@@ -26,7 +27,13 @@ const isParentDevice = computed(() => {
 })
 
 const devices = computed(() => family.devices.value.filter(device => !device.revokedAt))
-const remoteRequests = computed(() => family.pending.value.filter(request => !isInPersonRequest(request)))
+const { shown: remoteRequests } = useSteady(() => family.pending.value.filter(request => !isInPersonRequest(request)))
+const isWaiting = (id: string): boolean => family.pending.value.some(request => request.id === id)
+
+const entry = useCodeEntry()
+const decide = async (id: string, action: 'approve' | 'reject', code?: string): Promise<void> => {
+  if (await family.decide(id, action, code)) entry.release(id)
+}
 </script>
 
 <template>
@@ -48,8 +55,9 @@ const remoteRequests = computed(() => family.pending.value.filter(request => !is
           :key="request.id"
           :request="request"
           :busy="family.isDeciding(request.id)"
+          :gone="!isWaiting(request.id)"
           class="mb-3"
-          @decide="action => family.decide(request.id, action)"
+          @decide="(action, code) => decide(request.id, action, code)"
         />
       </template>
     </template>

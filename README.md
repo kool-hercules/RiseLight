@@ -138,8 +138,14 @@ An owner or admin can invite another adult without touching the nursery device:
 2. They open the link on their own phone (or type the code at `/join/`), enter
    their name, and see a six-digit code. They can close the page and come back;
    the request waits up to 24 hours.
-3. Your ••• button shows a badge. Ask them for their code, and approve only if
-   it matches. There is no push notification, so open RiseLight to see it.
+3. Your ••• button shows a badge. Call them, type the code they read out, and
+   tap Approve. There is no push notification, so open RiseLight to see it.
+
+Your phone never shows what the code should be, and the server never sends it
+to anyone who can approve, so it can only come from the person joining. The
+fifth wrong code turns that request down (others are unaffected), and a new
+invitation is needed. Turning someone down takes one tap and no code. Pairing in
+the room is different: there you compare the code on both screens.
 
 | Role | Watch and listen | Add their own phone | Invite, approve, revoke |
 |---|---|---|---|
@@ -151,7 +157,8 @@ An owner or admin can invite another adult without touching the nursery device:
 The nursery device can approve any request, admins included, because being in
 the room is the original proof of trust. It can revoke any phone, but only a
 phone can remove a person. Older nursery builds don't show remote requests;
-approve those on a phone.
+approve those on a phone. Older phone builds show them but can't send a code, so
+the server refuses and says to update.
 
 **Who has access** lists people, with their phones under them. Revoke ends one
 phone and leaves the person's others; **Remove person** ends all of them.

@@ -131,9 +131,11 @@ test("a parent's phone invites, sees the request, approves it, and cancels anoth
     state.invites[0].canCancel = false
     return route.fulfill({ json: { cancelled: true } })
   })
-  let decided: unknown
+  const decided: unknown[] = []
   await page.route('**/pairing-requests/r1', route => {
-    decided = route.request().postDataJSON()
+    const body = route.request().postDataJSON()
+    decided.push(body)
+    if (body.action === 'approve' && body.code !== '482109') return route.fulfill({ status: 403, json: { error: 'That code doesn’t match. 4 tries left.' } })
     state.pending = []
     return route.fulfill({ json: { status: 'approved' } })
   })
@@ -152,13 +154,35 @@ test("a parent's phone invites, sees the request, approves it, and cancels anoth
   await page.getByRole('button', { name: 'Yes, cancel it' }).click()
   await expect(page.getByRole('list', { name: 'Invitations' })).toContainText('Cancelled')
 
-  state.pending = [{
-    id: 'r1', displayName: 'Grandma Sue', fingerprint: '482109', status: 'pending', createdAt: new Date().toISOString(),
+  const other = {
+    id: 'r0', displayName: 'Uncle Bob', status: 'pending', createdAt: new Date(Date.now() - 60_000).toISOString(),
+    purpose: 'member', role: 'caregiver', label: 'Bob', invitedBy: 'Evan', canDecide: true
+  }
+  state.pending = [other, {
+    id: 'r1', displayName: 'Grandma Sue', status: 'pending', createdAt: new Date().toISOString(),
     purpose: 'member', role: 'caregiver', label: 'Grandma', invitedBy: 'Evan', canDecide: true
   }]
-  await expect(page.getByTestId('join-request')).toContainText('Grandma Sue wants to join', { timeout: 12_000 })
-  await expect(page.getByLabel('1 waiting for approval')).toBeVisible()
-  await page.getByRole('button', { name: 'Approve' }).click()
+  const card = page.getByTestId('join-request').filter({ hasText: 'Grandma Sue wants to join' })
+  await expect(card).toBeVisible({ timeout: 12_000 })
+  await expect(page.getByLabel('2 waiting for approval')).toBeVisible()
+  const approve = card.getByRole('button', { name: 'Approve' })
+  await expect(approve).toBeDisabled()
+  const code = card.getByRole('textbox')
+  await code.fill('111111')
+  const before = await approve.boundingBox()
+
+  // Someone else answers the request above while the code is being typed. The
+  // list reloads (the badge shows it), but nothing moves or is cleared.
+  state.pending = state.pending.slice(1)
+  await expect(page.getByLabel('1 waiting for approval')).toBeVisible({ timeout: 12_000 })
+  await expect(code).toHaveValue('111111')
+  expect(await approve.boundingBox()).toEqual(before)
+
+  await approve.click()
+  await expect(card).toContainText('4 tries left')
+  expect(await approve.boundingBox()).toEqual(before)
+  await code.fill('482 109')
+  await approve.click()
   await expect(page.getByTestId('join-request')).toHaveCount(0)
-  expect(decided).toEqual({ action: 'approve' })
+  expect(decided).toEqual([{ action: 'approve', code: '111111' }, { action: 'approve', code: '482109' }])
 })

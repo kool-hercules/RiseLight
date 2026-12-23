@@ -1,7 +1,52 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { authenticate, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid } from './_lib/server'
+import { authenticate, clientApiLevel, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid, type AuthContext } from './_lib/server'
+import { APPROVAL_CODE_TRIES, countApprovalTry, requiredCode } from './_lib/invites'
 import type { InvitePurpose, MonitorDeviceRole } from '../../types/monitor'
+
+// Builds before remote invites show any waiting request with an Approve button
+// and nowhere to type a code. They print this error as it is.
+const TYPED_CODES_API_LEVEL = 2
+const cannotTypeCode = (request: Request): string =>
+  request.headers.get('x-riselight-client')?.startsWith('riselight-ios')
+    ? 'To approve this, update RiseLight, or use its website if you already watch there.'
+    : 'To approve this, reload this page.'
+
+const decideRequest = async (requestId: string, approverId: string, action: 'approve' | 'reject') => {
+  const [row] = await query<{ result: { status: string; deviceId?: string; role?: string } }>(
+    'select decide_join_request($1, $2, $3) as result',
+    [requestId, approverId, action]
+  )
+  return row.result
+}
+
+/**
+ * Someone who joins from afar is let in only by an approver who has spoken to
+ * them: the approver types the six digits on the new phone. Every try counts,
+ * before it is compared, so tries sent at the same moment are counted too.
+ * The last wrong one turns the request down, and with it the invitation.
+ */
+const checkTypedCode = async (request: Request, requestId: string, { device, actor }: AuthContext, typed: unknown): Promise<void> => {
+  const required = await requiredCode(device.household_id, actor, requestId)
+  if (!required) return
+  // Before counting, so that only those who may approve can use up the tries.
+  if (!required.canDecide) throw new HttpError(403, 'This device cannot approve that request')
+  if (typed === undefined && clientApiLevel(request) < TYPED_CODES_API_LEVEL) throw new HttpError(400, cannotTypeCode(request))
+  const digits = typeof typed === 'string' && typed.length <= 20 ? typed.replace(/\D/g, '') : ''
+  if (digits.length !== 6) throw new HttpError(400, 'Type the six-digit code from their screen')
+
+  const tried = await countApprovalTry(requestId)
+  if (tried <= APPROVAL_CODE_TRIES && digits === required.code.replace(/\D/g, '')) return
+  const left = APPROVAL_CODE_TRIES - tried
+  if (left > 0) throw new HttpError(403, `That code doesn’t match. ${left} ${left === 1 ? 'try' : 'tries'} left.`)
+  try {
+    await decideRequest(requestId, device.id, 'reject')
+  } catch (error) {
+    // Somebody else answered it at the same moment.
+    if (!(error instanceof Error && error.message.includes('not pending'))) throw error
+  }
+  throw new HttpError(410, 'Too many wrong codes, so this request was turned down. Make a new invitation to try again.')
+}
 
 export default endpoint(async request => {
   const requestId = routeId(request, 'pairing-requests')
@@ -60,17 +105,14 @@ export default endpoint(async request => {
   // No action check here: decide_join_request authorizes per purpose under
   // the household lock (any member may approve a request to add their own
   // phone; the in-person code needs the nursery, the owner or an admin).
-  const { device: approver } = await authenticate(request)
-  const body = await readJson<{ action?: 'approve' | 'reject' }>(request)
+  const auth = await authenticate(request)
+  const body = await readJson<{ action?: 'approve' | 'reject'; code?: unknown }>(request)
   if (body.action !== 'approve' && body.action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
+  if (body.action === 'approve') await checkTypedCode(request, requestId, auth, body.code)
 
   try {
-    const [row] = await query<{ result: { status: string; deviceId?: string; role?: string } }>(
-      'select decide_join_request($1, $2, $3) as result',
-      [requestId, approver.id, body.action]
-    )
     // The legacy response shape: older bundles read status, deviceId and role.
-    const { status, deviceId, role } = row.result
+    const { status, deviceId, role } = await decideRequest(requestId, auth.device.id, body.action)
     return json(deviceId ? { status, deviceId, role } : { status })
   } catch (error) {
     return databaseRule(error, {

@@ -29,7 +29,7 @@ const invite = (extra = {}) => ({
   expiresAt: later, canCancel: true, ...extra
 })
 const request = (extra = {}) => ({
-  id: 'r1', displayName: 'Grandma Sue', fingerprint: '482109', status: 'pending', createdAt: new Date().toISOString(),
+  id: 'r1', displayName: 'Grandma Sue', status: 'pending', createdAt: new Date().toISOString(),
   purpose: 'member', role: 'caregiver', label: 'Grandma', invitedBy: 'Evan', canDecide: true, ...extra
 })
 const open = async (data = {}) => {
@@ -37,6 +37,11 @@ const open = async (data = {}) => {
   const wrapper = mount(FamilyInvites)
   await flushPromises()
   return wrapper
+}
+const type = async (wrapper: Awaited<ReturnType<typeof open>>, id: string, code: string) => {
+  const input = wrapper.find(`#join-code-${id}`)
+  await input.trigger('focus')
+  await input.setValue(code)
 }
 const press = async (wrapper: Awaited<ReturnType<typeof open>>, name: string) => {
   const button = wrapper.findAll('button').find(item => item.text() === name)
@@ -132,10 +137,78 @@ describe('waiting requests and sent invitations', () => {
     expect(card.text()).toContain('Grandma Sue wants to join')
     expect(card.text()).toContain('Joins as caregiver')
     expect(card.text()).toContain('Evan invited “Grandma”')
-    expect(card.text()).toContain('482109')
-    await press(wrapper, 'Approve')
-    expect(api.decidePairing).toHaveBeenCalledWith('r1', 'approve', credential.value)
+    const approve = card.findAll('button').find(button => button.text() === 'Approve')!
+    expect(approve.attributes('disabled')).toBeDefined()
+    await type(wrapper, 'r1', '482 10')
+    expect(approve.attributes('disabled')).toBeDefined()
+    await card.find('form').trigger('submit')
+    expect(api.decidePairing).not.toHaveBeenCalled()
+    await type(wrapper, 'r1', '482 109')
+    api.getFamilyInvites.mockResolvedValue(response())
+    await card.find('form').trigger('submit')
+    await flushPromises()
+    expect(api.decidePairing).toHaveBeenCalledWith('r1', 'approve', credential.value, '482109')
     expect(wrapper.emitted('changed')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="join-request"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('turns someone down with one tap, and compares the in-person code by eye', async () => {
+    const wrapper = await open({ pending: [request(), request({ id: 'r2', displayName: 'In the room', purpose: 'nursery_pairing', role: null, fingerprint: '123 456' })] })
+    const [remote, inPerson] = wrapper.findAll('[data-testid="join-request"]')
+    expect(inPerson.text()).toContain('123 456')
+    expect(inPerson.find('input').exists()).toBe(false)
+    await inPerson.find('form').trigger('submit')
+    await flushPromises()
+    expect(api.decidePairing).toHaveBeenLastCalledWith('r2', 'approve', credential.value, undefined)
+    await remote.findAll('button').find(button => button.text() === 'Turn down')!.trigger('click')
+    await flushPromises()
+    expect(api.decidePairing).toHaveBeenLastCalledWith('r1', 'reject', credential.value, undefined)
+    wrapper.unmount()
+  })
+
+  it('keeps the cards and what was typed through a reload, then catches up', async () => {
+    const first = request({ id: 'r0', displayName: 'Uncle Bob' })
+    const wrapper = await open({ pending: [first, request()] })
+    const names = () => wrapper.findAll('.join-request__name').map(name => name.text().split(' wants')[0])
+    await type(wrapper, 'r1', '482')
+    // Bob was answered elsewhere, and someone new asks.
+    api.getFamilyInvites.mockResolvedValue(response({ pending: [request(), request({ id: 'r3', displayName: 'New' })] }))
+    await useFamilyInvites().refresh()
+    await flushPromises()
+    expect(names()).toEqual(['Uncle Bob', 'Grandma Sue'])
+    expect((wrapper.find('#join-code-r1').element as HTMLInputElement).value).toBe('482')
+    // His card can no longer be used by mistake.
+    expect(wrapper.findAll('[data-testid="join-request"]')[0].text()).toContain('no longer waiting')
+
+    vi.useFakeTimers()
+    await type(wrapper, 'r1', '')
+    await wrapper.find('#join-code-r1').trigger('blur')
+    vi.advanceTimersByTime(1000)
+    vi.useRealTimers()
+    await flushPromises()
+    expect(names()).toEqual(['Grandma Sue', 'New'])
+    wrapper.unmount()
+  })
+
+  it('shows a wrong code on the card, and says when the request was turned down', async () => {
+    const wrapper = await open({ pending: [request()] })
+    const card = wrapper.find('[data-testid="join-request"]')
+    api.decidePairing.mockRejectedValueOnce(new MonitorApiError(403, 'That code doesn’t match. 4 tries left.'))
+    await type(wrapper, 'r1', '111111')
+    await card.find('form').trigger('submit')
+    await flushPromises()
+    expect(card.text()).toContain('4 tries left')
+    expect((card.find('input').element as HTMLInputElement).value).toBe('111111')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+    api.decidePairing.mockRejectedValueOnce(new MonitorApiError(410, 'Too many wrong codes, so this request was turned down. Make a new invitation to try again.'))
+    api.getFamilyInvites.mockResolvedValue(response())
+    await card.find('form').trigger('submit')
+    await flushPromises()
+    expect(card.text()).toContain('was turned down')
+    await press(wrapper, 'Close')
+    expect(wrapper.find('[data-testid="join-request"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

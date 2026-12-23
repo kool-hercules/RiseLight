@@ -23,7 +23,7 @@ const family = {
   initialize: vi.fn(async () => undefined),
   refresh: vi.fn(async () => undefined),
   makeInvite: vi.fn(async () => undefined),
-  decide: vi.fn(async (_id: string, _action: string) => undefined),
+  decide: vi.fn(async (_id: string, _action: string, _code?: string): Promise<boolean | void> => undefined),
   isDeciding: vi.fn((_id: string) => false),
   revoke: vi.fn(async () => undefined),
   removePerson: vi.fn(async () => undefined)
@@ -151,8 +151,23 @@ describe('PeopleSection', () => {
     expect(wrapper.findComponent(PairingSlot).text()).not.toContain('Grandma')
     const card = wrapper.find('[data-testid="join-request"]')
     expect(card.text()).toContain('Grandma wants to join')
-    await card.findAll('button').find(button => button.text() === 'Approve')!.trigger('click')
-    expect(family.decide).toHaveBeenCalledWith('remote', 'approve')
+    // Nothing above the card may move while its code is typed.
+    const phone = (id: string) => ({ id, displayName: `Phone ${id}`, role: 'viewer', memberId: id, memberName: `Phone ${id}`, online: false, current: false, revokedAt: null })
+    family.devices.value = [phone('a')]
+    await flushPromises()
+    const people = () => wrapper.findAll('ul[aria-label="Who has access"] > li').length
+    expect(people()).toBe(1)
+    await card.find('input').trigger('focus')
+    await card.find('input').setValue('482109')
+    family.devices.value = [phone('a'), phone('b')]
+    await flushPromises()
+    expect(people()).toBe(1)
+
+    family.decide.mockResolvedValueOnce(true)
+    await card.find('form').trigger('submit')
+    await flushPromises()
+    expect(family.decide).toHaveBeenCalledWith('remote', 'approve', '482109')
+    expect(people()).toBe(2)
     wrapper.unmount()
   })
 

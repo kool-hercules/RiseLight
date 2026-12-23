@@ -63,8 +63,8 @@ const requestAccess = async (approver: DeviceCredential, name: string) => {
   return { invite, requestId, deviceSecret }
 }
 
-const decide = (approver: DeviceCredential, requestId: string, action: 'approve' | 'reject') =>
-  requests(post(`/pairing-requests/${requestId}`, { action }, auth(approver)), context())
+const decide = (approver: DeviceCredential, requestId: string, action: 'approve' | 'reject', code?: string) =>
+  requests(post(`/pairing-requests/${requestId}`, { action, code }, auth(approver)), context())
 
 const collect = async (requestId: string, deviceSecret: string): Promise<DeviceCredential> => {
   const response = await requests(new Request(`https://riselight.test/pairing-requests/${requestId}`, {
@@ -343,7 +343,7 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect((await decide(caregiver, theirs.requestId, 'approve')).status).toBe(403)
 
     const mine = await requestOwnDevice(monitor, caregiver)
-    expect((await decide(caregiver, mine.requestId, 'approve')).status).toBe(200)
+    expect((await decide(caregiver, mine.requestId, 'approve', '123456')).status).toBe(200)
     const second = await collect(mine.requestId, mine.deviceSecret)
     expect(second.role).toBe('viewer')
     const owner = (await pool.query('select member_id from devices where id = $1', [second.deviceId])).rows[0].member_id
@@ -356,7 +356,7 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     const caregiver = await pair(monitor, 'Grandma iPad')
     const pending = await requestOwnDevice(monitor, caregiver, false)
     await pool.query('update members set removed_at = now() where id = $1', [pending.memberId])
-    const response = await decide(monitor, pending.requestId, 'approve')
+    const response = await decide(monitor, pending.requestId, 'approve', '123456')
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'That family member no longer has access' })
   })

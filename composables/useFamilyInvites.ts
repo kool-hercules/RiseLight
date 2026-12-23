@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, readonly, ref, watch } from 'vue'
 import type { CreatedFamilyInvite, CreateFamilyInvite, FamilyInvitesResponse } from '../types/monitor'
 import { cancelFamilyInvite, createFamilyInvite, decidePairing, getFamilyInvites, MonitorApiError } from '../utils/monitorApi'
+import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
 
 // Invites and waiting requests as a parent's phone sees them. Shared by the
@@ -76,7 +77,7 @@ export const useFamilyInvites = () => {
   }
 
   // Cancel, approve and turn down: one at a time per item, then reload.
-  const act = async (id: string, run: () => Promise<unknown>, fallback: string): Promise<boolean> => {
+  const act = async (id: string, run: () => Promise<unknown>, fallback: string, fail = (message: string): void => { error.value = message }): Promise<boolean> => {
     if (working.has(id)) return false
     const current = generation
     working.add(id)
@@ -86,7 +87,7 @@ export const useFamilyInvites = () => {
       await run()
     } catch (cause) {
       done = false
-      if (current === generation) error.value = messageOf(cause, fallback)
+      if (current === generation) fail(messageOf(cause, fallback))
     }
     // Reload after a failure too: it usually means someone else got there first.
     await refresh()
@@ -100,10 +101,12 @@ export const useFamilyInvites = () => {
     'Couldn’t cancel that invitation. Check your connection.'
   )
 
-  const decide = (id: string, action: 'approve' | 'reject'): Promise<boolean> => act(
+  /** With a code, a failure is shown on that request's card instead of in `error`. */
+  const decide = (id: string, action: 'approve' | 'reject', code?: string): Promise<boolean> => act(
     id,
-    () => decidePairing(id, action, credentials.credential.value!),
-    'Couldn’t send your answer. Check your connection.'
+    () => decidePairing(id, action, credentials.credential.value!, code),
+    'Couldn’t send your answer. Check your connection.',
+    code === undefined ? undefined : message => useCodeEntry().fail(id, message)
   )
 
   return {

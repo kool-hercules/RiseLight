@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { FamilyDevice } from '../../types/monitor'
+import { useSteady } from '../../composables/useCodeEntry'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { describeMoment, ROLE_LABEL } from '../../utils/inviteChoices'
 import { groupByPerson, type Person } from '../../utils/familyPeople'
@@ -10,7 +11,9 @@ import { groupByPerson, type Person } from '../../utils/familyPeople'
 // Used by the monitor's family sheet and by settings.
 
 const family = useMonitorFamily()
-const people = computed(() => groupByPerson(family.devices.value.filter(device => !device.revokedAt)))
+// On the nursery this list is above the cards where codes are typed.
+const { shown, sync } = useSteady(() => family.devices.value)
+const people = computed(() => groupByPerson(shown.value.filter(device => !device.revokedAt)))
 
 /** What was tapped and needs a second tap: a person's or a device's ID. */
 const confirming = ref<string | null>(null)
@@ -31,13 +34,15 @@ const others = (person: Person, device: FamilyDevice): string => {
   return names.length === 1 ? `${names[0]} keeps` : `${names.join(' and ')} keep`
 }
 
-const revoke = (id: string): void => {
+const revoke = async (id: string): Promise<void> => {
   confirming.value = null
-  void family.revoke(id)
+  await family.revoke(id)
+  sync()
 }
-const remove = (id: string): void => {
+const remove = async (id: string): Promise<void> => {
   confirming.value = null
-  void family.removePerson(id)
+  await family.removePerson(id)
+  sync()
 }
 </script>
 

@@ -39,7 +39,8 @@ export type InvitePurpose = 'nursery_pairing' | 'member' | 'device' | 'nursery_c
 export interface PairingRequest {
   id: string
   displayName: string
-  fingerprint: string
+  /** The in-person code, compared by eye. Never sent for remote requests: the approver types what the person reads out. */
+  fingerprint?: string
   status: 'pending' | 'approved' | 'rejected'
   createdAt: string
   // The rest is absent from servers before remote invites, which only knew

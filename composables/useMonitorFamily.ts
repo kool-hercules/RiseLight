@@ -3,6 +3,7 @@ import type { DeviceCredential, FamilyDevice, PairingInvite, PairingRequest } fr
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, removeFamilyMember, revokeFamilyDevice, type Revoked } from '../utils/monitorApi'
 import { isInPersonRequest } from '../utils/pairingSlot'
+import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const devices = ref<FamilyDevice[]>([])
@@ -185,25 +186,35 @@ export const useMonitorFamily = () => {
     }
   }
 
-  const decide = async (requestId: string, action: 'approve' | 'reject'): Promise<void> => {
+  /** True once the answer is in. With a code, a failure is shown on that request's card instead of in `error`. */
+  const decide = async (requestId: string, action: 'approve' | 'reject', code?: string): Promise<boolean> => {
     const credential = credentials.credential.value
     // A double tap must not decide the same request twice. Other family
     // actions may still run meanwhile (approving while a code is being made).
-    if (!credential || deciding.has(requestId)) return
+    if (!credential || deciding.has(requestId)) return false
     deciding.add(requestId)
     const generation = familyGeneration
     try {
-      await decidePairing(requestId, action, credential)
+      await decidePairing(requestId, action, credential, code)
     } catch (cause) {
-      deciding.delete(requestId)
       // Left the family meanwhile: the error is about a family it's not in.
-      if (generation !== familyGeneration) return
+      if (generation !== familyGeneration) {
+        deciding.delete(requestId)
+        return false
+      }
       const message = cause instanceof Error
         ? cause.message
         : action === 'approve' ? 'Could not approve this device' : 'Could not reject this device'
-      decideErrors.set(requestId, message)
-      error.value = message
-      return
+      if (code !== undefined) {
+        useCodeEntry().fail(requestId, message)
+        // It may have been turned down, or answered by someone else.
+        await refresh()
+      } else {
+        decideErrors.set(requestId, message)
+        error.value = message
+      }
+      deciding.delete(requestId)
+      return false
     }
     const earlier = decideErrors.get(requestId)
     decideErrors.delete(requestId)
@@ -213,6 +224,7 @@ export const useMonitorFamily = () => {
     } finally {
       deciding.delete(requestId)
     }
+    return true
   }
 
   const endAccess = async (send: (credential: DeviceCredential) => Promise<Revoked>, alreadyGone: string, fallback: string): Promise<void> => {

@@ -57,8 +57,13 @@ const tokenOf = (link: string): string => new URLSearchParams(new URL(link).hash
 const newNursery = async (): Promise<DeviceCredential> =>
   (await (await bootstrap(call('POST', '/monitor-bootstrap', {}, { displayName: 'Nursery' }), context())).json() as { credential: DeviceCredential }).credential
 
-const decide = (approver: DeviceCredential, requestId: string, action: 'approve' | 'reject' = 'approve') =>
-  requests(call('POST', `/pairing-requests/${requestId}`, auth(approver), { action }), context())
+const answer = (approver: DeviceCredential, requestId: string, body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+  requests(call('POST', `/pairing-requests/${requestId}`, { ...auth(approver), ...headers }, body), context())
+/** Answers as the app does: for someone remote, with the code they read out. */
+const decide = async (approver: DeviceCredential, requestId: string, action: 'approve' | 'reject' = 'approve') => {
+  const [remote] = await sql("select fingerprint from pairing_requests where id = $1 and purpose <> 'nursery_pairing'", [requestId])
+  return await answer(approver, requestId, remote && action === 'approve' ? { action, code: remote.fingerprint } : { action })
+}
 const status = (requestId: string, secret: string) =>
   requests(call('GET', `/pairing-requests/${requestId}`, { 'x-pairing-device-secret': secret }), context())
 const redeem = (body: Record<string, unknown>, ip?: string) =>
@@ -164,7 +169,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       const waiting = (await list(owner)).pending
       expect(waiting).toEqual([expect.objectContaining({
         id: joining.requestId, displayName: "Grandma's iPhone", label: 'Grandma', invitedBy: 'Evan',
-        role: 'caregiver', purpose: 'member', fingerprint: joining.fingerprint, canDecide: true
+        role: 'caregiver', purpose: 'member', canDecide: true
       })])
 
       expect((await decide(owner, joining.requestId)).status).toBe(200)
@@ -707,6 +712,130 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       for (const id of people.keys()) if (id.startsWith(sitter.deviceId)) people.set(id, JSON.stringify({ role: 'viewer', accessExpiresAt: ended }))
     }
   }
+
+  describe('the code the approver types', () => {
+    const wrongFor = (code: string, offset = 1) => String((Number(code.replace(' ', '')) + offset) % 1_000_000).padStart(6, '0')
+    const errorOf = async (response: Response) => (await response.json() as { error: string }).error
+    const requestStatus = async (id: string) => (await sql('select status::text as status from pairing_requests where id = $1', [id]))[0].status
+    const kinds = ['member', 'device'] as const
+    const waiting = async (kind: typeof kinds[number]) => {
+      const family = await newFamily()
+      const invite = kind === 'member' ? await create(family.owner) : await (await createRaw(family.owner, { kind })).json() as CreatedFamilyInvite
+      return { ...family, joining: await ask(invite, 'New phone') }
+    }
+
+    it.each(kinds)('refuses a direct API call without the code, or with a wrong one, and approves with the right one (%s)', async kind => {
+      const { owner, nursery, joining } = await waiting(kind)
+      for (const who of [owner, nursery]) {
+        for (const body of [{}, { code: null }, { code: '' }, { code: '12345' }, { code: 123456 }, { code: { $ne: '' } }, { code: '1'.repeat(5000) }]) {
+          const response = await answer(who, joining.requestId, { action: 'approve', ...body })
+          expect(response.status).toBe(400)
+          expect(await errorOf(response)).toContain('six-digit code')
+        }
+      }
+      const wrong = await answer(owner, joining.requestId, { action: 'approve', code: wrongFor(joining.fingerprint) })
+      expect(wrong.status).toBe(403)
+      // The incomplete ones above were not counted.
+      expect(await errorOf(wrong)).toBe('That code doesn’t match. 4 tries left.')
+      expect(await requestStatus(joining.requestId)).toBe('pending')
+      expect((await answer(owner, joining.requestId, { action: 'approve', code: joining.fingerprint.replace(' ', '') })).status).toBe(200)
+      expect((await media(await collect(joining))).status).toBe(200)
+    })
+
+    it.each(kinds)('never tells an approver the code, only the person joining (%s)', async kind => {
+      const { owner, admin, nursery, joining } = await waiting(kind)
+      expect(joining.fingerprint).toMatch(/^\d{3} \d{3}$/)
+      const answers: string[] = []
+      for (const who of [owner, admin, nursery]) {
+        for (const client of ['riselight-ios; api=1', 'riselight-web; api=2']) {
+          const headers = { ...auth(who), 'x-riselight-client': client }
+          answers.push(await (await devicesEndpoint(call('GET', '/family-devices', headers), context())).text())
+          if (who !== nursery) answers.push(await (await familyInvites(call('GET', '/family-invites', headers), context())).text())
+        }
+      }
+      answers.push(await (await answer(owner, joining.requestId, { action: 'approve' })).text())
+      answers.push(await (await answer(owner, joining.requestId, { action: 'approve', code: wrongFor(joining.fingerprint) })).text())
+      answers.push(await (await requests(call('GET', `/pairing-requests/${joining.requestId}`, auth(owner)), context())).text())
+      expect(answers.join()).toContain(joining.requestId)
+      for (const text of answers) {
+        expect(text).not.toContain('fingerprint')
+        expect(text).not.toContain(joining.fingerprint)
+        expect(text).not.toContain(joining.fingerprint.replace(' ', ''))
+      }
+    })
+
+    it('turns the request down at the fifth wrong code, for that request only', async () => {
+      const { owner, joining } = await waiting('member')
+      const other = await ask(await create(owner), 'Grandpa')
+      const said: string[] = []
+      for (let offset = 1; offset <= 5; offset++) {
+        said.push(await errorOf(await answer(owner, joining.requestId, { action: 'approve', code: wrongFor(joining.fingerprint, offset) })))
+      }
+      expect(said.slice(0, 4).map(text => text.match(/\d tr\w+ left/)?.[0])).toEqual(['4 tries left', '3 tries left', '2 tries left', '1 try left'])
+      expect(said[4]).toBe('Too many wrong codes, so this request was turned down. Make a new invitation to try again.')
+      expect((await decide(owner, joining.requestId)).status).toBe(404)
+      expect(await (await status(joining.requestId, joining.deviceSecret)).json()).toEqual({ status: 'rejected' })
+      expect((await decide(owner, other.requestId)).status).toBe(200)
+    })
+
+    it('counts tries sent at the same moment, by any approver', async () => {
+      const { owner, admin, nursery, joining } = await waiting('member')
+      const answers = await Promise.all(Array.from({ length: 24 }, (_, index) =>
+        answer([owner, admin, nursery][index % 3], joining.requestId, { action: 'approve', code: wrongFor(joining.fingerprint, index + 1) })))
+      expect(answers.filter(response => response.status === 403).length).toBeLessThanOrEqual(4)
+      expect(await requestStatus(joining.requestId)).toBe('rejected')
+    })
+
+    it('stays shut at the limit even if turning the request down failed', async () => {
+      const { owner, joining } = await waiting('member')
+      await sql("insert into api_rate_limits (key, window_started_at, hits) values ($1, now() - interval '7 days', 5)", [`approve-code:${joining.requestId}`])
+      expect((await decide(owner, joining.requestId)).status).toBe(410)
+      expect(await requestStatus(joining.requestId)).toBe('rejected')
+    })
+
+    it('does not let someone who may not approve use up the tries', async () => {
+      const { owner, caregiver, sitter, joining } = await waiting('member')
+      const outsider = (await newFamily()).owner
+      for (let index = 0; index < 6; index++) {
+        for (const [who, expected] of [[caregiver, 403], [sitter, 403], [outsider, 404]] as const) {
+          expect((await answer(who, joining.requestId, { action: 'approve', code: wrongFor(joining.fingerprint) })).status).toBe(expected)
+        }
+      }
+      expect((await decide(owner, joining.requestId)).status).toBe(200)
+    })
+
+    it('needs no code to turn someone down, from any build', async () => {
+      for (const client of ['riselight-ios; api=1', 'riselight-web; api=2']) {
+        const { owner, joining } = await waiting('member')
+        expect((await answer(owner, joining.requestId, { action: 'reject' }, { 'x-riselight-client': client })).status).toBe(200)
+        expect(await requestStatus(joining.requestId)).toBe('rejected')
+      }
+    })
+
+    it.each([
+      ['riselight-ios; api=1', 'To approve this, update RiseLight, or use its website if you already watch there.'],
+      ['riselight-web; api=1', 'To approve this, reload this page.']
+    ])('tells a build that cannot send a code what to do (%s)', async (client, message) => {
+      const { owner, joining } = await waiting('member')
+      const response = await answer(owner, joining.requestId, { action: 'approve' }, { 'x-riselight-client': client })
+      expect(response.status).toBe(400)
+      expect(await errorOf(response)).toBe(message)
+      expect(await requestStatus(joining.requestId)).toBe('pending')
+      expect((await decide(owner, joining.requestId)).status).toBe(200)
+    })
+
+    it('leaves in-person pairing as it was, on old builds too', async () => {
+      const { owner, nursery } = await newFamily()
+      for (const [approver, client] of [[nursery, 'riselight-ios; api=1'], [nursery, 'riselight-ios; api=2'], [owner, 'riselight-ios; api=1']] as const) {
+        const { invite } = await (await pairingInvites(call('POST', '/pairing-invites', auth(nursery), {}), context())).json() as { invite: string }
+        const { requestId, fingerprint } = await (await redeem({ invite })).json() as { requestId: string; fingerprint: string }
+        const headers = { ...auth(approver), 'x-riselight-client': client }
+        const { pending } = await (await devicesEndpoint(call('GET', '/family-devices', headers), context())).json() as { pending: PairingRequest[] }
+        expect(pending.find(request => request.id === requestId)?.fingerprint).toBe(fingerprint)
+        expect((await answer(approver, requestId, { action: 'approve' }, { 'x-riselight-client': client })).status).toBe(200)
+      }
+    })
+  })
 
   describe('babysitter access ending', () => {
     beforeEach(async () => {

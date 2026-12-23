@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import { useCodeEntry } from '../composables/useCodeEntry'
 import { DEVICE_NOT_FOUND } from '../types/monitor'
 
 const api = vi.hoisted(() => {
@@ -145,10 +146,22 @@ describe('useMonitorFamily.decide', () => {
   it('shows an error instead of rejecting when the decision fails', async () => {
     api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
     const family = useMonitorFamily()
-    await expect(family.decide('request-1', 'approve')).resolves.toBeUndefined()
+    await expect(family.decide('request-1', 'approve')).resolves.toBe(false)
     expect(family.error.value).toBe('Request expired')
     expect(family.busy.value).toBe(false)
     expect(api.getFamilyDevices).not.toHaveBeenCalled()
+  })
+
+  it('sends the typed code, and shows a refusal on that card only', async () => {
+    api.decidePairing.mockRejectedValueOnce(new Error('That code doesn’t match. 4 tries left.'))
+    const family = useMonitorFamily()
+    family.forget()
+    expect(await family.decide('request-9', 'approve', '482109')).toBe(false)
+    expect(api.decidePairing).toHaveBeenCalledWith('request-9', 'approve', expect.anything(), '482109')
+    expect(family.error.value).toBeNull()
+    expect(useCodeEntry().errorOf('request-9')).toContain('4 tries left')
+    // It may have been turned down: the list says.
+    expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
   })
 
   it("leaves another action's error and busy flag alone, and clears only its own error", async () => {

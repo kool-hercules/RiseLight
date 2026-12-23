@@ -130,7 +130,7 @@ watch(join.step, async () => {
         <h1 ref="heading" tabindex="-1" class="join-title">
           {{ join.request.value.forOwnPhone ? 'Approve this on your other phone' : join.request.value.inviterName ? `Waiting for ${join.request.value.inviterName} to approve` : 'Waiting for approval' }}
         </h1>
-        <p class="join-text">{{ join.request.value.forOwnPhone ? 'Check that it shows this code.' : 'They’ll ask you for this code, to be sure it’s you:' }}</p>
+        <p class="join-text">{{ join.request.value.forOwnPhone ? 'Type this code there:' : 'They’ll ask you for this code, to be sure it’s you:' }}</p>
         <p class="join-code">{{ join.request.value.fingerprint }}</p>
         <p class="join-text">
           {{ join.request.value.forOwnPhone ? 'This screen moves on by itself.' : 'Let them know you’re waiting. You can close this and come back; it keeps your place.' }}

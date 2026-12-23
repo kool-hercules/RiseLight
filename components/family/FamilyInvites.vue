@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { CreateFamilyInvite, FamilyInvite } from '../../types/monitor'
+import { useCodeEntry, useSteady } from '../../composables/useCodeEntry'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../../composables/useFamilyInvites'
 import { describeMoment, ROLE_LABEL } from '../../utils/inviteChoices'
 import InviteForm from './InviteForm.vue'
@@ -21,13 +22,18 @@ const composing = ref(false)
 const confirming = ref<string | null>(null)
 
 const data = computed(() => invites.data.value)
+const { shown: requests } = useSteady(() => data.value?.pending ?? [])
+const isWaiting = (id: string): boolean => data.value?.pending.some(request => request.id === id) ?? false
 const canInvite = computed(() => (data.value?.invitableRoles.length ?? 0) > 0)
 
 const send = async (invite: CreateFamilyInvite): Promise<void> => {
   if (await invites.create(invite)) composing.value = false
 }
-const decide = async (id: string, action: 'approve' | 'reject'): Promise<void> => {
-  if (await invites.decide(id, action)) emit('changed')
+const entry = useCodeEntry()
+const decide = async (id: string, action: 'approve' | 'reject', code?: string): Promise<void> => {
+  if (!await invites.decide(id, action, code)) return
+  entry.release(id)
+  emit('changed')
 }
 const cancel = async (id: string): Promise<void> => {
   confirming.value = null
@@ -57,12 +63,13 @@ const statusOf = (invite: FamilyInvite): string => {
 
     <template v-if="data">
       <JoinRequestCard
-        v-for="request in data.pending"
+        v-for="request in requests"
         :key="request.id"
         :request="request"
         :busy="invites.isWorking(request.id)"
+        :gone="!isWaiting(request.id)"
         class="mb-3"
-        @decide="action => decide(request.id, action)"
+        @decide="(action, code) => decide(request.id, action, code)"
       />
 
       <InviteReady v-if="invites.created.value" :key="invites.created.value.id" :invite="invites.created.value" @done="invites.dismissCreated" />
