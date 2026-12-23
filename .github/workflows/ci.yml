@@ -110,10 +110,51 @@ jobs:
       - name: MonitorCore tests
         run: swift test --package-path ios/MonitorCore
 
+  # Decides whether a pull request needs ios-build: macOS runners are scarce, so
+  # web-only PRs skip it. Only a clean "nothing changed" answer skips; any error
+  # leaves the output unset or true, and ios-build runs.
+  ios-changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.diff.outputs.ios }}
+    steps:
+      # A PR checks out its merge commit; depth 2 adds both parents, and the
+      # diff against the first (the base branch) is exactly what the PR changes.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # The paths are what ios-build depends on beyond the web code, whose
+      # `npm run generate` the test job already covers. --no-renames so a file
+      # moved out of ios/ still counts.
+      - name: Look for iOS-relevant changes
+        id: diff
+        run: |
+          status=0
+          git rev-parse --verify --quiet 'HEAD^2' >/dev/null &&
+            git diff --quiet --no-renames 'HEAD^1' HEAD -- \
+              ios \
+              'capacitor.config.*' \
+              package.json \
+              package-lock.json \
+              .npmrc \
+              .nvmrc \
+              .github/workflows/ci.yml || status=$?
+          if [ "$status" -eq 0 ]; then ios=false; else ios=true; fi
+          echo "ios=$ios (exit status $status)"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
   # Compiles the iOS app (web bundle, Capacitor plugins via CocoaPods, LiveKit
   # and MonitorCore via SwiftPM, our Swift) for the simulator, unsigned, so a
-  # native break shows up on the PR instead of at release time.
+  # native break shows up on the PR instead of at release time. Runs on every
+  # push to main, and on PRs unless ios-changes found nothing relevant
+  # (!cancelled() keeps it running when that job fails or is skipped).
   ios-build:
+    needs: ios-changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.ios-changes.outputs.ios != 'false') }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
