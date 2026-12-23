@@ -1,30 +1,35 @@
 import { AccessToken } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
-import { authenticate, enforceRateLimit, liveKitConfig } from './_lib/server'
+import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
+import { requireNursery } from './_lib/nurseries'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
-// viewer's connection, which also carries audio off iOS).
-const purposeOf = async (request: Request): Promise<MediaPurpose> => {
+// viewer's connection, which also carries audio off iOS), and name no nursery,
+// which means the device's home one.
+const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nurseryId?: string }> => {
   const text = await request.text()
-  if (!text.trim()) return 'video'
+  if (!text.trim()) return { purpose: 'video' }
   let body: unknown
   try {
     body = JSON.parse(text)
   } catch {
     throw new HttpError(400, 'Invalid JSON')
   }
-  const purpose = (body as { purpose?: unknown } | null)?.purpose
-  if (purpose === undefined) return 'video'
+  const { purpose = 'video', nurseryId } = (body ?? {}) as { purpose?: unknown; nurseryId?: unknown }
   if (!isMediaPurpose(purpose)) throw new HttpError(400, "purpose must be 'audio' or 'video'")
-  return purpose
+  // A malformed choice is an error, never quietly the home nursery.
+  if (nurseryId !== undefined && !isUuid(nurseryId)) throw new HttpError(400, 'nurseryId must be a nursery ID')
+  return { purpose, nurseryId }
 }
 
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
-  const { device } = await authenticate(request)
-  const purpose = await purposeOf(request)
+  const auth = await authenticate(request)
+  const { device } = auth
+  const { purpose, nurseryId } = await optionsOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
+  const nursery = await requireNursery(auth, nurseryId)
   const config = liveKitConfig()
   const access = new AccessToken(config.apiKey, config.apiSecret, {
     // `<deviceId>:<purpose>`, so a parent's native audio and web video
@@ -38,7 +43,7 @@ export default endpoint(async (request, context) => {
   })
   access.addGrant({
     roomJoin: true,
-    room: device.room_name,
+    room: nursery.room_name,
     canPublish: device.kind === 'nursery',
     canPublishData: device.kind === 'nursery',
     canSubscribe: device.kind === 'member'
@@ -47,8 +52,12 @@ export default endpoint(async (request, context) => {
   return json({
     token: await access.toJwt(),
     wsUrl: config.url,
-    roomName: device.room_name,
+    roomName: nursery.room_name,
     role: device.role,
-    purpose
+    purpose,
+    // Says which room this really is, so clients label what is live from the
+    // server's answer rather than from what was asked for.
+    nursery: { id: nursery.id, displayName: nursery.display_name },
+    nurseryCount: nursery.nursery_count
   })
 })

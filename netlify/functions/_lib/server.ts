@@ -8,7 +8,7 @@ import { can, legacyRole, type Actor, type DeviceKind, type FamilyAction, type M
 export interface DeviceRecord {
   id: string
   household_id: string
-  /** The device's home nursery. A member device can watch others in F4. */
+  /** The device's home nursery. A member device can choose another: see nurseries.ts. */
   monitor_id: string
   member_id: string | null
   display_name: string

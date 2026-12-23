@@ -3,6 +3,8 @@ import type {
   FamilyDevice,
   MediaTokenResponse,
   MonitorBootstrapResponse,
+  Nursery,
+  NurseryList,
   PairingInvite,
   PairingRequest
 } from '../types/monitor'
@@ -99,7 +101,21 @@ export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Pr
 
 export const getMediaToken = (
   credential: DeviceCredential,
-  purpose: MediaTokenResponse['purpose'] = 'video'
+  purpose: MediaTokenResponse['purpose'] = 'video',
+  /** Which room to open; omitted means the device's home nursery. */
+  nurseryId?: string
 ): Promise<MediaTokenResponse> => request('/media-token', {
-  method: 'POST', body: JSON.stringify({ purpose })
+  method: 'POST', body: JSON.stringify({ purpose, nurseryId })
 }, credential)
+
+export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
+
+export const renameNursery = (
+  id: string,
+  displayName: string,
+  credential: DeviceCredential
+): Promise<{ nursery: Pick<Nursery, 'id' | 'displayName'> }> => request(
+  `/nurseries/${encodeURIComponent(id)}`,
+  { method: 'POST', body: JSON.stringify({ displayName }) },
+  credential
+)

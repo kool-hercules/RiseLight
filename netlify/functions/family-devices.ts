@@ -73,8 +73,13 @@ export default endpoint(async request => {
 
   let onlineIds = new Set<string>()
   try {
-    const participants = await roomService().listParticipants(current.room_name)
-    onlineIds = new Set(participants.map(participant => deviceIdFromIdentity(participant.identity)))
+    // A phone counts as online whichever of the family's nurseries it watches.
+    const rooms = await query<{ room_name: string }>(
+      'select room_name from monitors where household_id = $1 and removed_at is null',
+      [current.household_id]
+    )
+    const present = await Promise.all(rooms.map(room => roomService().listParticipants(room.room_name).catch(() => [])))
+    onlineIds = new Set(present.flat().map(participant => deviceIdFromIdentity(participant.identity)))
   } catch {
     // Presence is best effort. Authorization data remains available.
   }
