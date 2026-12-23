@@ -29,7 +29,12 @@ export default endpoint(async (request, context) => {
   const { device } = auth
   const { purpose, nurseryId } = await optionsOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
-  const nursery = await requireNursery(auth, nurseryId)
+  const nursery = await requireNursery(auth, nurseryId).catch(async error => {
+    // Refused because the device lost access since the check above? Then say
+    // that (401), so it stops for good instead of retrying a missing room.
+    await authenticate(request)
+    throw error
+  })
   const config = liveKitConfig()
   const access = new AccessToken(config.apiKey, config.apiSecret, {
     // `<deviceId>:<purpose>`, so a parent's native audio and web video

@@ -3,7 +3,7 @@
 // MONITOR_TEST_DATABASE_URL points at a disposable database (CI provides one).
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const liveKit = vi.hoisted(() => ({
   deleteRoom: vi.fn(async () => undefined),
@@ -171,6 +171,57 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect((await token(home.rooms[0].camera)).room).toBe(home.rooms[0].roomName)
       expect((await token(home.rooms[0].camera, { nurseryId: home.rooms[0].id })).room).toBe(home.rooms[0].roomName)
       expect((await token(home.rooms[0].camera, { nurseryId: home.rooms[1].id })).status).toBe(404)
+    })
+
+    describe('when access ends between the check and reading the room', () => {
+      /** Runs `change` once, just before the room is read. */
+      const during = (change: () => Promise<unknown>) => {
+        let done = false
+        useQueryForTests(async (text, params) => {
+          if (!done && text.includes('room_name')) {
+            done = true
+            await change()
+          }
+          return (await pool.query(text, params)).rows
+        })
+        return () => expect(done).toBe(true)
+      }
+      afterEach(() => useQueryForTests(async (text, params) => (await pool.query(text, params)).rows))
+
+      it('gives a revoked phone no token for the new room', async () => {
+        const home = await newFamily('Maya')
+        const [owner, phone] = [await addMember(home, 'owner'), await addMember(home, 'caregiver')]
+        const ran = during(() => pool.query('select revoke_device($1, $2)', [owner.deviceId, phone.deviceId]))
+        const result = await token(phone)
+        ran()
+        expect((await one('select room_name from monitors where id = $1', [home.rooms[0].id])).room_name).not.toBe(home.rooms[0].roomName)
+        expect(result).toMatchObject({ status: 401, room: null })
+      })
+
+      it('gives a replaced iPad no token to publish in the new room', async () => {
+        const home = await newFamily('Maya')
+        const [room] = home.rooms
+        const ran = during(async () => {
+          await pool.query('update devices set revoked_at = now() where id = $1', [room.camera.deviceId])
+          await pool.query('update monitors set room_name = new_monitor_room_name() where id = $1', [room.id])
+          await addDevice(home.householdId, room.id, null)
+        })
+        const result = await token(room.camera)
+        ran()
+        expect(result).toMatchObject({ status: 401, room: null })
+      })
+
+      it.each([
+        ['a removed member', 'update members set removed_at = now() where id = $1'],
+        ['a member whose access ran out', "update members set access_expires_at = now() - interval '1 second' where id = $1"],
+        ['a deleted family', 'update households set deleted_at = now() where id = (select household_id from members where id = $1)']
+      ])('gives %s no token', async (_who, sql) => {
+        const phone = await addMember(await newFamily('Maya'), 'sitter')
+        const ran = during(() => pool.query(sql, [phone.memberId]))
+        const result = await token(phone)
+        ran()
+        expect(result).toMatchObject({ status: 401, room: null })
+      })
     })
 
     it.each(['', 'nursery', 7, null, {}])('rejects a malformed choice (%j) instead of opening the home nursery', async nurseryId => {
