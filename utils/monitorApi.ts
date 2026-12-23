@@ -33,6 +33,11 @@ const resolve = (path: string): string => {
   return `${apiBase}${path}`
 }
 
+// Tells the server this client understands the family-access API, so it can
+// tell when builds that predate it are gone. Bump with breaking API changes.
+export const CLIENT_API_LEVEL = 1
+export const clientHeader = (): string => `riselight-${Capacitor.getPlatform()}; api=${CLIENT_API_LEVEL}`
+
 const request = async <T>(
   path: string,
   options: RequestInit = {},
@@ -40,6 +45,7 @@ const request = async <T>(
 ): Promise<T> => {
   const headers = new Headers(options.headers)
   if (options.body) headers.set('content-type', 'application/json')
+  headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
   const payload = await response.json().catch(() => ({})) as { error?: string }

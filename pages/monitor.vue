@@ -363,7 +363,7 @@ onBeforeUnmount(() => {
           <span class="w-2 h-2 rounded-full" :class="device.online ? 'bg-green-400' : 'bg-gray-600'" />
           <span class="flex-1">{{ device.displayName }}</span>
           <button
-            v-if="!device.current && !device.revokedAt"
+            v-if="!device.current && !device.revokedAt && device.canRevoke !== false"
             class="text-red-300 text-sm disabled:opacity-50"
             :disabled="family.busy.value"
             @click="family.revoke(device.id)"

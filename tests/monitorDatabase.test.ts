@@ -2,7 +2,6 @@
 // the plpgsql functions and every handler's SQL. Runs only when
 // MONITOR_TEST_DATABASE_URL points at a disposable database (CI provides one).
 // Requests use the same /route/:id URLs the app sends, as Netlify delivers them.
-import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,6 +28,8 @@ import family from '../netlify/functions/family-devices'
 import mediaToken from '../netlify/functions/media-token'
 import { randomSecret } from '../utils/monitorSecurity'
 import type { DeviceCredential } from '../types/monitor'
+import { migrate } from '../scripts/lib/migrations.mjs'
+import { credentialHash } from '../netlify/functions/_lib/server'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `monitor_test_${randomUUID().replace(/-/g, '')}`
@@ -96,7 +97,7 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     await admin.connect()
     await admin.query(`create schema ${schema}`)
     await admin.query(`set search_path to ${schema}`)
-    await admin.query(readFileSync('db/migrations/0001_live_monitor.sql', 'utf8'))
+    await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
     useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
@@ -182,18 +183,56 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect(response.status).toBe(410)
   })
 
-  it('caps the household at two family devices, including under concurrent approvals', async () => {
+  it('has no family device cap, even under concurrent approvals', async () => {
     const monitor = await newMonitor()
     await pair(monitor, 'Parent iPhone')
-    const second = await requestAccess(monitor, 'Second phone')
-    const third = await requestAccess(monitor, 'Third phone')
-    const results = await Promise.all([decide(monitor, second.requestId, 'approve'), decide(monitor, third.requestId, 'approve')])
-    expect(results.map(response => response.status).sort()).toEqual([200, 409])
+    // One live pairing code at a time, so the requests are made one by one.
+    const waiting = []
+    for (const name of ['Second', 'Third', 'Fourth', 'Fifth']) waiting.push(await requestAccess(monitor, `${name} phone`))
+    const results = await Promise.all(waiting.map(item => decide(monitor, item.requestId, 'approve')))
+    expect(results.map(response => response.status)).toEqual([200, 200, 200, 200])
     const { rows } = await pool.query(
-      `select count(*)::int as count from devices where household_id = $1 and role <> 'monitor' and revoked_at is null`,
+      `select access_role::text as role, count(*)::int as count from members
+        where household_id = $1 and removed_at is null group by 1 order by 1`,
       [monitor.householdId]
     )
-    expect(rows[0].count).toBe(2)
+    expect(rows).toEqual([{ role: 'caregiver', count: 4 }, { role: 'owner', count: 1 }])
+  })
+
+  it('does not let a viewer (caregiver) create invitations', async () => {
+    const monitor = await newMonitor()
+    await pair(monitor, 'Parent iPhone')
+    const viewer = await pair(monitor, 'Grandma iPad')
+    expect((await invites(post('/pairing-invites', {}, auth(viewer)), context())).status).toBe(403)
+  })
+
+  it('records the client version header, and requests without it as legacy', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    await mediaToken(post('/media-token', { purpose: 'audio' }, auth(owner)), context())
+    let { rows } = await pool.query('select client_version, legacy_client_seen_at from devices where id = $1', [owner.deviceId])
+    expect(rows[0].client_version).toBeNull()
+    expect(rows[0].legacy_client_seen_at).not.toBeNull()
+
+    await mediaToken(post('/media-token', {}, { ...auth(owner), 'x-riselight-client': 'riselight-web; api=1' }), context())
+    ;({ rows } = await pool.query('select client_version, client_version_seen_at from devices where id = $1', [owner.deviceId]))
+    expect(rows[0]).toEqual(expect.objectContaining({ client_version: 'riselight-web; api=1' }))
+    expect(rows[0].client_version_seen_at).not.toBeNull()
+  })
+
+  it('refuses a device whose member was removed, whose access expired or whose family was deleted', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    const viewer = await pair(monitor, 'Sitter phone')
+    expect((await token(viewer)).status).toBe(200)
+
+    await pool.query(`update members set access_role = 'sitter', access_expires_at = now() - interval '1 second'
+                       where id = (select member_id from devices where id = $1)`, [viewer.deviceId])
+    expect((await token(viewer)).status).toBe(401)
+
+    await pool.query('update households set deleted_at = now() where id = $1', [monitor.householdId])
+    expect((await token(owner)).status).toBe(401)
+    expect((await token(monitor)).status).toBe(401)
   })
 
   it('only lets the nursery or the owner approve devices', async () => {
@@ -276,5 +315,122 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
       expect.objectContaining({ id: viewer.deviceId, online: false })
     ])
     expect(body.pending.map(item => item.displayName)).toEqual(['Waiting phone'])
+  })
+
+  // F1 has no handler that creates a request to add a phone to an existing
+  // member, so these tests insert one the way F3's flow will.
+  const requestOwnDevice = async (monitor: DeviceCredential, member: DeviceCredential, createdByMember = true) => {
+    const memberId = (await pool.query('select member_id from devices where id = $1', [member.deviceId])).rows[0].member_id as string
+    const invite = (await pool.query(
+      `insert into pairing_invites (household_id, created_by_device_id, created_by_member_id, invite_hash, expires_at, consumed_at, purpose, target_member_id)
+       values ($1, $2, $3, $4, now() + interval '5 minutes', now(), 'device', $5) returning id`,
+      [monitor.householdId, member.deviceId, createdByMember ? memberId : null, randomUUID(), memberId])).rows[0].id as string
+    const deviceSecret = randomSecret()
+    const requestId = (await pool.query(
+      `insert into pairing_requests (invite_id, household_id, monitor_id, display_name, requested_credential_hash, fingerprint, purpose, expires_at)
+       values ($1, $2, $3, 'Second phone', $4, '123 456', 'device', now() + interval '30 minutes') returning id`,
+      [invite, monitor.householdId, monitor.monitorId, credentialHash(deviceSecret)])).rows[0].id as string
+    return { requestId, deviceSecret, memberId }
+  }
+
+  it('lets a caregiver approve a request to add their own phone, but not anyone else\'s', async () => {
+    const monitor = await newMonitor()
+    await pair(monitor, 'Parent iPhone')
+    const caregiver = await pair(monitor, 'Grandma iPad')
+    const other = await pair(monitor, 'Grandpa iPad')
+
+    const theirs = await requestOwnDevice(monitor, other)
+    expect((await decide(caregiver, theirs.requestId, 'approve')).status).toBe(403)
+
+    const mine = await requestOwnDevice(monitor, caregiver)
+    expect((await decide(caregiver, mine.requestId, 'approve')).status).toBe(200)
+    const second = await collect(mine.requestId, mine.deviceSecret)
+    expect(second.role).toBe('viewer')
+    const owner = (await pool.query('select member_id from devices where id = $1', [second.deviceId])).rows[0].member_id
+    expect(owner).toBe(mine.memberId)
+  })
+
+  it('maps a request whose member is gone to not found', async () => {
+    const monitor = await newMonitor()
+    await pair(monitor, 'Parent iPhone')
+    const caregiver = await pair(monitor, 'Grandma iPad')
+    const pending = await requestOwnDevice(monitor, caregiver, false)
+    await pool.query('update members set removed_at = now() where id = $1', [pending.memberId])
+    const response = await decide(monitor, pending.requestId, 'approve')
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'That family member no longer has access' })
+  })
+
+  it('does not hand a credential to a sitter whose window has ended', async () => {
+    const monitor = await newMonitor()
+    await pair(monitor, 'Parent iPhone')
+    const { requestId, deviceSecret } = await requestAccess(monitor, 'Sitter phone')
+    expect((await decide(monitor, requestId, 'approve')).status).toBe(200)
+    await pool.query(`update members set access_role = 'sitter', access_expires_at = now() - interval '1 second'
+                       where id = (select created_member_id from pairing_requests where id = $1)`, [requestId])
+    const response = await requests(new Request(`https://riselight.test/pairing-requests/${requestId}`, {
+      headers: { 'x-pairing-device-secret': deviceSecret }
+    }), context())
+    expect(await response.json()).toEqual({ status: 'rejected' })
+  })
+
+  it('tells the device list which devices it may revoke, so an admin never sees the owner as revocable', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    const admin = await pair(monitor, 'Admin phone')
+    const otherAdmin = await pair(monitor, 'Other admin phone')
+    const caregiver = await pair(monitor, 'Grandma iPad')
+    await pool.query(`update members set access_role = 'admin'
+                       where id in (select member_id from devices where id = any($1))`, [[admin.deviceId, otherAdmin.deviceId]])
+
+    const list = async (actor: DeviceCredential) => {
+      const response = await family(new Request('https://riselight.test/family-devices', { headers: auth(actor) }), context())
+      const body = await response.json() as { devices: { id: string; role: string; canRevoke: boolean }[] }
+      return Object.fromEntries(body.devices.map(device => [device.id, device.canRevoke]))
+    }
+    expect(await list(admin)).toEqual({
+      [owner.deviceId]: false,
+      [admin.deviceId]: false,
+      [otherAdmin.deviceId]: false,
+      [caregiver.deviceId]: true
+    })
+    expect(await list(owner)).toEqual({
+      [owner.deviceId]: false,
+      [admin.deviceId]: true,
+      [otherAdmin.deviceId]: true,
+      [caregiver.deviceId]: true
+    })
+    expect(Object.values(await list(monitor))).toEqual([true, true, true, true])
+    // The server agrees with what the list says.
+    expect((await revoke(admin, owner.deviceId)).status).toBe(403)
+    expect((await revoke(admin, otherAdmin.deviceId)).status).toBe(403)
+    expect((await revoke(admin, caregiver.deviceId)).status).toBe(200)
+  })
+
+  it('treats an invitation for a deleted family or a removed nursery as expired', async () => {
+    const redeemWith = async (invite: string) =>
+      redeem(post('/pairing-invites/redeem', { invite, deviceName: 'Phone', deviceSecret: randomSecret() }), context())
+    const newInvite = async (monitor: DeviceCredential) =>
+      (await (await invites(post('/pairing-invites', {}, auth(monitor)), context())).json() as { invite: string }).invite
+
+    const deleted = await newMonitor()
+    const deletedInvite = await newInvite(deleted)
+    await pool.query('update households set deleted_at = now() where id = $1', [deleted.householdId])
+    expect((await redeemWith(deletedInvite)).status).toBe(410)
+
+    const removed = await newMonitor()
+    const removedInvite = await newInvite(removed)
+    await pool.query('update monitors set removed_at = now() where id = $1', [removed.monitorId])
+    expect((await redeemWith(removedInvite)).status).toBe(410)
+    expect((await pool.query('select count(*)::int as count from pairing_requests where household_id = any($1)',
+      [[deleted.householdId, removed.householdId]])).rows[0].count).toBe(0)
+  })
+
+  it('refuses a member device whose home nursery was removed', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    expect((await token(owner)).status).toBe(200)
+    await pool.query('update monitors set removed_at = now() where id = $1', [monitor.monitorId])
+    expect((await token(owner)).status).toBe(401)
   })
 })

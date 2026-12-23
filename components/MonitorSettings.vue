@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
             <span class="block text-xs text-gray-500">{{ device.role }}</span>
           </span>
           <button
-            v-if="!device.current && !device.revokedAt"
+            v-if="!device.current && !device.revokedAt && device.canRevoke !== false"
             class="text-xs text-red-300 disabled:opacity-50"
             :disabled="family.busy.value"
             @click="family.revoke(device.id)"

@@ -15,6 +15,8 @@ vi.mock('../netlify/functions/_lib/server', () => server)
 import mediaToken from '../netlify/functions/media-token'
 
 const context = { ip: '127.0.0.1' } as never
+// authenticate() resolves to the device plus who is acting; media-token only reads the device.
+const auth = (device: Record<string, unknown>) => ({ device, member: null, household: { id: 'household', display_name: 'Our family' }, actor: { kind: 'nursery' } })
 
 const claims = (token: string): Record<string, unknown> => {
   const encoded = token.split('.')[1]
@@ -25,12 +27,13 @@ describe('monitor media token endpoint', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('allows the nursery to publish but never subscribe', async () => {
-    server.authenticate.mockResolvedValue({
+    server.authenticate.mockResolvedValue(auth({
       id: '8c020d16-a16c-4dc8-8f27-cc6b9157f77c',
       display_name: 'Nursery',
+      kind: 'nursery',
       role: 'monitor',
       room_name: 'private-room'
-    })
+    }))
 
     const response = await mediaToken(new Request('https://riselight.test/media-token', { method: 'POST' }), context)
     expect(response.status).toBe(200)
@@ -41,12 +44,13 @@ describe('monitor media token endpoint', () => {
   })
 
   it.each(['owner', 'viewer'])('allows a %s device to subscribe but never publish', async role => {
-    server.authenticate.mockResolvedValue({
+    server.authenticate.mockResolvedValue(auth({
       id: '7837fa47-f652-44dd-8347-9b94a192692a',
       display_name: 'Parent phone',
+      kind: 'member',
       role,
       room_name: 'private-room'
-    })
+    }))
 
     const response = await mediaToken(new Request('https://riselight.test/media-token', { method: 'POST' }), context)
     expect(response.status).toBe(200)
@@ -56,12 +60,14 @@ describe('monitor media token endpoint', () => {
     })
   })
 
-  const parent = {
+  const parentDevice = {
     id: '7837fa47-f652-44dd-8347-9b94a192692a',
     display_name: 'Parent iPhone',
+    kind: 'member',
     role: 'owner',
     room_name: 'private-room'
   }
+  const parent = auth(parentDevice)
   const requestToken = (body?: string) => mediaToken(new Request('https://riselight.test/media-token', {
     method: 'POST', body, headers: body === undefined ? {} : { 'content-type': 'application/json' }
   }), context)
@@ -72,14 +78,14 @@ describe('monitor media token endpoint', () => {
     expect(response.status).toBe(200)
     const body = await response.json() as { token: string; purpose: string }
     expect(body.purpose).toBe(purpose)
-    expect(claims(body.token).sub).toBe(`${parent.id}:${purpose}`)
+    expect(claims(body.token).sub).toBe(`${parentDevice.id}:${purpose}`)
   })
 
   it.each([undefined, '', '{}'])('treats a request without a purpose (%j) as the video connection', async body => {
     server.authenticate.mockResolvedValue(parent)
     const response = await requestToken(body)
     expect(response.status).toBe(200)
-    expect(claims((await response.json() as { token: string }).token).sub).toBe(`${parent.id}:video`)
+    expect(claims((await response.json() as { token: string }).token).sub).toBe(`${parentDevice.id}:video`)
   })
 
   it.each(['{"purpose":"screen"}', '{"purpose":7}', 'not json'])('rejects an unknown purpose (%s) without issuing a token', async body => {
