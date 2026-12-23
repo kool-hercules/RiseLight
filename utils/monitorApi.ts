@@ -1,6 +1,10 @@
 import type {
+  CreatedFamilyInvite,
+  CreateFamilyInvite,
   DeviceCredential,
   FamilyDevice,
+  FamilyInvitesResponse,
+  InviteProblem,
   MediaTokenResponse,
   MonitorBootstrapResponse,
   PairingInvite,
@@ -9,7 +13,7 @@ import type {
 import { Capacitor } from '@capacitor/core'
 
 export class MonitorApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public reason?: InviteProblem) {
     super(message)
   }
 }
@@ -48,8 +52,8 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string }
-  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable')
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: InviteProblem }
+  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason)
   return payload as T
 }
 
@@ -72,10 +76,46 @@ export const redeemPairingInvite = (
 export const getPairingStatus = async (
   requestId: string,
   deviceSecret: string
-): Promise<{ status: 'pending' | 'approved' | 'rejected'; credential?: DeviceCredential }> => request(
+): Promise<{
+  status: 'pending' | 'approved' | 'rejected'
+  credential?: DeviceCredential
+  /** With 'pending': nobody approved it in time, and nobody can now. */
+  expired?: boolean
+  /** With 'rejected': the invitation itself was cancelled. */
+  cancelled?: boolean
+}> => request(
   `/pairing-requests/${encodeURIComponent(requestId)}`,
   { headers: { 'x-pairing-device-secret': deviceSecret } }
 )
+
+export interface JoinRequestAccepted {
+  requestId: string
+  fingerprint: string
+  status: 'pending'
+  // Absent when the invitation was the nursery's in-person code.
+  kind?: 'member' | 'device'
+  inviterName?: string | null
+  expiresAt?: string
+}
+
+/** Spends an invitation sent from a parent's phone on a request to join. */
+export const askToJoin = (
+  invite: { token?: string; code?: string },
+  deviceName: string,
+  deviceSecret: string
+): Promise<JoinRequestAccepted> => request('/pairing-invites/redeem', {
+  method: 'POST',
+  body: JSON.stringify({ ...(invite.token ? { invite: invite.token } : { code: invite.code }), deviceName, deviceSecret })
+})
+
+export const getFamilyInvites = (credential: DeviceCredential): Promise<FamilyInvitesResponse> =>
+  request('/family-invites', {}, credential)
+
+export const createFamilyInvite = (invite: CreateFamilyInvite, credential: DeviceCredential): Promise<CreatedFamilyInvite> =>
+  request('/family-invites', { method: 'POST', body: JSON.stringify(invite) }, credential)
+
+export const cancelFamilyInvite = (id: string, credential: DeviceCredential): Promise<{ cancelled: true }> =>
+  request(`/family-invites/${encodeURIComponent(id)}`, { method: 'DELETE' }, credential)
 
 export const decidePairing = (
   requestId: string,

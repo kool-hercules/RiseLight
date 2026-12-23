@@ -1,0 +1,163 @@
+import { computed, onBeforeUnmount, onMounted, reactive, readonly, ref } from 'vue'
+import type { CreatedFamilyInvite, CreateFamilyInvite, FamilyInvitesResponse } from '../types/monitor'
+import { cancelFamilyInvite, createFamilyInvite, decidePairing, getFamilyInvites, MonitorApiError } from '../utils/monitorApi'
+import { useMonitorCredential } from './useMonitorCredential'
+
+// Invites and waiting requests as a parent's phone sees them. Shared by the
+// monitor page (the badge), its family sheet and settings.
+
+const data = ref<FamilyInvitesResponse | null>(null)
+const created = ref<CreatedFamilyInvite | null>(null)
+const creating = ref(false)
+const error = ref<string | null>(null)
+const working = reactive(new Set<string>())
+// Bumped by forget(), so an answer for a family this phone just left is dropped.
+let generation = 0
+
+const forget = (): void => {
+  generation += 1
+  data.value = null
+  created.value = null
+  creating.value = false
+  error.value = null
+  working.clear()
+}
+
+const messageOf = (cause: unknown, fallback: string): string => {
+  if (cause instanceof MonitorApiError && cause.status === 429) return 'That’s a lot of invitations. Try again later.'
+  return cause instanceof MonitorApiError && cause.status > 0 ? cause.message : fallback
+}
+
+/** While the family screen is open someone may be waiting beside you. */
+export const OPEN_POLL_MS = 8_000
+/**
+ * Behind the video, look rarely, and only while an invite is out: each look
+ * wakes a database that otherwise sleeps (and costs nothing) all night.
+ */
+export const BACKGROUND_POLL_MS = 120_000
+
+export const useFamilyInvites = () => {
+  const credentials = useMonitorCredential()
+
+  const refresh = async (): Promise<void> => {
+    const credential = credentials.credential.value
+    if (!credential || credential.role === 'monitor') return
+    const current = generation
+    try {
+      const response = await getFamilyInvites(credential)
+      if (current !== generation) return
+      data.value = response
+      // The link on screen was used or cancelled: take it down.
+      const shown = created.value && response.invites.find(invite => invite.id === created.value?.id)
+      if (shown && shown.status !== 'active') created.value = null
+    } catch (cause) {
+      if (current === generation && !data.value) error.value = messageOf(cause, 'Couldn’t load your family. Check your connection.')
+    }
+  }
+
+  const create = async (invite: CreateFamilyInvite): Promise<boolean> => {
+    const credential = credentials.credential.value
+    if (!credential || creating.value) return false
+    const current = generation
+    creating.value = true
+    error.value = null
+    try {
+      const response = await createFamilyInvite(invite, credential)
+      if (current !== generation) return false
+      created.value = response
+    } catch (cause) {
+      if (current === generation) error.value = messageOf(cause, 'Couldn’t make an invitation. Check your connection.')
+      return false
+    } finally {
+      if (current === generation) creating.value = false
+    }
+    void refresh()
+    return true
+  }
+
+  // Cancel, approve and turn down: one at a time per item, then reload.
+  const act = async (id: string, run: () => Promise<unknown>, fallback: string): Promise<boolean> => {
+    if (working.has(id)) return false
+    const current = generation
+    working.add(id)
+    error.value = null
+    let done = true
+    try {
+      await run()
+    } catch (cause) {
+      done = false
+      if (current === generation) error.value = messageOf(cause, fallback)
+    }
+    // Reload after a failure too: it usually means someone else got there first.
+    await refresh()
+    working.delete(id)
+    return done && current === generation
+  }
+
+  const cancel = (id: string): Promise<boolean> => act(
+    id,
+    () => cancelFamilyInvite(id, credentials.credential.value!),
+    'Couldn’t cancel that invitation. Check your connection.'
+  )
+
+  const decide = (id: string, action: 'approve' | 'reject'): Promise<boolean> => act(
+    id,
+    () => decidePairing(id, action, credentials.credential.value!),
+    'Couldn’t send your answer. Check your connection.'
+  )
+
+  return {
+    data: readonly(data),
+    created: readonly(created),
+    creating: readonly(creating),
+    error: readonly(error),
+    isWorking: (id: string): boolean => working.has(id),
+    /** Requests this person can answer; the badge counts these. */
+    waitingCount: computed(() => data.value?.pending.filter(request => request.canDecide).length ?? 0),
+    hasOpenInvite: computed(() => data.value?.invites.some(invite => invite.status === 'active' || invite.status === 'requested') ?? false),
+    refresh,
+    create,
+    cancel,
+    decide,
+    dismissCreated: (): void => { created.value = null },
+    forget
+  }
+}
+
+/** Keeps the shared list fresh while the calling component is mounted and the page is visible. */
+export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
+  const invites = useFamilyInvites()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let disposed = false
+
+  const stop = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = null
+  }
+  const next = (): void => {
+    stop()
+    if (disposed || document.visibilityState !== 'visible') return
+    timer = setTimeout(() => {
+      if (options.open || invites.hasOpenInvite.value) void look()
+      else next()
+    }, options.open ? OPEN_POLL_MS : BACKGROUND_POLL_MS)
+  }
+  const look = async (): Promise<void> => {
+    stop()
+    await invites.refresh()
+    next()
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState === 'visible') void look()
+    else stop()
+  }
+  onMounted(() => {
+    document.addEventListener('visibilitychange', onVisibility)
+    void look()
+  })
+  onBeforeUnmount(() => {
+    disposed = true
+    stop()
+    document.removeEventListener('visibilitychange', onVisibility)
+  })
+}
