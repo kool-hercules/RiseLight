@@ -130,11 +130,14 @@ A family can have several nurseries, each with its own device:
 - **Add one.** On the new nursery device, Settings > Nurseries > **Add to an
   existing family** shows a five-minute code. On an owner's or admin's phone,
   open the monitor, tap **•••** > **Add a nursery**, scan it and name the room.
-  Approve on the nursery device if both show the same number. It moves to the
-  new family by itself and says whether its camera connected.
+  Approve on the nursery device if both show the same number, then confirm on
+  the phone. Only that confirmation lets the device in, because a nursery
+  device can add and remove people. It then moves to the family by itself and
+  says whether its camera connected. Codes work only by scanning, not as links.
 - **Replace a lost or swapped device.** The same steps, choosing "The new
   device for ..." instead of a new name. The room keeps its name and viewers,
-  and the old device is signed out.
+  and the old device is signed out. To use the old one again, open its
+  Settings > Nurseries and tap **Set up this device again**.
 - A nursery device that already has phones paired can't be added until those
   phones are removed on it (Settings > People & invites).
 - **Switch.** With more than one nursery, the monitor shows a button for each,
