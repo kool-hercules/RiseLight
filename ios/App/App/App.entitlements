@@ -11,5 +11,15 @@
 	-->
 	<key>com.apple.developer.usernotifications.time-sensitive</key>
 	<true/>
+	<!--
+	Invitation links (https://riselight.netlify.app/join/#i=...) open the app
+	instead of Safari. The site's half is
+	public/.well-known/apple-app-site-association, which names this app.
+	Automatic signing adds the capability to the App ID on the next archive.
+	-->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:riselight.netlify.app</string>
+	</array>
 </dict>
 </plist>

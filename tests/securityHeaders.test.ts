@@ -73,7 +73,9 @@ describe('apiOrigins', () => {
 
 const readHeaders = (dir: string) => {
   const lines = readFileSync(join(dir, '_headers'), 'utf8').trimEnd().split('\n')
-  const headers = Object.fromEntries(lines.slice(1).map(line => {
+  // The `/*` rule's own indented lines, up to the next path.
+  const next = lines.findIndex((line, index) => index > 0 && line.startsWith('/'))
+  const headers = Object.fromEntries(lines.slice(1, next === -1 ? undefined : next).map(line => {
     const colon = line.indexOf(':')
     return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()]
   }))
@@ -123,6 +125,11 @@ describe('writeSecurityHeaders', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('serves the iOS app-links file as JSON, without repeating any other header', () => withBuild(dir => {
+    writeSecurityHeaders(dir, {})
+    expect(readFileSync(join(dir, '_headers'), 'utf8')).toMatch(/\n\/\.well-known\/apple-app-site-association\n {2}Content-Type: application\/json\n$/)
+  }))
 
   it('fails when there is no build to read', () => {
     const dir = mkdtempSync(join(tmpdir(), 'riselight-headers-empty-'))

@@ -83,8 +83,8 @@ createServer(async (request, response) => {
   try {
     const body = await readFile(file)
     response.writeHead(200, {
-      ...headersFor(pathname),
       'content-type': types[extname(file)] ?? 'application/octet-stream',
+      ...headersFor(pathname),
       // Revalidate so a rebuilt app is never masked by the HTTP cache.
       'cache-control': 'no-cache'
     }).end(body)
