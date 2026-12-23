@@ -101,6 +101,8 @@ test('an install that saved the old default (lock on) comes up unlocked', async 
   await expect(notice).toHaveCount(0)
   await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
   await page.reload()
+  // The page must be running before the tap, or nothing is there to hear it.
+  await expect(page.locator(CORNER)).toHaveAttribute('aria-label', /to lock the screen/)
   await page.mouse.click(200, 400)
   await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
   await expect(page.getByTestId('lock-reset-notice')).toHaveCount(0)
