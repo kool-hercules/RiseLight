@@ -1,0 +1,36 @@
+# xcodegen generate, then open DirectWifiPrototype.xcodeproj
+name: DirectWifiPrototype
+options:
+  bundleIdPrefix: com.riselight.prototype
+  deploymentTarget: { iOS: "17.0" }
+packages:
+  LiveKit: { url: "https://github.com/livekit/client-sdk-swift", exactVersion: 2.21.0 }
+  LiveKitWebRTC: { url: "https://github.com/livekit/webrtc-xcframework.git", exactVersion: 150.7871.10 }
+targets:
+  DirectWifiPrototype:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      # The nursery page, bundled like the real app bundles its web build.
+      - { path: ../web, type: folder, buildPhase: resources }
+      - { path: ../core, type: folder, buildPhase: resources }
+      - { path: ../../../node_modules/livekit-client/dist/livekit-client.esm.mjs, buildPhase: resources }
+    dependencies:
+      - package: LiveKit
+      - { package: LiveKitWebRTC, product: LiveKitWebRTC }
+    settings:
+      SWIFT_VERSION: 5.0
+      TARGETED_DEVICE_FAMILY: "1,2"
+      CODE_SIGN_STYLE: Automatic
+    info:
+      path: Generated-Info.plist
+      properties:
+        CFBundleDisplayName: Wi-Fi test
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        NSCameraUsageDescription: Streams this room to your other device for the test.
+        NSMicrophoneUsageDescription: Streams this room to your other device for the test.
+        NSLocalNetworkUsageDescription: Plays the nursery straight from the iPad on your Wi-Fi.
+        # Only for this test: the Mac's test server has no certificate.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
