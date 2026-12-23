@@ -7,8 +7,8 @@ import {
 } from '../../utils/monitorApi'
 
 // Puts this nursery device into a family that already exists: it shows a
-// code, an owner's or admin's phone scans it and names the room, and someone
-// standing here approves. Afterwards it says whether the camera really came
+// code, an owner's or admin's phone scans it and names the room, someone
+// standing here approves, and that phone confirms. Afterwards it says whether the camera really came
 // up in the new family, because the parents are about to rely on it.
 
 const props = defineProps<{
@@ -20,17 +20,15 @@ const POLL_MS = 2000
 /** How long the camera gets to appear in its new room before this says it hasn't. */
 const CAMERA_TIMEOUT_MS = 30_000
 
-type View = 'idle' | 'creating' | 'code' | 'expired' | 'request' | 'joining' | 'joined'
+type View = 'idle' | 'creating' | 'code' | 'expired' | 'ended' | 'request' | 'joining' | 'joined'
 
 const credentials = useMonitorCredential()
 const view = ref<View>('idle')
 const qr = ref<string | null>(null)
-const link = ref('')
 const secondsLeft = ref(0)
 const pending = ref<NurseryClaimState['pending']>(null)
 const deciding = ref(false)
 const error = ref<string | null>(null)
-const copied = ref(false)
 const joined = ref<{ nursery: string; family: string | null } | null>(null)
 const camera = ref<'checking' | 'live' | 'missing'>('checking')
 let deadline = 0
@@ -89,8 +87,11 @@ const adopt = async (householdId: string, nursery: { id: string; displayName: st
   await checkCamera()
 }
 
-/** Reads where the server has this device, and moves with it. True if it has moved. */
-const sync = async (): Promise<boolean> => {
+/**
+ * Reads where the server has this device, and moves with it. True if it has
+ * moved. `answering`: this look settles what became of an approval.
+ */
+const sync = async (answering = false): Promise<boolean> => {
   const credential = current()
   if (!credential) return false
   const state = await getNurseryClaimState(credential)
@@ -99,14 +100,14 @@ const sync = async (): Promise<boolean> => {
     void adopt(state.householdId, state.nursery, state.familyName)
     return true
   }
-  if (view.value === 'joining' || view.value === 'joined' || view.value === 'creating') return false
+  if ((view.value === 'joining' && !answering) || view.value === 'joined' || view.value === 'creating') return false
   if (state.pending) {
     pending.value = state.pending
     qr.value = null
     view.value = 'request'
-  } else if (view.value === 'request' && !deciding.value) {
+  } else if (answering || (view.value === 'request' && !deciding.value)) {
     pending.value = null
-    view.value = 'expired'
+    view.value = 'ended'
   }
   return false
 }
@@ -115,8 +116,13 @@ const startPolling = (): void => {
   if (poll) clearTimeout(poll)
   poll = setTimeout(async () => {
     poll = null
-    await sync().catch(() => undefined)
-    if (!disposed && (view.value === 'code' || view.value === 'request')) startPolling()
+    try {
+      await sync()
+    } catch (cause) {
+      // Removed from its family: NurserySection says what to do about that.
+      if (cause instanceof MonitorApiError && cause.status === 401) return
+    }
+    if (!disposed && current() && (view.value === 'code' || view.value === 'request')) startPolling()
   }, POLL_MS)
 }
 
@@ -137,7 +143,6 @@ const start = async (): Promise<void> => {
     const receivedAt = Date.now()
     const { default: QRCode } = await import('qrcode')
     qr.value = await QRCode.toDataURL(created.qrPayload, { width: 320, margin: 2 })
-    link.value = created.qrPayload
     // A little early, so a code is never shown alive after it has died.
     deadline = receivedAt + created.expiresInSeconds * 1000 - 5000
   } catch (cause) {
@@ -168,21 +173,27 @@ const decide = async (action: 'approve' | 'reject'): Promise<void> => {
   if (action === 'approve') view.value = 'joining'
   try {
     const result = await decideNurseryClaim(request.id, action, credential)
-    if (result.status === 'approved') {
-      await adopt(result.householdId, result.nursery, request.familyName)
+    if (result.status === 'confirm') {
+      // Nothing has moved yet: the poll sees it when the phone confirms.
+      pending.value = { ...request, approvedHere: true }
+      view.value = 'request'
+      startPolling()
     } else {
       stopTimers()
       pending.value = null
       view.value = 'idle'
     }
   } catch (cause) {
-    if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) {
-      error.value = cause.message
+    const refused = cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500 ? cause : null
+    if (action === 'approve' && (!refused || refused.status === 404)) {
+      // The answer got lost, or an earlier one did and the phone has confirmed
+      // since: "no longer waiting" can mean it worked.
+      await settle(refused?.message)
+    } else if (refused) {
+      error.value = refused.message
       pending.value = null
       stopTimers()
       view.value = 'idle'
-    } else if (action === 'approve') {
-      await settle()
     } else {
       error.value = 'Could not turn it down. Check the connection and try again.'
     }
@@ -191,18 +202,17 @@ const decide = async (action: 'approve' | 'reject'): Promise<void> => {
   }
 }
 
-// The answer to an approval got lost, so it may or may not have gone through.
-// Ask until the server says which, and never guess.
-const settle = async (): Promise<void> => {
-  error.value = 'No answer from the server. Checking whether this device joined…'
+// Asks until the server says what became of an approval, and never guesses.
+const settle = async (refusal?: string): Promise<void> => {
   while (!disposed && view.value === 'joining') {
     try {
-      if (await sync()) return
-      error.value = 'This device did not join. Check the connection and approve again.'
-      view.value = 'request'
-      startPolling()
+      if (await sync(true)) return
+      if (!pending.value) error.value = refusal ?? null
+      else error.value = pending.value.approvedHere ? null : 'The approval did not go through. Check the connection and approve again.'
+      if (pending.value) startPolling()
       return
     } catch {
+      error.value = 'No answer from the server. Checking whether the approval went through…'
       await wait(POLL_MS)
     }
   }
@@ -215,22 +225,15 @@ const cancel = (): void => {
   view.value = 'idle'
 }
 
-const copy = async (): Promise<void> => {
-  try {
-    await navigator.clipboard.writeText(link.value)
-    copied.value = true
-    setTimeout(() => { copied.value = false }, 3000)
-  } catch {
-    error.value = 'Could not copy the link. Scan the code instead.'
-  }
-}
-
 onMounted(async () => {
   if (!current()) return
   await sync().catch(() => undefined)
   if (view.value === 'request') startPolling()
 })
 onBeforeUnmount(() => {
+  // Settings can close before the phone confirms. Keep looking until that
+  // request is over, so the camera moves to its new room right away.
+  if (view.value === 'request' && pending.value?.approvedHere) return
   disposed = true
   stopTimers()
 })
@@ -252,15 +255,19 @@ onBeforeUnmount(() => {
         <img :src="qr ?? ''" alt="One-time code for adding this nursery" class="join__qr">
         <p class="text-sm">On an owner's or admin's phone, open the baby monitor, tap <strong>•••</strong>, then <strong>Add a nursery</strong>, and scan this.</p>
         <p class="text-sm font-medium tabular-nums" role="timer">Expires in {{ countdown }}</p>
-        <div class="flex gap-6">
-          <button class="join__link" @click="copy">{{ copied ? 'Link copied' : 'Copy the link' }}</button>
-          <button class="join__link" @click="cancel">Cancel</button>
-        </div>
+        <button class="join__link" @click="cancel">Cancel</button>
       </div>
 
-      <div v-else-if="view === 'expired'" class="join__card">
-        <p class="font-medium" role="status">Code expired</p>
+      <div v-else-if="view === 'expired' || view === 'ended'" class="join__card">
+        <p class="font-medium" role="status">{{ view === 'expired' ? 'Code expired' : 'This device was not added' }}</p>
         <button class="control-button w-full text-sm" @click="start">New code</button>
+      </div>
+
+      <div v-else-if="view === 'request' && pending?.approvedHere" class="join__card" data-testid="join-confirm">
+        <p class="join__name">Now confirm on {{ pending.requestedBy }}</p>
+        <p class="font-mono text-3xl tracking-widest tabular-nums">{{ pending.fingerprint }}</p>
+        <p class="join__hint">Approved here. This device joins “{{ pending.familyName }}” once the phone that scanned the code confirms.</p>
+        <button class="join__link" :disabled="deciding" @click="decide('reject')">Cancel</button>
       </div>
 
       <div v-else-if="view === 'request' && pending" class="join__card">
@@ -278,7 +285,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else-if="view === 'joining'" class="join__card" role="status">
-        <p class="font-medium">Joining…</p>
+        <p class="font-medium">Approving…</p>
       </div>
 
       <div v-else-if="view === 'joined' && joined" class="join__card" role="status">

@@ -6,7 +6,7 @@ import NurseryAdd from './NurseryAdd.vue'
 
 // The owner's and admins' list of nurseries, in the family sheet.
 
-const props = defineProps<{ credential: DeviceCredential | null; claim?: string | null }>()
+const props = defineProps<{ credential: DeviceCredential | null }>()
 
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
@@ -58,7 +58,7 @@ onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | nu
       </li>
     </ul>
     <p v-if="error" class="text-red-300 text-sm mt-2" role="alert">{{ error }}</p>
-    <NurseryAdd :credential="credential" :claim="claim ?? null" />
+    <NurseryAdd :credential="credential" />
   </section>
 </template>
 

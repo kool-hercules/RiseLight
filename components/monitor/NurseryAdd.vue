@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import type { DeviceCredential, NurseryClaimStatus } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
-import { getNurseryClaimStatus, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
+import { decideNurseryClaim, getNurseryClaimStatus, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
 import { parseNurseryClaim } from '../../utils/monitorSecurity'
 
 // An owner's or admin's phone adds the nursery device whose code it scans, as
-// a new room or in place of one whose device was lost or swapped.
+// a new room or in place of one whose device was lost or swapped. A nursery
+// device can add and remove people, so after it approves, this phone has the
+// last word. Codes are only taken by scanning: a link could come from anyone.
 
 const props = defineProps<{
   credential: DeviceCredential | null
-  /** The code from a link this page was opened with. */
-  claim: string | null
 }>()
 
 const POLL_MS = 2000
@@ -20,18 +20,20 @@ const NEW_ROOM = ''
 
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
-const step = ref<'closed' | 'scan' | 'name' | 'waiting' | 'done'>('closed')
+const step = ref<'closed' | 'scan' | 'name' | 'waiting' | 'confirm' | 'done'>('closed')
 const code = ref<string | null>(null)
-const pasted = ref('')
 const name = ref('')
 const replaces = ref(NEW_ROOM)
 const fingerprint = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
+const offline = ref(false)
 const added = ref('')
+const replacing = ref(false)
 const scanVideo = ref<HTMLVideoElement | null>(null)
 const scanning = ref(false)
 let scanner: IScannerControls | null = null
+let requestId: string | null = null
 let poll: ReturnType<typeof setTimeout> | null = null
 // Bumped when the attempt is left, so a late answer or camera is dropped.
 let attempt = 0
@@ -45,6 +47,8 @@ const reset = (): void => {
   attempt += 1
   if (poll) clearTimeout(poll)
   poll = null
+  requestId = null
+  offline.value = false
   stopScan()
   error.value = null
   busy.value = false
@@ -52,7 +56,6 @@ const reset = (): void => {
 const open = (): void => {
   reset()
   code.value = null
-  pasted.value = ''
   name.value = ''
   replaces.value = NEW_ROOM
   step.value = 'scan'
@@ -90,11 +93,14 @@ const scan = async (): Promise<void> => {
   } catch {
     if (mine !== attempt) return
     stopScan()
-    error.value = 'Could not open the camera. Copy the link on the nursery and paste it here instead.'
+    error.value = 'Could not open the camera. Allow camera access for RiseLight, then try again.'
   }
 }
 
 const finish = (status: NurseryClaimStatus['status']): void => {
+  if (poll) clearTimeout(poll)
+  poll = null
+  requestId = null
   if (status === 'approved') {
     step.value = 'done'
     void nurseries.refresh(props.credential as DeviceCredential).catch(() => undefined)
@@ -102,27 +108,64 @@ const finish = (status: NurseryClaimStatus['status']): void => {
   }
   code.value = null
   step.value = 'scan'
-  error.value = status === 'rejected' ? 'The nursery turned this down.' : 'The nursery did not answer in time. Make a new code there.'
+  error.value = status === 'rejected' ? 'The nursery turned this down.' : 'Nobody answered in time. Make a new code on the nursery.'
 }
 
-const watchDecision = (requestId: string, mine: number): void => {
+const watchDecision = (id: string, mine: number): void => {
+  if (poll) clearTimeout(poll)
   poll = setTimeout(async () => {
     poll = null
     try {
-      const { status } = await getNurseryClaimStatus(requestId, props.credential as DeviceCredential)
-      if (mine !== attempt) return
-      error.value = null
-      if (status !== 'pending') return finish(status)
+      const { status } = await getNurseryClaimStatus(id, props.credential as DeviceCredential)
+      // Left, or an answer to the confirmation got here first.
+      if (mine !== attempt || requestId !== id) return
+      offline.value = false
+      if (status === 'confirm') step.value = 'confirm'
+      else if (status !== 'pending') return finish(status)
     } catch (cause) {
-      if (mine !== attempt) return
+      if (mine !== attempt || requestId !== id) return
       if (cause instanceof MonitorApiError && [401, 403, 404].includes(cause.status)) {
         error.value = cause.message
         return
       }
-      error.value = 'No connection. Still waiting for the nursery…'
+      offline.value = true
     }
-    watchDecision(requestId, mine)
+    watchDecision(id, mine)
   }, POLL_MS)
+}
+
+// The last word, and what actually lets the device in (claim_nursery, 0004).
+const confirm = async (): Promise<void> => {
+  const id = requestId
+  if (!props.credential || !id || busy.value) return
+  const mine = attempt
+  busy.value = true
+  error.value = null
+  try {
+    const { status } = await decideNurseryClaim(id, 'approve', props.credential as DeviceCredential)
+    if (mine === attempt && requestId === id && status !== 'confirm') finish(status)
+  } catch (cause) {
+    if (mine !== attempt || requestId !== id) return
+    // The answer got lost, or an earlier one did and this is the second try:
+    // look at what happened before calling it a failure.
+    const known = await getNurseryClaimStatus(id, props.credential as DeviceCredential).catch(() => null)
+    if (mine !== attempt || requestId !== id) return
+    if (!known) offline.value = true
+    else if (known.status !== 'confirm' && known.status !== 'pending') finish(known.status)
+    else error.value = cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500
+      ? cause.message
+      : 'It was not added. Check the connection and try again.'
+  } finally {
+    if (mine === attempt) busy.value = false
+  }
+}
+
+/** Leaves, telling the nursery so it doesn't wait. Unconfirmed, it can't get in either way. */
+const giveUp = (): void => {
+  if (requestId && props.credential) {
+    void decideNurseryClaim(requestId, 'reject', props.credential as DeviceCredential).catch(() => undefined)
+  }
+  close()
 }
 
 const submit = async (): Promise<void> => {
@@ -135,8 +178,10 @@ const submit = async (): Promise<void> => {
     const request = await redeemNurseryClaim(
       code.value, replaced ? { replaceNurseryId: replaced.id } : { displayName: name.value }, props.credential as DeviceCredential)
     if (mine !== attempt) return
+    replacing.value = Boolean(replaced)
     added.value = replaced?.displayName ?? name.value.trim()
     fingerprint.value = request.fingerprint
+    requestId = request.requestId
     step.value = 'waiting'
     watchDecision(request.requestId, mine)
   } catch (cause) {
@@ -148,12 +193,6 @@ const submit = async (): Promise<void> => {
     if (mine === attempt) busy.value = false
   }
 }
-
-watch(() => props.claim, claim => {
-  if (!claim) return
-  open()
-  useCode(claim)
-}, { immediate: true })
 
 onBeforeUnmount(reset)
 </script>
@@ -168,11 +207,6 @@ onBeforeUnmount(reset)
         <video v-if="scanning" ref="scanVideo" class="w-full rounded-xl bg-black aspect-square object-cover" muted playsinline aria-label="QR scanner preview" />
         <button v-if="!scanning" class="control-button w-full" @click="scan">Scan the nursery's code</button>
         <button v-else class="control-button w-full mt-3" @click="stopScan">Stop scanning</button>
-        <details class="mt-3 text-sm text-white/60">
-          <summary class="add-row">Paste the link instead</summary>
-          <textarea v-model="pasted" class="add-input h-20" aria-label="Nursery link" />
-          <button class="control-button w-full mt-2" :disabled="!pasted.trim()" @click="useCode(pasted)">Continue</button>
-        </details>
       </template>
 
       <form v-else-if="step === 'name'" @submit.prevent="submit">
@@ -187,13 +221,22 @@ onBeforeUnmount(reset)
           <label class="block text-sm mb-1" for="nursery-name">Name this nursery</label>
           <input id="nursery-name" v-model="name" class="add-input" maxlength="40" required placeholder="Leo's room" autocomplete="off">
         </template>
-        <p v-else class="text-sm text-amber-200">The device in that room now stops being its monitor as soon as the new one approves.</p>
+        <p v-else class="text-sm text-amber-200">The device in that room now stops being its monitor as soon as you confirm the new one.</p>
         <button type="submit" class="control-button w-full mt-3" :disabled="busy">{{ busy ? 'Asking…' : 'Ask the nursery' }}</button>
       </form>
 
       <div v-else-if="step === 'waiting'" class="text-center" role="status">
         <p class="text-sm text-white/70">Approve it on the nursery device, if it shows this number:</p>
         <p class="font-mono text-3xl tracking-widest my-3">{{ fingerprint }}</p>
+        <p class="text-sm text-white/70">Then come back here to confirm. Keep this open.</p>
+      </div>
+
+      <div v-else-if="step === 'confirm'" class="text-center" data-testid="nursery-confirm">
+        <p class="font-medium break-words" role="status">{{ replacing ? `Use this device for ${added}?` : `Add ${added} to your family?` }}</p>
+        <p class="font-mono text-3xl tracking-widest my-3">{{ fingerprint }}</p>
+        <p class="text-sm text-amber-200">This device will be able to add and remove people in your family, including you.</p>
+        <p class="text-sm text-white/70 mt-2">Confirm only if it is in front of you and shows this number.{{ replacing ? ` The device in ${added} now stops being its monitor.` : '' }}</p>
+        <button class="control-button w-full mt-4" :disabled="busy" @click="confirm">{{ busy ? 'Adding…' : 'Confirm' }}</button>
       </div>
 
       <div v-else class="text-center" role="status">
@@ -201,8 +244,8 @@ onBeforeUnmount(reset)
         <p class="text-sm text-white/70 mt-1">Open it once to check the picture and sound before you rely on it.</p>
       </div>
 
-      <p v-if="error" class="text-red-300 text-sm mt-3" role="alert">{{ error }}</p>
-      <button class="add-row w-full text-sm mt-2" @click="close">{{ step === 'done' ? 'Done' : step === 'waiting' ? 'Stop waiting' : 'Cancel' }}</button>
+      <p v-if="error || offline" class="text-red-300 text-sm mt-3" role="alert">{{ error ?? 'No connection. Still checking…' }}</p>
+      <button class="add-row w-full text-sm mt-2" :disabled="step === 'confirm' && busy" @click="giveUp">{{ step === 'done' ? 'Done' : step === 'waiting' ? 'Stop waiting' : step === 'confirm' ? "Don't add it" : 'Cancel' }}</button>
     </div>
   </div>
 </template>

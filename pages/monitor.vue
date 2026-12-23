@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
-import { randomSecret, parseNurseryClaim, parsePairingPayload } from '../utils/monitorSecurity'
+import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
@@ -39,7 +39,6 @@ const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 // Set when it was opened from the code a new nursery device shows.
-const linkClaim = ref<string | null>(null)
 const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
 let scannerControls: IScannerControls | null = null
@@ -55,7 +54,8 @@ const cancelPairing = (): void => {
 }
 let familyPoll: ReturnType<typeof setInterval> | null = null
 
-const CLAIM_NEEDS_OWNER = "That code adds a nursery. Scan it on an owner's or admin's phone: open the baby monitor there, tap •••, then Add a nursery."
+// A link never starts adding a nursery: whoever sent it may not be in the room.
+const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only works by scanning. If the device is in front of you, open this on an owner's or admin's phone, tap •••, then Add a nursery. If someone sent you the link, ignore it."
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
@@ -219,20 +219,12 @@ onMounted(async () => {
   familyPoll = setInterval(() => {
     if (showFamily.value && family.inviteQr.value && !family.inviteExpired.value) void family.refresh()
   }, 5000)
-  const claimed = url.searchParams.get('claim')
-  if (claimed) {
+  if (url.searchParams.has('claim')) {
+    pairingError.value = CLAIM_BY_SCANNING
     url.searchParams.delete('claim')
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
   }
   await viewer.loadCredential()
-  if (claimed) {
-    if (credentialRole.value === 'owner') {
-      linkClaim.value = parseNurseryClaim(claimed)
-      await toggleFamily()
-    } else {
-      pairingError.value = CLAIM_NEEDS_OWNER
-    }
-  }
   if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
 })
 onBeforeUnmount(() => {
@@ -329,7 +321,7 @@ onBeforeUnmount(() => {
         @switch="viewer.switchNursery"
       />
 
-      <p v-if="pairingError === CLAIM_NEEDS_OWNER" class="monitor-claim-notice" role="alert">
+      <p v-if="pairingError === CLAIM_BY_SCANNING" class="monitor-claim-notice" role="alert">
         {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
       </p>
 
@@ -408,7 +400,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
-        <NurseryManager :credential="viewer.credential.value" :claim="linkClaim" />
+        <NurseryManager :credential="viewer.credential.value" />
       </aside>
     </template>
   </main>

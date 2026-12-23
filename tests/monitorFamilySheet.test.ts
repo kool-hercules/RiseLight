@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
@@ -74,6 +74,19 @@ const openSheet = async () => {
 }
 const button = (wrapper: Awaited<ReturnType<typeof openSheet>>, label: string) =>
   wrapper.findAll('button').find(candidate => candidate.text() === label)!
+
+describe('a link that adds a nursery', () => {
+  it('opens nothing, even for an owner, and leaves the address bar', async () => {
+    window.history.replaceState(null, '', `/monitor/?claim=${'c'.repeat(43)}`)
+    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await flushPromises()
+    expect(window.location.search).toBe('')
+    expect(wrapper.find('.monitor-claim-notice').text()).toContain('If someone sent you the link, ignore it')
+    expect(wrapper.find('.family-sheet').exists()).toBe(false)
+    expect(wrapper.find('#nursery-name').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
 
 describe('owner family sheet invite buttons', () => {
   it('disables "Invite another device" while a family action is busy', async () => {
