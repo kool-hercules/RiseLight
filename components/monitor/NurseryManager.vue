@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import type { DeviceCredential } from '../../types/monitor'
+import { LAST_NURSERY, NURSERY_NOT_FOUND, type DeviceCredential, type Nursery } from '../../types/monitor'
+import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useNurseries } from '../../composables/useNurseries'
+import { groupByPerson } from '../../utils/familyPeople'
+import { MonitorApiError } from '../../utils/monitorApi'
 import NurseryAdd from './NurseryAdd.vue'
 
-// The owner's and admins' list of nurseries, in the family sheet.
+// The owner's and admins' list of nurseries, in the family sheet and in settings.
 
 const props = defineProps<{ credential: DeviceCredential | null }>()
 
@@ -17,6 +20,7 @@ const error = ref<string | null>(null)
 const input = ref<HTMLInputElement[]>([])
 
 const edit = async (id: string, current: string): Promise<void> => {
+  clearRemoval()
   editing.value = id
   name.value = current
   error.value = null
@@ -38,6 +42,66 @@ const save = async (): Promise<void> => {
   }
 }
 
+const family = useMonitorFamily()
+const adding = ref<InstanceType<typeof NurseryAdd> | null>(null)
+/** The room Remove was tapped on. Shown from here, so it can't change under the question. */
+const confirming = ref<Pick<Nursery, 'id' | 'displayName'> | null>(null)
+const isLast = ref(false)
+const removing = ref(false)
+const removed = ref<{ name: string; stillOpen: boolean } | null>(null)
+/** People who can watch this room and no other. */
+const leftWithout = computed(() => groupByPerson(family.devices.value.filter(device => !device.revokedAt))
+  .filter(({ devices: [{ nurseryNames }] }) => nurseryNames?.length === 1 && nurseryNames[0] === confirming.value?.displayName)
+  .map(person => person.name))
+
+const clearRemoval = (): void => {
+  confirming.value = null
+  removed.value = null
+}
+const askToRemove = (room: Pick<Nursery, 'id' | 'displayName'>): void => {
+  editing.value = null
+  error.value = null
+  removed.value = null
+  isLast.value = rooms.value.length === 1
+  confirming.value = { id: room.id, displayName: room.displayName }
+}
+
+const remove = async (): Promise<void> => {
+  const credential = props.credential as DeviceCredential | null
+  const room = confirming.value
+  if (!credential || !room || removing.value) return
+  removing.value = true
+  error.value = null
+  const done = (stillOpen: boolean): void => {
+    confirming.value = null
+    removed.value = { name: room.displayName, stillOpen }
+    void family.refresh()
+  }
+  try {
+    done((await nurseries.remove(room.id, credential)).disconnected === false)
+  } catch (cause) {
+    // Somebody else removed the other one a moment ago.
+    if (cause instanceof MonitorApiError && cause.message === LAST_NURSERY) {
+      isLast.value = true
+      await nurseries.refresh(credential).catch(() => undefined)
+      return
+    }
+    // Already removed, or it was and the answer got lost: the list knows.
+    const known = await nurseries.refresh(credential).then(() => true, () => false)
+    if (known && !rooms.value.some(({ id }) => id === room.id)) return done(false)
+    error.value = cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500 && cause.message !== NURSERY_NOT_FOUND
+      ? cause.message
+      : `Could not remove ${room.displayName}. Check the connection and try again.`
+  } finally {
+    removing.value = false
+  }
+}
+const replaceInstead = (): void => {
+  const room = confirming.value
+  confirming.value = null
+  if (room) adding.value?.open(room.id)
+}
+
 onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined))
 </script>
 
@@ -54,15 +118,39 @@ onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | nu
         <div v-else class="flex items-center gap-3">
           <span class="flex-1 min-w-0 truncate">{{ room.displayName }}</span>
           <button class="nursery-action text-blue-300" :aria-label="`Rename ${room.displayName}`" @click="edit(room.id, room.displayName)">Rename</button>
+          <button class="nursery-action text-red-300" :aria-label="`Remove ${room.displayName}`" :disabled="removing" @click="askToRemove(room)">Remove</button>
+        </div>
+        <div v-if="confirming?.id === room.id" class="nursery-confirm" role="group" :aria-label="`Remove ${confirming.displayName}?`" data-testid="nursery-remove">
+          <template v-if="isLast">
+            <p>{{ confirming.displayName }} is your family’s only nursery, so it can’t be removed. If you want another device in that room, replace it instead.</p>
+            <div class="flex gap-2 mt-2">
+              <button class="nursery-action text-blue-300 font-medium" @click="replaceInstead">Replace its device</button>
+              <button class="nursery-action" @click="confirming = null">Cancel</button>
+            </div>
+          </template>
+          <template v-else>
+            <p class="font-medium">Remove {{ confirming.displayName }}?</p>
+            <p class="mt-1">The device in that room loses access and stops being a monitor. {{ confirming.displayName }} disappears for everyone in your family, and anyone watching it now is stopped.</p>
+            <p v-if="leftWithout.length" class="mt-1 text-amber-200">{{ leftWithout.join(' and ') }} can only watch {{ confirming.displayName }}, so will have no nursery left.</p>
+            <div class="flex gap-2 mt-2">
+              <button class="nursery-action text-red-300 font-medium" :disabled="removing" @click="remove">{{ removing ? 'Removing…' : `Remove ${confirming.displayName}` }}</button>
+              <button class="nursery-action" :disabled="removing" @click="confirming = null">Keep it</button>
+            </div>
+          </template>
         </div>
       </li>
     </ul>
+    <p v-if="removed?.stillOpen" class="text-amber-200 text-sm mt-2" role="alert" data-testid="nursery-still-open">
+      {{ removed.name }} was removed, but it could not be disconnected yet. A phone already watching it may keep showing it for up to 15 minutes. To end it now, turn the monitor off on the device in that room.
+    </p>
+    <p v-else-if="removed" class="text-white/70 text-sm mt-2" role="status">{{ removed.name }} was removed. To use its device again, open Settings &gt; Nurseries on it.</p>
     <p v-if="error" class="text-red-300 text-sm mt-2" role="alert">{{ error }}</p>
-    <NurseryAdd :credential="credential" />
+    <NurseryAdd ref="adding" :credential="credential" />
   </section>
 </template>
 
 <style scoped>
 .nursery-input { @apply flex-1 min-w-0 rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-base text-white outline-none focus:border-blue-400; }
+.nursery-confirm { @apply mt-1 rounded-xl bg-white/10 p-3 text-sm break-words; }
 .nursery-action { @apply px-2 text-sm disabled:opacity-50; min-height: 44px; }
 </style>

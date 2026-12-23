@@ -20,6 +20,8 @@ export interface NativeMonitorAudioStatus {
   alerting: boolean
   /** The server refused this device (401/403); the plugin stopped for good. */
   accessRemoved: boolean
+  /** `nurseryId` was removed from the family; the plugin stopped, without an alarm. */
+  nurseryRemoved?: boolean
   /**
    * False when RiseLight's notifications are turned off in iOS Settings (or
    * kept off the Lock Screen, or out of Time Sensitive), so the monitor's
@@ -46,6 +48,8 @@ export interface MonitorAudioPlugin {
   /** Renames the room in alerts, if `nurseryId` is the one playing. null goes back to the unnamed wording. */
   setNurseryName(options: { nurseryId: string; name: string | null }): Promise<void>
   stop(): Promise<void>
+  /** Leaves the room and asks the server for it again, for when it may have been removed. */
+  recheck(): Promise<void>
   setMuted(options: { muted: boolean }): Promise<void>
   /**
    * Background sound. On: audio keeps playing when the app is in the background

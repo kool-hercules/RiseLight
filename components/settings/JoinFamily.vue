@@ -296,7 +296,7 @@ onBeforeUnmount(() => {
 
       <div v-else-if="view === 'joined' && joined" class="join__card" role="status">
         <p class="join__name">This is now “{{ joined.nursery }}”{{ joined.family ? ` in “${joined.family}”` : '' }}</p>
-        <p v-if="turnedDown" class="text-sm text-amber-200" role="alert">The phone confirmed before you cancelled. To take this device out, an owner or admin can tap Add a nursery with another device and choose “The new device for {{ joined.nursery }}”.</p>
+        <p v-if="turnedDown" class="text-sm text-amber-200" role="alert">The phone confirmed before you cancelled. To take this device out, an owner or admin can open Family access (•••) on their phone and tap Remove next to {{ joined.nursery }}. If it is the only nursery, they can replace its device there instead.</p>
         <p v-if="camera === 'checking'" class="text-sm text-gray-300">Connecting its camera…</p>
         <p v-else-if="camera === 'live'" class="text-sm text-green-300">Connected. Parents can pick it on their phones now.</p>
         <template v-else>

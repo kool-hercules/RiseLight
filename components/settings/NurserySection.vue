@@ -5,6 +5,7 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
+import NurseryManager from '../monitor/NurseryManager.vue'
 import JoinFamily from './JoinFamily.vue'
 
 // This nursery's camera and microphone, and joining it to a family that
@@ -204,6 +205,8 @@ onBeforeUnmount(() => {
       </button>
       <video v-if="previewing" ref="previewVideo" class="w-full aspect-video object-cover rounded-xl bg-black mt-3" autoplay muted playsinline />
     </template>
+
+    <NurseryManager v-if="family.credential.value?.role === 'owner'" :credential="family.credential.value as DeviceCredential" />
 
     <!-- Not on a parent's phone: it is already in a family as a viewer. -->
     <JoinFamily v-if="!removed && (!family.credential.value || family.credential.value.role === 'monitor')" :prepare="turnOn" />

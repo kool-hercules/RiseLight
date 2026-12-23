@@ -15,12 +15,19 @@ import type {
   NurseryClaimStatus,
   NurseryList,
   PairingInvite,
-  PairingRequest
+  PairingRequest,
+  RemovedNursery
 } from '../types/monitor'
 import { Capacitor } from '@capacitor/core'
 
 export class MonitorApiError extends Error {
-  constructor(public status: number, message: string, public reason?: InviteProblem | 'use_link') {
+  constructor(
+    public status: number,
+    message: string,
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed',
+    /** With 'nursery_removed': the name it had. */
+    public nurseryName?: string
+  ) {
     super(message)
   }
 }
@@ -60,8 +67,8 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: InviteProblem | 'use_link' }
-  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason)
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string }
+  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason, payload.nurseryName)
   return payload as T
 }
 
@@ -179,6 +186,10 @@ export const renameNursery = (
   { method: 'POST', body: JSON.stringify({ displayName }) },
   credential
 )
+
+/** Its device loses access, and the room disappears for the whole family. */
+export const removeNursery = (id: string, credential: DeviceCredential): Promise<RemovedNursery> =>
+  request(`/nurseries/${encodeURIComponent(id)}`, { method: 'DELETE' }, credential)
 
 export const createNurseryClaim = (credential: DeviceCredential): Promise<NurseryClaimInvite> =>
   request('/nursery-claims', { method: 'POST', body: '{}' }, credential)

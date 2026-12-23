@@ -1,13 +1,20 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DeviceCredential, NurseryList } from '../types/monitor'
+import { LAST_NURSERY, NURSERY_NOT_FOUND, type DeviceCredential, type NurseryList } from '../types/monitor'
 
-const api = vi.hoisted(() => ({ getNurseries: vi.fn(), renameNursery: vi.fn(async () => undefined), getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })) }))
+const api = vi.hoisted(() => ({
+  MonitorApiError: class extends Error { constructor(public status: number, message: string) { super(message) } },
+  removeNursery: vi.fn(), getFamilyDevices: vi.fn(async () => ({ devices: [] as unknown[], pending: [] })), getNurseries: vi.fn(), renameNursery: vi.fn(async () => undefined), getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })) }))
 vi.mock('../utils/monitorApi', () => api)
+vi.mock('../composables/useMonitorCredential', async () => {
+  const { ref } = await import('vue')
+  return { useMonitorCredential: () => ({ credential: ref({ deviceId: 'd', secret: 's', role: 'owner' }), ready: ref(true) }) }
+})
 
 import NurseryManager from '../components/monitor/NurseryManager.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseries } from '../composables/useNurseries'
 
 const credential: DeviceCredential = { deviceId: 'd', secret: 's', role: 'owner', monitorId: 'maya', householdId: 'h', displayName: 'Phone' }
@@ -133,5 +140,100 @@ describe('nursery manager', () => {
     await flushPromises()
     expect(api.renameNursery).toHaveBeenLastCalledWith('leo', 'Leo room', credential)
     expect(wrapper.find('form').exists()).toBe(false)
+  })
+  describe('removing a nursery', () => {
+    const open = async () => {
+      const wrapper = mount(NurseryManager, { props: { credential } })
+      await flushPromises()
+      return wrapper
+    }
+    const press = async (wrapper: Awaited<ReturnType<typeof open>>, name: string) => {
+      const button = wrapper.findAll('button').find(item => item.text() === name || item.attributes('aria-label') === name)
+      expect(button, name).toBeTruthy()
+      await button!.trigger('click')
+      await flushPromises()
+    }
+    const question = (wrapper: Awaited<ReturnType<typeof open>>) => wrapper.find('[data-testid="nursery-remove"]')
+    beforeEach(() => {
+      api.removeNursery.mockResolvedValue({ removed: { id: 'leo', displayName: 'Leo' }, disconnected: true })
+    })
+
+    it('names the room, says what happens, and does nothing until confirmed', async () => {
+      const wrapper = await open()
+      await press(wrapper, 'Remove Leo')
+      expect(question(wrapper).text()).toContain('Remove Leo?')
+      expect(question(wrapper).text()).toContain('loses access')
+      expect(question(wrapper).text()).toContain('Leo disappears for everyone in your family')
+      await press(wrapper, 'Keep it')
+      expect(question(wrapper).exists()).toBe(false)
+      expect(api.removeNursery).not.toHaveBeenCalled()
+
+      await press(wrapper, 'Remove Leo')
+      api.getNurseries.mockResolvedValue(family(maya))
+      await question(wrapper).findAll('button')[0].trigger('click')
+      await flushPromises()
+      expect(api.removeNursery).toHaveBeenCalledWith('leo', credential)
+      expect(wrapper.find('button[aria-label="Remove Leo"]').exists()).toBe(false)
+      expect(wrapper.find('[role="status"]').text()).toContain('Leo was removed')
+      expect(wrapper.find('[data-testid="nursery-still-open"]').exists()).toBe(false)
+    })
+
+    it('says who will have no nursery left', async () => {
+      const person = (name: string, nurseryNames: string[] | null) => ({ id: name, memberId: name, memberName: name, displayName: name, nurseryNames, revokedAt: null })
+      api.getFamilyDevices.mockResolvedValue({ devices: [person('Riley', ['Leo']), person('Nana', ['Leo', 'Maya']), person('Evan', null)], pending: [] })
+      await useMonitorFamily().refresh()
+      const wrapper = await open()
+      await press(wrapper, 'Remove Leo')
+      expect(question(wrapper).text()).toContain('Riley can only watch Leo')
+      expect(question(wrapper).text()).not.toMatch(/Nana|Evan/)
+      useMonitorFamily().forget()
+    })
+
+    it('warns when it may still be open', async () => {
+      api.removeNursery.mockResolvedValue({ removed: { id: 'leo', displayName: 'Leo' }, disconnected: false })
+      const wrapper = await open()
+      await press(wrapper, 'Remove Leo')
+      api.getNurseries.mockResolvedValue(family(maya))
+      await question(wrapper).findAll('button')[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="nursery-still-open"]').text()).toContain('up to 15 minutes')
+    })
+
+    it('explains why the only one stays, and starts replacing its device instead', async () => {
+      api.getNurseries.mockResolvedValue(family(maya))
+      const wrapper = await open()
+      await press(wrapper, 'Remove Maya')
+      expect(question(wrapper).text()).toContain('Maya is your family’s only nursery, so it can’t be removed')
+      await press(wrapper, 'Replace its device')
+      expect(wrapper.text()).toContain('Scan the nursery\'s code')
+      expect(api.removeNursery).not.toHaveBeenCalled()
+    })
+
+    it('says the same when someone else removed the other one a moment ago', async () => {
+      const wrapper = await open()
+      await press(wrapper, 'Remove Leo')
+      api.getNurseries.mockResolvedValue(family(leo))
+      api.removeNursery.mockRejectedValue(new api.MonitorApiError(409, LAST_NURSERY))
+      await question(wrapper).findAll('button')[0].trigger('click')
+      await flushPromises()
+      expect(question(wrapper).text()).toContain('only nursery')
+    })
+
+    it.each([
+      ['it was already removed', new api.MonitorApiError(404, NURSERY_NOT_FOUND)],
+      ['the answer got lost', new TypeError('Failed to fetch')]
+    ])('checks the list before calling it a failure: %s', async (_what, cause) => {
+      api.removeNursery.mockRejectedValue(cause)
+      const wrapper = await open()
+      await press(wrapper, 'Remove Leo')
+      await question(wrapper).findAll('button')[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').text()).toContain('Could not remove Leo')
+      api.getNurseries.mockResolvedValue(family(maya))
+      await question(wrapper).findAll('button')[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('Leo was removed')
+    })
   })
 })

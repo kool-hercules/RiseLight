@@ -25,7 +25,7 @@ import {
   type ListenGraph
 } from '../utils/listenBoost'
 import { useMonitorCredential } from './useMonitorCredential'
-import { readNurseryChoice, useNurseries, writeNurseryChoice, type NurseryChoice } from './useNurseries'
+import { readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
 
@@ -61,7 +61,7 @@ export const useMonitorViewer = () => {
   const credentials = useMonitorCredential()
   const nurseries = useNurseries()
   const state = ref<MonitorConnectionState>('disabled')
-  const error = ref<string | null>(null)
+  const connectionError = ref<string | null>(null)
   const muted = ref(false)
   const audioBlocked = ref(false)
   const videoAvailable = ref(false)
@@ -84,6 +84,9 @@ export const useMonitorViewer = () => {
   // The server refused the room itself (removed, or no longer shared with
   // this parent) while the device is still in the family.
   const nurseryUnavailable = ref(false)
+  // The room was removed from the family. Nothing plays, and nothing else is
+  // opened, until the parent picks another room.
+  const removedNursery = ref<{ name: string | null } | null>(null)
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a stop from native (revocation, teardown) is not undone by the video
@@ -207,14 +210,46 @@ export const useMonitorViewer = () => {
     room = null
     videoAvailable.value = false
     stopNativeAudio()
-    error.value = ACCESS_REMOVED
+    connectionError.value = ACCESS_REMOVED
     state.value = 'error'
+  }
+
+  // The room this parent was watching is gone for good, on purpose: stop, say
+  // so, and wait for them to choose. Not a failure, so no retries.
+  const nurseryRemoved = (name: string | null): void => {
+    const credential = credentials.credential.value
+    removedNursery.value = { name: name ?? nurseryName.value }
+    closeRoom()
+    target.value = null
+    nurseryUnavailable.value = true
+    audioBlocked.value = false
+    connectionError.value = null
+    state.value = 'error'
+    if (!credential) return
+    writeRemovedNursery(credential.deviceId, removedNursery.value.name)
+    void nurseries.refresh(credential).catch(() => undefined)
+  }
+
+  // Native finds out for itself and posts the notification a locked phone needs,
+  // so it is asked to look again, not told to stop. It leaves the room to ask.
+  const recheckNativeAudio = (): void => {
+    if (!nativeAudio || !nativeStarted) return
+    try {
+      void MonitorAudio.recheck().catch(stopNativeAudio)
+    } catch {
+      stopNativeAudio()
+    }
   }
 
   const applyNativeStatus = (status: NativeMonitorAudioStatus): void => {
     nativeStatus.value = status
     muted.value = status.muted
     if (status.accessRemoved && state.value !== 'error') accessRemoved()
+    // Not a late word about a room that has been switched away from.
+    if (status.nurseryRemoved && !removedNursery.value && state.value !== 'disabled' &&
+      (status.nurseryId ?? null) === (target.value?.id ?? live.value?.id ?? null)) {
+      nurseryRemoved(status.nurseryName ?? null)
+    }
   }
 
   // Never lets a boost failure (or a plugin without the method) stop audio.
@@ -266,13 +301,19 @@ export const useMonitorViewer = () => {
     }
   }
 
-  const nurseryId = computed(() => live.value?.id ?? target.value?.id ?? nurseries.list.value?.homeNurseryId ?? null)
+  const nurseryId = computed(() => removedNursery.value ? null : live.value?.id ?? target.value?.id ?? nurseries.list.value?.homeNurseryId ?? null)
   // The list is fresher than the connection after a rename.
-  const nurseryName = computed(() =>
+  const nurseryName = computed(() => removedNursery.value ? removedNursery.value.name :
     nurseries.list.value?.nurseries.find(item => item.id === nurseryId.value)?.displayName ??
     live.value?.displayName ?? target.value?.displayName ?? null)
   // Families with one nursery never see room names.
   const severalNurseries = computed(() => Math.max(nurseryCount.value, nurseries.list.value?.nurseries.length ?? 0) > 1)
+  const error = computed(() => {
+    if (!removedNursery.value) return connectionError.value
+    const others = nurseries.list.value?.nurseries.length
+    return `${removedNursery.value.name ?? 'This nursery'} was removed, so this phone is not monitoring it.${
+      others ? ' Choose another room.' : others === 0 ? ' You have no nursery to watch. Ask the family for a new invitation.' : ''}`
+  })
   /** The room's name for native alerts, only when there is more than one to tell apart. */
   const alertName = computed(() => severalNurseries.value ? nurseryName.value : null)
 
@@ -284,6 +325,14 @@ export const useMonitorViewer = () => {
     } catch {
       // Naming an alert must never stop audio.
     }
+  })
+
+  // The family's list no longer has the room that is on: ask for it again now.
+  // Closing its connection may have failed, and then nothing else would end it.
+  watch(() => nurseries.list.value, list => {
+    const id = live.value?.id
+    if (!list || !id || !['connected', 'reconnecting'].includes(state.value)) return
+    if (!list.nurseries.some(nursery => nursery.id === id)) void connect()
   })
 
   const scheduleRetry = (): void => {
@@ -336,7 +385,8 @@ export const useMonitorViewer = () => {
     closeRoom()
     target.value = { id: next.id, displayName: next.displayName }
     nurseryUnavailable.value = false
-    error.value = null
+    removedNursery.value = null
+    connectionError.value = null
     audioBlocked.value = false
     attempt = 0
     // Choosing a room is choosing to hear it. Mute carried over from the last
@@ -371,7 +421,7 @@ export const useMonitorViewer = () => {
       throw cause
     }
     state.value = 'disabled'
-    error.value = null
+    connectionError.value = null
     videoAvailable.value = false
     audioBlocked.value = false
     muted.value = false
@@ -383,6 +433,7 @@ export const useMonitorViewer = () => {
     target.value = null
     nurseryCount.value = 1
     nurseryUnavailable.value = false
+    removedNursery.value = null
     nurseries.forget()
   }
 
@@ -414,13 +465,17 @@ export const useMonitorViewer = () => {
       return
     }
     target.value ??= readNurseryChoice(credential.deviceId)
+    if (!target.value) {
+      const removed = removedNursery.value ?? readRemovedNursery(credential.deviceId)
+      if (removed) return nurseryRemoved(removed.name)
+    }
     const wanted = target.value?.id
     const current = ++connectAttempt
     const stale = (): boolean => current !== connectAttempt || disposed
     room?.disconnect()
     room = null
     state.value = 'connecting'
-    error.value = null
+    connectionError.value = null
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
     let nextRoom: Room | null = null
     try {
@@ -483,16 +538,21 @@ export const useMonitorViewer = () => {
       }
       // Refused, but for a credential that has since been replaced: ignore it.
       if (refused) return
+      if (cause instanceof MonitorApiError && cause.reason === 'nursery_removed') {
+        nurseryRemoved(cause.nurseryName ?? null)
+        recheckNativeAudio()
+        return
+      }
       if (cause instanceof MonitorApiError && cause.status === 404 && cause.message === NURSERY_NOT_FOUND) {
         // Retrying can't help; the parent has to pick another room. Never pick
         // one for them. Native audio is left trying, so with the phone locked
         // its alarm still says this room was lost.
         nurseryUnavailable.value = true
-        error.value = `${nurseryName.value ?? 'This nursery'} is no longer available to this phone. Choose another room.`
+        connectionError.value = `${nurseryName.value ?? 'This nursery'} is no longer available to this phone. Choose another room.`
         state.value = 'error'
         return
       }
-      error.value = cause instanceof Error ? cause.message : 'Could not connect to the nursery'
+      connectionError.value = cause instanceof Error ? cause.message : 'Could not connect to the nursery'
       scheduleRetry()
     }
   }
@@ -555,6 +615,7 @@ export const useMonitorViewer = () => {
   const enableAudio = async (): Promise<void> => {
     if (nativeAudio) {
       const credential = credentials.credential.value
+      if (removedNursery.value) return
       if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
       return
     }
@@ -592,7 +653,7 @@ export const useMonitorViewer = () => {
     credential: credentials.credential,
     credentialReady: credentials.ready,
     state: readonly(state),
-    error: readonly(error),
+    error,
     muted: readonly(muted),
     audioBlocked: readonly(audioBlocked),
     videoAvailable: readonly(videoAvailable),
@@ -611,6 +672,8 @@ export const useMonitorViewer = () => {
     nurseryName,
     severalNurseries,
     nurseryUnavailable: readonly(nurseryUnavailable),
+    /** It was removed from the family, and no other has been picked. */
+    nurseryRemoved: computed(() => removedNursery.value !== null),
     switchNursery,
     leave,
     accessRemovedMessage: ACCESS_REMOVED,

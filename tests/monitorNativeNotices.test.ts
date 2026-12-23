@@ -21,7 +21,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     nurseryId: ref('m'),
     nurseryName: ref('Nursery'),
     severalNurseries: ref(false),
-    nurseryUnavailable: ref(false),
+    nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
     switchNursery: vi.fn(),
     state: ref(viewer.state),
     error: ref(null),

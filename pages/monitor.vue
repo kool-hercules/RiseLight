@@ -66,6 +66,7 @@ const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
+  if (viewer.nurseryUnavailable.value) return 'Not monitoring'
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
@@ -320,10 +321,10 @@ onBeforeUnmount(() => {
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
-        <div class="pulse-ring" />
-        <p v-if="viewer.severalNurseries.value" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
+        <div v-if="!viewer.nurseryUnavailable.value" class="pulse-ring" />
+        <p v-if="viewer.severalNurseries.value && !viewer.nurseryRemoved.value" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
         <p class="mt-5 capitalize">{{ statusLabel }}</p>
-        <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
+        <p v-if="viewer.error.value" class="max-w-sm px-6 text-center text-sm text-red-300 mt-2" role="alert">{{ viewer.error.value }}</p>
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
         <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>

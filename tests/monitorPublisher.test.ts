@@ -87,7 +87,7 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
-import { getMediaToken } from '../utils/monitorApi'
+import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
 const settle = () => vi.waitFor(() => expect(liveKit.created.video + liveKit.created.audio).toBeGreaterThan(0))
@@ -526,6 +526,23 @@ describe('switching the nursery monitor off mid-connect', () => {
     await idle()
     expect(publisher.state.value).toBe('connected')
     publisher.disconnect()
+  })
+
+  it('stops its camera and microphone, and stops asking, once its nursery is removed', async () => {
+    const { publisher, room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    const tracks = room.localParticipant.publishTrack.mock.calls.map(([published]) => published as { stop: ReturnType<typeof vi.fn> })
+    vi.mocked(getMediaToken).mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    room.emit('disconnected', 5)
+    await vi.waitFor(() => { for (const track of tracks) expect(track.stop).toHaveBeenCalled() })
+    await vi.waitFor(() => expect(publisher.state.value).toBe('error'), { timeout: 3000 })
+    expect(publisher.error.value).toBe('This device no longer has access to the monitor')
+    const asked = vi.mocked(getMediaToken).mock.calls.length
+    await new Promise(resolve => setTimeout(resolve, 2500))
+    expect(getMediaToken).toHaveBeenCalledTimes(asked)
+    expect(publisher.viewerCount.value).toBe(0)
   })
 
   it('stays put when its credential is saved again unchanged', async () => {

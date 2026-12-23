@@ -9,6 +9,7 @@ const plugin = vi.hoisted(() => {
   return {
     start: vi.fn(async () => ({ state: 'connecting', muted: false, nurseryPresent: false, alerting: false, accessRemoved: false })),
     stop: vi.fn(async () => undefined),
+    recheck: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
     setNurseryName: vi.fn(async () => undefined),
     setBackgroundAudio: vi.fn(async () => undefined),
@@ -89,15 +90,18 @@ vi.mock('../composables/useMonitorCredential', () => ({
 }))
 
 const api = vi.hoisted(() => ({
-  getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' }))
+  getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' })),
+  getNurseries: vi.fn(async (): Promise<unknown> => ({}))
 }))
 vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),
   getMediaToken: api.getMediaToken,
+  getNurseries: api.getNurseries,
   monitorApiBase: () => 'https://riselight.test'
 }))
 
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
+import { useNurseries } from '../composables/useNurseries'
 import { MonitorApiError } from '../utils/monitorApi'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
 
@@ -890,5 +894,115 @@ describe('switching nurseries', () => {
     const room = liveKit.FakeRoom.last!
     await viewer.switchNursery(maya)
     expect(room.disconnect).not.toHaveBeenCalled()
+  })
+  describe('when the room is removed from the family', () => {
+    const removed = (name = 'Leo') => new MonitorApiError(410, 'This nursery was removed', 'nursery_removed', name)
+    const list = (...nurseries: unknown[]) => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries })
+    const native = (extra = {}) => ({ state: 'stopped', muted: false, nurseryPresent: false, alerting: false, accessRemoved: false, nurseryRemoved: true, ...extra })
+    beforeEach(() => {
+      useNurseries().forget()
+      api.getNurseries.mockResolvedValue(list(maya))
+    })
+    const watching = async () => {
+      const mounted = mountViewer()
+      await mounted.viewer.connect()
+      await mounted.viewer.switchNursery(leo)
+      expect(mounted.viewer.nurseryName.value).toBe('Leo')
+      return mounted
+    }
+
+    it('says so, shows nothing, retries nothing and opens no other room', async () => {
+      vi.useFakeTimers()
+      try {
+        const { viewer, wrapper } = await watching()
+        const room = liveKit.FakeRoom.last!
+        const picture = track('video')
+        room.emit('trackSubscribed', picture, publication('video'))
+        api.getMediaToken.mockRejectedValue(removed())
+        room.emit('disconnected', 5)
+        await vi.advanceTimersByTimeAsync(1_500)
+        expect(viewer.state.value).toBe('error')
+        expect(viewer.nurseryRemoved.value).toBe(true)
+        expect(viewer.videoAvailable.value).toBe(false)
+        expect(viewer.nurseryId.value).toBeNull()
+        expect(viewer.error.value).toBe('Leo was removed, so this phone is not monitoring it. Choose another room.')
+        api.getMediaToken.mockClear()
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(api.getMediaToken).not.toHaveBeenCalled()
+        wrapper.unmount()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('still says so when opened again, rather than show the home room, until one is picked', async () => {
+      const first = await watching()
+      api.getMediaToken.mockRejectedValueOnce(removed())
+      await first.viewer.connect()
+      first.wrapper.unmount()
+      expect(localStorage.getItem('riselight-monitor-nursery-v1')).not.toContain('"id"')
+
+      api.getMediaToken.mockClear()
+      const again = mountViewer()
+      await again.viewer.connect()
+      expect(api.getMediaToken).not.toHaveBeenCalled()
+      expect(again.viewer.error.value).toContain('Leo was removed')
+      await again.viewer.switchNursery(maya)
+      expect(again.viewer.state.value).toBe('connected')
+      expect(again.viewer.nurseryRemoved.value).toBe(false)
+      expect(again.viewer.error.value).toBeNull()
+      again.wrapper.unmount()
+
+      await mountViewer().viewer.connect()
+      expect(api.getMediaToken).toHaveBeenLastCalledWith(credential.value, 'video', 'maya')
+    })
+
+    it('tells someone with no other room what to do', async () => {
+      api.getNurseries.mockResolvedValue(list())
+      api.getMediaToken.mockRejectedValueOnce(removed())
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await vi.waitFor(() => expect(viewer.error.value).toContain('You have no nursery to watch. Ask the family for a new invitation.'))
+    })
+
+    it('asks again when the family list no longer has the room, in case its connection never closed', async () => {
+      const { viewer } = await watching()
+      const room = liveKit.FakeRoom.last!
+      api.getNurseries.mockResolvedValue(list(maya, leo))
+      await useNurseries().refresh(credential.value as never)
+      expect(room.disconnect).not.toHaveBeenCalled()
+      api.getMediaToken.mockRejectedValue(removed())
+      api.getNurseries.mockResolvedValue(list(maya))
+      await useNurseries().refresh(credential.value as never)
+      await vi.waitFor(() => expect(viewer.nurseryRemoved.value).toBe(true))
+      expect(room.disconnect).toHaveBeenCalled()
+    })
+
+    it('has native look for itself, never just stops it: a locked phone needs its notification', async () => {
+      platform.name = 'ios'
+      const { viewer } = await watching()
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+      api.getMediaToken.mockRejectedValueOnce(removed())
+      await viewer.connect()
+      expect(plugin.recheck).toHaveBeenCalledTimes(1)
+      expect(plugin.stop).not.toHaveBeenCalled()
+      await viewer.enableAudio()
+      expect(plugin.start).toHaveBeenCalledTimes(2)
+      await viewer.switchNursery(maya)
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(3))
+    })
+
+    it('stops the picture when native hears of it first, but not for a room already left', async () => {
+      platform.name = 'ios'
+      const { viewer } = await watching()
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+      const room = liveKit.FakeRoom.last!
+      plugin.emit(native({ nurseryId: 'maya' }))
+      expect(viewer.state.value).toBe('connected')
+      plugin.emit(native({ nurseryId: 'leo', nurseryName: 'Leo' }))
+      expect(viewer.state.value).toBe('error')
+      expect(viewer.error.value).toContain('Leo was removed')
+      expect(room.disconnect).toHaveBeenCalled()
+    })
   })
 })

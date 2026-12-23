@@ -62,11 +62,12 @@ const reset = (): void => {
   error.value = null
   busy.value = false
 }
-const open = (): void => {
+/** With a room: to put another device in it. */
+const open = (room = NEW_ROOM): void => {
   reset()
   code.value = null
   name.value = ''
-  replaces.value = NEW_ROOM
+  replaces.value = room
   step.value = 'scan'
 }
 const close = (): void => {
@@ -249,11 +250,13 @@ onMounted(async () => {
   watchDecision(request.id, mine)
 })
 onBeforeUnmount(reset)
+
+defineExpose({ open })
 </script>
 
 <template>
   <div class="mt-3" data-testid="nursery-add">
-    <button v-if="step === 'closed'" class="control-button w-full" @click="open">Add a nursery</button>
+    <button v-if="step === 'closed'" class="control-button w-full" @click="open()">Add a nursery</button>
 
     <div v-else class="rounded-xl bg-white/10 p-4" role="group" aria-label="Add a nursery">
       <template v-if="step === 'scan'">
@@ -296,7 +299,8 @@ onBeforeUnmount(reset)
       <div v-else-if="unwanted" class="text-center" role="alert" data-testid="nursery-added-anyway">
         <p class="font-medium break-words">{{ added }} was already added</p>
         <p class="text-sm text-amber-200 mt-1">Your earlier confirmation went through, so this device is in your family and can add and remove people.</p>
-        <p class="text-sm text-white/70 mt-2">To shut it out, tap Add a nursery with another device, and choose “The new device for {{ added }}”. This one is signed out when you confirm.</p>
+        <p v-if="!replacing" class="text-sm text-white/70 mt-2">To shut it out, tap Remove next to {{ added }} in the list above.</p>
+        <p v-else class="text-sm text-white/70 mt-2">To shut it out, remove {{ added }} in the list above. To keep the room, tap Add a nursery with another device instead, and choose “The new device for {{ added }}”. This one is signed out when you confirm.</p>
       </div>
 
       <div v-else class="text-center" role="status">

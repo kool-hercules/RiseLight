@@ -2,7 +2,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-const api = vi.hoisted(() => ({ getNurseryClaimState: vi.fn() }))
+const api = vi.hoisted(() => ({
+  getNurseryClaimState: vi.fn(),
+  getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })),
+  getNurseries: vi.fn(async () => ({ familyName: '', homeNurseryId: 'room', canManage: true, nurseries: [{ id: 'room', displayName: 'Maya', online: true }] }))
+}))
 const credentials = { clear: vi.fn(async () => undefined) }
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 vi.mock('../composables/useMonitorCredential', () => ({
@@ -86,7 +90,21 @@ describe('NurserySection', () => {
     wrapper.unmount()
   })
 
-  describe('after this iPad was replaced', () => {
+  it('lets an owner or admin rename and remove nurseries from their phone, and nobody else', async () => {
+    const nursery = family.credential.value
+    for (const [role, shown] of [['owner', true], ['viewer', false], ['monitor', false]] as const) {
+      family.credential.value = { ...nursery as object, role }
+      const wrapper = mount(NurserySection, {
+        props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+      })
+      await flushPromises()
+      expect(wrapper.find('button[aria-label="Remove Maya"]').exists(), role).toBe(shown)
+      wrapper.unmount()
+    }
+    family.credential.value = nursery
+  })
+
+  describe('after this iPad was replaced or its nursery removed', () => {
     const refused = new MonitorApiError(401, 'Device authorization failed')
     const show = async (cause: unknown) => {
       api.getNurseryClaimState.mockRejectedValue(cause)
@@ -99,7 +117,7 @@ describe('NurserySection', () => {
 
     it('offers to set it up again, and clears nothing until asked', async () => {
       const wrapper = await show(refused)
-      expect(wrapper.text()).toContain('another one took its place')
+      expect(wrapper.text()).toContain('This device was removed from its family, or another one took its place')
       expect(buttonNamed(wrapper, 'Add to an existing family')).toBeUndefined()
       expect(credentials.clear).not.toHaveBeenCalled()
       await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')

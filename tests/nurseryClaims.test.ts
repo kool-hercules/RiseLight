@@ -127,7 +127,7 @@ describe('a nursery device joining a family', () => {
     expect(credential.value?.householdId).toBe('theirs')
     expect(wrapper.text()).toContain('This is now “Leo\'s room”')
     expect(wrapper.find('[role="alert"]').text()).toContain('The phone confirmed before you cancelled')
-    expect(wrapper.text()).toContain('“The new device for Leo\'s room”')
+    expect(wrapper.text()).toContain("tap Remove next to Leo's room")
   })
 
   it('keeps the request on screen when cancelling did not get through', async () => {
@@ -309,7 +309,7 @@ describe('a parent\'s phone adding a nursery', () => {
     const notice = wrapper.find('[data-testid="nursery-added-anyway"]').text()
     expect(notice).toContain("Leo's room was already added")
     expect(wrapper.text()).not.toContain('No connection')
-    expect(notice).toContain("“The new device for Leo's room”")
+    expect(notice).toContain("tap Remove next to Leo's room")
   })
 
   it('stays open while it cannot tell whether the device was added', async () => {
