@@ -63,6 +63,8 @@ final class NurseryAudioController: NSObject {
     /// The dead man's switch (StopWatchdog): fires only if the app dies.
     private static let stoppedNotificationId = "riselight-monitor-stopped"
 
+    private static let knownRoomsKey = "riselight-monitor-known-rooms"
+
     var onStatus: ((Status) -> Void)?
     private(set) var status = Status() {
         didSet {
@@ -90,6 +92,8 @@ final class NurseryAudioController: NSObject {
     private var backoff = ReconnectBackoff()
     private var retryTask: Task<Void, Never>?
     private let drop = DropAlertTimer(threshold: 30)
+    /// Rooms that alarm from the start, across launches.
+    private var knownRooms: KnownRooms?
     private var tick: Timer?
     /// Rejoins (which restart a stopped playout engine) with their own backoff.
     private var playoutRestarts = PlayoutRestartPolicy()
@@ -145,9 +149,12 @@ final class NurseryAudioController: NSObject {
         status = Status(state: .connecting, muted: muted ?? status.muted, notificationsAllowed: status.notificationsAllowed)
         let startAction = policy.started(inBackground: UIApplication.shared.applicationState == .background)
         drop.reset()
-        // The parent was monitoring and chose this room: if no sound ever comes
-        // from it, that must alarm, not wait quietly as on a first start.
-        if switchingRooms { drop.arm() }
+        // The parent chose this room while monitoring, or has heard it before
+        // (this may be a relaunch): if no sound ever comes from it, that must
+        // alarm, not wait quietly as on a first start.
+        knownRooms = KnownRooms(stored: UserDefaults.standard.data(forKey: Self.knownRoomsKey), deviceId: deviceId)
+        if switchingRooms { remember(nurseryId) }
+        if knownRooms?.contains(nurseryId) == true { drop.arm() }
         backoff.reset()
         playoutRestarts.reset()
         // A loud sound from the last session must not hold this one's gain down.
@@ -213,8 +220,8 @@ final class NurseryAudioController: NSObject {
     }
 
     /// Leaves the room and gives the audio session back, keeping the credential
-    /// so `resume` can pick up where it left off. The drop alarm is disarmed:
-    /// leaving on purpose is not a drop.
+    /// so `resume` can pick up where it left off. The drop alarm can't sound
+    /// meanwhile (leaving on purpose is not a drop) but stays armed for it.
     private func suspend() {
         guard credential != nil else { return }
         generation += 1
@@ -224,7 +231,7 @@ final class NurseryAudioController: NSObject {
         tick = nil
         let old = room
         room = nil
-        drop.reset()
+        drop.restart()
         stopAlarm()
         silencePlayer?.stop()
         interruptedAt = nil
@@ -281,7 +288,8 @@ final class NurseryAudioController: NSObject {
     private func resume() {
         guard credential != nil else { return }
         removeNotifications([Self.suspendedNotificationId])
-        drop.reset()
+        // Still armed: a nursery that went away while the app was closed alarms.
+        drop.restart()
         backoff.reset()
         playoutRestarts.reset()
         boostMeter.reset()
@@ -389,6 +397,7 @@ final class NurseryAudioController: NSObject {
     private func accessRemoved() {
         let wasMonitoring = credential != nil
         if let credential { refusedDeviceIds.insert(credential.deviceId) }
+        UserDefaults.standard.removeObject(forKey: Self.knownRoomsKey)
         teardown()
         status = Status(muted: status.muted, accessRemoved: true, notificationsAllowed: status.notificationsAllowed)
         // Often happens with the phone locked overnight: never stop silently.
@@ -501,6 +510,10 @@ final class NurseryAudioController: NSObject {
             ).isHearingNursery
         }
         status.nurseryPresent = present
+        if present {
+            remember(credential?.nurseryId)
+            if let nurseryId = status.nurseryId { remember(nurseryId) }
+        }
         guard isRunning else { return }
         switch drop.update(healthy: present, now: ProcessInfo.processInfo.systemUptime) {
         case .alarmStarted:
@@ -512,6 +525,11 @@ final class NurseryAudioController: NSObject {
         case nil:
             break
         }
+    }
+
+    private func remember(_ nurseryId: String?) {
+        guard knownRooms?.insert(nurseryId) == true else { return }
+        UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)
     }
 
     private func onTick() {

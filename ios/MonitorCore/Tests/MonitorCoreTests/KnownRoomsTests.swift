@@ -1,0 +1,29 @@
+import XCTest
+@testable import MonitorCore
+
+final class KnownRoomsTests: XCTestCase {
+    func testRemembersRoomsAcrossALaunch() {
+        var known = KnownRooms(deviceId: "phone")
+        XCTAssertFalse(known.contains("leo"))
+        XCTAssertTrue(known.insert("LEO"))
+        XCTAssertFalse(known.insert("leo"))
+        let relaunched = KnownRooms(stored: known.data, deviceId: "phone")
+        XCTAssertTrue(relaunched.contains("leo"))
+        XCTAssertFalse(relaunched.contains("maya"))
+        XCTAssertFalse(relaunched.contains(nil))
+    }
+
+    func testRemembersTheOnlyNurseryOfAFamilyThatNamesNone() {
+        var known = KnownRooms(deviceId: "phone")
+        known.insert(nil)
+        XCTAssertTrue(KnownRooms(stored: known.data, deviceId: "phone").contains(nil))
+    }
+
+    func testStartsFromNothingForAnotherDeviceOrUnreadableData() {
+        var known = KnownRooms(deviceId: "phone")
+        known.insert("leo")
+        XCTAssertFalse(KnownRooms(stored: known.data, deviceId: "paired-again").contains("leo"))
+        XCTAssertFalse(KnownRooms(stored: Data("nonsense".utf8), deviceId: "phone").contains("leo"))
+        XCTAssertFalse(KnownRooms(stored: nil, deviceId: "phone").contains("leo"))
+    }
+}

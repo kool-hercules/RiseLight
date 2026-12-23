@@ -31,6 +31,37 @@ final class DropAlertTimerTests: XCTestCase {
         XCTAssertNil(timer.update(healthy: false, now: 500))
     }
 
+    /// Background sound off: the nursery was playing, the app was left, and the
+    /// nursery was gone by the time it was opened again.
+    func testStaysArmedAcrossSuspendAndResume() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
+        timer.restart() // suspend
+        timer.restart() // resume
+        XCTAssertTrue(timer.isArmed)
+        XCTAssertNil(timer.update(healthy: false, now: 3600), "a full 30s to reconnect first")
+        XCTAssertNil(timer.update(healthy: false, now: 3629))
+        XCTAssertEqual(timer.update(healthy: false, now: 3630), .alarmStarted)
+    }
+
+    func testRestartingDoesNotArmForANurseryThatWasNeverOn() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.restart()
+        XCTAssertNil(timer.update(healthy: false, now: 0))
+        XCTAssertNil(timer.update(healthy: false, now: 600))
+    }
+
+    func testRestartingWhileAlarmingCountsAgain() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.arm()
+        timer.update(healthy: false, now: 0)
+        XCTAssertEqual(timer.update(healthy: false, now: 30), .alarmStarted)
+        timer.restart()
+        XCTAssertFalse(timer.isAlerting)
+        XCTAssertNil(timer.update(healthy: false, now: 40))
+        XCTAssertEqual(timer.update(healthy: false, now: 70), .alarmStarted)
+    }
+
     func testABriefRecoveryRestartsTheCountdown() {
         let timer = DropAlertTimer(threshold: 30)
         timer.update(healthy: true, now: 0)

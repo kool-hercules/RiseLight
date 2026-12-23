@@ -46,15 +46,23 @@ public final class DropAlertTimer {
         return .alarmStarted
     }
 
-    /// Arms without having been healthy yet: the parent just moved from one
-    /// nursery to another and expects sound, so a room that never sends any
-    /// must alarm like one that went quiet.
+    /// Arms without having been healthy yet: the parent expects sound from this
+    /// room (they just switched to it, or heard it before a relaunch), so if it
+    /// never sends any that must alarm like one that went quiet.
     public func arm() {
         isArmed = true
     }
 
+    /// Forgets any drop in progress but stays armed if it was: playback paused
+    /// or resumed. A nursery lost meanwhile gets the full threshold to come
+    /// back, then alarms. Silent, like `reset`.
+    public func restart() {
+        isAlerting = false
+        unhealthySince = nil
+    }
+
     /// Forgets any drop in progress and disarms (monitoring stopped or
-    /// restarted). Silent: callers that were alerting stop their own alarm.
+    /// moved to another room). Silent: callers that were alerting stop their own alarm.
     public func reset() {
         isArmed = false
         isAlerting = false

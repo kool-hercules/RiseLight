@@ -49,8 +49,11 @@ native apps are an additional target that reuses 100% of it.
   has been heard, if its microphone or our
   connection is gone for 30s it loops an alarm through the playback session
   (audible on silent) and posts a notification, clearing when the nursery
-  returns. A nursery that was never on shows "Waiting for the nursery" and
-  never alarms, unless the parent switched to it from another room.
+  returns. A nursery this phone has never heard shows "Waiting for the
+  nursery" and doesn't alarm. Once heard, or switched to from another room, it
+  is remembered on the phone (`KnownRooms`), and later launches arm the alarm
+  from the start: opening the monitor while that nursery is off alarms after
+  30s, for families with one nursery too.
   **Switching nurseries** is `start` with another `nurseryId`: the old room is
   silenced and left at once, a token for any other room is refused, and the
   drop alarm is armed from the start, so a room that never sends sound alarms
@@ -71,10 +74,11 @@ native apps are an additional target that reuses 100% of it.
   the app in the background or the phone locked, alongside other apps, and
   the drop alarm stays armed. Off: when the app enters the background it
   suspends completely (leaves the room, stops the players and keep-alive,
-  disarms the drop alarm and cancels its notifications, and deactivates the
+  silences the drop alarm and cancels its notifications, and deactivates the
   session so other apps get the audio back), keeping the credential, reports
   `paused`, posts a "Nursery monitor paused" notification so a parent locking
-  the phone knows it isn't listening, and resumes by itself on return. Starting while already in the background
+  the phone knows it isn't listening, and resumes by itself on return, with the
+  alarm still armed: a nursery that went off meanwhile alarms after 30s. Starting while already in the background
   (Listen tapped just before locking) suspends at once. A stop or "access
   removed" is never undone by a resume. The suspend/resume decision is
   `BackgroundPolicy` in `ios/MonitorCore`. It uses LiveKit's Swift SDK through
@@ -199,7 +203,10 @@ about 90s; light sounds with the
 monitor off are unchanged. Playing a YouTube video in another app while
 monitoring keeps both audible. With Background sound Off, audio stops when you
 leave the app and resumes on return (a "Nursery monitor paused" notification
-posts on leaving, and no drop alarm fires while away); with it On, audio
+posts on leaving, and no drop alarm fires while away); turn the nursery off
+while away, and the alarm sounds about 30s after returning. Force-quit and
+reopen the app with a nursery off that it played before, and the alarm sounds
+after about 30s. With Background sound On, audio
 continues locked and in other apps. Volume at Louder makes a quiet room's
 stirring audible on the speaker, and a shout or clap next to the nursery comes
 through loud but undistorted.
@@ -209,7 +216,8 @@ switch back and forth quickly and never hear the room you left; switch to a
 nursery that is off, lock the phone, and the alarm sounds after about 30s and
 names that room; repeat a switch with Background sound off, during a call, and
 on AirPods. Scan a nursery's code from the family sheet while its sound plays,
-and the sound carries on. With one nursery, alerts read exactly as before.
+and the sound carries on. With one nursery, alerts
+are worded exactly as before.
 
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
