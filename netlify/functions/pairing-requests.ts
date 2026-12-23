@@ -1,7 +1,7 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { authenticate, credentialHash, databaseRule, isSecret, isUuid } from './_lib/server'
-import type { MonitorDeviceRole } from '../../types/monitor'
+import { authenticate, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid } from './_lib/server'
+import type { InvitePurpose, MonitorDeviceRole } from '../../types/monitor'
 
 export default endpoint(async request => {
   const requestId = routeId(request, 'pairing-requests')
@@ -19,10 +19,15 @@ export default endpoint(async request => {
       monitor_id: string
       display_name: string
       role: MonitorDeviceRole | null
+      purpose: InvitePurpose
+      expired: boolean
+      cancelled: boolean
     }>(
       `select r.status::text as status, d.id as approved_device_id, r.household_id, d.monitor_id, r.display_name,
-              case when d.id is null or m.id is null then null else legacy_member_role(m.access_role)::text end as role
+              case when d.id is null or m.id is null then null else legacy_member_role(m.access_role)::text end as role,
+              r.purpose::text as purpose, r.expires_at <= now() as expired, i.revoked_at is not null as cancelled
          from pairing_requests r
+         join pairing_invites i on i.id = r.invite_id
          left join devices d on d.id = r.approved_device_id and d.revoked_at is null
          left join members m on m.id = d.member_id and m.removed_at is null
                and (m.access_expires_at is null or m.access_expires_at > now())
@@ -30,7 +35,12 @@ export default endpoint(async request => {
       [requestId, credentialHash(deviceSecret)]
     )
     if (!pairing) throw new HttpError(404, 'Pairing request not found')
-    if (pairing.status !== 'approved') return json({ status: pairing.status })
+    // The remote join screen polls slowly. The in-person flow in older builds
+    // asks every 2 seconds, which this limit would cut off.
+    if (pairing.purpose !== 'nursery_pairing') await enforceRateLimit(`join-status:${requestId}`, 60)
+    // Extra fields beside the three statuses older clients know.
+    if (pairing.status === 'pending') return json(pairing.expired ? { status: 'pending', expired: true } : { status: 'pending' })
+    if (pairing.status === 'rejected') return json(pairing.cancelled ? { status: 'rejected', cancelled: true } : { status: 'rejected' })
     if (!pairing.approved_device_id || !pairing.role) return json({ status: 'rejected' })
 
     return json({

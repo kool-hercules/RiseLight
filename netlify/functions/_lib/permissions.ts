@@ -3,9 +3,9 @@
 // member-on-member rules (family_role_manages, family_can_grant) and re-check
 // them under the household lock. tests/familyAccessFunctions.test.ts compares
 // the two tables.
-import type { MonitorDeviceRole } from '../../../types/monitor'
+import type { MemberRole, MonitorDeviceRole } from '../../../types/monitor'
 
-export type MemberRole = 'owner' | 'admin' | 'caregiver' | 'sitter'
+export type { MemberRole }
 export const MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'caregiver', 'sitter']
 
 export type DeviceKind = 'nursery' | 'member'

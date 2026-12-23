@@ -87,10 +87,8 @@ export const validName = (name: unknown): string => {
  * nursery and a deleted family, all in the same statement that records
  * last-seen and the client version. With an action, also checks permission.
  *
- * An expired sitter is refused here the moment the window ends.
- * expire_sitters() (0002) then revokes their devices and rotates rooms, but
- * nothing schedules it yet: no flow can create a sitter until sitter invites
- * ship (F3), which must add the schedule along with them.
+ * An expired sitter is refused here the moment the window ends; the scheduled
+ * expire-sitters.ts then revokes their devices and ends open connections.
  */
 export const authenticate = async (request: Request, action?: FamilyAction): Promise<AuthContext> => {
   const header = request.headers.get('authorization') ?? ''

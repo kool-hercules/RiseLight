@@ -2,6 +2,7 @@ import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
 import { authenticate, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
+import { waitingRequests } from './_lib/invites'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND } from '../../types/monitor'
 
@@ -51,11 +52,12 @@ export default endpoint(async request => {
     role: string
     member_id: string
     access_role: MemberRole
+    access_expires_at: string | null
     last_seen_at: string | null
     revoked_at: string | null
   }>(
     `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, m.id as member_id,
-            m.access_role::text as access_role, d.last_seen_at, d.revoked_at
+            m.access_role::text as access_role, m.access_expires_at, d.last_seen_at, d.revoked_at
        from devices d
        join members m on m.id = d.member_id and m.removed_at is null
       where d.household_id = $1 and d.kind = 'member' and d.revoked_at is null
@@ -63,13 +65,7 @@ export default endpoint(async request => {
     [current.household_id]
   )
 
-  const pending = await query<{ id: string; display_name: string; fingerprint: string; status: string; created_at: string }>(
-    `select id, display_name, fingerprint, status::text as status, created_at
-       from pairing_requests
-      where household_id = $1 and status = 'pending' and expires_at > now()
-      order by created_at`,
-    [current.household_id]
-  )
+  const pending = await waitingRequests(current.household_id, actor)
 
   let onlineIds = new Set<string>()
   try {
@@ -91,14 +87,10 @@ export default endpoint(async request => {
       // The legacy role shows an admin as 'owner', so the client can't tell
       // whom it may revoke. Mirrors revoke_monitor_device.
       canRevoke: device.id !== current.id && !device.revoked_at
-        && can(actor, 'device.revoke', { memberId: device.member_id, role: device.access_role })
+        && can(actor, 'device.revoke', { memberId: device.member_id, role: device.access_role }),
+      accessRole: device.access_role,
+      accessExpiresAt: device.access_expires_at
     })),
-    pending: pending.map(item => ({
-      id: item.id,
-      displayName: item.display_name,
-      fingerprint: item.fingerprint,
-      status: item.status,
-      createdAt: item.created_at
-    }))
+    pending
   })
 })
