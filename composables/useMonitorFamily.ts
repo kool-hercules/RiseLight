@@ -1,4 +1,4 @@
-import { computed, getCurrentInstance, onBeforeUnmount, readonly, ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, reactive, readonly, ref } from 'vue'
 import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
 import { DEVICE_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
@@ -10,6 +10,15 @@ const invite = ref<PairingInvite | null>(null)
 const inviteQr = ref<string | null>(null)
 const busy = ref(false)
 let latestInviteRequest = 0
+// Bumped by forget(): a family list request still in flight when this device
+// leaves must not write the old family back into memory.
+let familyGeneration = 0
+// Pairing requests with an approve/reject call in flight. Kept apart from
+// `busy`, which the other family actions share: deciding runs alongside them.
+const deciding = reactive(new Set<string>())
+// The error each request's decide() showed, so that request's own success can
+// clear it without wiping another request's or action's error.
+const decideErrors = new Map<string, string>()
 const error = ref<string | null>(null)
 
 // Invitations are single-use and live for five minutes (pairing-invites.ts).
@@ -65,6 +74,19 @@ const clearInvite = (): void => {
   stopTicker()
 }
 
+// Drops the family list, pending requests and any invite held in memory, for
+// when this device leaves the family.
+const forget = (): void => {
+  latestInviteRequest++
+  familyGeneration++
+  decideErrors.clear()
+  clearInvite()
+  devices.value = []
+  pending.value = []
+  error.value = null
+  busy.value = false
+}
+
 const inviteSecondsLeft = computed(() => {
   const expiry = deadline.value
   return expiry === null ? 0 : Math.max(0, Math.ceil((expiry - now.value) / 1000))
@@ -109,8 +131,10 @@ export const useMonitorFamily = () => {
   const refresh = async (): Promise<void> => {
     const credential = credentials.credential.value
     if (!credential || !canManage.value) return
+    const generation = familyGeneration
     try {
       const response = await getFamilyDevices(credential)
+      if (generation !== familyGeneration) return
       devices.value = response.devices
       pending.value = response.pending
       // A request newer than the invitation means someone used it: the code is
@@ -120,6 +144,7 @@ export const useMonitorFamily = () => {
         clearInvite()
       }
     } catch (cause) {
+      if (generation !== familyGeneration) return
       error.value = cause instanceof Error ? cause.message : 'Could not load family access'
     }
   }
@@ -158,13 +183,31 @@ export const useMonitorFamily = () => {
 
   const decide = async (requestId: string, action: 'approve' | 'reject'): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential) return
-    busy.value = true
+    // A double tap must not decide the same request twice. Other family
+    // actions may still run meanwhile (approving while a code is being made).
+    if (!credential || deciding.has(requestId)) return
+    deciding.add(requestId)
+    const generation = familyGeneration
     try {
       await decidePairing(requestId, action, credential)
+    } catch (cause) {
+      deciding.delete(requestId)
+      // Left the family meanwhile: the error is about a family it's not in.
+      if (generation !== familyGeneration) return
+      const message = cause instanceof Error
+        ? cause.message
+        : action === 'approve' ? 'Could not approve this device' : 'Could not reject this device'
+      decideErrors.set(requestId, message)
+      error.value = message
+      return
+    }
+    const earlier = decideErrors.get(requestId)
+    decideErrors.delete(requestId)
+    if (earlier !== undefined && error.value === earlier) error.value = null
+    try {
       await refresh()
     } finally {
-      busy.value = false
+      deciding.delete(requestId)
     }
   }
 
@@ -211,6 +254,8 @@ export const useMonitorFamily = () => {
     refresh,
     makeInvite,
     decide,
-    revoke
+    isDeciding: (requestId: string): boolean => deciding.has(requestId),
+    revoke,
+    forget
   }
 }

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -25,6 +25,31 @@ test('manual pairing rejects short reusable room codes before making a request',
   await page.getByLabel('Invitation code').fill('123456')
   await page.getByRole('button', { name: 'Request access' }).click()
   await expect(page.getByRole('alert')).toContainText('not a RiseLight family invitation')
+})
+
+test('a pending pairing request can be cancelled to use another invitation', async ({ page }) => {
+  let polls = 0
+  await page.route('**/pairing-invites/redeem', route => route.fulfill({
+    status: 202, contentType: 'application/json',
+    body: JSON.stringify({ requestId: '0f8a2c1e-0000-4000-8000-000000000000', fingerprint: 'AB12', status: 'pending' })
+  }))
+  await page.route('**/pairing-requests/**', route => {
+    polls += 1
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'pending' }) })
+  })
+  await page.goto(`/monitor/?invite=${'a'.repeat(43)}`)
+  await page.getByRole('button', { name: 'Join' }).click()
+  await expect(page.getByText('AB12')).toBeVisible()
+  await expect.poll(() => polls).toBeGreaterThan(0)
+
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText('AB12')).toHaveCount(0)
+  const settled = polls
+  await page.waitForTimeout(2500)
+  expect(polls).toBe(settled)
+  // The link's invitation is spent, so its Join goes; scan or paste another.
+  await expect(page.getByRole('button', { name: 'Join' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Scan invitation QR' })).toBeVisible()
 })
 
 test('the optional media engine is not loaded by the bedside light', async ({ page }) => {

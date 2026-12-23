@@ -33,7 +33,7 @@ class FakeAudioContext {
   })
   oscillators: FakeOscillator[] = []
 
-  constructor(public state: 'suspended' | 'running' | 'closed' = 'suspended') {}
+  constructor(public state: 'suspended' | 'running' | 'closed' | 'interrupted' = 'suspended') {}
 
   createOscillator() {
     const osc = new FakeOscillator()
@@ -120,5 +120,15 @@ describe('chime player unlock state machine', () => {
 
     expect(ctx.close).toHaveBeenCalledTimes(1)
     expect(player.isPrimed()).toBe(false)
+  })
+})
+
+describe('chime after an iOS audio interruption', () => {
+  it('resumes an interrupted context before playing', async () => {
+    const ctx = new FakeAudioContext('interrupted')
+    const player = createChimePlayer(() => ctx as never)
+    await expect(player.play()).resolves.toBe(true)
+    expect(ctx.resume).toHaveBeenCalledTimes(1)
+    expect(ctx.oscillators.length).toBeGreaterThan(0)
   })
 })

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './fixtures'
 import { CORNER, PARENT_CONTROLS, seedReturningParent } from './helpers'
 
 // Mid-evening on the default schedule, so the kid screen is lit.

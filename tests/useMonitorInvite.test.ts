@@ -102,10 +102,10 @@ describe('invite QR freshness', () => {
     api.createPairingInvite.mockReturnValueOnce(new Promise((_resolve, reject) => { failFirst = reject }))
     const first = family.makeInvite()
 
-    // Another family action finishing resets the shared busy flag mid-flight,
-    // which is how a second makeInvite can start while the first is pending.
-    api.decidePairing.mockResolvedValueOnce(undefined)
-    await family.decide('request-1', 'approve')
+    // Leaving and rejoining resets the shared busy flag mid-flight, which is
+    // how a second makeInvite can start while the first is pending. (Approve
+    // and reject no longer touch it.)
+    family.forget()
     expect(family.busy.value).toBe(false)
 
     api.createPairingInvite.mockResolvedValueOnce(invite(2))
@@ -125,7 +125,7 @@ describe('invite QR freshness', () => {
     let finishFirst!: (value: ReturnType<typeof invite>) => void
     api.createPairingInvite.mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve }))
     const first = family.makeInvite()
-    await family.decide('request-1', 'approve')
+    family.forget()
 
     api.createPairingInvite.mockResolvedValueOnce(invite(2))
     await family.makeInvite()
@@ -133,6 +133,20 @@ describe('invite QR freshness', () => {
     await first
     expect(family.invite.value?.invite).toBe('code-2')
     expect(family.inviteQr.value).toContain('invite=2')
+    wrapper.unmount()
+  })
+
+  it('approving a request leaves the busy flag of an invite in flight alone', async () => {
+    const { family, wrapper } = await setup()
+    let finish!: (value: ReturnType<typeof invite>) => void
+    api.createPairingInvite.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = family.makeInvite()
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-1', 'approve')
+    expect(family.busy.value).toBe(true)
+    finish(invite(1))
+    await pending
+    expect(family.busy.value).toBe(false)
     wrapper.unmount()
   })
 

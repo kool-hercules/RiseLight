@@ -1,5 +1,6 @@
 import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
 import { AMBIENT_SOUND_IDS } from '../types'
+import { safeRemoveItem, safeSetItem, type StorageLike } from './safeStorage'
 
 export const SETTINGS_STORAGE_KEY = 'nightlight-settings'
 // Written once the child lock's default flip has been applied to this install.
@@ -8,12 +9,6 @@ export const LOCK_DEFAULT_MIGRATION_KEY = 'riselight-lock-default-v2'
 // once (it cannot be told apart from the old default, but they should know).
 export const LOCK_RESET_NOTICE_KEY = 'riselight-lock-reset-notice'
 export const SETTINGS_SCHEMA_VERSION = 3 as const
-
-export interface StorageLike {
-  getItem: (key: string) => string | null
-  setItem: (key: string, value: string) => void
-  removeItem: (key: string) => void
-}
 
 type UnknownRecord = Record<string, unknown>
 
@@ -352,18 +347,6 @@ export const serializeSettings = (settings: Settings, space?: number): string =>
   return JSON.stringify(stored, null, space)
 }
 
-export const getBrowserStorage = (): StorageLike | null => {
-  if (typeof window === 'undefined') {
-    return null
-  }
-
-  try {
-    return window.localStorage
-  } catch {
-    return null
-  }
-}
-
 // The lock used to default on, and every save writes the whole settings
 // object, so every existing install has `childLock: true` stored whether or not
 // the parent ever chose it. Once per install, that stored value is reset to the
@@ -382,19 +365,12 @@ const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings 
       return loaded
     }
     const reset = { ...loaded, childLock: false }
-    try {
-      storage.setItem(LOCK_RESET_NOTICE_KEY, '1')
-    } catch {
-      // Best effort: a missing note must never block the reset itself.
-    }
+    // Best effort: a missing note must never block the reset itself.
+    safeSetItem(storage, LOCK_RESET_NOTICE_KEY, '1')
     if (!saveSettingsToStorage(storage, reset)) {
       // Nothing persisted: disarm a marker that may have been written alone,
       // so the reset is retried next launch.
-      try {
-        storage.removeItem(LOCK_DEFAULT_MIGRATION_KEY)
-      } catch {
-        // Storage is not writable at all; nothing to undo.
-      }
+      safeRemoveItem(storage, LOCK_DEFAULT_MIGRATION_KEY)
     }
     return reset
   } catch {
@@ -403,22 +379,65 @@ const applyLockDefaultOnce = (storage: StorageLike, loaded: Settings): Settings 
   }
 }
 
-export const loadSettingsFromStorage = (storage: StorageLike | null): Settings => {
-  if (!storage) {
-    return createDefaultSettings()
-  }
+// What a load found:
+// - `empty`: nothing stored (first run).
+// - `stored`: a readable v1/v2/v3 (or unversioned legacy) payload.
+// - `invalid`: corrupt JSON or an unreadable shape; replacing it loses nothing.
+// - `newer`: written by a newer RiseLight (an unknown, higher schema version).
+//   This bundle cannot read it, and must never write over it: the newer bundle
+//   will read it again after the update lands.
+// - `unavailable`: no storage, or reading it threw.
+export type StoredSettingsStatus = 'empty' | 'stored' | 'invalid' | 'newer' | 'unavailable'
 
+export type LoadedSettings = {
+  settings: Settings
+  status: StoredSettingsStatus
+}
+
+const isNewerSchema = (raw: string): boolean => {
   try {
-    const stored = storage.getItem(SETTINGS_STORAGE_KEY)
-    const loaded = stored === null
-      ? createDefaultSettings()
-      : parseSettingsJson(stored) ?? createDefaultSettings()
-    return applyLockDefaultOnce(storage, loaded)
-  } catch (error) {
-    console.warn('RiseLight: unable to read stored settings; using defaults.', error)
-    return createDefaultSettings()
+    const parsed: unknown = JSON.parse(raw)
+    // Shaped like a stored payload, not just any blob with a big number in it.
+    return isRecord(parsed)
+      && typeof parsed.version === 'number'
+      && Number.isFinite(parsed.version)
+      && parsed.version > SETTINGS_SCHEMA_VERSION
+      && isRecord(parsed.settings)
+  } catch {
+    return false
   }
 }
+
+export const readStoredSettings = (storage: StorageLike | null): LoadedSettings => {
+  if (!storage) {
+    return { settings: createDefaultSettings(), status: 'unavailable' }
+  }
+
+  let stored: string | null
+  try {
+    stored = storage.getItem(SETTINGS_STORAGE_KEY)
+  } catch (error) {
+    console.warn('RiseLight: unable to read stored settings; using defaults.', error)
+    return { settings: createDefaultSettings(), status: 'unavailable' }
+  }
+
+  if (stored === null) {
+    return { settings: applyLockDefaultOnce(storage, createDefaultSettings()), status: 'empty' }
+  }
+
+  if (isNewerSchema(stored)) {
+    // No lock reset either: that would save over the newer payload.
+    return { settings: createDefaultSettings(), status: 'newer' }
+  }
+
+  const parsed = parseSettingsJson(stored)
+  return parsed
+    ? { settings: applyLockDefaultOnce(storage, parsed), status: 'stored' }
+    : { settings: applyLockDefaultOnce(storage, createDefaultSettings()), status: 'invalid' }
+}
+
+export const loadSettingsFromStorage = (storage: StorageLike | null): Settings =>
+  readStoredSettings(storage).settings
 
 export const saveSettingsToStorage = (storage: StorageLike | null, settings: Settings): boolean => {
   if (!storage) {
@@ -429,18 +448,9 @@ export const saveSettingsToStorage = (storage: StorageLike | null, settings: Set
   // marker goes first: if the settings write then fails, the reset merely stays
   // unapplied; the other order could leave a deliberately chosen lock stored
   // without a marker, to be wiped on the next launch.
-  try {
-    storage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
-  } catch {
-    // The settings write below fails the same way if storage is unusable.
-  }
-
-  try {
-    storage.setItem(SETTINGS_STORAGE_KEY, serializeSettings(settings))
-    return true
-  } catch {
-    return false
-  }
+  // (If storage is unusable the settings write below fails the same way.)
+  safeSetItem(storage, LOCK_DEFAULT_MIGRATION_KEY, '1')
+  return safeSetItem(storage, SETTINGS_STORAGE_KEY, serializeSettings(settings))
 }
 
 // Schedule presets. "Weekdays & weekends" follows the night structure: the

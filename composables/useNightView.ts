@@ -1,44 +1,73 @@
 import { computed, ref } from 'vue'
-import { getBrowserStorage } from '../utils/settings'
+import { getBrowserStorage } from '../utils/safeStorage'
 
 export const NIGHT_VIEW_STORAGE_KEY = 'riselight-monitor-night-view'
 
-// Display-only brightening for the parent's screen; the nursery's stream is
-// untouched. Tuned on the maths of the filter chain (brightness clips at
-// 1/brightness, so a bigger multiplier whites out lit rooms sooner):
-//   source level   0.02  0.05  0.10  0.20  0.30  0.40  0.50
-//   shown           .04   .11   .22   .44   .66   .88   1.0
-// Dark shapes lift about 2x and a normally lit room (up to ~0.4) is not
-// blown out. The first guess, brightness(2.6) contrast(1.35), crushed
-// everything under ~0.05 to black and clipped from 0.38 up, so contrast is
-// left out: contrast above 1 darkens the very shadows this view is for.
-export const NIGHT_VIEW_FILTER = 'brightness(2.2) saturate(0.5)'
+export type NightViewLevel = 'off' | 'on' | 'strong'
 
-const read = (): boolean => {
+export const NIGHT_VIEW_LEVELS: readonly NightViewLevel[] = ['off', 'on', 'strong']
+
+export const NIGHT_VIEW_LABELS: Record<NightViewLevel, string> = { off: 'Off', on: 'On', strong: 'Strong' }
+
+// Display-only brightening for the parent's screen; the nursery's stream is
+// untouched. A gamma curve, not a multiplier: the old brightness(2.2) lifted
+// shadows only 2x and blew out everything above ~0.45, while a gamma below 1
+// lifts the darkest values the most and never clips. Each level first drops
+// the bottom few percent (`intercept`), which is mostly sensor noise in a dark
+// room and would otherwise turn black into milky grey, then applies the curve.
+//   source level   0.02  0.05  0.10  0.20  0.40  0.80
+//   On             .08   .17   .27   .41   .60   .89
+//   Strong         .00   .22   .35   .50   .69   .92
+// Strong is greyscale: colour noise is the worst of a dark frame.
+export interface NightViewCurve {
+  slope: number
+  intercept: number
+  exponent: number
+  saturation: number
+}
+
+export const NIGHT_VIEW_CURVES: Record<Exclude<NightViewLevel, 'off'>, NightViewCurve> = {
+  on: { slope: 1.02, intercept: -0.01, exponent: 0.55, saturation: 0.5 },
+  strong: { slope: 1.05, intercept: -0.03, exponent: 0.4, saturation: 0 }
+}
+
+export const nightViewFilterId = (level: Exclude<NightViewLevel, 'off'>): string => `riselight-night-view-${level}`
+
+/** What a source level (0-1, sRGB) is shown as: the SVG filter's maths. */
+export const applyNightViewCurve = (curve: NightViewCurve, value: number): number => {
+  const linear = Math.min(1, Math.max(0, curve.slope * value + curve.intercept))
+  return linear ** curve.exponent
+}
+
+const read = (): NightViewLevel => {
   try {
-    return getBrowserStorage()?.getItem(NIGHT_VIEW_STORAGE_KEY) === '1'
+    const stored = getBrowserStorage()?.getItem(NIGHT_VIEW_STORAGE_KEY)
+    // '1' is what the earlier on/off toggle stored.
+    return stored === '2' ? 'strong' : stored === '1' ? 'on' : 'off'
   } catch {
-    return false
+    return 'off'
   }
 }
 
-const write = (on: boolean): void => {
+const write = (level: NightViewLevel): void => {
   try {
-    getBrowserStorage()?.setItem(NIGHT_VIEW_STORAGE_KEY, on ? '1' : '0')
+    getBrowserStorage()?.setItem(NIGHT_VIEW_STORAGE_KEY, level === 'strong' ? '2' : level === 'on' ? '1' : '0')
   } catch {
     // Private mode or a full quota: the choice just lasts until reload.
   }
 }
 
 export const useNightView = () => {
-  const enabled = ref(read())
-  const toggle = (): void => {
-    enabled.value = !enabled.value
-    write(enabled.value)
+  const level = ref<NightViewLevel>(read())
+  const cycle = (): void => {
+    level.value = NIGHT_VIEW_LEVELS[(NIGHT_VIEW_LEVELS.indexOf(level.value) + 1) % NIGHT_VIEW_LEVELS.length]
+    write(level.value)
   }
   return {
-    enabled,
-    toggle,
-    filter: computed(() => (enabled.value ? NIGHT_VIEW_FILTER : undefined))
+    level,
+    enabled: computed(() => level.value !== 'off'),
+    label: computed(() => NIGHT_VIEW_LABELS[level.value]),
+    cycle,
+    filter: computed(() => (level.value === 'off' ? undefined : `url(#${nightViewFilterId(level.value)})`))
   }
 }
