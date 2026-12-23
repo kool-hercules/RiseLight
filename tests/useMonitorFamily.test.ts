@@ -81,3 +81,115 @@ describe('useMonitorFamily.revoke', () => {
     expect(api.revokeFamilyDevice).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('useMonitorFamily.forget', () => {
+  it('drops the family list, pending requests and invite held in memory', async () => {
+    api.getFamilyDevices.mockResolvedValue({
+      devices: [{ id: 'phone', displayName: 'Parent iPhone', role: 'viewer' }],
+      pending: [{ id: 'req', displayName: 'Tablet', fingerprint: 'ab', createdAt: new Date().toISOString() }]
+    })
+    const family = useMonitorFamily()
+    await family.refresh()
+    expect(family.devices.value).toHaveLength(1)
+    expect(family.pending.value).toHaveLength(1)
+
+    family.forget()
+
+    expect(family.devices.value).toEqual([])
+    expect(family.pending.value).toEqual([])
+    expect(family.invite.value).toBeNull()
+    expect(family.inviteQr.value).toBeNull()
+  })
+
+  it('ignores a family list request that was still in flight when the device left', async () => {
+    let answer!: (value: unknown) => void
+    let fail!: (cause: unknown) => void
+    api.getFamilyDevices.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const family = useMonitorFamily()
+    const pendingRefresh = family.refresh()
+    family.forget()
+    answer({ devices: [{ id: 'phone', displayName: 'Parent iPhone', role: 'viewer' }], pending: [] })
+    await pendingRefresh
+    expect(family.devices.value).toEqual([])
+
+    api.getFamilyDevices.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const failingRefresh = family.refresh()
+    family.forget()
+    fail(new Error('offline'))
+    await failingRefresh
+    expect(family.error.value).toBeNull()
+  })
+})
+
+describe('useMonitorFamily.decide', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    api.getFamilyDevices.mockResolvedValue({ devices: [], pending: [] })
+  })
+
+  it('shows an error instead of rejecting when the decision fails', async () => {
+    api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
+    const family = useMonitorFamily()
+    await expect(family.decide('request-1', 'approve')).resolves.toBeUndefined()
+    expect(family.error.value).toBe('Request expired')
+    expect(family.busy.value).toBe(false)
+    expect(api.getFamilyDevices).not.toHaveBeenCalled()
+  })
+
+  it("leaves another action's error and busy flag alone, and clears only its own error", async () => {
+    const family = useMonitorFamily()
+    api.revokeFamilyDevice.mockRejectedValueOnce(new Error('Could not remove this device'))
+    await family.revoke('phone')
+    expect(family.error.value).toBe('Could not remove this device')
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-1', 'approve')
+    expect(family.error.value).toBe('Could not remove this device')
+    expect(family.busy.value).toBe(false)
+
+    api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
+    await family.decide('request-2', 'approve')
+    expect(family.error.value).toBe('Request expired')
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-2', 'approve')
+    expect(family.error.value).toBeNull()
+    expect(family.isDeciding('request-2')).toBe(false)
+  })
+
+  it("does not let one request's success clear another request's error", async () => {
+    const family = useMonitorFamily()
+    api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
+    await family.decide('request-a', 'approve')
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-b', 'approve')
+    expect(family.error.value).toBe('Request expired')
+  })
+
+  it('drops the error of a decision that fails after the device left the family', async () => {
+    const family = useMonitorFamily()
+    let fail!: (cause: Error) => void
+    api.decidePairing.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const pending = family.decide('request-c', 'approve')
+    family.forget()
+    fail(new Error('Request expired'))
+    await pending
+    expect(family.error.value).toBeNull()
+  })
+
+  it('ignores a second tap on the same request while the first is in flight', async () => {
+    let finish!: () => void
+    api.decidePairing.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    const family = useMonitorFamily()
+    const first = family.decide('request-1', 'approve')
+    await family.decide('request-1', 'approve')
+    expect(api.decidePairing).toHaveBeenCalledTimes(1)
+    finish()
+    await first
+    expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
+    expect(family.error.value).toBeNull()
+
+    // Once settled, the same request can be decided again (e.g. after an error).
+    api.decidePairing.mockResolvedValueOnce(undefined)
+    await family.decide('request-1', 'reject')
+    expect(api.decidePairing).toHaveBeenCalledTimes(2)
+  })
+})

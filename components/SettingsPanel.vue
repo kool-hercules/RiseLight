@@ -17,6 +17,7 @@ interface Props {
   settings: Settings
   previewMode: LightMode | null
   saveFailed?: boolean
+  newerSettingsStored?: boolean
   activeSoundId?: AmbientSoundId | null
   isSoundPlaying?: boolean
   monitorState?: MonitorConnectionState
@@ -154,6 +155,7 @@ const updatePreviewColor = (event: Event) => {
       :settings="settings"
       :monitor-state="monitorState"
       :save-failed="saveFailed"
+      :newer-settings-stored="newerSettingsStored"
       @close="emit('close')"
     >
       <template #default="{ id }">

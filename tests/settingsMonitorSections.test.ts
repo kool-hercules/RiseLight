@@ -24,6 +24,7 @@ const family = {
   refresh: vi.fn(async () => undefined),
   makeInvite: vi.fn(async () => undefined),
   decide: vi.fn(async (_id: string, _action: string) => undefined),
+  isDeciding: vi.fn((_id: string) => false),
   revoke: vi.fn(async () => undefined)
 }
 
@@ -186,6 +187,16 @@ describe('PairingSlot', () => {
     expect(family.decide).toHaveBeenCalledTimes(1)
     finish()
     await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('disables Approve and Reject while the family store is already deciding that request', async () => {
+    family.pending.value = [request]
+    family.isDeciding.mockImplementation((id: string) => id === 'r1')
+    const wrapper = mount(PairingSlot)
+    expect(buttonNamed(wrapper, 'Approve')!.attributes('disabled')).toBeDefined()
+    expect(buttonNamed(wrapper, 'Reject')!.attributes('disabled')).toBeDefined()
+    family.isDeciding.mockImplementation(() => false)
     wrapper.unmount()
   })
 })

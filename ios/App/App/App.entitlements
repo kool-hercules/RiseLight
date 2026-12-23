@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	Time Sensitive Notifications: the monitor's warnings (nursery audio lost,
+	access removed, the app no longer running, paused by a call or by
+	Background sound off) use interruptionLevel .timeSensitive so Focus and
+	Sleep don't hold them back. release:ios checks the archive is signed with it.
+	Automatic signing adds the capability to the App ID on the next archive.
+	-->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
+</dict>
+</plist>

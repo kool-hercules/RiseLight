@@ -127,8 +127,8 @@ onBeforeUnmount(() => {
         <p class="pairing-slot__fingerprint">{{ request.fingerprint }}</p>
         <p class="pairing-slot__hint">Approve only if this code matches the one on their screen.</p>
         <div class="pairing-slot__actions">
-          <button class="pairing-slot__approve" :disabled="deciding !== null" @click="decide(request, 'approve')">Approve</button>
-          <button class="pairing-slot__reject" :disabled="deciding !== null" @click="decide(request, 'reject')">Reject</button>
+          <button class="pairing-slot__approve" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'approve')">Approve</button>
+          <button class="pairing-slot__reject" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'reject')">Reject</button>
         </div>
       </div>
 

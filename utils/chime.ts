@@ -14,7 +14,7 @@
 // can't be created, or autoplay is still blocked — a night light must never
 // throw because a sound didn't play.
 
-import { resumeTimeout } from './ambient'
+import { isResumableState, resumeTimeout } from './ambient'
 
 type MinimalAudioContext = Pick<
   AudioContext,
@@ -101,7 +101,8 @@ export const createChimePlayer = (
   }
 
   const resumeIfNeeded = async (ctx: MinimalAudioContext): Promise<void> => {
-    if (ctx.state === 'suspended') {
+    // Includes iOS's `interrupted` (after a call or Siri), not just `suspended`.
+    if (isResumableState(String(ctx.state))) {
       try {
         // Without a gesture some browsers leave resume() pending forever.
         await Promise.race([ctx.resume(), resumeTimeout()])

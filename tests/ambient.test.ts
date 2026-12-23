@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ANALYSER_FFT_SIZE,
   createAmbientPlayer,
+  isResumableState,
   generateBrown,
   generatePink,
   generateWhite
@@ -64,8 +65,10 @@ class FakeAudioContext {
   gains: FakeGain[] = []
   decodeAudioData: (bytes: ArrayBuffer) => Promise<unknown>
 
+  statechangeListeners: Array<() => void> = []
+
   constructor(
-    public state: 'suspended' | 'running' | 'closed' = 'suspended',
+    public state: 'suspended' | 'running' | 'closed' | 'interrupted' = 'suspended',
     decode?: (bytes: ArrayBuffer) => Promise<unknown>
   ) {
     this.decodeAudioData = decode ?? (async () => new FakeBuffer(1024))
@@ -73,6 +76,20 @@ class FakeAudioContext {
 
   resume = vi.fn(async () => { this.state = 'running' })
   close = vi.fn(async () => { this.state = 'closed' })
+
+  addEventListener(type: string, listener: () => void) {
+    if (type === 'statechange') {
+      this.statechangeListeners.push(listener)
+    }
+  }
+
+  // What the browser does when the OS interrupts or restores audio.
+  setState(state: FakeAudioContext['state']) {
+    this.state = state
+    for (const listener of this.statechangeListeners) {
+      listener()
+    }
+  }
 
   createGain() {
     const gain = new FakeGain()
@@ -280,5 +297,60 @@ describe('ambient player', () => {
 
     expect(ctx.close).toHaveBeenCalledTimes(1)
     expect(player.isPlaying()).toBe(false)
+  })
+})
+
+describe('ambient player after an iOS audio interruption', () => {
+  it('treats interrupted and suspended as resumable, running and closed as not', () => {
+    expect(isResumableState('interrupted')).toBe(true)
+    expect(isResumableState('suspended')).toBe(true)
+    expect(isResumableState('running')).toBe(false)
+    expect(isResumableState('closed')).toBe(false)
+  })
+
+  it('reports state changes and resumes the same voice without rebuilding it', async () => {
+    const ctx = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => ctx as never })
+    const states: string[] = []
+    player.onStateChange(state => states.push(state))
+
+    await player.play('white')
+    const sources = ctx.bufferSources.length
+    ctx.setState('interrupted')
+    expect(states).toEqual(['interrupted'])
+
+    await expect(player.resume()).resolves.toBe(true)
+    expect(ctx.resume).toHaveBeenCalledTimes(1)
+    expect(player.currentId()).toBe('white')
+    expect(ctx.bufferSources.length).toBe(sources)
+  })
+
+  it('reports false when the browser will not resume without a gesture', async () => {
+    const ctx = new FakeAudioContext('running')
+    ctx.resume = vi.fn(async () => undefined)
+    const player = createAmbientPlayer({ factory: () => ctx as never })
+    await player.play('rain')
+    ctx.setState('interrupted')
+    await expect(player.resume()).resolves.toBe(false)
+  })
+
+  it('plays again from an interrupted context once resumed', async () => {
+    const ctx = new FakeAudioContext('interrupted')
+    const player = createAmbientPlayer({ factory: () => ctx as never })
+    await expect(player.play('white')).resolves.toBe(true)
+    expect(ctx.resume).toHaveBeenCalledTimes(1)
+    expect(player.isPlaying()).toBe(true)
+  })
+
+  it('stops notifying after unsubscribe, and resume is a no-op without a context', async () => {
+    const ctx = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => ctx as never })
+    await expect(player.resume()).resolves.toBe(true)
+    const listener = vi.fn()
+    const unsubscribe = player.onStateChange(listener)
+    await player.play('white')
+    unsubscribe()
+    ctx.setState('suspended')
+    expect(listener).not.toHaveBeenCalled()
   })
 })

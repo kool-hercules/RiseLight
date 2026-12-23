@@ -18,7 +18,7 @@ import {
   type Override,
   type ResolvedPhase
 } from '../utils/routine'
-import { getBrowserStorage, type StorageLike } from '../utils/settings'
+import { getBrowserStorage, type StorageLike } from '../utils/safeStorage'
 import { formatClockTime, humanizeCountdown } from '../utils/time'
 
 type IntervalHandle = unknown

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { SOUND_BADGE, badgeLogged, reportSoundBadge, seedReturningParent } from './helpers'
 
 // On touch, `pointerdown` carries no user activation: the browser only lets

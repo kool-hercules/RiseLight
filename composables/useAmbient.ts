@@ -1,6 +1,6 @@
 import { readonly, ref, watch } from 'vue'
 import type { AmbientSoundId } from '../types'
-import { createAmbientPlayer } from '../utils/ambient'
+import { createAmbientPlayer, isResumableState } from '../utils/ambient'
 import { useSettings } from './useSettings'
 
 // Stateful, module-singleton wrapper around the ambient engine — mirrors the
@@ -21,9 +21,16 @@ const player = createAmbientPlayer()
 const activeSoundId = ref<AmbientSoundId | null>(null)
 const isPlaying = ref(false)
 const sleepTimerEndsAt = ref<number | null>(null)
+// The sound that went silent because the OS interrupted audio (iOS: a phone
+// call, Siri, an alarm) and could not be resumed without a tap. While set,
+// isPlaying is false so the UI never claims a silent sound is playing; the
+// routine raises its one-tap unlock badge to restart it. Cleared when audio
+// comes back by itself or any play/stop supersedes it.
+const interruptedSound = ref<AmbientSoundId | null>(null)
 
 let sleepHandle: ReturnType<typeof setTimeout> | null = null
 let hasInitialized = false
+let recovering: Promise<void> | null = null
 
 const clearSleepTimer = (): void => {
   if (sleepHandle) {
@@ -39,6 +46,7 @@ const fireSleepTimer = (): void => {
   void player.fadeOutAndStop(SLEEP_FADE_SECONDS)
   activeSoundId.value = null
   isPlaying.value = false
+  interruptedSound.value = null
   // Keep the persisted selection so the picker still shows the user's choice.
 }
 
@@ -50,6 +58,59 @@ const armSleepTimer = (minutes: number): void => {
   const ms = minutes * 60_000
   sleepTimerEndsAt.value = Date.now() + ms
   sleepHandle = setTimeout(fireSleepTimer, ms)
+}
+
+// The sleep timer of an interrupted sound whose restart was blocked (no
+// gesture yet), kept for the retry so the time played before still counts.
+let blockedResume: { id: AmbientSoundId; endsAt: number } | null = null
+
+// Restarting the interrupted sound keeps the sleep timer it already had, so
+// the time played before the interruption counts.
+const resumeSleepTimer = (endsAt: number): void => {
+  clearSleepTimer()
+  if (!isPlaying.value) {
+    return
+  }
+  const remaining = endsAt - Date.now()
+  if (remaining <= 0) {
+    fireSleepTimer()
+    return
+  }
+  sleepTimerEndsAt.value = endsAt
+  sleepHandle = setTimeout(fireSleepTimer, remaining)
+}
+
+// Audio is running again: if it was the interrupted sound, it is audible again.
+const markResumed = (): void => {
+  const id = interruptedSound.value
+  if (id !== null && player.currentId() === id) {
+    activeSoundId.value = id
+    isPlaying.value = true
+  }
+  interruptedSound.value = null
+}
+
+// Try to bring interrupted audio back without a gesture. If the browser still
+// refuses, mark the sound interrupted instead of pretending it plays.
+const recoverAudio = (): Promise<void> => {
+  if (!isPlaying.value && interruptedSound.value === null) {
+    return Promise.resolve()
+  }
+  if (recovering) {
+    return recovering
+  }
+  recovering = player.resume().then(running => {
+    if (running) {
+      markResumed()
+    } else if (isPlaying.value && activeSoundId.value !== null) {
+      interruptedSound.value = activeSoundId.value
+      activeSoundId.value = null
+      isPlaying.value = false
+    }
+  }).finally(() => {
+    recovering = null
+  })
+  return recovering
 }
 
 export const useAmbient = () => {
@@ -69,19 +130,35 @@ export const useAmbient = () => {
     watch(
       () => settings.settings.value.ambientSound,
       sound => {
-        if (sound === null && isPlaying.value) {
+        if (sound === null && (isPlaying.value || interruptedSound.value !== null)) {
           void player.stop()
           activeSoundId.value = null
           isPlaying.value = false
+          interruptedSound.value = null
           clearSleepTimer()
         }
       }
     )
 
+    // iOS interrupts audio for calls, Siri and alarms. Resume it when the
+    // context reports the interruption, and settle the UI state either way.
+    player.onStateChange(state => {
+      if (state === 'running') {
+        markResumed()
+      } else if (isResumableState(state)) {
+        void recoverAudio()
+      }
+    })
+
     // A backgrounded tab throttles setTimeout, so reconcile the sleep timer
-    // against the wall clock when the app comes back to the foreground.
+    // against the wall clock when the app comes back to the foreground. Audio
+    // may also have been interrupted while hidden.
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState !== 'visible' || sleepTimerEndsAt.value === null) {
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+      void recoverAudio()
+      if (sleepTimerEndsAt.value === null) {
         return
       }
       const remaining = sleepTimerEndsAt.value - Date.now()
@@ -104,20 +181,32 @@ export const useAmbient = () => {
 
   // Resolves false when audio is blocked pending a user gesture.
   const selectSound = async (id: AmbientSoundId): Promise<boolean> => {
+    const resumeEndsAt = (interruptedSound.value === id ? sleepTimerEndsAt.value : null)
+      ?? (blockedResume?.id === id ? blockedResume.endsAt : null)
+    blockedResume = null
     settings.updateAmbientSound(id)
+    interruptedSound.value = null
     const unlocked = await player.play(id)
     activeSoundId.value = id
     isPlaying.value = player.isPlaying()
-    armSleepTimer(settings.settings.value.sleepTimerMinutes)
+    if (resumeEndsAt !== null) {
+      // Blocked until a gesture: the retry must find the same deadline.
+      if (!unlocked || !isPlaying.value) blockedResume = { id, endsAt: resumeEndsAt }
+      resumeSleepTimer(resumeEndsAt)
+    } else {
+      armSleepTimer(settings.settings.value.sleepTimerMinutes)
+    }
     return unlocked
   }
 
   // Stop playback but keep the saved selection (used when the light is turned
   // off — the device goes quiet, but the user's sound choice is remembered).
   const stopPlayback = (): void => {
+    blockedResume = null
     void player.stop()
     activeSoundId.value = null
     isPlaying.value = false
+    interruptedSound.value = null
     clearSleepTimer()
   }
 
@@ -141,6 +230,8 @@ export const useAmbient = () => {
     activeSoundId: readonly(activeSoundId),
     isPlaying: readonly(isPlaying),
     sleepTimerEndsAt: readonly(sleepTimerEndsAt),
+    interruptedSound: readonly(interruptedSound),
+    recoverAudio,
     prime,
     selectSound,
     stopSound,

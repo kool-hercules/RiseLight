@@ -20,6 +20,7 @@ const props = defineProps<{
   settings: Settings
   monitorState?: MonitorConnectionState
   saveFailed?: boolean
+  newerSettingsStored?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -127,7 +128,10 @@ onBeforeUnmount(() => {
           </button>
         </header>
 
-        <p v-if="saveFailed" class="settings-shell__warning settings-shell__warning--nav">
+        <p v-if="newerSettingsStored" class="settings-shell__warning settings-shell__warning--nav">
+          Settings from a newer version of RiseLight are on this device. Reload to get the update.
+        </p>
+        <p v-else-if="saveFailed" class="settings-shell__warning settings-shell__warning--nav">
           Settings may not be saved on this device. Changes apply now but may not survive a reload.
         </p>
 
@@ -175,7 +179,12 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div ref="body" class="settings-shell__body" :data-section="shown">
-          <p v-if="saveFailed" class="settings-shell__warning">
+          <p v-if="newerSettingsStored" class="settings-shell__warning">
+            This device has settings from a newer version of RiseLight. This copy
+            is using defaults and won't save over them: reload to get the update.
+            Reset here replaces them.
+          </p>
+          <p v-else-if="saveFailed" class="settings-shell__warning">
             Settings may not be saved on this device. Storage looks unavailable (for example, private browsing). Changes apply now but may not survive a reload.
           </p>
           <slot :id="shown" />

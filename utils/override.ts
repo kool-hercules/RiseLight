@@ -1,6 +1,6 @@
 import type { LightState } from '../types'
 import type { Override } from './routine'
-import type { StorageLike } from './settings'
+import { safeRemoveItem, type StorageLike } from './safeStorage'
 import { isRecord, isValidNapMinutes } from './settings'
 
 export const OVERRIDE_STORAGE_KEY = 'riselight-override'
@@ -42,12 +42,9 @@ export const parseOverride = (value: unknown): Override | null => {
   }
 }
 
+// A blocked storage API is equivalent to having nothing stored.
 const removeQuietly = (storage: StorageLike, key: string): void => {
-  try {
-    storage.removeItem(key)
-  } catch {
-    // A blocked storage API is equivalent to having nothing stored.
-  }
+  safeRemoveItem(storage, key)
 }
 
 export const saveOverride = (storage: StorageLike | null, override: Override | null): boolean => {

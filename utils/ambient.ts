@@ -43,7 +43,18 @@ export type AmbientAudioContext = Pick<
   // Optional so a context without an analyser (and the test fakes) still plays;
   // the sound icons simply stay still.
   createAnalyser?: AudioContext['createAnalyser']
+  // Optional for the same reason: without it, interruptions are only noticed
+  // when the page becomes visible again.
+  addEventListener?: (type: 'statechange', listener: () => void) => void
 }
+
+// iOS Safari moves a context to `interrupted` (not in the TS lib yet) during a
+// phone call, Siri or an alarm, and may leave it there, or `suspended`, after
+// the interruption ends. Anything but `running` or `closed` can be resumed.
+export const isResumableState = (state: string): boolean =>
+  state !== 'running' && state !== 'closed'
+
+export type AmbientStateListener = (state: string) => void
 
 export type AmbientContextFactory = () => AmbientAudioContext | null
 
@@ -81,6 +92,13 @@ export interface AmbientPlayer {
   // analyser, or nothing playing.
   readAudio: (frequency: Uint8Array, timeDomain: Float32Array) => boolean
   sampleRate: () => number
+  // Try to bring an interrupted or suspended context back without replaying.
+  // True when audio is running (or there is no Web Audio at all); false when it
+  // still needs a user gesture.
+  resume: () => Promise<boolean>
+  // Called with the context's new state whenever it changes (e.g. iOS
+  // interrupts it for a call). Returns an unsubscribe function.
+  onStateChange: (listener: AmbientStateListener) => () => void
   dispose: () => Promise<void>
 }
 
@@ -279,6 +297,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
 
   const noiseBuffers = new Map<NoiseKind, AudioBuffer>()
   const decodedBuffers = new Map<string, AudioBuffer>()
+  const stateListeners = new Set<AmbientStateListener>()
 
   const ensureContext = (): AmbientAudioContext | null => {
     if (context) {
@@ -288,6 +307,21 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
       context = factory()
     } catch {
       context = null
+    }
+    const created = context
+    if (created) {
+      try {
+        created.addEventListener?.('statechange', () => {
+          if (context !== created) {
+            return
+          }
+          for (const listener of stateListeners) {
+            listener(String(created.state))
+          }
+        })
+      } catch {
+        // No state events: the visibility check still recovers audio.
+      }
     }
     return context
   }
@@ -322,7 +356,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
   }
 
   const resumeIfNeeded = async (ctx: AmbientAudioContext): Promise<void> => {
-    if (ctx.state === 'suspended') {
+    if (isResumableState(String(ctx.state))) {
       try {
         // Without a user gesture some browsers leave resume() pending forever,
         // so don't wait on it indefinitely.
@@ -608,6 +642,22 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     }
   }
 
+  const resume = async (): Promise<boolean> => {
+    const ctx = context
+    if (!ctx) {
+      return true
+    }
+    await resumeIfNeeded(ctx)
+    return ctx.state === 'running'
+  }
+
+  const onStateChange = (listener: AmbientStateListener): (() => void) => {
+    stateListeners.add(listener)
+    return () => {
+      stateListeners.delete(listener)
+    }
+  }
+
   const dispose = async (): Promise<void> => {
     playToken++
     current = null
@@ -637,6 +687,8 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     currentId: () => current?.id ?? null,
     readAudio,
     sampleRate: () => context?.sampleRate ?? 44_100,
+    resume,
+    onStateChange,
     dispose
   }
 }

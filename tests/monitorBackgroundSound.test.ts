@@ -30,7 +30,9 @@ vi.mock('../composables/useMonitorViewer', () => ({
     setAudioElement: vi.fn(),
     setMuted: vi.fn(),
     setBackgroundSound,
-    enableAudio: vi.fn()
+    enableAudio: vi.fn(),
+    listenBoost: ref('louder'),
+    setListenBoost: vi.fn()
   })
 }))
 

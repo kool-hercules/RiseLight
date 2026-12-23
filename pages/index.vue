@@ -61,6 +61,7 @@
       :settings="settings"
       :preview-mode="previewMode"
       :save-failed="saveFailed"
+      :newer-settings-stored="newerSettingsStored"
       :active-sound-id="activeSoundId"
       :is-sound-playing="isSoundPlaying"
       :monitor-state="monitorPublisher.state.value"
@@ -122,6 +123,7 @@ const {
   settings,
   isSettingsOpen,
   saveFailed,
+  newerSettingsStored,
   toggleSettings,
   updateSchedule,
   updateDaySchedule,

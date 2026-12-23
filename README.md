@@ -94,7 +94,9 @@ count against Netlify's limits.
    it applies each file in `db/migrations` once). Deploy previews share this
    database.
 3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
-   `LIVEKIT_API_SECRET` in Netlify.
+   `LIVEKIT_API_SECRET` in Netlify. `LIVEKIT_URL` needs the Builds scope as
+   well as Functions: the build writes its origin into the CSP (and fails
+   without it), so redeploy after changing it.
 4. Set `CREDENTIAL_PEPPER` in Netlify (`openssl rand -base64 48`) and keep a
    copy somewhere safe. Changing it signs out every paired device.
 5. Run `netlify dev` when testing API calls locally. `npm run dev` still works
@@ -126,9 +128,27 @@ if the nursery or the connection is gone for 30 seconds. The monitor has a
 app or lock your phone; off plays only while RiseLight is open and resumes when
 you return. Mute is in the app; there are no lock-screen controls. A phone call
 or Siri still pauses it, and it resumes when they end. Force-quitting the app
-stops it, and the nursery device must stay open and plugged in. Android and
+stops it (a "Nursery monitor stopped" notification follows within about 90
+seconds), and the nursery device must stay open and plugged in. Android and
 browser parents hear audio only while the page is in the foreground. See
 CAPACITOR.md for building and shipping to TestFlight (`npm run release:ios`).
+
+The parent's toolbar has **Volume** (Normal, Loud, Louder, Max; default
+Louder, saved per device) because a nursery's microphone arrives far quieter
+than speech on a call. In a browser each level adds 12 dB ahead of a leveller,
+a limiter and a soft clip, so quiet stirring comes up while a cry stays under
+full scale. iOS Safari plays it with a 'playback' audio session so the silent
+switch doesn't mute it; an older iOS without that API keeps the unboosted
+audio element instead. In the iOS app the levels are +0, +10, +15 and +20 dB
+(10x, the most it can apply), and the gain backs off whenever a loud sound
+would clip. Keep the parent device out of the nursery at
+the higher levels, or the nursery will pick it up and feed back. **Night view**
+(Off, On, Strong) is a display-only gamma curve that lifts dark parts of the
+picture without blowing out a lit room; Strong is greyscale. It cannot add
+detail the camera did not capture: the nursery device has no infrared light,
+so in a truly dark room the picture stays black. The night light's own glow
+(red by default) is the only light the camera gets, so a little more night
+brightness helps the picture more than any setting here.
 
 QA tips:
 
@@ -155,10 +175,15 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   `composables/useRoutineAudio.ts` and `composables/useParentLayer.ts`, which
   take their players as arguments so tests can pass fakes.
 - **Browser tests** (`e2e/`, Playwright, Chromium only): the child lock, the
-  first-run hand-off, offline launch from the service worker, and the mobile
-  audio-unlock tap. They run against the static `nuxt generate` build, served
-  on a port in 4310-4909 picked from the checkout's path, so parallel
-  worktrees don't collide (override with `E2E_PORT`).
+  first-run hand-off, offline launch from the service worker, the monitor's
+  privacy rules (the worker never caches API responses; leaving a family
+  removes the device secret and any cached API response), and the mobile
+  audio-unlock tap, plus the security headers (`e2e/securityHeaders.spec.ts`).
+  They run against the static `npm run generate` build, served with its
+  `_headers` (so under the production CSP) on a port in 4310-4909 picked from
+  the checkout's path, so parallel worktrees don't collide (override with
+  `E2E_PORT`). Every spec fails on any Content-Security-Policy violation
+  (`e2e/fixtures.ts`).
 
 ```bash
 npm test            # first two layers
@@ -181,6 +206,15 @@ re-running a single spec; with no build at all the server refuses to start.
 
 - **Vue 3 Composition API + Nuxt 3**, statically generated (`ssr: false`,
   Nitro `static` preset) and deployed to Netlify.
+- **Security headers** (CSP, HSTS, `frame-ancestors`/X-Frame-Options,
+  nosniff, Referrer-Policy, Permissions-Policy) are written to
+  `.output/public/_headers` by `scripts/security-headers.mjs` as part of
+  `npm run generate`, not in `netlify.toml`: the CSP allows Nuxt's one inline
+  config script by its SHA-256 hash, which changes every build. `connect-src`
+  also gets the `LIVEKIT_URL` origin (when it is not LiveKit Cloud) and the
+  `NUXT_PUBLIC_MONITOR_API_BASE` origin (when set), and deploy previews may
+  frame Netlify's review Drawer. A new third-party origin (an API, font or
+  analytics host) needs adding there, or the browser will block it.
 - **Tailwind CSS**, **TypeScript**.
 - The routine is a **pure function** (`utils/routine.ts`): `resolvePhase(now,
   settings, override)` derives the phase on every tick from the weekly schedule

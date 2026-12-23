@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { CORNER, PARENT_CONTROLS } from './helpers'
 
 // A brand-new install (empty storage): the parent controls are pinned open for
