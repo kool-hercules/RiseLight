@@ -165,7 +165,8 @@ and the website when it isn't. The pieces:
   as JSON. iOS fetches it through Apple's CDN when the app is installed or
   updated, so the site must be deployed before the TestFlight build goes out.
 - `plugins/joinLinks.client.ts` hands the link to the join screen in memory
-  (`@capacitor/app`). Sharing uses `@capacitor/share`.
+  (`@capacitor/app`). On a device already in a family it only shows a notice, so
+  the nursery's camera or a live view keeps running. Sharing uses `@capacitor/share`.
 
 Builds from before this keep working; for them a link opens in Safari, which
 joins as a separate web device. Someone on an old build should update first.

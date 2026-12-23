@@ -51,3 +51,6 @@ export const takeOfferedJoinInvite = (): JoinInvite | null => {
   offered.value = null
   return invite
 }
+
+/** Set when a link was opened on a device that is already in a family, which stays where it is. */
+export const joinLinkNotice = ref(false)

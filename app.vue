@@ -1,10 +1,13 @@
 <template>
   <div id="app">
     <NuxtPage />
+    <JoinLinkNotice />
   </div>
 </template>
 
 <script setup lang="ts">
+import JoinLinkNotice from './components/family/JoinLinkNotice.vue'
+
 // Global head (title, viewport, PWA manifest, icons, theme color) lives in
 // nuxt.config.ts app.head so it lands in the prerendered HTML shell.
 </script>
