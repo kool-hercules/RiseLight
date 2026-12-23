@@ -118,7 +118,8 @@ count against Netlify's limits.
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
-rejoin.
+rejoin. If the room can't be closed at that moment, the app says so and
+`expire-sitters` closes it within 15 minutes.
 
 The nursery device enables **Baby monitor** in Settings > Nurseries, then
 invites and approves parents in Settings > People & invites. The first approved
@@ -147,13 +148,23 @@ An owner or admin can invite another adult without touching the nursery device:
 | Caregiver | yes | yes | no |
 | Babysitter | until a set time | no | no |
 
+The nursery device can approve any request, admins included, because being in
+the room is the original proof of trust. It can revoke any phone, but only a
+phone can remove a person. Older nursery builds don't show remote requests;
+approve those on a phone.
+
+**Who has access** lists people, with their phones under them. Revoke ends one
+phone and leaves the person's others; **Remove person** ends all of them.
+
 An invitation works once and gives nothing until someone approves it. The
 server stores only hashes of the link's token and the code, so they can't be
 shown again: cancel a lost invitation and make another. The token travels in
 the link's fragment (`#i=`), which browsers never send to a server, and the
 join page removes it from the address bar at once. When a babysitter's time is
 up they can't reconnect, and `expire-sitters` (a Netlify scheduled function,
-every five minutes) closes a view that is still open.
+every five minutes) closes a view that is still open. It closes only rooms with
+someone in them who has lost access, or that a nursery has moved on from, and
+tries again on the next run if that fails.
 
 **Add another phone of mine** does the same for your own second device, with a
 15-minute invitation.

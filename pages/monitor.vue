@@ -10,6 +10,7 @@ import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFam
 import { usePendingJoin } from '../composables/usePendingJoin'
 import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
+import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 
@@ -361,19 +362,8 @@ onBeforeUnmount(() => {
           <button @click="showFamily = false">Done</button>
         </div>
         <FamilyInvites @changed="family.refresh" />
-        <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Phones with access</h3>
-        <div v-for="device in family.devices.value" :key="device.id" class="flex items-center gap-3 border-b border-white/10 py-3">
-          <span class="w-2 h-2 rounded-full" :class="device.online ? 'bg-green-400' : 'bg-gray-600'" />
-          <span class="flex-1">{{ device.displayName }}</span>
-          <button
-            v-if="!device.current && !device.revokedAt && device.canRevoke !== false"
-            class="text-red-300 text-sm disabled:opacity-50"
-            :disabled="family.busy.value"
-            @click="family.revoke(device.id)"
-          >
-            Revoke
-          </button>
-        </div>
+        <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
+        <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
         <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
       </aside>
     </template>

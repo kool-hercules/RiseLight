@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { FamilyDevice } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { isInPersonRequest } from '../../utils/pairingSlot'
-import { describeMoment, ROLE_LABEL } from '../../utils/inviteChoices'
 import FamilyInvites from '../family/FamilyInvites.vue'
+import FamilyPeople from '../family/FamilyPeople.vue'
 import JoinRequestCard from '../family/JoinRequestCard.vue'
 import PairingSlot from './PairingSlot.vue'
 
@@ -26,12 +25,6 @@ const isParentDevice = computed(() => {
   return role === 'owner' || role === 'viewer'
 })
 
-const roleLabel = (device: FamilyDevice): string => {
-  if (device.role === 'monitor') return 'This nursery'
-  const role = device.accessRole ? ROLE_LABEL[device.accessRole] : device.role === 'owner' ? 'Owner' : 'Can watch'
-  return device.accessExpiresAt ? `${role} until ${describeMoment(device.accessExpiresAt, new Date())}` : role
-}
-
 const devices = computed(() => family.devices.value.filter(device => !device.revokedAt))
 const remoteRequests = computed(() => family.pending.value.filter(request => !isInPersonRequest(request)))
 </script>
@@ -44,27 +37,9 @@ const remoteRequests = computed(() => family.pending.value.filter(request => !is
 
       <h3 v-if="!isParentDevice || devices.length" class="settings-section__heading mt-6">Who has access</h3>
       <p v-if="devices.length === 0 && !isParentDevice" class="text-xs text-gray-500">No parent phones yet.</p>
-      <ul v-else class="space-y-2" aria-label="Who has access">
-        <li v-for="device in devices" :key="device.id" class="flex items-center gap-3 rounded-lg bg-gray-800/70 p-3">
-          <span
-            class="w-2 h-2 rounded-full shrink-0"
-            :class="device.online ? 'bg-green-400' : 'bg-gray-600'"
-            :aria-label="device.online ? 'Online' : 'Offline'"
-          />
-          <span class="flex-1 min-w-0">
-            <span class="block text-sm truncate">{{ device.displayName }}</span>
-            <span class="block text-xs text-gray-500">{{ roleLabel(device) }}</span>
-          </span>
-          <button
-            v-if="!device.current && device.canRevoke !== false"
-            class="people-revoke"
-            :disabled="family.busy.value"
-            @click="family.revoke(device.id)"
-          >
-            Revoke
-          </button>
-        </li>
-      </ul>
+      <FamilyPeople v-else aria-label="Who has access" />
+      <!-- On the nursery the pairing slot shows it. -->
+      <p v-if="isParentDevice && family.error.value" class="text-sm text-red-300 mt-3" role="alert">{{ family.error.value }}</p>
 
       <template v-if="!isParentDevice && remoteRequests.length">
         <h3 class="settings-section__heading mt-6">Invited from a parent’s phone</h3>
@@ -88,11 +63,6 @@ const remoteRequests = computed(() => family.pending.value.filter(request => !is
 </template>
 
 <style scoped>
-.people-revoke {
-  @apply text-xs text-red-300 disabled:opacity-50 px-2;
-  min-height: 44px;
-}
-
 .people-off {
   @apply rounded-2xl bg-gray-800/50 border border-gray-700/60 flex flex-col items-center justify-center text-center gap-2 px-6;
   min-height: 22rem;

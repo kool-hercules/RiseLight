@@ -11,6 +11,7 @@ const api = vi.hoisted(() => {
   return {
     MonitorApiError,
     revokeFamilyDevice: vi.fn(),
+    removeFamilyMember: vi.fn(),
     getFamilyDevices: vi.fn(),
     bootstrapMonitor: vi.fn(),
     createPairingInvite: vi.fn(),
@@ -43,6 +44,20 @@ describe('useMonitorFamily.revoke', () => {
     expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
     expect(family.error.value).toBeNull()
     expect(family.busy.value).toBe(false)
+  })
+
+  it('says when a live view may still be open, for a phone and for a person', async () => {
+    const { STILL_OPEN } = await import('../composables/useMonitorFamily')
+    const family = useMonitorFamily()
+    api.revokeFamilyDevice.mockResolvedValue({ revoked: true, disconnected: false })
+    await family.revoke('old')
+    expect(family.error.value).toBe(STILL_OPEN)
+    api.removeFamilyMember.mockResolvedValue({ revoked: true, disconnected: true })
+    await family.removePerson('nana')
+    expect(family.error.value).toBeNull()
+    api.removeFamilyMember.mockResolvedValue({ revoked: true, disconnected: false })
+    await family.removePerson('nana')
+    expect(family.error.value).toBe(STILL_OPEN)
   })
 
   it('treats the server device-not-found 404 as already revoked', async () => {

@@ -139,6 +139,12 @@ describe('waiting requests and sent invitations', () => {
     wrapper.unmount()
   })
 
+  it('names the person another phone would be added to', async () => {
+    const wrapper = await open({ pending: [request({ purpose: 'device', displayName: 'New iPad', memberName: 'Nana', label: null })] })
+    expect(wrapper.find('[data-testid="join-request"]').text()).toContain('Another phone for Nana')
+    wrapper.unmount()
+  })
+
   it('gives no buttons to someone who may not decide, and does not count it for them', async () => {
     const wrapper = await open({ pending: [request({ role: 'admin', canDecide: false })] })
     expect(wrapper.find('[data-testid="join-request"]').text()).toContain('Only the owner can approve')

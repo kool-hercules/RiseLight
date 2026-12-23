@@ -15,7 +15,7 @@ const role = computed(() => props.request.role ? ROLE_LABEL[props.request.role] 
 const canDecide = computed(() => props.request.canDecide !== false)
 
 const grants = computed(() => {
-  if (isPhone.value) return 'A new phone for someone already in your family'
+  if (isPhone.value) return props.request.memberName ? `Another phone for ${props.request.memberName}` : 'Another phone for someone already in your family'
   const parts = [role.value ? `Joins as ${role.value.toLowerCase()}` : 'Asked with the nursery’s code']
   if (props.request.accessExpiresAt) parts.push(`until ${describeMoment(props.request.accessExpiresAt, new Date())}`)
   if (props.request.nurseryNames?.length) parts.push(`sees ${props.request.nurseryNames.join(', ')}`)
