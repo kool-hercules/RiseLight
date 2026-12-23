@@ -1,6 +1,6 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { authenticate, databaseRule, isUuid, newRoomName, roomService } from './_lib/server'
+import { authenticate, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND } from '../../types/monitor'
@@ -16,10 +16,11 @@ export default endpoint(async request => {
     let previousRooms: string[]
     try {
       // Today's semantics on the member model: see revoke_monitor_device in
-      // db/migrations/0002_family_access.sql.
+      // db/migrations/0002_family_access.sql. Its third argument is kept for
+      // the legacy signature and ignored; the database names the new rooms.
       const [row] = await query<{ result: { previousRoom: string | null; previousRooms: string[] } }>(
         'select revoke_monitor_device($1, $2, $3) as result',
-        [current.id, targetId, newRoomName()]
+        [current.id, targetId, null]
       )
       previousRooms = row.result.previousRooms
     } catch (error) {

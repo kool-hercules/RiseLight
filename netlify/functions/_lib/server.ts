@@ -124,6 +124,10 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
               select 1 from members m
                where m.id = d.member_id and m.removed_at is null
                  and (m.access_expires_at is null or m.access_expires_at > now())
+            ) and exists (
+              -- Until F4 re-homes member devices when a nursery is removed,
+              -- a device whose home nursery is gone must not get its room.
+              select 1 from monitors n where n.id = d.monitor_id and n.removed_at is null
             ))
           )
        returning d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind

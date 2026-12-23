@@ -406,4 +406,31 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     expect((await revoke(admin, otherAdmin.deviceId)).status).toBe(403)
     expect((await revoke(admin, caregiver.deviceId)).status).toBe(200)
   })
+
+  it('treats an invitation for a deleted family or a removed nursery as expired', async () => {
+    const redeemWith = async (invite: string) =>
+      redeem(post('/pairing-invites/redeem', { invite, deviceName: 'Phone', deviceSecret: randomSecret() }), context())
+    const newInvite = async (monitor: DeviceCredential) =>
+      (await (await invites(post('/pairing-invites', {}, auth(monitor)), context())).json() as { invite: string }).invite
+
+    const deleted = await newMonitor()
+    const deletedInvite = await newInvite(deleted)
+    await pool.query('update households set deleted_at = now() where id = $1', [deleted.householdId])
+    expect((await redeemWith(deletedInvite)).status).toBe(410)
+
+    const removed = await newMonitor()
+    const removedInvite = await newInvite(removed)
+    await pool.query('update monitors set removed_at = now() where id = $1', [removed.monitorId])
+    expect((await redeemWith(removedInvite)).status).toBe(410)
+    expect((await pool.query('select count(*)::int as count from pairing_requests where household_id = any($1)',
+      [[deleted.householdId, removed.householdId]])).rows[0].count).toBe(0)
+  })
+
+  it('refuses a member device whose home nursery was removed', async () => {
+    const monitor = await newMonitor()
+    const owner = await pair(monitor, 'Parent iPhone')
+    expect((await token(owner)).status).toBe(200)
+    await pool.query('update monitors set removed_at = now() where id = $1', [monitor.monitorId])
+    expect((await token(owner)).status).toBe(401)
+  })
 })

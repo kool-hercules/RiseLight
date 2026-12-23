@@ -4,7 +4,8 @@
 -- * lock_family_actor: a nursery device whose nursery was removed can't act.
 -- * decide_join_request: only the nursery's approval can make a new owner
 --   (an admin approving in an ownerless family adds a caregiver), and a
---   request to add a phone to a sitter whose window ended is refused.
+--   request to add a phone to a sitter whose window ended is refused, and a
+--   sitter can't add a phone for themself (permissions.ts invite.own_device).
 -- * transfer_ownership / change_member_role: promoting to owner or admin
 --   clears nursery scoping, because owners and admins see every nursery.
 
@@ -78,7 +79,8 @@ begin
     or (pending.purpose = 'nursery_pairing' and approver.access_role in ('owner', 'admin'))
     or (pending.purpose = 'member' and family_can_grant(approver.access_role, invite.grant_role))
     or (pending.purpose = 'device' and target.id is not null and (
-      target.id = approver.member_id or family_role_manages(approver.access_role, target.access_role)
+      (target.id = approver.member_id and approver.access_role <> 'sitter')
+      or family_role_manages(approver.access_role, target.access_role)
     ))
   ) then
     raise exception 'not authorized';
@@ -104,7 +106,8 @@ begin
       (pending.purpose = 'nursery_pairing' and inviter.access_role in ('owner', 'admin'))
       or (pending.purpose = 'member' and family_can_grant(inviter.access_role, invite.grant_role))
       or (pending.purpose = 'device' and (
-        inviter.id = invite.target_member_id or family_role_manages(inviter.access_role, target.access_role)
+        (inviter.id = invite.target_member_id and inviter.access_role <> 'sitter')
+        or family_role_manages(inviter.access_role, target.access_role)
       ))
     ) then
       raise exception 'inviter no longer has access';

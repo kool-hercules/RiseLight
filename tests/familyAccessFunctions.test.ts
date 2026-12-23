@@ -410,6 +410,17 @@ describe.skipIf(!url)('family functions on Postgres', () => {
       expect(await activeDevices(sitter.memberId)).toBe(1)
     })
 
+    it('does not let a sitter add a phone for themself', async () => {
+      const family = await newFamily()
+      await addMember(family, 'owner')
+      const sitter = await addMember(family, 'sitter', new Date(Date.now() + 3600_000).toISOString())
+      const request = await newRequest(family, await newInvite(family, { purpose: 'device', byDeviceId: sitter.deviceId, byMemberId: sitter.memberId, targetMemberId: sitter.memberId }))
+      await expect(call('decide_join_request', request, sitter.deviceId, 'approve')).rejects.toThrow('not authorized')
+      // Even the nursery can't approve an invite the sitter could not have made.
+      await expect(call('decide_join_request', request, family.nurseryDeviceId, 'approve')).rejects.toThrow('inviter no longer has access')
+      expect(await activeDevices(sitter.memberId)).toBe(1)
+    })
+
     it('clears nursery scoping when someone becomes an admin or the owner', async () => {
       const family = await newFamily()
       const second = await addNursery(family)

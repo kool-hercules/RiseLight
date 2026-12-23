@@ -62,7 +62,11 @@ export const NOTES = {
     `select h.id from households h
       where exists (select 1 from members m where m.household_id = h.id and m.removed_at is null)
         and not exists (select 1 from members m where m.household_id = h.id and m.removed_at is null and m.access_role = 'owner')`,
-  'members removed by the backfill': `select id from members where removed_at is not null and removed_by_member_id is null`
+  // Removals by the nursery or by expire_sitters after 0002 have the same
+  // shape, so only count those from before the migration.
+  'members removed by the backfill':
+    `select id from members where removed_at is not null and removed_by_member_id is null
+        and removed_at <= (select applied_at from schema_migrations where name = '0002_family_access.sql')`
 }
 
 export const runChecks = async client => {

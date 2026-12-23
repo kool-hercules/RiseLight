@@ -46,7 +46,7 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **Customizable**: per-phase colour and brightness with a live full-screen
   **preview**, story-time length, wake-up window, how long green shows.
 - **Private family monitor**: an optional nursery camera and microphone stream
-  for up to two approved family devices. Pairing uses a one-time QR invitation,
+  for approved family devices. Pairing uses a one-time QR invitation,
   an approval fingerprint, and individually revocable device access. Media is
   live only and is never recorded by RiseLight.
 

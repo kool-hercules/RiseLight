@@ -196,7 +196,12 @@ describe.skipIf(!url)('0002 family access migration', () => {
     // purpose; the post-deploy check must not call that a failure.
     await client.query('select revoke_device($1, $2)', [ownerless.nurseryDeviceId, keptViewer])
     expect((await memberOf(client, keptViewer)).removed_at).toBeNull()
-    expect((await runChecks(client)).failures).toEqual([])
+    // Nor count a member the nursery removes after 0002 as a backfill removal.
+    const backfilled = notes['members removed by the backfill']
+    await seed.revoke(identified.nurseryDeviceId, signedIn)
+    const after = await runChecks(client)
+    expect(after.failures).toEqual([])
+    expect(after.notes['members removed by the backfill']).toBe(backfilled)
   })
 
   it('aborts the whole migration when a family would end up with two owners', async () => {
