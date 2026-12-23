@@ -68,9 +68,11 @@ export const liveKitConfig = () => ({
 
 export const roomService = (): RoomServiceClient => {
   const config = liveKitConfig()
-  // Seconds. The SDK waits a minute by default, longer than the function lives,
-  // so a slow answer would end the request before it could be retried or logged.
-  return new RoomServiceClient(config.url.replace(/^ws/, 'http'), config.apiKey, config.apiSecret, { requestTimeout: 3 })
+  // Seconds per attempt; the SDK's default is 10. On LiveKit Cloud it tries up to
+  // three regions, but only once if this is under 5. With region discovery and
+  // pauses one call can then take 17.6 s, so callers set their own limit on the
+  // whole (see rooms.ts).
+  return new RoomServiceClient(config.url.replace(/^ws/, 'http'), config.apiKey, config.apiSecret, { requestTimeout: 5 })
 }
 
 export const opaqueSecret = (): string => randomBytes(32).toString('base64url')

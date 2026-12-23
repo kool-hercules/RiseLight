@@ -1,6 +1,6 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { closeRooms } from './_lib/rooms'
+import { before, closeRooms } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { waitingRequests } from './_lib/invites'
@@ -8,6 +8,8 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../../types/monitor'
 
 const REMOTE_INVITES_API_LEVEL = 2
+// The family list doesn't wait longer than this for who is online.
+const PRESENCE_LIMIT_MS = 3_000
 
 export default endpoint(async request => {
   only(request, ['GET', 'DELETE'])
@@ -80,7 +82,7 @@ export default endpoint(async request => {
 
   let onlineIds = new Set<string>()
   try {
-    const participants = await roomService().listParticipants(current.room_name)
+    const participants = await before(Date.now() + PRESENCE_LIMIT_MS, roomService().listParticipants(current.room_name))
     onlineIds = new Set(participants.map(participant => deviceIdFromIdentity(participant.identity)))
   } catch {
     // Presence is best effort. Authorization data remains available.

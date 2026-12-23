@@ -7,19 +7,38 @@ import { roomService } from './server'
 
 const ATTEMPTS = 2
 
+// Netlify ends a scheduled function after 30 seconds (others after 60), without
+// a log line. expire-sitters.ts reads, then closes: 26 seconds at worst, which
+// leaves 4 for the database. Each limit leaves room for the SDK to give up on
+// one region (5 s), look up the others (2 s) and be answered by the next.
+const READ_LIMIT_MS = 15_000
+const CLOSE_LIMIT_MS = 11_000
+
+/** The call's answer, or an error once the deadline passes. The call itself can't be stopped. */
+export const before = async <T>(deadline: number, call: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([call, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('LiveKit took too long')), Math.max(0, deadline - Date.now()))
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const isGone = (error: unknown): boolean => {
   const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown }
   return code === 'not_found' || status === 404
 }
 
-const closeRoom = async (room: string): Promise<boolean> => {
+const closeRoom = async (room: string, deadline: number): Promise<boolean> => {
   for (let attempt = 1; ; attempt++) {
     try {
-      await roomService().deleteRoom(room)
+      await before(deadline, roomService().deleteRoom(room))
       return true
     } catch (error) {
       if (isGone(error)) return true
-      if (attempt < ATTEMPTS) continue
+      if (attempt < ATTEMPTS && Date.now() < deadline) continue
       // Not the room's name: whoever reads the logs has no use for it.
       console.error('Closing a live room failed', error instanceof Error ? error.message : 'Unknown error')
       return false
@@ -28,16 +47,19 @@ const closeRoom = async (room: string): Promise<boolean> => {
 }
 
 /** Drops everyone in these rooms, the nursery included; it then joins the current one. False if any may still be open. */
-export const closeRooms = async (rooms: Iterable<string>): Promise<boolean> =>
-  (await Promise.all(Array.from(new Set(rooms), closeRoom))).every(Boolean)
+export const closeRooms = async (rooms: Iterable<string>): Promise<boolean> => {
+  const deadline = Date.now() + CLOSE_LIMIT_MS
+  return (await Promise.all(Array.from(new Set(rooms), room => closeRoom(room, deadline)))).every(Boolean)
+}
 
 /** Who LiveKit says is connected. A room that can't be read is logged and left for the next run. */
 export const connectedParticipants = async (): Promise<{ room: string; identity: string; metadata: string }[]> => {
   const service = roomService()
-  const rooms = await service.listRooms()
+  const deadline = Date.now() + READ_LIMIT_MS
+  const rooms = await before(deadline, service.listRooms())
   return (await Promise.all(rooms.map(async ({ name }) => {
     try {
-      return (await service.listParticipants(name)).map(({ identity, metadata }) => ({ room: name, identity, metadata }))
+      return (await before(deadline, service.listParticipants(name))).map(({ identity, metadata }) => ({ room: name, identity, metadata }))
     } catch (error) {
       if (!isGone(error)) console.error('Reading a live room failed', error instanceof Error ? error.message : 'Unknown error')
       return []
