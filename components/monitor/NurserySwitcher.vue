@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
 
@@ -18,7 +18,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ switch: [nursery: Pick<Nursery, 'id' | 'displayName'>] }>()
 
-const REFRESH_MS = 60_000
+const REFRESH_MS = 30_000
 
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
@@ -28,7 +28,7 @@ const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.curr
 const live = computed(() => props.state === 'connected' && props.videoAvailable)
 const currentStatus = computed(() => {
   if (live.value) return 'Live'
-  if (props.state === 'connected') return 'Waiting for camera'
+  if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
   return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'
 })
@@ -39,6 +39,16 @@ const statusOf = (room: Nursery): string | null =>
 const refresh = (): void => {
   if (document.visibilityState === 'visible') void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined)
 }
+// "Camera off" must not be left over from before: check again whenever a room
+// comes up or changes, as well as on the timer.
+watch([() => props.currentId, live], refresh)
+
+// Keep the current room's button on screen when the row scrolls.
+const row = ref<HTMLElement | null>(null)
+watch([() => props.currentId, visible], () => {
+  row.value?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ inline: 'center', block: 'nearest' })
+}, { flush: 'post' })
+
 let timer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   refresh()
@@ -52,7 +62,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="visible" class="nursery-switcher" role="group" aria-label="Nursery">
+  <div v-if="visible" ref="row" class="nursery-switcher" role="group" aria-label="Nursery">
     <button
       v-for="room in rooms"
       :key="room.id"

@@ -51,8 +51,17 @@ describe('nursery switcher', () => {
 
   it('never says Live before the room is', async () => {
     expect((await mountSwitcher({ state: 'connecting', videoAvailable: false })).text()).toContain('Connecting')
-    expect((await mountSwitcher({ videoAvailable: false })).text()).toContain('Waiting for camera')
+    expect((await mountSwitcher({ videoAvailable: false })).text()).toContain('No picture yet')
     expect((await mountSwitcher({ state: 'reconnecting' })).text()).not.toContain('Live')
+  })
+
+  it('checks which cameras are on again when the room changes, so "Camera off" is not left over', async () => {
+    const wrapper = await mountSwitcher()
+    api.getNurseries.mockResolvedValue(family(maya, { ...leo, online: true }))
+    await wrapper.setProps({ currentId: 'leo', videoAvailable: false })
+    await flushPromises()
+    await wrapper.setProps({ currentId: 'maya' })
+    expect(wrapper.text()).not.toContain('Camera off')
   })
 
   it('offers the one room left when the current one was taken away, with none marked live', async () => {
