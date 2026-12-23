@@ -308,6 +308,7 @@ describe('a parent\'s phone adding a nursery', () => {
     await press(wrapper, "Don't add it")
     const notice = wrapper.find('[data-testid="nursery-added-anyway"]').text()
     expect(notice).toContain("Leo's room was already added")
+    expect(wrapper.text()).not.toContain('No connection')
     expect(notice).toContain("“The new device for Leo's room”")
   })
 

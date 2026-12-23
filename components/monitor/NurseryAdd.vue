@@ -104,6 +104,7 @@ const finish = (status: NurseryClaimStatus['status']): void => {
   if (poll) clearTimeout(poll)
   poll = null
   requestId = null
+  offline.value = false
   if (status === 'approved') {
     step.value = 'done'
     void nurseries.refresh(props.credential as DeviceCredential).catch(() => undefined)
