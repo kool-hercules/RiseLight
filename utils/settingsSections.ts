@@ -55,6 +55,8 @@ export interface SummaryInput {
   monitorState: MonitorConnectionState
   devices: readonly FamilyDevice[]
   pendingCount: number
+  /** A parent's phone, which manages the family with no monitor of its own. */
+  isParentDevice?: boolean
 }
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
@@ -62,7 +64,7 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 // One grey line per section on the phone's root list, so a parent can see the
 // state of things without opening each one. Each must fit on one line.
 export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId, string> => {
-  const { settings, now, monitorState, devices, pendingCount } = input
+  const { settings, now, monitorState, devices, pendingCount, isParentDevice = false } = input
   const today = now.getDay()
   const tonight = settings.schedule[today]
   const tomorrow = settings.schedule[(today + 1) % 7]
@@ -70,8 +72,10 @@ export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId,
   const parents = parentDevices(devices).length
 
   let people: string
-  if (!settings.monitorEnabled) people = 'Turn on the monitor to invite'
+  if (!settings.monitorEnabled && !isParentDevice) people = 'Turn on the monitor to invite'
   else if (pendingCount > 0) people = `${plural(pendingCount, 'phone', 'phones')} waiting for approval`
+  // A caregiver's phone gets no list of the others.
+  else if (isParentDevice && parents === 0) people = 'Your family'
   else people = parents === 0 ? 'No parent phones yet' : plural(parents, 'parent phone', 'parent phones')
 
   return {

@@ -48,7 +48,7 @@ describe('monitor API client', () => {
     expect(String(url)).not.toContain(credential.secret)
     expect(new Headers(options.headers).get('authorization')).toBe(`Device ${credential.deviceId}.${credential.secret}`)
     // Lets the server tell when clients that predate family access are gone.
-    expect(new Headers(options.headers).get('x-riselight-client')).toBe('riselight-web; api=1')
+    expect(new Headers(options.headers).get('x-riselight-client')).toBe('riselight-web; api=2')
   })
 
   it('uses role-scoped token and revocation endpoints', async () => {

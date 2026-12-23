@@ -1,6 +1,10 @@
 import type {
+  CreatedFamilyInvite,
+  CreateFamilyInvite,
   DeviceCredential,
   FamilyDevice,
+  FamilyInvitesResponse,
+  InviteProblem,
   MediaTokenResponse,
   MonitorBootstrapResponse,
   Nursery,
@@ -16,7 +20,7 @@ import type {
 import { Capacitor } from '@capacitor/core'
 
 export class MonitorApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public reason?: InviteProblem | 'use_link') {
     super(message)
   }
 }
@@ -42,7 +46,8 @@ const resolve = (path: string): string => {
 
 // Tells the server this client understands the family-access API, so it can
 // tell when builds that predate it are gone. Bump with breaking API changes.
-export const CLIENT_API_LEVEL = 1
+// 2: remote invites (requests carry a purpose and role).
+export const CLIENT_API_LEVEL = 2
 export const clientHeader = (): string => `riselight-${Capacitor.getPlatform()}; api=${CLIENT_API_LEVEL}`
 
 const request = async <T>(
@@ -55,8 +60,8 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string }
-  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable')
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: InviteProblem | 'use_link' }
+  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason)
   return payload as T
 }
 
@@ -79,18 +84,56 @@ export const redeemPairingInvite = (
 export const getPairingStatus = async (
   requestId: string,
   deviceSecret: string
-): Promise<{ status: 'pending' | 'approved' | 'rejected'; credential?: DeviceCredential }> => request(
+): Promise<{
+  status: 'pending' | 'approved' | 'rejected'
+  credential?: DeviceCredential
+  /** With 'pending': nobody approved it in time, and nobody can now. */
+  expired?: boolean
+  /** With 'rejected': the invitation itself was cancelled. */
+  cancelled?: boolean
+}> => request(
   `/pairing-requests/${encodeURIComponent(requestId)}`,
   { headers: { 'x-pairing-device-secret': deviceSecret } }
 )
 
+export interface JoinRequestAccepted {
+  requestId: string
+  fingerprint: string
+  status: 'pending'
+  // Absent when the invitation was the nursery's in-person code.
+  kind?: 'member' | 'device'
+  inviterName?: string | null
+  expiresAt?: string
+}
+
+/** Spends an invitation sent from a parent's phone on a request to join. */
+export const askToJoin = (
+  invite: { token?: string; code?: string },
+  deviceName: string,
+  deviceSecret: string
+): Promise<JoinRequestAccepted> => request('/pairing-invites/redeem', {
+  method: 'POST',
+  body: JSON.stringify({ ...(invite.token ? { invite: invite.token } : { code: invite.code }), deviceName, deviceSecret })
+})
+
+export const getFamilyInvites = (credential: DeviceCredential): Promise<FamilyInvitesResponse> =>
+  request('/family-invites', {}, credential)
+
+export const createFamilyInvite = (invite: CreateFamilyInvite, credential: DeviceCredential): Promise<CreatedFamilyInvite> =>
+  request('/family-invites', { method: 'POST', body: JSON.stringify(invite) }, credential)
+
+export const cancelFamilyInvite = (id: string, credential: DeviceCredential): Promise<{ cancelled: true }> =>
+  request(`/family-invites/${encodeURIComponent(id)}`, { method: 'DELETE' }, credential)
+
 export const decidePairing = (
   requestId: string,
   action: 'approve' | 'reject',
-  credential: DeviceCredential
+  credential: DeviceCredential,
+  /** The six digits on the new phone; needed to approve a remote request. */
+  code?: string
 ): Promise<{ status: string; deviceId?: string; role?: string }> => request(
   `/pairing-requests/${encodeURIComponent(requestId)}`,
-  { method: 'POST', body: JSON.stringify({ action }) },
+  { method: 'POST', body: JSON.stringify({ action, code }) },
   credential
 )
 
@@ -98,7 +141,19 @@ export const getFamilyDevices = (
   credential: DeviceCredential
 ): Promise<{ devices: FamilyDevice[]; pending: PairingRequest[] }> => request('/family-devices', {}, credential)
 
-export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Promise<{ revoked: true }> => request(
+export interface Revoked {
+  revoked: true
+  /** False when a live view may still be open. Absent from older servers. */
+  disconnected?: boolean
+}
+
+export const removeFamilyMember = (memberId: string, credential: DeviceCredential): Promise<Revoked> => request(
+  `/family-devices?member=${encodeURIComponent(memberId)}`,
+  { method: 'DELETE' },
+  credential
+)
+
+export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Promise<Revoked> => request(
   `/family-devices/${encodeURIComponent(id)}`,
   { method: 'DELETE' },
   credential

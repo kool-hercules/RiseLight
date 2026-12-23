@@ -1,3 +1,14 @@
+import type { PairingRequest } from '../types/monitor'
+
+/**
+ * Whether a request came from the code on the nursery's own screen, which is
+ * what the slot is for. Someone invited from a parent's phone may wait for
+ * hours, and must not take the slot (or the code on it) meanwhile. Servers
+ * before remote invites send no purpose and know only the in-person kind.
+ */
+export const isInPersonRequest = (request: Pick<PairingRequest, 'purpose'>): boolean =>
+  (request.purpose ?? 'nursery_pairing') === 'nursery_pairing'
+
 // What the pairing slot shows. Every view renders inside the same fixed-size
 // box, so moving between them (a code appears, a parent scans it, a request is
 // approved) never moves anything else on the screen.

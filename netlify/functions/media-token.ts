@@ -26,7 +26,7 @@ const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nur
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
   const auth = await authenticate(request)
-  const { device } = auth
+  const { device, member } = auth
   const { purpose, nurseryId } = await optionsOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth, nurseryId).catch(async error => {
@@ -44,7 +44,8 @@ export default endpoint(async (request, context) => {
     // Short-lived: LiveKit refreshes tokens for connected participants, so
     // this only bounds how long a leaked or revoked token can start a join.
     ttl: '2m',
-    metadata: JSON.stringify({ role: device.role })
+    // expire-sitters.ts reads accessExpiresAt to end a sitter's open connection.
+    metadata: JSON.stringify({ role: device.role, ...(member?.access_expires_at ? { accessExpiresAt: member.access_expires_at } : {}) })
   })
   access.addGrant({
     roomJoin: true,

@@ -44,6 +44,10 @@ export const clientVersion = (request: Request): string | null => {
   return CLIENT_VERSION.test(value) ? value : null
 }
 
+/** The CLIENT_API_LEVEL a request was made with; 0 for clients that don't say. */
+export const clientApiLevel = (request: Request): number =>
+  Number(/; api=(\d{1,4})$/.exec(clientVersion(request) ?? '')?.[1] ?? 0)
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SECRET = /^[A-Za-z0-9_-]{40,64}$/
 
@@ -64,7 +68,11 @@ export const liveKitConfig = () => ({
 
 export const roomService = (): RoomServiceClient => {
   const config = liveKitConfig()
-  return new RoomServiceClient(config.url.replace(/^ws/, 'http'), config.apiKey, config.apiSecret)
+  // Seconds per attempt; the SDK's default is 10. On LiveKit Cloud it tries up to
+  // three regions, but only once if this is under 5. With region discovery and
+  // pauses one call can then take 17.6 s, so callers set their own limit on the
+  // whole (see rooms.ts).
+  return new RoomServiceClient(config.url.replace(/^ws/, 'http'), config.apiKey, config.apiSecret, { requestTimeout: 5 })
 }
 
 export const opaqueSecret = (): string => randomBytes(32).toString('base64url')
@@ -87,10 +95,8 @@ export const validName = (name: unknown): string => {
  * nursery and a deleted family, all in the same statement that records
  * last-seen and the client version. With an action, also checks permission.
  *
- * An expired sitter is refused here the moment the window ends.
- * expire_sitters() (0002) then revokes their devices and rotates rooms, but
- * nothing schedules it yet: no flow can create a sitter until sitter invites
- * ship (F3), which must add the schedule along with them.
+ * An expired sitter is refused here the moment the window ends; the scheduled
+ * expire-sitters.ts then revokes their devices and ends open connections.
  */
 export const authenticate = async (request: Request, action?: FamilyAction): Promise<AuthContext> => {
   const header = request.headers.get('authorization') ?? ''
@@ -175,12 +181,17 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
   return context
 }
 
-export const enforceRateLimit = async (key: string, maximumHits: number, windowSeconds = 300): Promise<void> => {
+/** Counts a hit; false once the limit is reached. */
+export const consumeRateLimit = async (key: string, maximumHits: number, windowSeconds = 300): Promise<boolean> => {
   const [row] = await query<{ allowed: boolean }>(
     'select consume_monitor_rate_limit($1, $2, $3) as allowed',
     [key, windowSeconds, maximumHits]
   )
-  if (!row?.allowed) throw new HttpError(429, 'Too many requests')
+  return row?.allowed === true
+}
+
+export const enforceRateLimit = async (key: string, maximumHits: number, windowSeconds = 300): Promise<void> => {
+  if (!await consumeRateLimit(key, maximumHits, windowSeconds)) throw new HttpError(429, 'Too many requests')
 }
 
 export const fingerprint = (invite: string, requestId: string): string => {

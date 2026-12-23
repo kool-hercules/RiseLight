@@ -31,12 +31,14 @@ const family = {
   initialize: vi.fn(async () => undefined),
   refresh: vi.fn(async () => undefined),
   makeInvite: vi.fn(async () => undefined),
-  decide: vi.fn(async (_id: string, _action: string) => undefined),
+  decide: vi.fn(async (_id: string, _action: string, _code?: string): Promise<boolean | void> => undefined),
   isDeciding: vi.fn((_id: string) => false),
   revoke: vi.fn(async () => undefined),
+  removePerson: vi.fn(async () => undefined),
   forget: vi.fn()
 }
 
+vi.mock('../components/family/FamilyInvites.vue', () => ({ default: { template: '<div data-testid="family-invites" />' } }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => family }))
 
 const stubs = { NuxtLink: { template: '<a><slot /></a>' } }
@@ -159,6 +161,92 @@ describe('PeopleSection', () => {
     await revokeButtons[0].trigger('click')
     expect(family.revoke).toHaveBeenCalledWith('old')
     wrapper.unmount()
+  })
+
+  describe('someone with several phones', () => {
+    const base = { role: 'viewer', accessRole: 'caregiver', lastSeenAt: null, online: false, current: false, revokedAt: null, canRevoke: true }
+    const nana = [
+      { ...base, id: 'phone', displayName: 'Nana iPhone', memberId: 'nana', memberName: 'Nana', canRemoveMember: true },
+      { ...base, id: 'joe', displayName: 'Joe', memberId: 'joe', memberName: 'Joe', canRemoveMember: true },
+      { ...base, id: 'tablet', displayName: 'Nana iPad', memberId: 'nana', memberName: 'Nana', canRemoveMember: true, online: true }
+    ]
+    const open = (devices: unknown[]) => {
+      family.devices.value = devices
+      return mount(PeopleSection, { props: { enabled: true }, global: { stubs } })
+    }
+
+    it('is listed once, with their phones', () => {
+      const wrapper = open(nana)
+      expect(wrapper.findAll('ul[aria-label="Who has access"] > li')).toHaveLength(2)
+      expect(wrapper.find('ul[aria-label="Nana’s phones"]').text()).toMatch(/Nana iPhone.*Nana iPad/s)
+      expect(wrapper.text()).toContain('Caregiver, 2 phones')
+      wrapper.unmount()
+    })
+
+    it('warns that the other phones keep watching before revoking one', async () => {
+      const wrapper = open(nana)
+      await wrapper.find('[aria-label="Revoke Nana iPhone"]').trigger('click')
+      expect(family.revoke).not.toHaveBeenCalled()
+      expect(wrapper.find('[aria-label="Revoke Nana iPhone?"]').text()).toContain('Nana iPad keeps access')
+      await buttonNamed(wrapper, 'Revoke this phone')!.trigger('click')
+      expect(family.revoke).toHaveBeenCalledWith('phone')
+      wrapper.unmount()
+    })
+
+    it('can be removed as a person, after a second tap', async () => {
+      const wrapper = open(nana)
+      await wrapper.find('[aria-label="Remove person: Nana"]').trigger('click')
+      expect(wrapper.find('[aria-label="Remove Nana?"]').text()).toContain('All 2 of their phones stop')
+      expect(family.removePerson).not.toHaveBeenCalled()
+      await buttonNamed(wrapper, 'Yes, remove')!.trigger('click')
+      expect(family.removePerson).toHaveBeenCalledWith('nana')
+      wrapper.unmount()
+    })
+
+    it('on the nursery, which cannot remove people, says to revoke each phone', async () => {
+      const wrapper = open(nana.map(device => ({ ...device, canRemoveMember: false })))
+      expect(wrapper.text()).not.toContain('Remove person')
+      await wrapper.find('[aria-label="Revoke Nana iPad"]').trigger('click')
+      expect(wrapper.text()).toContain('revoke each phone')
+      wrapper.unmount()
+    })
+  })
+
+  it('keeps people invited from a phone out of the pairing slot, in cards under the list', async () => {
+    family.pending.value = [{ ...request, id: 'remote', displayName: 'Grandma', purpose: 'member', role: 'caregiver', canDecide: true }]
+    const wrapper = mount(PeopleSection, { props: { enabled: true }, global: { stubs } })
+    expect(wrapper.findComponent(PairingSlot).text()).not.toContain('Grandma')
+    const card = wrapper.find('[data-testid="join-request"]')
+    expect(card.text()).toContain('Grandma wants to join')
+    // Nothing above the card may move while its code is typed.
+    const phone = (id: string) => ({ id, displayName: `Phone ${id}`, role: 'viewer', memberId: id, memberName: `Phone ${id}`, online: false, current: false, revokedAt: null })
+    family.devices.value = [phone('a')]
+    await flushPromises()
+    const people = () => wrapper.findAll('ul[aria-label="Who has access"] > li').length
+    expect(people()).toBe(1)
+    await card.find('input').trigger('focus')
+    await card.find('input').setValue('482109')
+    family.devices.value = [phone('a'), phone('b')]
+    await flushPromises()
+    expect(people()).toBe(1)
+
+    family.decide.mockResolvedValueOnce(true)
+    await card.find('form').trigger('submit')
+    await flushPromises()
+    expect(family.decide).toHaveBeenCalledWith('remote', 'approve', '482109')
+    expect(people()).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('invites remotely on a parent’s phone, monitor on or off', async () => {
+    const nursery = family.credential.value
+    family.credential.value = { ...nursery as object, role: 'owner' }
+    const wrapper = mount(PeopleSection, { props: { enabled: false }, global: { stubs } })
+    expect(wrapper.find('[data-testid="family-invites"]').exists()).toBe(true)
+    expect(wrapper.findComponent(PairingSlot).exists()).toBe(false)
+    expect(buttonNamed(wrapper, 'Go to Nurseries')).toBeUndefined()
+    wrapper.unmount()
+    family.credential.value = nursery
   })
 
   it('points to Nurseries while the monitor is off', async () => {

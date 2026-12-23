@@ -54,8 +54,9 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **Customizable**: per-phase colour and brightness with a live full-screen
   **preview**, story-time length, wake-up window, how long okay to get up shows.
 - **Private family monitor**: an optional nursery camera and microphone stream
-  for approved family devices. Pairing uses a one-time QR invitation,
-  an approval fingerprint, and individually revocable device access. Media is
+  for approved family devices. Pair in the room with a one-time QR code, or
+  invite someone from your own phone with a link; either way a person approves
+  them first, and each device can be revoked on its own. Media is
   live only and is never recorded by RiseLight.
 
 ## How it works
@@ -117,7 +118,8 @@ count against Netlify's limits.
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
-rejoin.
+rejoin. If the room can't be closed at that moment, the app says so and
+`expire-sitters` closes it within 15 minutes.
 
 The nursery device enables **Baby monitor** in Settings > Nurseries, then
 invites and approves parents in Settings > People & invites. The first approved
@@ -147,6 +149,55 @@ A family can have several nurseries, each with its own device:
 
 A family with one nursery sees no buttons and no room names in alerts. There is
 no way to remove a nursery yet, only to rename it or replace its device.
+
+### Inviting someone from your phone
+
+An owner or admin can invite another adult without touching the nursery device:
+
+1. On your phone, open the monitor's ••• button (or Settings > People &
+   invites) and tap **Invite someone**. Pick what they can do and how long the
+   invitation works (1 hour, 24 hours or 7 days), then share the link, or read
+   out the short code (`RL-XXXXX-XXXXX`).
+2. They open the link on their own phone (or type the code at `/join/`), enter
+   their name, and see a six-digit code. They can close the page and come back;
+   the request waits up to 24 hours.
+3. Your ••• button shows a badge. Call them, type the code they read out, and
+   tap Approve. There is no push notification, so open RiseLight to see it.
+
+Your phone never shows what the code should be, and the server never sends it
+to anyone who can approve, so it can only come from the person joining. The
+fifth wrong code turns that request down (others are unaffected), and a new
+invitation is needed. Turning someone down takes one tap and no code. Pairing in
+the room is different: there you compare the code on both screens.
+
+| Role | Watch and listen | Add their own phone | Invite, approve, revoke |
+|---|---|---|---|
+| Owner (one) | yes | yes | everyone |
+| Admin | yes | yes | caregivers and babysitters |
+| Caregiver | yes | yes | no |
+| Babysitter | until a set time | no | no |
+
+The nursery device can approve any request, admins included, because being in
+the room is the original proof of trust. It can revoke any phone, but only a
+phone can remove a person. Older nursery builds don't show remote requests;
+approve those on a phone. Older phone builds show them but can't send a code, so
+the server refuses and says to update.
+
+**Who has access** lists people, with their phones under them. Revoke ends one
+phone and leaves the person's others; **Remove person** ends all of them.
+
+An invitation works once and gives nothing until someone approves it. The
+server stores only hashes of the link's token and the code, so they can't be
+shown again: cancel a lost invitation and make another. The token travels in
+the link's fragment (`#i=`), which browsers never send to a server, and the
+join page removes it from the address bar at once. When a babysitter's time is
+up they can't reconnect, and `expire-sitters` (a Netlify scheduled function,
+every five minutes) closes a view that is still open. It closes only rooms with
+someone in them who has lost access, or that a nursery has moved on from, and
+tries again on the next run if that fails.
+
+**Add another phone of mine** does the same for your own second device, with a
+15-minute invitation.
 
 Monitor credentials are stored in the iOS Keychain. The web fallback uses
 local storage for development and foreground-only viewing, so production family
@@ -211,7 +262,8 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   first-run hand-off, offline launch from the service worker, the monitor's
   privacy rules (the worker never caches API responses; leaving a family
   removes the device secret and any cached API response), and the mobile
-  audio-unlock tap, plus the security headers (`e2e/securityHeaders.spec.ts`).
+  audio-unlock tap, plus joining from an invitation (`e2e/join.spec.ts`) and the
+  security headers (`e2e/securityHeaders.spec.ts`).
   They run against the static `npm run generate` build, served with its
   `_headers` (so under the production CSP) on a port in 4310-4909 picked from
   the checkout's path, so parallel worktrees don't collide (override with
@@ -224,6 +276,12 @@ npx playwright install chromium   # once
 npm run e2e         # generate + browser tests
 npx playwright test e2e/offline.spec.ts   # one spec, against the last build
 ```
+
+The API tests that need Postgres (`tests/familyInvites.test.ts`,
+`tests/monitorDatabase.test.ts` and others) are skipped unless
+`MONITOR_TEST_DATABASE_URL` points at a disposable database; CI always runs
+them. Never use a deploy preview for this: previews share the production
+database.
 
 Notes: the audio spec runs against Chromium's real autoplay policy. Playwright
 grants the page a user activation whenever it runs script there (evaluate,

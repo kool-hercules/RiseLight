@@ -42,8 +42,25 @@ export const only = (request: Request, methods: string[]): void => {
   if (!methods.includes(request.method)) throw new HttpError(405, 'Method not allowed')
 }
 
-export const clientIp = (request: Request, context: Context): string =>
+// One IPv6 customer holds at least a /64 (2^64 addresses), so rate limits that
+// counted single addresses would limit nobody.
+const networkOf = (ip: string): string => {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)
+  if (mapped) return mapped[1]
+  if (!ip.includes(':')) return ip
+  const [head, tail] = ip.toLowerCase().split('%')[0].split('::')
+  const groups = head ? head.split(':') : []
+  if (tail !== undefined) {
+    const end = tail ? tail.split(':') : []
+    groups.push(...Array(Math.max(0, 8 - groups.length - end.length)).fill('0'), ...end)
+  }
+  return `${groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':')}::/64`
+}
+
+/** Who to count a request against: an IPv4 address, or an IPv6 /64. */
+export const clientIp = (request: Request, context: Context): string => networkOf(
   context.ip || request.headers.get('x-nf-client-connection-ip') || request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+)
 
 // The native apps load from these origins and call the hosted API cross-origin.
 // The web app is same-origin and needs no CORS. Extra origins (e.g. a local

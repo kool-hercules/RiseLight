@@ -1,0 +1,173 @@
+// @vitest-environment happy-dom
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+
+const store = vi.hoisted(() => new Map<string, unknown>())
+const api = vi.hoisted(() => ({ askToJoin: vi.fn(), getPairingStatus: vi.fn() }))
+
+vi.mock('@aparajita/capacitor-secure-storage', () => ({
+  KeychainAccess: { whenUnlockedThisDeviceOnly: 1, afterFirstUnlockThisDeviceOnly: 2 },
+  SecureStorage: {
+    setKeyPrefix: async () => undefined,
+    setSynchronize: async () => undefined,
+    setDefaultKeychainAccess: async () => undefined,
+    get: async (key: string) => store.get(key) ?? null,
+    set: async (key: string, value: unknown) => { store.set(key, value) },
+    remove: async (key: string) => store.delete(key)
+  }
+}))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
+
+const KEY = 'riselight-pending-join-v1'
+const token = 't'.repeat(43)
+const accepted = {
+  requestId: 'r1', fingerprint: '482109', status: 'pending', kind: 'member', inviterName: 'Evan',
+  expiresAt: new Date(Date.now() + 86_400_000).toISOString()
+}
+const credential = { deviceId: 'd', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Grandma' }
+
+// The credential and pending request live in module state, so each test starts
+// from fresh modules, as a fresh app launch would.
+const launch = async () => {
+  vi.resetModules()
+  const { useJoinFamily } = await import('../composables/useJoinFamily')
+  const { MonitorApiError } = await import('../utils/monitorApi')
+  let join!: ReturnType<typeof useJoinFamily>
+  const wrapper = mount(defineComponent({ setup: () => { join = useJoinFamily(); return () => null } }))
+  return { join, wrapper, MonitorApiError }
+}
+
+beforeEach(() => {
+  store.clear()
+  vi.clearAllMocks()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  api.askToJoin.mockResolvedValue(accepted)
+  api.getPairingStatus.mockResolvedValue({ status: 'pending' })
+})
+afterEach(() => { vi.useRealTimers() })
+
+describe('joining a family', () => {
+  it('asks, waits, and stores the credential once approved', async () => {
+    const { join, wrapper } = await launch()
+    await join.start({ token })
+    expect(join.step.value).toBe('ready')
+    expect(api.askToJoin).not.toHaveBeenCalled()
+
+    await join.ask('Grandma')
+    expect(join.step.value).toBe('waiting')
+    const secret = api.askToJoin.mock.calls[0][2]
+    expect(store.get(KEY)).toMatchObject({ requestId: 'r1', secret, inviterName: 'Evan' })
+    // The spent invitation is not kept anywhere.
+    expect(JSON.stringify([...store])).not.toContain(token)
+
+    api.getPairingStatus.mockResolvedValue({ status: 'approved', credential })
+    await vi.advanceTimersByTimeAsync(6_000)
+    await flushPromises()
+    expect(api.getPairingStatus).toHaveBeenLastCalledWith('r1', secret)
+    expect(join.step.value).toBe('joined')
+    expect(store.has(KEY)).toBe(false)
+    expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'd' })
+    wrapper.unmount()
+  })
+
+  it('picks up a waiting request after the app was closed, without a link', async () => {
+    const first = await launch()
+    await first.join.start({ token })
+    await first.join.ask('Grandma')
+    first.wrapper.unmount()
+
+    const { join, wrapper } = await launch()
+    await join.start(null)
+    expect(join.step.value).toBe('waiting')
+    expect(join.request.value?.fingerprint).toBe('482109')
+    wrapper.unmount()
+  })
+
+  it('retries with the same secret after a lost answer, so the invitation still works', async () => {
+    const { join, wrapper, MonitorApiError } = await launch()
+    await join.start({ token })
+    api.askToJoin.mockRejectedValueOnce(new MonitorApiError(0, 'offline'))
+    await join.ask('Grandma')
+    expect(join.step.value).toBe('ready')
+    expect(join.error.value).toContain('Check your connection')
+    await join.ask('Grandma')
+    expect(api.askToJoin.mock.calls[1][2]).toBe(api.askToJoin.mock.calls[0][2])
+    expect(join.step.value).toBe('waiting')
+    wrapper.unmount()
+  })
+
+  it.each(['expired', 'used', 'cancelled', 'unavailable', 'unknown'] as const)('explains an invitation that is %s', async reason => {
+    const { join, wrapper, MonitorApiError } = await launch()
+    await join.start({ token })
+    api.askToJoin.mockRejectedValueOnce(new MonitorApiError(410, 'gone', reason))
+    await join.ask('Grandma')
+    expect(join.step.value).toBe('problem')
+    expect(join.problem.value).toBe(reason)
+    wrapper.unmount()
+  })
+
+  it.each([
+    [{ status: 'rejected' }, 'declined'],
+    [{ status: 'rejected', cancelled: true }, 'cancelled'],
+    [{ status: 'pending', expired: true }, 'unanswered']
+  ])('ends the wait on %o', async (answer, problem) => {
+    const { join, wrapper } = await launch()
+    await join.start({ token })
+    await join.ask('Grandma')
+    api.getPairingStatus.mockResolvedValue(answer)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(join.problem.value).toBe(problem)
+    expect(store.has(KEY)).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('points to the link when codes are blocked for everyone, keeping the invitation', async () => {
+    const { join, wrapper, MonitorApiError } = await launch()
+    await join.start({ code: '7K2M9QXDPA' })
+    api.askToJoin.mockRejectedValueOnce(new MonitorApiError(429, 'Open the invitation link instead', 'use_link'))
+    await join.ask('Grandma')
+    expect(join.step.value).toBe('ready')
+    expect(join.error.value).toBe('Open the invitation link instead')
+    wrapper.unmount()
+  })
+
+  it('keeps waiting through an outage', async () => {
+    const { join, wrapper, MonitorApiError } = await launch()
+    await join.start({ token })
+    await join.ask('Grandma')
+    api.getPairingStatus.mockRejectedValueOnce(new MonitorApiError(503, 'down'))
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(join.step.value).toBe('waiting')
+    expect(join.error.value).toContain('Still trying')
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(join.error.value).toBeNull()
+    expect(store.has(KEY)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('ignores an approval that arrives after they stopped waiting', async () => {
+    const { join, wrapper } = await launch()
+    await join.start({ token })
+    await join.ask('Grandma')
+    let answer!: (value: unknown) => void
+    api.getPairingStatus.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    await vi.advanceTimersByTimeAsync(6_000)
+    await join.giveUp()
+    answer({ status: 'approved', credential })
+    await flushPromises()
+    expect(join.step.value).toBe('enter')
+    expect(store.size).toBe(0)
+    wrapper.unmount()
+  })
+
+  it.each([['viewer', 'member'], ['owner', 'member'], ['monitor', 'nursery']])('never spends an invitation on a device that is already a %s', async (role, step) => {
+    store.set('riselight-monitor-credential-v1', { ...credential, role })
+    const { join, wrapper } = await launch()
+    await join.start({ token })
+    expect(join.step.value).toBe(step)
+    await join.ask('Grandma')
+    expect(api.askToJoin).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})

@@ -1,0 +1,199 @@
+import { computed, onBeforeUnmount, readonly, ref } from 'vue'
+import type { InviteProblem } from '../types/monitor'
+import { askToJoin, getPairingStatus, MonitorApiError } from '../utils/monitorApi'
+import { randomSecret } from '../utils/monitorSecurity'
+import type { JoinInvite } from '../utils/joinInvite'
+import { useMonitorCredential } from './useMonitorCredential'
+import { usePendingJoin } from './usePendingJoin'
+
+// The invited person's side: spend the invitation on a request, wait for an
+// approval that may take hours, and store the credential it brings.
+
+export type JoinProblem = InviteProblem | 'declined' | 'unanswered'
+export type JoinStep = 'loading' | 'member' | 'nursery' | 'enter' | 'ready' | 'waiting' | 'joined' | 'problem'
+
+/** Quick while they are likely watching for it, then easier on the server. */
+export const joinPollDelay = (waitedMs: number): number => {
+  if (waitedMs < 2 * 60_000) return 6_000
+  if (waitedMs < 10 * 60_000) return 15_000
+  return 60_000
+}
+
+export const useJoinFamily = () => {
+  const credentials = useMonitorCredential()
+  const pending = usePendingJoin()
+  const step = ref<JoinStep>('loading')
+  const invite = ref<JoinInvite | null>(null)
+  const problem = ref<JoinProblem | null>(null)
+  const error = ref<string | null>(null)
+  const asking = ref(false)
+  // One secret per invitation, so asking again after a lost answer gets the
+  // same request back instead of "already used".
+  let secret = randomSecret()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let waitingSince = 0
+  let checking = false
+  let disposed = false
+  // Bumped when the request is given up or replaced, so an answer still in
+  // flight for it is ignored.
+  let generation = 0
+
+  const stopPolling = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = null
+  }
+
+  const schedule = (): void => {
+    stopPolling()
+    // Hidden pages don't poll; coming back checks at once.
+    if (disposed || step.value !== 'waiting' || document.visibilityState !== 'visible') return
+    timer = setTimeout(() => { void check() }, joinPollDelay(Date.now() - waitingSince))
+  }
+
+  const fail = async (reason: JoinProblem): Promise<void> => {
+    stopPolling()
+    invite.value = null
+    problem.value = reason
+    step.value = 'problem'
+    await pending.clear().catch(() => undefined)
+  }
+
+  const check = async (): Promise<void> => {
+    const request = pending.pendingJoin.value
+    if (!request || checking || step.value !== 'waiting') return
+    checking = true
+    const current = generation
+    try {
+      const answer = await getPairingStatus(request.requestId, request.secret)
+      if (current !== generation || disposed) return
+      error.value = null
+      if (answer.status === 'approved' && answer.credential) {
+        await credentials.save(answer.credential)
+        await pending.clear().catch(() => undefined)
+        step.value = 'joined'
+      } else if (answer.status === 'rejected') {
+        await fail(answer.cancelled ? 'cancelled' : 'declined')
+      } else if (answer.expired) {
+        await fail('unanswered')
+      }
+    } catch (cause) {
+      if (current !== generation || disposed) return
+      // The request is gone for good; anything else (offline, busy, secure
+      // storage locked) is worth another try, and approval keeps.
+      if (cause instanceof MonitorApiError && cause.status === 404) await fail('unanswered')
+      else error.value = 'Can’t check right now. Still trying.'
+    } finally {
+      checking = false
+      schedule()
+    }
+  }
+
+  const onVisible = (): void => {
+    if (document.visibilityState === 'visible') void check()
+    else stopPolling()
+  }
+
+  const wait = (): void => {
+    problem.value = null
+    error.value = null
+    waitingSince = Date.now()
+    step.value = 'waiting'
+  }
+
+  const showInvite = (next: JoinInvite | null): void => {
+    if (next && (next.token !== invite.value?.token || next.code !== invite.value?.code)) secret = randomSecret()
+    invite.value = next
+    problem.value = null
+    error.value = null
+    step.value = next ? 'ready' : 'enter'
+  }
+
+  /** Works out where this device stands, given an invitation it may have been opened with. */
+  const start = async (opened: JoinInvite | null): Promise<void> => {
+    document.addEventListener('visibilitychange', onVisible)
+    await credentials.load()
+    if (disposed) return
+    const role = credentials.credential.value?.role
+    if (role) {
+      step.value = role === 'monitor' ? 'nursery' : 'member'
+      return
+    }
+    const waiting = await pending.load()
+    if (disposed) return
+    if (waiting) {
+      // Reopening the link after asking lands here: its invitation is spent on
+      // this very request. A different one is offered from the waiting screen.
+      invite.value = opened
+      wait()
+      void check()
+      return
+    }
+    showInvite(opened)
+  }
+
+  const ask = async (name: string): Promise<void> => {
+    const using = invite.value
+    if (!using || asking.value) return
+    asking.value = true
+    error.value = null
+    try {
+      const accepted = await askToJoin(using, name, secret)
+      invite.value = null
+      try {
+        await pending.save({
+          requestId: accepted.requestId,
+          secret,
+          fingerprint: accepted.fingerprint,
+          inviterName: accepted.inviterName ?? null,
+          forOwnPhone: accepted.kind === 'device',
+          expiresAt: accepted.expiresAt ?? new Date(Date.now() + 30 * 60_000).toISOString()
+        })
+      } catch {
+        // Storage refused: it still works as long as this page stays open.
+      }
+      if (disposed) return
+      wait()
+      schedule()
+    } catch (cause) {
+      const reason = cause instanceof MonitorApiError ? cause.reason : undefined
+      if (reason === 'use_link') error.value = (cause as Error).message
+      else if (reason) await fail(reason)
+      else if (cause instanceof MonitorApiError && cause.status === 429) error.value = 'Too many tries. Wait a few minutes, then try again.'
+      else if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) error.value = cause.message
+      else error.value = 'Couldn’t reach RiseLight. Check your connection and try again.'
+    } finally {
+      asking.value = false
+    }
+  }
+
+  /** Stops waiting. Whoever sent the invitation can still see the request. */
+  const giveUp = async (): Promise<void> => {
+    generation += 1
+    stopPolling()
+    const next = invite.value
+    await pending.clear().catch(() => undefined)
+    showInvite(next)
+  }
+
+  onBeforeUnmount(() => {
+    disposed = true
+    stopPolling()
+    document.removeEventListener('visibilitychange', onVisible)
+  })
+
+  return {
+    step: readonly(step),
+    problem: readonly(problem),
+    error: readonly(error),
+    asking: readonly(asking),
+    request: pending.pendingJoin,
+    hasAnotherInvite: computed(() => step.value === 'waiting' && invite.value !== null),
+    forOwnPhone: computed(() => invite.value?.forOwnPhone === true),
+    byCode: computed(() => invite.value?.code !== undefined),
+    start,
+    showInvite,
+    ask,
+    giveUp,
+    checkNow: check
+  }
+}

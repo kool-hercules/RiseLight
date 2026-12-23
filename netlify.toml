@@ -39,6 +39,16 @@
   status = 200
 
 [[redirects]]
+  from = "/family-invites"
+  to = "/.netlify/functions/family-invites"
+  status = 200
+
+[[redirects]]
+  from = "/family-invites/:id"
+  to = "/.netlify/functions/family-invites?id=:id"
+  status = 200
+
+[[redirects]]
   from = "/media-token"
   to = "/.netlify/functions/media-token"
   status = 200

@@ -161,9 +161,14 @@ export const securityHeaders = ({ scriptHashes, connectOrigins, frameOrigins }) 
   'Cross-Origin-Opener-Policy': 'same-origin'
 })
 
+// iOS reads this to learn that invitation links open the app. It has no file
+// extension, so it needs its type spelled out.
+export const APP_LINKS_PATH = '/.well-known/apple-app-site-association'
+
 /** Netlify `_headers` file contents applying the headers to every path. */
 export const headersFile = headers =>
-  `/*\n${Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`).join('\n')}\n`
+  `/*\n${Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`).join('\n')}\n` +
+  `${APP_LINKS_PATH}\n  Content-Type: application/json\n`
 
 const htmlFiles = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
   const path = join(dir, entry.name)
