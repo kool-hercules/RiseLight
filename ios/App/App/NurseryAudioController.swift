@@ -329,7 +329,7 @@ final class NurseryAudioController: NSObject {
         request.setValue("Device \(credential.deviceId).\(credential.secret)", forHTTPHeaderField: "authorization")
         // Same client tag as utils/monitorApi.ts, so the server stops counting
         // this device as a legacy client.
-        request.setValue("riselight-ios; api=1", forHTTPHeaderField: "x-riselight-client")
+        request.setValue("riselight-ios; api=2", forHTTPHeaderField: "x-riselight-client")
         request.httpBody = Data(#"{"purpose":"audio"}"#.utf8)
         do {
             let (body, response) = try await URLSession.shared.data(for: request)

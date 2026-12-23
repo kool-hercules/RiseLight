@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import { useCodeEntry } from '../composables/useCodeEntry'
 import { DEVICE_NOT_FOUND } from '../types/monitor'
 
 const api = vi.hoisted(() => {
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => {
   return {
     MonitorApiError,
     revokeFamilyDevice: vi.fn(),
+    removeFamilyMember: vi.fn(),
     getFamilyDevices: vi.fn(),
     bootstrapMonitor: vi.fn(),
     createPairingInvite: vi.fn(),
@@ -43,6 +45,20 @@ describe('useMonitorFamily.revoke', () => {
     expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
     expect(family.error.value).toBeNull()
     expect(family.busy.value).toBe(false)
+  })
+
+  it('says when a live view may still be open, for a phone and for a person', async () => {
+    const { STILL_OPEN } = await import('../composables/useMonitorFamily')
+    const family = useMonitorFamily()
+    api.revokeFamilyDevice.mockResolvedValue({ revoked: true, disconnected: false })
+    await family.revoke('old')
+    expect(family.error.value).toBe(STILL_OPEN)
+    api.removeFamilyMember.mockResolvedValue({ revoked: true, disconnected: true })
+    await family.removePerson('nana')
+    expect(family.error.value).toBeNull()
+    api.removeFamilyMember.mockResolvedValue({ revoked: true, disconnected: false })
+    await family.removePerson('nana')
+    expect(family.error.value).toBe(STILL_OPEN)
   })
 
   it('treats the server device-not-found 404 as already revoked', async () => {
@@ -130,10 +146,22 @@ describe('useMonitorFamily.decide', () => {
   it('shows an error instead of rejecting when the decision fails', async () => {
     api.decidePairing.mockRejectedValueOnce(new Error('Request expired'))
     const family = useMonitorFamily()
-    await expect(family.decide('request-1', 'approve')).resolves.toBeUndefined()
+    await expect(family.decide('request-1', 'approve')).resolves.toBe(false)
     expect(family.error.value).toBe('Request expired')
     expect(family.busy.value).toBe(false)
     expect(api.getFamilyDevices).not.toHaveBeenCalled()
+  })
+
+  it('sends the typed code, and shows a refusal on that card only', async () => {
+    api.decidePairing.mockRejectedValueOnce(new Error('That code doesn’t match. 4 tries left.'))
+    const family = useMonitorFamily()
+    family.forget()
+    expect(await family.decide('request-9', 'approve', '482109')).toBe(false)
+    expect(api.decidePairing).toHaveBeenCalledWith('request-9', 'approve', expect.anything(), '482109')
+    expect(family.error.value).toBeNull()
+    expect(useCodeEntry().errorOf('request-9')).toContain('4 tries left')
+    // It may have been turned down: the list says.
+    expect(api.getFamilyDevices).toHaveBeenCalledTimes(1)
   })
 
   it("leaves another action's error and busy flag alone, and clears only its own error", async () => {

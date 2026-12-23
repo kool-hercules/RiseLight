@@ -152,6 +152,30 @@ the web PWA). No-op on web, so the same code runs everywhere. Note: pin
 `@capacitor-community/keep-awake@^5` for Capacitor 6 — its major versions are
 offset (6.x/7.x target Capacitor 7).
 
+## Invitation links
+
+`https://riselight.netlify.app/join/#i=...` opens the app when it is installed,
+and the website when it isn't. The pieces:
+
+- `App.entitlements` has the associated domain `applinks:riselight.netlify.app`.
+  Automatic signing adds the capability to the App ID on the next archive, and
+  `release:ios` refuses an archive signed without it.
+- `public/.well-known/apple-app-site-association` names the app (team ID and
+  bundle ID) and claims `/join` only. `scripts/security-headers.mjs` serves it
+  as JSON. iOS fetches it through Apple's CDN when the app is installed or
+  updated, so the site must be deployed before the TestFlight build goes out.
+- `plugins/joinLinks.client.ts` hands the link to the join screen in memory
+  (`@capacitor/app`). On a device already in a family it only shows a notice, so
+  the nursery's camera or a live view keeps running. Sharing uses `@capacitor/share`.
+
+Builds from before this keep working; for them a link opens in Safari, which
+joins as a separate web device. Someone on an old build should update first.
+Moving to another domain means changing the entitlement, the check in
+`scripts/release-ios-checks.mjs` and shipping a new build.
+
+To check on a real iPhone: tap a link in Messages with the app closed, then
+with it open; both land on the join screen, once.
+
 ## TestFlight
 
 ```

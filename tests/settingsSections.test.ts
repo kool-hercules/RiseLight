@@ -49,6 +49,11 @@ describe('settings sections', () => {
       .toBe('2 phones waiting for approval')
     expect(sectionSummaries({ settings: { ...settings, monitorEnabled: false }, now, monitorState: 'disabled', devices: [], pendingCount: 0 }).people)
       .toBe('Turn on the monitor to invite')
+    // A parent's phone has no monitor of its own, and still runs the family.
+    const phone = { settings: { ...settings, monitorEnabled: false }, now, monitorState: 'disabled' as const, isParentDevice: true }
+    expect(sectionSummaries({ ...phone, devices: [], pendingCount: 1 }).people).toBe('1 phone waiting for approval')
+    expect(sectionSummaries({ ...phone, devices: [device({ id: 'a' })], pendingCount: 0 }).people).toBe('1 parent phone')
+    expect(sectionSummaries({ ...phone, devices: [], pendingCount: 0 }).people).toBe('Your family')
     expect(sectionSummaries({ settings: { ...settings, autoSchedule: false, ambientSound: null }, now, monitorState: 'connected', devices: [], pendingCount: 0 }))
       .toMatchObject({ light: 'Runs when you tap Start now', sound: 'Off' })
   })

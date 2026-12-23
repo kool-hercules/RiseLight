@@ -1,0 +1,13 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["476L6PFM8R.com.riselight.app"],
+        "components": [
+          { "/": "/join", "comment": "Invitations to a family" },
+          { "/": "/join/*", "comment": "Invitations to a family" }
+        ]
+      }
+    ]
+  }
+}

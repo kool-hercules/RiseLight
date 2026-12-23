@@ -42,18 +42,28 @@ export const marketingVersion = (pkg) => {
 }
 
 /** Entitlements every shipped build must be signed with. */
-export const REQUIRED_ENTITLEMENTS = ['com.apple.developer.usernotifications.time-sensitive']
+export const REQUIRED_ENTITLEMENTS = [
+  'com.apple.developer.usernotifications.time-sensitive',
+  'com.apple.developer.associated-domains'
+]
+
+// What each key must hold: `true`, or for the domains the site whose
+// invitation links open the app.
+const ENTITLEMENT_VALUE = {
+  'com.apple.developer.associated-domains': '<array>[\\s\\S]*?<string>applinks:riselight\\.netlify\\.app</string>[\\s\\S]*?</array>'
+}
 
 /**
  * The required entitlements missing from a signed app, given its entitlements
  * as `codesign -d --entitlements - --xml` prints them. Without Time Sensitive
  * the monitor's overnight warnings are held back by Focus, and the app can't
- * tell the parent (iOS reports the setting as not supported).
+ * tell the parent (iOS reports the setting as not supported). Without the
+ * associated domain invitation links open Safari instead of the app.
  * @param {string} entitlementsXml
  * @returns {string[]}
  */
 export const missingEntitlements = (entitlementsXml) =>
-  REQUIRED_ENTITLEMENTS.filter(key => !new RegExp(`<key>${key.replaceAll('.', '\\.')}</key>\\s*<true\\s*/>`).test(entitlementsXml))
+  REQUIRED_ENTITLEMENTS.filter(key => !new RegExp(`<key>${key.replaceAll('.', '\\.')}</key>\\s*${ENTITLEMENT_VALUE[key] ?? '<true\\s*/>'}`).test(entitlementsXml))
 
 /**
  * Why the working tree can't be uploaded, if it can't. Uploads come only from

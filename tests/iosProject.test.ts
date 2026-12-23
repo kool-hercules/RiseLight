@@ -89,6 +89,23 @@ describe('iOS time-sensitive notifications', () => {
   })
 })
 
+describe('iOS invitation links', () => {
+  it('claims the site’s links, and the site names this app for /join only', () => {
+    expect(read('ios/App/App/App.entitlements')).toMatch(/<key>com\.apple\.developer\.associated-domains<\/key>\s*<array>\s*<string>applinks:riselight\.netlify\.app<\/string>\s*<\/array>/)
+    const [details, ...others] = JSON.parse(read('public/.well-known/apple-app-site-association')).applinks.details
+    expect(others).toEqual([])
+    const team = project.match(/DEVELOPMENT_TEAM = (\w+);/)?.[1]
+    const bundle = project.match(/PRODUCT_BUNDLE_IDENTIFIER = (com\.riselight\.app);/)?.[1]
+    expect(details.appIDs).toEqual([`${team}.${bundle}`])
+    expect(details.components.map((component: Record<string, string>) => component['/'])).toEqual(['/join', '/join/*'])
+  })
+
+  it('has the plugins that open and share them', () => {
+    expect(read('ios/App/Podfile')).toContain("pod 'CapacitorApp'")
+    expect(read('ios/App/Podfile')).toContain("pod 'CapacitorShare'")
+  })
+})
+
 describe('iOS native media token request', () => {
   it('sends the same client tag as the web API client, so it is not counted as a legacy client', async () => {
     const { CLIENT_API_LEVEL } = await import('../utils/monitorApi')

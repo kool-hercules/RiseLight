@@ -1,7 +1,9 @@
 import { computed, getCurrentInstance, onBeforeUnmount, reactive, readonly, ref } from 'vue'
-import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
-import { DEVICE_NOT_FOUND } from '../types/monitor'
-import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
+import type { DeviceCredential, FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
+import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../types/monitor'
+import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, removeFamilyMember, revokeFamilyDevice, type Revoked } from '../utils/monitorApi'
+import { isInPersonRequest } from '../utils/pairingSlot'
+import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const devices = ref<FamilyDevice[]>([])
@@ -27,6 +29,9 @@ const INVITE_TTL_MS = 5 * 60_000
 // and the gap between the server stamping it and this device receiving it), so
 // a code is never shown alive after it has died.
 const INVITE_MARGIN_MS = 5_000
+
+// The access is gone, but the server could not close the live room.
+export const STILL_OPEN = 'Access ended, but an open view may last 15 minutes. Turn the nursery’s monitor off and on to end it now.'
 
 // Two clocks, kept apart. The countdown runs on THIS device's clock from the
 // moment the invite arrived plus the server's duration, so a device clock that
@@ -137,10 +142,10 @@ export const useMonitorFamily = () => {
       if (generation !== familyGeneration) return
       devices.value = response.devices
       pending.value = response.pending
-      // A request newer than the invitation means someone used it: the code is
+      // An in-person request newer than the invitation means someone used it: the code is
       // spent, so take it down and let the approve/reject card take its place.
       const createdAt = createdOnServerAt
-      if (createdAt !== null && response.pending.some(request => Date.parse(request.createdAt) >= createdAt)) {
+      if (createdAt !== null && response.pending.some(request => isInPersonRequest(request) && Date.parse(request.createdAt) >= createdAt)) {
         clearInvite()
       }
     } catch (cause) {
@@ -181,25 +186,35 @@ export const useMonitorFamily = () => {
     }
   }
 
-  const decide = async (requestId: string, action: 'approve' | 'reject'): Promise<void> => {
+  /** True once the answer is in. With a code, a failure is shown on that request's card instead of in `error`. */
+  const decide = async (requestId: string, action: 'approve' | 'reject', code?: string): Promise<boolean> => {
     const credential = credentials.credential.value
     // A double tap must not decide the same request twice. Other family
     // actions may still run meanwhile (approving while a code is being made).
-    if (!credential || deciding.has(requestId)) return
+    if (!credential || deciding.has(requestId)) return false
     deciding.add(requestId)
     const generation = familyGeneration
     try {
-      await decidePairing(requestId, action, credential)
+      await decidePairing(requestId, action, credential, code)
     } catch (cause) {
-      deciding.delete(requestId)
       // Left the family meanwhile: the error is about a family it's not in.
-      if (generation !== familyGeneration) return
+      if (generation !== familyGeneration) {
+        deciding.delete(requestId)
+        return false
+      }
       const message = cause instanceof Error
         ? cause.message
         : action === 'approve' ? 'Could not approve this device' : 'Could not reject this device'
-      decideErrors.set(requestId, message)
-      error.value = message
-      return
+      if (code !== undefined) {
+        useCodeEntry().fail(requestId, message)
+        // It may have been turned down, or answered by someone else.
+        await refresh()
+      } else {
+        decideErrors.set(requestId, message)
+        error.value = message
+      }
+      deciding.delete(requestId)
+      return false
     }
     const earlier = decideErrors.get(requestId)
     decideErrors.delete(requestId)
@@ -209,22 +224,24 @@ export const useMonitorFamily = () => {
     } finally {
       deciding.delete(requestId)
     }
+    return true
   }
 
-  const revoke = async (deviceId: string): Promise<void> => {
+  const endAccess = async (send: (credential: DeviceCredential) => Promise<Revoked>, alreadyGone: string, fallback: string): Promise<void> => {
     const credential = credentials.credential.value
     if (!credential || busy.value) return
     busy.value = true
     error.value = null
+    let stillOpen = false
     try {
-      await revokeFamilyDevice(deviceId, credential)
+      stillOpen = (await send(credential)).disconnected === false
     } catch (cause) {
       // The server's own 404 means the device is already revoked or gone, so
       // the refresh below drops it, which is what the nursery asked for. Any
       // other failure (including a generic 404 from a wrong host or route)
       // keeps its error and skips the refresh so the message is not replaced.
-      if (!(cause instanceof MonitorApiError && cause.status === 404 && cause.message === DEVICE_NOT_FOUND)) {
-        error.value = cause instanceof Error ? cause.message : 'Could not remove this device'
+      if (!(cause instanceof MonitorApiError && cause.status === 404 && cause.message === alreadyGone)) {
+        error.value = cause instanceof Error ? cause.message : fallback
         busy.value = false
         return
       }
@@ -234,7 +251,15 @@ export const useMonitorFamily = () => {
     } finally {
       busy.value = false
     }
+    if (stillOpen) error.value = STILL_OPEN
   }
+
+  const revoke = (deviceId: string): Promise<void> =>
+    endAccess(credential => revokeFamilyDevice(deviceId, credential), DEVICE_NOT_FOUND, 'Could not remove this device')
+
+  /** Removes a person, with every phone they have. */
+  const removePerson = (memberId: string): Promise<void> =>
+    endAccess(credential => removeFamilyMember(memberId, credential), MEMBER_NOT_FOUND, 'Could not remove this person')
 
   return {
     credential: credentials.credential,
@@ -256,6 +281,7 @@ export const useMonitorFamily = () => {
     decide,
     isDeciding: (requestId: string): boolean => deciding.has(requestId),
     revoke,
+    removePerson,
     forget
   }
 }

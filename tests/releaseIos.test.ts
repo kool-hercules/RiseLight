@@ -67,12 +67,18 @@ describe('release:ios entitlements', () => {
   const plist = (body: string) => `<?xml version="1.0"?><plist version="1.0"><dict>${body}</dict></plist>`
 
   it('passes an archive signed with Time Sensitive notifications', () => {
-    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.usernotifications.time-sensitive</key><true/>'))).toEqual([])
+    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.usernotifications.time-sensitive</key><true/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'))).toEqual([])
   })
 
   it('refuses one without it, or with it set to false', () => {
-    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
-    expect(missingEntitlements(plist('<key>com.apple.developer.usernotifications.time-sensitive</key><false/>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
+    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
+    expect(missingEntitlements(plist('<key>com.apple.developer.usernotifications.time-sensitive</key><false/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
+  })
+
+  it('refuses one that would not open invitation links', () => {
+    const timeSensitive = '<key>com.apple.developer.usernotifications.time-sensitive</key><true/>'
+    expect(missingEntitlements(plist(timeSensitive))).toEqual(['com.apple.developer.associated-domains'])
+    expect(missingEntitlements(plist(`${timeSensitive}<key>com.apple.developer.associated-domains</key><array><string>applinks:example.com</string></array>`))).toEqual(['com.apple.developer.associated-domains'])
   })
 })
 

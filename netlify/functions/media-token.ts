@@ -22,7 +22,7 @@ const purposeOf = async (request: Request): Promise<MediaPurpose> => {
 
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
-  const { device } = await authenticate(request)
+  const { device, member } = await authenticate(request)
   const purpose = await purposeOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
   const config = liveKitConfig()
@@ -34,7 +34,8 @@ export default endpoint(async (request, context) => {
     // Short-lived: LiveKit refreshes tokens for connected participants, so
     // this only bounds how long a leaked or revoked token can start a join.
     ttl: '2m',
-    metadata: JSON.stringify({ role: device.role })
+    // expire-sitters.ts reads accessExpiresAt to end a sitter's open connection.
+    metadata: JSON.stringify({ role: device.role, ...(member?.access_expires_at ? { accessExpiresAt: member.access_expires_at } : {}) })
   })
   access.addGrant({
     roomJoin: true,

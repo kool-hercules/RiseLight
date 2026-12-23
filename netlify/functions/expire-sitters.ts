@@ -1,0 +1,150 @@
+import type { Config } from '@netlify/functions'
+import { query } from './_lib/db'
+import { closeRooms, connectedParticipants } from './_lib/rooms'
+import { isUuid } from './_lib/server'
+import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
+
+// Ends live views that should have ended. The API refuses a babysitter from
+// the moment their window closes, and anyone else from the moment they are
+// revoked, but a connection that is already open keeps going (LiveKit renews
+// tokens for connected participants) until its room is closed.
+//
+// Every five minutes this asks LiveKit who is connected, and looks further
+// when something could be wrong. It then goes by the database alone, and
+// closes a room only if someone in it has lost access, or if it is no longer
+// a nursery's room (closing it failed earlier, and whoever is left in it,
+// perhaps the nursery itself, must move to the current one). Nothing here
+// remembers earlier runs: a room that would not close is found again.
+//
+// Postgres is not asked on every run, because that would keep the
+// scale-to-zero database awake around the clock. It is asked:
+//   - whenever a participant's metadata says their window has ended;
+//   - whenever phones are in a room without a nursery, which is how it looks
+//     when the nursery was left behind in an old room;
+//   - every 15 minutes while any phone is connected, for a revoked phone whose
+//     room could not be closed at the time;
+//   - once a day regardless, to tidy up.
+
+const EVERY_MINUTES = 5
+const CHECK_PHONES_MINUTES = 15
+const DAILY_SWEEP_HOUR_UTC = 9
+
+type Participant = Awaited<ReturnType<typeof connectedParticipants>>[number]
+
+const metadataOf = (participant: Participant): { role?: unknown; accessExpiresAt?: unknown } => {
+  try {
+    return JSON.parse(participant.metadata) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+const needsChecking = (connected: Participant[], now: Date): boolean => {
+  const withNursery = new Set<string>()
+  const withPhones = new Set<string>()
+  for (const participant of connected) {
+    const { role, accessExpiresAt } = metadataOf(participant)
+    if (typeof accessExpiresAt === 'string' && Date.parse(accessExpiresAt) <= now.getTime()) return true
+    ;(role === 'monitor' ? withNursery : withPhones).add(participant.room)
+  }
+  if ([...withPhones].some(room => !withNursery.has(room))) return true
+  return withPhones.size > 0 && now.getUTCMinutes() % CHECK_PHONES_MINUTES < EVERY_MINUTES
+}
+
+// What retire_family_member() does, except that it leaves the rooms alone:
+// expire_sitters() gives every nursery an expired sitter could watch a new
+// room, which would drop everyone although the sitter isn't even connected.
+// Households are locked first, as every family function does.
+const RETIRE_EXPIRED = `
+  with families as materialized (
+    select h.id from households h
+     where exists (select 1 from members m where m.household_id = h.id and m.access_expires_at <= now() and m.removed_at is null)
+     order by h.id for update
+  ), expired as materialized (
+    select m.id, m.household_id from members m
+     where m.household_id in (select id from families) and m.access_expires_at <= now() and m.removed_at is null
+       for update
+  ), removed as (
+    update members m set removed_at = now() from expired e where m.id = e.id
+  ), revoked as (
+    update devices d set revoked_at = now() from expired e where d.member_id = e.id and d.revoked_at is null
+  ), rejected as (
+    update pairing_requests r set status = 'rejected', decided_at = now()
+      from pairing_invites i, expired e
+     where i.id = r.invite_id and r.status = 'pending' and e.id in (i.created_by_member_id, i.target_member_id)
+  ), cancelled as (
+    update pairing_invites i set revoked_at = now() from expired e
+     where e.id in (i.created_by_member_id, i.target_member_id)
+       and i.consumed_at is null and i.revoked_at is null and i.expires_at > now()
+  ), logged as (
+    insert into family_events (household_id, kind, subject_member_id, detail)
+    select household_id, 'sitter_expired', id, '{}' from expired
+  )
+  select count(*)::int as expired from expired`
+
+// Rooms to close, among those with someone in them. Devices this database
+// doesn't know are ignored: they belong to another environment.
+const WRONG_ROOMS = `
+  select distinct seen.room, n.id as nursery_id
+    from unnest($1::text[], $2::uuid[]) as seen(room, device_id)
+    join devices d on d.id = seen.device_id
+    left join monitors n on n.room_name = seen.room and n.household_id = d.household_id and n.removed_at is null
+   where n.id is null
+      or d.revoked_at is not null
+      or not exists (select 1 from households h where h.id = d.household_id and h.deleted_at is null)
+      or (d.kind = 'member' and not exists (
+        select 1 from members m
+         where m.id = d.member_id and m.removed_at is null and (m.access_expires_at is null or m.access_expires_at > now())
+      ))`
+
+// Only nurseries still in the room this run saw. An overlapping run (or a
+// parent revoking someone) may have given one a new room already, and another
+// would strand whoever has joined it. "for update" waits for a change in
+// progress, then checks the room name again.
+const ROTATE_IF_CURRENT = `
+  select rotate_nursery_rooms(array(
+    select n.id from monitors n
+      join unnest($1::uuid[], $2::text[]) as seen(nursery_id, room) on seen.nursery_id = n.id and seen.room = n.room_name
+     order by n.id for update of n
+  ))`
+
+export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
+  const daily = now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
+  let connected: Participant[] = []
+  try {
+    connected = await connectedParticipants()
+  } catch (error) {
+    // The daily run still ends the access itself; the rooms wait for the next run.
+    if (!daily) throw error
+    console.error('Reading live rooms failed', error instanceof Error ? error.message : 'Unknown error')
+  }
+  if (!daily && !needsChecking(connected, now)) return { expired: 0, closed: 0 }
+
+  const [{ expired }] = await query<{ expired: number }>(RETIRE_EXPIRED)
+
+  const phones = connected
+    .map(({ room, identity }) => ({ room, deviceId: deviceIdFromIdentity(identity) }))
+    .filter(({ deviceId }) => isUuid(deviceId))
+  if (!phones.length) return { expired, closed: 0 }
+  const wrong = await query<{ room: string; nursery_id: string | null }>(
+    WRONG_ROOMS,
+    [phones.map(({ room }) => room), phones.map(({ deviceId }) => deviceId)]
+  )
+  const closing = new Set(wrong.map(({ room }) => room))
+  // Someone without access is in a nursery's current room: give it a new one
+  // first, or the token LiveKit last renewed for them would let them back in.
+  const current = wrong.filter(({ nursery_id }) => nursery_id)
+  if (current.length) await query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)])
+  if (!await closeRooms(closing)) throw new Error('A room that should be closed is still open; trying again next run')
+  return { expired, closed: closing.size }
+}
+
+export default async (): Promise<void> => {
+  try {
+    await expireSitters()
+  } catch (error) {
+    console.error('Expiring sitters failed', error instanceof Error ? error.message : 'Unknown error')
+  }
+}
+
+export const config: Config = { schedule: '*/5 * * * *' }

@@ -6,11 +6,19 @@ import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
+import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
+import { usePendingJoin } from '../composables/usePendingJoin'
+import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
+import FamilyInvites from '../components/family/FamilyInvites.vue'
+import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
+// Remote invites: the badge on the family button, and the sheet's contents.
+const familyInvites = useFamilyInvites()
+useFamilyInvitesPolling({ open: false })
 const nightView = useNightView()
 const nightViewFilters = (['on', 'strong'] as const).map(level => ({ id: nightViewFilterId(level), ...NIGHT_VIEW_CURVES[level] }))
 const listenBoostLabel = computed(() => LISTEN_BOOST_LABELS[viewer.listenBoost.value])
@@ -49,7 +57,6 @@ const cancelPairing = (): void => {
   pairingPoll?.cancel()
   pairingPoll = null
 }
-let familyPoll: ReturnType<typeof setInterval> | null = null
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
@@ -88,6 +95,14 @@ const submitInvite = async (payload: string): Promise<void> => {
   // A double tap, or the scanner reporting the same QR twice before it stops,
   // must not redeem the invitation twice.
   if (pairing.value) return
+  // An invitation sent from a parent's phone: the join screen handles those.
+  const remote = parseJoinPayload(payload)
+  if (remote) {
+    stopScan()
+    offerJoinInvite(remote)
+    await navigateTo('/join/')
+    return
+  }
   const invite = parsePairingPayload(payload)
   if (!invite) {
     pairingError.value = 'That is not a RiseLight family invitation.'
@@ -181,6 +196,7 @@ const leaveFamily = async (): Promise<void> => {
     return
   }
   family.forget()
+  familyInvites.forget()
   confirmingLeave.value = false
   linkInvite.value = null
   pairingError.value = null
@@ -205,16 +221,15 @@ onMounted(async () => {
     linkInvite.value = parsePairingPayload(invited)
     if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
   }
-  // While the owner's invite code is on screen, watch for it being used so a
-  // spent code comes down and the approval card shows.
-  familyPoll = setInterval(() => {
-    if (showFamily.value && family.inviteQr.value && !family.inviteExpired.value) void family.refresh()
-  }, 5000)
   await viewer.loadCredential()
+  // Waiting to be approved into a family: back to that screen.
+  if (!viewer.credential.value && !invited && await usePendingJoin().load()) {
+    await navigateTo('/join/', { replace: true })
+    return
+  }
   if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
 })
 onBeforeUnmount(() => {
-  if (familyPoll) clearInterval(familyPoll)
   stopScan()
   cancelPairing()
 })
@@ -258,6 +273,7 @@ onBeforeUnmount(() => {
           <textarea v-model="inviteText" class="monitor-input mt-3 h-20" aria-label="Invitation code" />
           <button class="control-button w-full mt-2" :disabled="pairing" @click="submitInvite(inviteText)">Request access</button>
         </details>
+        <NuxtLink to="/join/" class="block mt-5 text-sm text-blue-300">I have an invitation code</NuxtLink>
         </template>
 
         <div v-if="pairing" class="mt-5 rounded-xl bg-white/10 p-4 text-center" role="status">
@@ -304,7 +320,10 @@ onBeforeUnmount(() => {
         <span class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
         <span class="flex items-center gap-2">
           <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="confirmingLeave = true">Leave this family</button>
-          <button v-if="credentialRole === 'owner'" class="monitor-icon-button" aria-label="Family access" @click="toggleFamily">•••</button>
+          <button class="monitor-icon-button relative" aria-label="Family access" @click="toggleFamily">
+            •••
+            <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
+          </button>
         </span>
       </header>
 
@@ -337,40 +356,14 @@ onBeforeUnmount(() => {
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
 
-      <aside v-if="showFamily && credentialRole === 'owner'" class="family-sheet">
+      <aside v-if="showFamily" class="family-sheet">
         <div class="flex justify-between items-center mb-4">
           <h2 class="text-lg font-semibold">Family access</h2>
           <button @click="showFamily = false">Done</button>
         </div>
-        <button class="control-button w-full disabled:opacity-50" :disabled="family.busy.value" @click="family.makeInvite">Invite another device</button>
-        <div v-if="family.inviteQr.value && !family.inviteExpired.value" class="my-4 text-center">
-          <img :src="family.inviteQr.value" alt="Family invitation QR" class="w-56 h-56 bg-white p-2 mx-auto rounded-xl">
-          <p class="text-sm mt-2 tabular-nums" role="timer">Expires in {{ family.inviteCountdown.value }}</p>
-        </div>
-        <div v-else-if="family.inviteExpired.value" class="my-4 text-center">
-          <p class="text-sm" role="status">Code expired</p>
-          <button class="control-button w-full mt-2" :disabled="family.busy.value" @click="family.makeInvite">New code</button>
-        </div>
-        <div v-for="request in family.pending.value" :key="request.id" class="rounded-xl bg-white/10 p-3 mt-3">
-          <p>{{ request.displayName }}</p>
-          <p class="font-mono text-xl tracking-widest my-2">{{ request.fingerprint }}</p>
-          <div class="flex gap-2">
-            <button class="control-button flex-1 disabled:opacity-50" :disabled="family.isDeciding(request.id)" @click="family.decide(request.id, 'approve')">Approve</button>
-            <button class="px-3 text-red-300 disabled:opacity-50" :disabled="family.isDeciding(request.id)" @click="family.decide(request.id, 'reject')">Reject</button>
-          </div>
-        </div>
-        <div v-for="device in family.devices.value" :key="device.id" class="flex items-center gap-3 border-b border-white/10 py-3">
-          <span class="w-2 h-2 rounded-full" :class="device.online ? 'bg-green-400' : 'bg-gray-600'" />
-          <span class="flex-1">{{ device.displayName }}</span>
-          <button
-            v-if="!device.current && !device.revokedAt && device.canRevoke !== false"
-            class="text-red-300 text-sm disabled:opacity-50"
-            :disabled="family.busy.value"
-            @click="family.revoke(device.id)"
-          >
-            Revoke
-          </button>
-        </div>
+        <FamilyInvites @changed="family.refresh" />
+        <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
+        <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
         <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
       </aside>
     </template>
@@ -393,6 +386,7 @@ onBeforeUnmount(() => {
 .monitor-hint--warning { @apply bg-amber-600/85 text-white; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
+.monitor-badge { @apply absolute -top-1 -right-1 min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-600 text-xs font-semibold flex items-center justify-center; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }
 .monitor-round-button[aria-pressed='true'] { @apply bg-white/25; }
