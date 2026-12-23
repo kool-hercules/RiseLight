@@ -49,14 +49,25 @@ watch([() => props.currentId, visible], () => {
   row.value?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ inline: 'center', block: 'nearest' })
 }, { flush: 'post' })
 
+// Only with a choice of rooms to keep current (or no list yet). A phone left
+// open on a family's only nursery all night must not keep the database awake:
+// it finds a second one on coming back to the page or the room reconnecting.
+const polls = computed(() => !nurseries.list.value || visible.value)
 let timer: ReturnType<typeof setInterval> | null = null
+const stopTimer = (): void => {
+  if (timer) clearInterval(timer)
+  timer = null
+}
 onMounted(() => {
   refresh()
-  timer = setInterval(refresh, REFRESH_MS)
+  watch(polls, wanted => {
+    stopTimer()
+    if (wanted) timer = setInterval(refresh, REFRESH_MS)
+  }, { immediate: true })
   document.addEventListener('visibilitychange', refresh)
 })
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
+  stopTimer()
   document.removeEventListener('visibilitychange', refresh)
 })
 </script>
