@@ -498,6 +498,8 @@ export const useMonitorViewer = () => {
   }
 
   const setVideoElement = (element: HTMLVideoElement | null): void => {
+    // Vue passes the same element again on every redraw; attaching it again would restart the picture.
+    if (element === videoElement) return
     if (videoElement && videoTrack) videoTrack.detach(videoElement)
     videoElement = element
     if (videoElement && videoTrack) videoTrack.attach(videoElement)

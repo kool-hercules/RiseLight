@@ -149,6 +149,22 @@ describe('parent viewer on native iOS', () => {
     expect(track.attach).not.toHaveBeenCalled()
   })
 
+  it('does not restart the picture when the page is redrawn with the same video element', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    const element = document.createElement('video')
+    viewer.setVideoElement(element)
+    const track = { kind: 'video', attach: vi.fn(), detach: vi.fn() }
+    liveKit.FakeRoom.last!.emit('trackSubscribed', track)
+    viewer.setVideoElement(element)
+    expect(track.attach.mock.calls).toEqual([[element]])
+    expect(track.detach).not.toHaveBeenCalled()
+    const next = document.createElement('video')
+    viewer.setVideoElement(next)
+    expect(track.detach.mock.calls).toEqual([[element]])
+    expect(track.attach).toHaveBeenLastCalledWith(next)
+  })
+
   it('drives mute through the native plugin and follows the muted state native reports', async () => {
     const { viewer } = mountViewer()
     await viewer.connect()

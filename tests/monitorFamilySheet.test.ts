@@ -90,6 +90,18 @@ describe('a link that adds a nursery', () => {
 })
 
 describe('family sheet', () => {
+  it('shows the list of nurseries to owners and admins only', async () => {
+    for (const [role, shown] of [['owner', true], ['viewer', false]] as const) {
+      family.role = role
+      const wrapper = await openSheet()
+      expect(wrapper.find('.family-sheet').exists()).toBe(true)
+      expect(wrapper.find('#nurseries-heading').exists()).toBe(shown)
+      expect(wrapper.find('[data-testid="nursery-add"]').exists()).toBe(shown)
+      wrapper.unmount()
+    }
+    family.role = 'owner'
+  })
+
   it.each(['owner', 'viewer'])('opens invitations for a %s phone', async role => {
     family.role = role
     const wrapper = await openSheet()

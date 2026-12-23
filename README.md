@@ -139,7 +139,9 @@ A family can have several nurseries, each with its own device:
 - **Replace a lost or swapped device.** The same steps, choosing "The new
   device for ..." instead of a new name. The room keeps its name and viewers,
   and the old device is signed out. To use the old one again, open its
-  Settings > Nurseries and tap **Set up this device again**.
+  Settings > Nurseries and tap **Set up this device again**. If the phone warns
+  that the old device could not be disconnected yet, turn its monitor off and
+  reopen RiseLight on each phone; the server keeps trying for you.
 - A nursery device that already has phones paired can't be added until those
   phones are removed on it (Settings > People & invites).
 - **Switch.** With more than one nursery, the monitor shows a button for each,
@@ -194,7 +196,9 @@ join page removes it from the address bar at once. When a babysitter's time is
 up they can't reconnect, and `expire-sitters` (a Netlify scheduled function,
 every five minutes) closes a view that is still open. It closes only rooms with
 someone in them who has lost access, or that a nursery has moved on from, and
-tries again on the next run if that fails.
+tries again on the next run if that fails. With several nurseries it ends the
+view in whichever room they are in and leaves the others alone, and it also ends
+a view of a nursery that is not on that person's list.
 
 **Add another phone of mine** does the same for your own second device, with a
 15-minute invitation.
