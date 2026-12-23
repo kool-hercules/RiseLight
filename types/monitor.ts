@@ -100,6 +100,17 @@ export interface NurseryClaimState {
   } | null
 }
 
+/** What the phone that scanned a code gets back, to carry on where it left off. */
+export interface NurseryClaimResume {
+  request: {
+    id: string
+    nurseryName: string
+    fingerprint: string
+    replaces: boolean
+    status: 'pending' | 'confirm'
+  } | null
+}
+
 export type NurseryClaimDecision =
   | { status: 'approved'; nursery: Pick<Nursery, 'id' | 'displayName'> }
   | { status: 'confirm' | 'rejected' }

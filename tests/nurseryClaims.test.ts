@@ -6,7 +6,7 @@ import type { DeviceCredential } from '../types/monitor'
 
 const api = vi.hoisted(() => ({
   createNurseryClaim: vi.fn(), decideNurseryClaim: vi.fn(), getNurseries: vi.fn(), getNurseryClaimState: vi.fn(),
-  getNurseryClaimStatus: vi.fn(), redeemNurseryClaim: vi.fn()
+  getNurseryClaimStatus: vi.fn(), getUnfinishedNurseryClaim: vi.fn(), redeemNurseryClaim: vi.fn()
 }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 vi.mock('qrcode', () => ({ default: { toDataURL: async () => 'data:image/png;base64,x' } }))
@@ -56,6 +56,7 @@ beforeEach(() => {
   api.getNurseryClaimState.mockResolvedValue(before)
   api.createNurseryClaim.mockResolvedValue({ claim: code, qrPayload: link, expiresAt: '', expiresInSeconds: 300 })
   api.getNurseries.mockResolvedValue(online(true))
+  api.getUnfinishedNurseryClaim.mockResolvedValue({ request: null })
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -262,6 +263,32 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(api.decideNurseryClaim).toHaveBeenCalledWith('r1', 'approve', owner)
     expect(wrapper.text()).toContain("Leo's room is in your family now")
     expect(api.getNurseries).toHaveBeenCalled()
+  })
+
+  it('carries on with the confirmation after the family sheet was closed or reloaded', async () => {
+    await reachConfirm()
+    wrapper.unmount()
+    api.getUnfinishedNurseryClaim.mockResolvedValue({
+      request: { id: 'r1', nurseryName: "Leo's room", fingerprint: '123 456', replaces: false, status: 'confirm' }
+    })
+    wrapper = mount(NurseryAdd, { props: { credential: owner } })
+    await flushPromises()
+    expect(api.getUnfinishedNurseryClaim).toHaveBeenLastCalledWith(owner)
+    expect(wrapper.text()).toContain("Add Leo's room to your family?")
+    expect(wrapper.text()).toContain('123 456')
+    api.decideNurseryClaim.mockResolvedValue({ status: 'approved', nursery: { id: 'temp', displayName: "Leo's room" } })
+    await press(wrapper, 'Confirm')
+    expect(api.decideNurseryClaim).toHaveBeenCalledWith('r1', 'approve', owner)
+    expect(wrapper.text()).toContain("Leo's room is in your family now")
+  })
+
+  it('does not take over a scan already started when the answer comes late', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    api.getUnfinishedNurseryClaim.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await show()
+    answer({ request: { id: 'old', nurseryName: 'Old', fingerprint: '9', replaces: false, status: 'confirm' } })
+    await flushPromises()
+    expect(wrapper.find('#nursery-name').exists()).toBe(true)
   })
 
   it('can say no at the end, and tells the nursery', async () => {

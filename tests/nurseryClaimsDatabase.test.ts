@@ -200,6 +200,26 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     expect((await token(ipad)).status).toBe(401)
   })
 
+  it('lets only the phone that scanned pick its request up again, and only while it is waiting', async () => {
+    const { camera, owner } = await newFamily()
+    const admin = await addPhone(camera, 'admin')
+    const ipad = await newNursery()
+    const unfinished = async (phone: Device) => (await call(claims, '/nursery-claims', phone)).body
+    expect(await unfinished(admin)).toEqual({ request: null })
+    const { requestId, fingerprint } = (await ask(ipad, admin, { displayName: 'Leo' })).body
+    expect(await unfinished(admin)).toEqual({
+      request: { id: requestId, nurseryName: 'Leo', fingerprint, replaces: false, status: 'pending' }
+    })
+    expect(await unfinished(owner)).toEqual({ request: null })
+    await decide(ipad, requestId)
+    expect((await unfinished(admin)).request.status).toBe('confirm')
+    await pool.query("update pairing_requests set expires_at = now() - interval '1 second' where id = $1", [requestId])
+    expect(await unfinished(admin)).toEqual({ request: null })
+    await pool.query("update pairing_requests set expires_at = now() + interval '1 minute' where id = $1", [requestId])
+    expect((await decide(admin, requestId)).status).toBe(200)
+    expect(await unfinished(admin)).toEqual({ request: null })
+  })
+
   it('checks for phones again on the confirmation', async () => {
     const { owner } = await newFamily()
     const ipad = await newNursery()

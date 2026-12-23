@@ -6,7 +6,7 @@ import {
 } from './_lib/server'
 import {
   CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, CLAIM_HAS_PHONES_THERE, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND,
-  type NurseryClaimDecision, type NurseryClaimState, type NurseryClaimStatus
+  type NurseryClaimDecision, type NurseryClaimResume, type NurseryClaimState, type NurseryClaimStatus
 } from '../../types/monitor'
 
 // A nursery device that started its own family joins an existing one. The new
@@ -21,10 +21,15 @@ import {
 //   POST /nursery-claims/:id          { action } approves, or rejects
 // Owner's or admin's phone:
 //   POST /nursery-claims/redeem       { claim, displayName } or { claim, replaceNurseryId }
+//   GET  /nursery-claims              its unfinished request, if any
 //   GET  /nursery-claims/:id          'confirm' once the nursery approved
 //   POST /nursery-claims/:id          { action } confirms, or rejects
 
 const CLAIM_LIFETIME_SECONDS = 300
+
+/** The device that approved request `r` is still the one in that room. */
+const APPROVED = `exists (select 1 from devices d where d.id = r.nursery_approved_by_device_id
+                           and d.monitor_id = r.monitor_id and d.revoked_at is null)`
 
 const nurseryOnly = ({ device }: AuthContext): void => {
   if (device.kind !== 'nursery') throw new HttpError(403, 'Only a nursery device can do that')
@@ -70,9 +75,33 @@ const createClaim = async (request: Request): Promise<Response> => {
   return json({ claim, qrPayload: link.toString(), expiresAt, expiresInSeconds: CLAIM_LIFETIME_SECONDS }, 201)
 }
 
-const nurseryState = async (request: Request): Promise<Response> => {
+const claimState = async (request: Request): Promise<Response> => {
   const auth = await authenticate(request)
-  nurseryOnly(auth)
+  return auth.device.kind === 'nursery' ? nurseryState(auth) : unfinished(auth)
+}
+
+/** Only the phone that scanned can finish a request, so only it is told of one. */
+const unfinished = async ({ device }: AuthContext): Promise<Response> => {
+  const [pending] = await query<{ id: string; name: string; fingerprint: string; replaces: boolean; approved: boolean }>(
+    `select r.id, coalesce(old.display_name, r.display_name) as name, r.fingerprint,
+            r.replaces_monitor_id is not null as replaces, ${APPROVED} as approved
+       from pairing_requests r
+       left join monitors old on old.id = r.replaces_monitor_id
+      where r.claimed_by_device_id = $1 and r.purpose = 'nursery_claim' and r.status = 'pending' and r.expires_at > now()
+      order by r.created_at desc limit 1`,
+    [device.id]
+  )
+  return json({
+    request: pending
+      ? {
+          id: pending.id, nurseryName: pending.name, fingerprint: pending.fingerprint, replaces: pending.replaces,
+          status: pending.approved ? 'confirm' : 'pending'
+        }
+      : null
+  } satisfies NurseryClaimResume)
+}
+
+const nurseryState = async (auth: AuthContext): Promise<Response> => {
   const [[nursery], [pending]] = await Promise.all([
     query<{ display_name: string }>('select display_name from monitors where id = $1', [auth.device.monitor_id]),
     query<{ id: string; name: string; fingerprint: string; replaces: boolean; family_name: string; requested_by: string; approved: boolean }>(
@@ -159,10 +188,9 @@ const claimStatus = async (request: Request, requestId: string): Promise<Respons
   const [claim] = await query<{ status: NurseryClaimStatus['status'] }>(
     `select case when status <> 'pending' then status::text
                  when expires_at <= now() then 'expired'
-                 when exists (select 1 from devices d where d.id = nursery_approved_by_device_id
-                                and d.monitor_id = pairing_requests.monitor_id and d.revoked_at is null) then 'confirm'
+                 when ${APPROVED} then 'confirm'
                  else 'pending' end as status
-       from pairing_requests where id = $1 and purpose = 'nursery_claim' and claimed_by_device_id = $2`,
+       from pairing_requests r where id = $1 and purpose = 'nursery_claim' and claimed_by_device_id = $2`,
     [requestId, device.id]
   )
   if (!claim) throw new HttpError(404, 'Nursery request not found')
@@ -202,7 +230,7 @@ const decide = async (request: Request, requestId: string): Promise<Response> =>
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST'])
   const id = routeId(request, 'nursery-claims')
-  if (id === null) return request.method === 'POST' ? createClaim(request) : nurseryState(request)
+  if (id === null) return request.method === 'POST' ? createClaim(request) : claimState(request)
   if (id === 'redeem' && request.method === 'POST') return redeem(request, clientIp(request, context))
   if (!isUuid(id)) throw new HttpError(400, 'Nursery request ID required')
   return request.method === 'POST' ? decide(request, id) : claimStatus(request, id)

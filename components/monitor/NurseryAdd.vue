@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import type { DeviceCredential, NurseryClaimStatus } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
-import { decideNurseryClaim, getNurseryClaimStatus, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
+import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
 import { parseNurseryClaim } from '../../utils/monitorSecurity'
 
 // An owner's or admin's phone adds the nursery device whose code it scans, as
@@ -224,6 +224,19 @@ const submit = async (): Promise<void> => {
   }
 }
 
+// Closing or reloading the family sheet leaves a request waiting: carry on with it.
+onMounted(async () => {
+  if (!props.credential) return
+  const mine = attempt
+  const { request } = await getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch(() => ({ request: null }))
+  if (!request || mine !== attempt) return
+  requestId = request.id
+  added.value = request.nurseryName
+  replacing.value = request.replaces
+  fingerprint.value = request.fingerprint
+  step.value = request.status === 'confirm' ? 'confirm' : 'waiting'
+  watchDecision(request.id, mine)
+})
 onBeforeUnmount(reset)
 </script>
 
@@ -258,7 +271,7 @@ onBeforeUnmount(reset)
       <div v-else-if="step === 'waiting'" class="text-center" role="status">
         <p class="text-sm text-white/70">Approve it on the nursery device, if it shows this number:</p>
         <p class="font-mono text-3xl tracking-widest my-3">{{ fingerprint }}</p>
-        <p class="text-sm text-white/70">Then come back here to confirm. Keep this open.</p>
+        <p class="text-sm text-white/70">Then come back here to confirm.</p>
       </div>
 
       <div v-else-if="step === 'confirm'" class="text-center" data-testid="nursery-confirm">

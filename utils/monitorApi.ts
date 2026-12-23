@@ -6,6 +6,7 @@ import type {
   Nursery,
   NurseryClaimDecision,
   NurseryClaimInvite,
+  NurseryClaimResume,
   NurseryClaimState,
   NurseryClaimStatus,
   NurseryList,
@@ -128,6 +129,10 @@ export const createNurseryClaim = (credential: DeviceCredential): Promise<Nurser
   request('/nursery-claims', { method: 'POST', body: '{}' }, credential)
 
 export const getNurseryClaimState = (credential: DeviceCredential): Promise<NurseryClaimState> =>
+  request('/nursery-claims', {}, credential)
+
+/** This phone's own unfinished request to add a nursery, if it has one. */
+export const getUnfinishedNurseryClaim = (credential: DeviceCredential): Promise<NurseryClaimResume> =>
   request('/nursery-claims', {}, credential)
 
 export const decideNurseryClaim = (

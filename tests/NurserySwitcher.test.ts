@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceCredential, NurseryList } from '../types/monitor'
 
-const api = vi.hoisted(() => ({ getNurseries: vi.fn(), renameNursery: vi.fn(async () => undefined) }))
+const api = vi.hoisted(() => ({ getNurseries: vi.fn(), renameNursery: vi.fn(async () => undefined), getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })) }))
 vi.mock('../utils/monitorApi', () => api)
 
 import NurseryManager from '../components/monitor/NurseryManager.vue'
