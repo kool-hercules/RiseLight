@@ -50,7 +50,13 @@ native apps are an additional target that reuses 100% of it.
   connection is gone for 30s it loops an alarm through the playback session
   (audible on silent) and posts a notification, clearing when the nursery
   returns. A nursery that was never on shows "Waiting for the nursery" and
-  never alarms. The parent uses a mixable `.playback` session
+  never alarms, unless the parent switched to it from another room.
+  **Switching nurseries** is `start` with another `nurseryId`: the old room is
+  silenced and left at once, a token for any other room is refused, and the
+  drop alarm is armed from the start, so a room that never sends sound alarms
+  after 30s. A 404 (that room is gone) keeps retrying, so the alarm still
+  covers a locked phone. With more than one nursery, alerts name the room
+  (`MonitorAlertText`). The parent uses a mixable `.playback` session
   (`AudioSessionMode.parent`, `.mixWithOthers`), so a video or music in
   another app plays alongside the nursery and no longer interrupts it. A call
   or Siri still does: if one holds the audio for more than 15s, a "Nursery
@@ -197,6 +203,16 @@ posts on leaving, and no drop alarm fires while away); with it On, audio
 continues locked and in other apps. Volume at Louder makes a quiet room's
 stirring audible on the speaker, and a shout or clap next to the nursery comes
 through loud but undistorted.
+
+With two nurseries: switch rooms, lock the phone, and hear only the new room;
+switch back and forth quickly and never hear the room you left; switch to a
+nursery that is off, lock the phone, and the alarm sounds after about 30s and
+names that room; repeat a switch with Background sound off, during a call, and
+on AirPods. Scan a nursery's code from the family sheet while its sound plays,
+and the sound carries on. With one nursery, alerts read exactly as before.
+
+The simulator can check most of the switching against a local LiveKit server,
+but it plays through the Mac, so locked audio and calls need a real phone.
 
 CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, so a
 native break shows up before release. It runs on every push to main, and on PRs

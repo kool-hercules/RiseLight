@@ -125,6 +125,26 @@ parent becomes the family owner and can approve or revoke other devices. A
 parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
 for the displayed fingerprint to be approved.
 
+A family can have several nurseries, each with its own device:
+
+- **Add one.** On the new nursery device, Settings > Nurseries > **Add to an
+  existing family** shows a five-minute code. On an owner's or admin's phone,
+  open the monitor, tap **•••** > **Add a nursery**, scan it and name the room.
+  Approve on the nursery device if both show the same number. It moves to the
+  new family by itself and says whether its camera connected.
+- **Replace a lost or swapped device.** The same steps, choosing "The new
+  device for ..." instead of a new name. The room keeps its name and viewers,
+  and the old device is signed out.
+- A nursery device that already has phones paired can't be added until those
+  phones are removed on it (Settings > People & invites).
+- **Switch.** With more than one nursery, the monitor shows a button for each,
+  and the picture, sound and alerts all follow the one chosen. Everyone in the
+  family sees a new nursery, except members limited to certain nurseries.
+  Owners and admins rename nurseries under **•••**.
+
+A family with one nursery sees no buttons and no room names in alerts. There is
+no way to remove a nursery yet, only to rename it or replace its device.
+
 Monitor credentials are stored in the iOS Keychain. The web fallback uses
 local storage for development and foreground-only viewing, so production family
 monitoring should use the native iOS app.
