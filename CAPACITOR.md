@@ -198,8 +198,12 @@ continues locked and in other apps. Volume at Louder makes a quiet room's
 stirring audible on the speaker, and a shout or clap next to the nursery comes
 through loud but undistorted.
 
-CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, on
-every PR, so a native break shows up before release.
+CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, so a
+native break shows up before release. It runs on every push to main, and on PRs
+that touch `ios/`, the Capacitor config, `package.json`, the lockfile, `.npmrc`,
+`.nvmrc` or `ci.yml`; other PRs skip it (macOS runners are scarce). If the job
+starts depending on another file, add it to the `ios-changes` job in
+`.github/workflows/ci.yml`.
 
 ## Notes
 
