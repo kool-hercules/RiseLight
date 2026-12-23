@@ -178,7 +178,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       const during = (change: () => Promise<unknown>) => {
         let done = false
         useQueryForTests(async (text, params) => {
-          if (!done && text.includes('room_name')) {
+          if (!done && text.includes('n.room_name') && !text.includes('credential_hash')) {
             done = true
             await change()
           }
@@ -299,14 +299,14 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
     it('lets only one of several simultaneous renames take a name', async () => {
       const home = await newFamily('One', 'Two', 'Three', 'Four')
       const owner = await addMember(home, 'owner')
-      // Hold the family's lock so that every rename has started before any can finish.
+      // Hold the rooms so that every rename has started before any can finish.
       const holder = await pool.connect()
       try {
         await holder.query('begin')
-        await holder.query('select 1 from households where id = $1 for update', [home.householdId])
+        await holder.query('select 1 from monitors where household_id = $1 for update', [home.householdId])
         const results = Promise.all(home.rooms.map(room => rename(owner, room.id, 'Leo')))
         await vi.waitFor(async () => expect((await one(
-          "select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and query like '%rename_nursery%'")).waiting).toBe(4), 5000)
+          "select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and query like '%nursery%'")).waiting).toBe(4), 5000)
         await holder.query('commit')
         expect((await results).map(result => result.status).sort()).toEqual([200, 409, 409, 409])
       } finally {
