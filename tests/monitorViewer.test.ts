@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -104,6 +104,9 @@ import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorV
 import { useNurseries } from '../composables/useNurseries'
 import { MonitorApiError } from '../utils/monitorApi'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
+
+// A viewer left over from another test would answer the shared nursery list too.
+enableAutoUnmount(afterEach)
 
 const mountViewer = () => {
   let viewer!: ReturnType<typeof useMonitorViewer>
@@ -895,6 +898,24 @@ describe('switching nurseries', () => {
     await viewer.switchNursery(maya)
     expect(room.disconnect).not.toHaveBeenCalled()
   })
+
+  it('tells native that the room already playing was chosen, so it alarms if never heard, now and after reopening', async () => {
+    platform.name = 'ios'
+    const { viewer, wrapper } = mountViewer()
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(1))
+    expect(plugin.start).toHaveBeenLastCalledWith(expect.objectContaining({ nurseryId: undefined }))
+    const room = liveKit.FakeRoom.last!
+    await viewer.switchNursery(maya)
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+    expect(plugin.start).toHaveBeenLastCalledWith(expect.objectContaining({ nurseryId: 'maya', muted: undefined }))
+    expect(room.disconnect).not.toHaveBeenCalled()
+    wrapper.unmount()
+
+    await mountViewer().viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(3))
+    expect(plugin.start).toHaveBeenLastCalledWith(expect.objectContaining({ nurseryId: 'maya' }))
+  })
   describe('when the room is removed from the family', () => {
     const removed = (name = 'Leo') => new MonitorApiError(410, 'This nursery was removed', 'nursery_removed', name)
     const list = (...nurseries: unknown[]) => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries })
@@ -903,7 +924,9 @@ describe('switching nurseries', () => {
       useNurseries().forget()
       api.getNurseries.mockResolvedValue(list(maya))
     })
-    const watching = async () => {
+    // The list is asked for on every connection, so by default it has both rooms.
+    const watching = async (rooms = list(maya, leo)) => {
+      api.getNurseries.mockResolvedValue(rooms)
       const mounted = mountViewer()
       await mounted.viewer.connect()
       await mounted.viewer.switchNursery(leo)
@@ -976,6 +999,48 @@ describe('switching nurseries', () => {
       await useNurseries().refresh(credential.value as never)
       await vi.waitFor(() => expect(viewer.nurseryRemoved.value).toBe(true))
       expect(room.disconnect).toHaveBeenCalled()
+    })
+
+    it('looks at the list again once connected: the room may have been removed while joining it', async () => {
+      // Read before the removal, or just after it while still connecting: neither ends the connection.
+      api.getNurseries.mockImplementation(async () => list(maya))
+      const mounted = mountViewer()
+      await mounted.viewer.connect()
+      await vi.waitFor(() => expect(useNurseries().list.value?.nurseries).toHaveLength(1))
+      let join!: () => void
+      api.getMediaToken.mockImplementationOnce((() => new Promise(resolve => { join = () => resolve(tokenFor(leo)) })) as never)
+      const switching = mounted.viewer.switchNursery(leo)
+      await vi.waitFor(() => expect(mounted.viewer.state.value).toBe('connecting'))
+      await useNurseries().refresh(credential.value as never)
+      expect(mounted.viewer.nurseryRemoved.value).toBe(false)
+      api.getMediaToken.mockRejectedValue(removed())
+      join()
+      await switching
+      await vi.waitFor(() => expect(mounted.viewer.nurseryRemoved.value).toBe(true))
+      expect(mounted.viewer.error.value).toContain('Leo was removed')
+    })
+
+    it('looks again after the connection comes back by itself', async () => {
+      const { viewer } = await watching(list(maya, leo))
+      api.getMediaToken.mockRejectedValue(removed())
+      api.getNurseries.mockResolvedValue(list(maya))
+      liveKit.FakeRoom.last!.emit('reconnecting')
+      liveKit.FakeRoom.last!.emit('reconnected')
+      await vi.waitFor(() => expect(viewer.nurseryRemoved.value).toBe(true))
+    })
+
+    it('never has native open the home nursery when the chosen room is removed as it starts', async () => {
+      platform.name = 'ios'
+      const { viewer } = await watching()
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+      let settle!: () => void
+      plugin.setBackgroundAudio.mockImplementationOnce(() => new Promise(resolve => { settle = () => resolve(undefined) }))
+      api.getMediaToken.mockRejectedValueOnce(removed('Guest'))
+      await viewer.switchNursery({ id: 'guest', displayName: 'Guest' })
+      expect(viewer.nurseryRemoved.value).toBe(true)
+      settle()
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(3))
+      expect(plugin.start).toHaveBeenLastCalledWith(expect.objectContaining({ nurseryId: 'guest' }))
     })
 
     it('has native look for itself, never just stops it: a locked phone needs its notification', async () => {

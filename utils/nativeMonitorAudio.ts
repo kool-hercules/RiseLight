@@ -37,10 +37,10 @@ export interface NativeMonitorAudioStatus {
 export interface MonitorAudioPlugin {
   /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */
   /**
-   * `nurseryId` picks the room (omitted: the device's home nursery). Starting
-   * with a different one while running switches to it: the old room goes silent
-   * at once, and the drop alarm is armed from the start, so a room that never
-   * sends sound alarms after 30s. `nurseryName` goes into alerts; pass it only
+   * `nurseryId` picks the room (omitted: the device's home nursery). Pass it
+   * only for a room the parent chose: it arms the drop alarm from the start, so
+   * a room that never sends sound alarms after 30s. Starting with a different
+   * one while running switches to it, and the old room goes silent at once. `nurseryName` goes into alerts; pass it only
    * when the family has more than one nursery. `muted` replaces the current
    * mute state (omitted: kept).
    */

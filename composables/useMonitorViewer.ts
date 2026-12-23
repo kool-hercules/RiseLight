@@ -267,6 +267,9 @@ export const useMonitorViewer = () => {
     if (!nativeAudio || disposed || isRefused(credential.deviceId)) return
     nativeStarted = true
     nativeError.value = null
+    // The room chosen now. If the server says meanwhile that it was removed,
+    // native must hear that about this room, not open the home nursery instead.
+    const chosen = target.value?.id
     nativeListener ??= MonitorAudio.addListener('statusChange', applyNativeStatus)
     const current = ++nativeAttempt
     // The settings must be in place before audio starts, so they apply from
@@ -284,7 +287,7 @@ export const useMonitorViewer = () => {
         apiBase: monitorApiBase(),
         deviceId: credential.deviceId,
         secret: credential.secret,
-        nurseryId: target.value?.id,
+        nurseryId: chosen,
         nurseryName: alertName.value ?? undefined,
         muted: nativeUnmute ? false : undefined
       }))
@@ -335,6 +338,14 @@ export const useMonitorViewer = () => {
     if (!list.nurseries.some(nursery => nursery.id === id)) void connect()
   })
 
+  // A room removed while this phone was joining it was closed too early to end
+  // this connection, and the list may have been read before that. So look again
+  // once connected; the watch above does the rest.
+  const recheckRoom = (): void => {
+    const credential = credentials.credential.value
+    if (credential) void nurseries.refresh(credential).catch(() => undefined)
+  }
+
   const scheduleRetry = (): void => {
     if (disposed || retryTimer) return
     if (isRefused(credentials.credential.value?.deviceId)) return
@@ -381,7 +392,13 @@ export const useMonitorViewer = () => {
     if (!credential || credential.role === 'monitor' || disposed || isRefused(credential.deviceId)) return
     const current = target.value?.id ?? live.value?.id
     writeNurseryChoice(credential.deviceId, next)
-    if (current === next.id && !nurseryUnavailable.value) return
+    if (current === next.id && !nurseryUnavailable.value) {
+      // Already on it, perhaps only as the home nursery. Now that the parent
+      // chose it, native must alarm if it never sends sound.
+      target.value = { id: next.id, displayName: next.displayName }
+      if (nativeAudio) void startNativeAudio(credential)
+      return
+    }
     closeRoom()
     target.value = { id: next.id, displayName: next.displayName }
     nurseryUnavailable.value = false
@@ -506,7 +523,7 @@ export const useMonitorViewer = () => {
       }))
       nextRoom.on(RoomEvent.TrackUnsubscribed, track => detachTrack(track))
       nextRoom.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
-      nextRoom.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; attempt = 0 }))
+      nextRoom.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; attempt = 0; recheckRoom() }))
       nextRoom.on(RoomEvent.Disconnected, own(reason => {
         videoAvailable.value = false
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleRetry()
@@ -523,6 +540,7 @@ export const useMonitorViewer = () => {
       }
       attempt = 0
       state.value = 'connected'
+      recheckRoom()
     } catch (cause) {
       const refused = cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)
       // A refusal for the credential still in use counts even when a newer

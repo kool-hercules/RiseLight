@@ -52,7 +52,10 @@ watch([() => props.currentId, visible], () => {
 // Only with a choice of rooms to keep current (or no list yet). A phone left
 // open on a family's only nursery all night must not keep the database awake:
 // it finds a second one on coming back to the page or the room reconnecting.
-const polls = computed(() => !nurseries.list.value || visible.value)
+// Also while on a room the list no longer has: it was removed, and the viewer
+// has to notice even if one check fails.
+const missing = computed(() => Boolean(props.currentId) && !props.unavailable && !rooms.value.some(isCurrent))
+const polls = computed(() => !nurseries.list.value || visible.value || missing.value)
 let timer: ReturnType<typeof setInterval> | null = null
 const stopTimer = (): void => {
   if (timer) clearInterval(timer)

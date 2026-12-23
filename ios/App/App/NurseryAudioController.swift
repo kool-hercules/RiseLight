@@ -136,10 +136,20 @@ final class NurseryAudioController: NSObject {
 
     // MARK: - Commands
 
-    /// Starting with another `nurseryId` while running switches rooms.
+    /// Starting with another `nurseryId` while running switches rooms. Naming
+    /// one means the parent chose it, so the drop alarm is armed from the start.
     func start(apiBase: URL, deviceId: String, secret: String, nurseryId: String? = nil, nurseryName: String? = nil, muted: Bool? = nil) {
         let next = Credential(apiBase: apiBase, deviceId: deviceId, secret: secret, nurseryId: nurseryId)
         if next == credential, status.state != .stopped {
+            if let muted { setMuted(muted) }
+            return
+        }
+        // The home nursery was playing without being named, and the parent has
+        // now chosen it: keep playing, but from here on its silence must alarm.
+        if let credential, let nurseryId, credential.nurseryId == nil, nurseryId == status.nurseryId,
+           credential == Credential(apiBase: apiBase, deviceId: deviceId, secret: secret, nurseryId: nil) {
+            remember(nurseryId)
+            drop.arm()
             if let muted { setMuted(muted) }
             return
         }
@@ -155,12 +165,16 @@ final class NurseryAudioController: NSObject {
         status = Status(state: .connecting, muted: muted ?? status.muted, notificationsAllowed: status.notificationsAllowed)
         let startAction = policy.started(inBackground: UIApplication.shared.applicationState == .background)
         drop.reset()
-        // The parent chose this room while monitoring, or has heard it before
-        // (this may be a relaunch): if no sound ever comes from it, that must
-        // alarm, not wait quietly as on a first start.
+        // The parent chose this room (whether or not anything was playing: after
+        // a removal nothing is), or has heard it before (this may be a
+        // relaunch): if no sound ever comes from it, that must alarm, not wait
+        // quietly as on a first start.
         knownRooms = KnownRooms(stored: UserDefaults.standard.data(forKey: Self.knownRoomsKey), deviceId: deviceId)
         if switchingRooms { remember(nurseryId) }
-        if knownRooms?.contains(nurseryId) == true { drop.arm() }
+        if knownRooms?.armsFromStart(nurseryId) == true {
+            UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)
+            drop.arm()
+        }
         backoff.reset()
         absence.reset()
         playoutRestarts.reset()

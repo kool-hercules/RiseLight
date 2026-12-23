@@ -110,6 +110,18 @@ describe('how often the switcher asks for the rooms', () => {
     expect(await callsIn(2 * MINUTE)).toBe(0)
   })
 
+  it('keeps asking while on a room the list no longer has, even with one left', async () => {
+    api.getNurseries.mockResolvedValue(family(maya))
+    const wrapper = await mountSwitcher({ currentId: 'leo', state: 'connecting', videoAvailable: false })
+    expect(await callsIn(2 * MINUTE)).toBe(4)
+    // Told that it was removed: nothing left to find out.
+    api.getNurseries.mockResolvedValue(family())
+    await wrapper.setProps({ currentId: null, unavailable: true })
+    await flushPromises()
+    expect(await callsIn(8 * 60 * MINUTE)).toBe(0)
+    wrapper.unmount()
+  })
+
   it('keeps asking until it knows how many there are', async () => {
     api.getNurseries.mockRejectedValue(new Error('offline'))
     const wrapper = await mountSwitcher()

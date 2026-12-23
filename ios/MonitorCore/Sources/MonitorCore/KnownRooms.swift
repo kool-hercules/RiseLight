@@ -1,6 +1,6 @@
 import Foundation
 
-/// The rooms this phone has heard, or that the parent switched to, so the drop
+/// The rooms this phone has heard, or that the parent chose, so the drop
 /// alarm can be armed from the start the next time monitoring opens one of
 /// them: after a relaunch the parent expects sound from it, and silence must
 /// alarm rather than wait as for a nursery that was never on.
@@ -35,6 +35,16 @@ public struct KnownRooms: Codable, Equatable {
     @discardableResult
     public mutating func insert(_ nurseryId: String?) -> Bool {
         rooms.insert(Self.key(nurseryId)).inserted
+    }
+
+    /// Whether monitoring that opens this room must arm the drop alarm from the
+    /// start: the parent chose it, now or before a relaunch, or has heard it.
+    /// The app names a room only when the parent chose it, so a name alone is
+    /// enough, whatever was playing before (nothing, after a removal).
+    /// Remembers a chosen room.
+    public mutating func armsFromStart(_ nurseryId: String?) -> Bool {
+        if nurseryId != nil { insert(nurseryId) }
+        return contains(nurseryId)
     }
 
     /// The room was removed from the family.
