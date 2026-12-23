@@ -97,6 +97,17 @@ const WRONG_ROOMS = `
          where m.id = d.member_id and m.removed_at is null and (m.access_expires_at is null or m.access_expires_at > now())
       ))`
 
+// Only nurseries still in the room this run saw. An overlapping run (or a
+// parent revoking someone) may have given one a new room already, and another
+// would strand whoever has joined it. "for update" waits for a change in
+// progress, then checks the room name again.
+const ROTATE_IF_CURRENT = `
+  select rotate_nursery_rooms(array(
+    select n.id from monitors n
+      join unnest($1::uuid[], $2::text[]) as seen(nursery_id, room) on seen.nursery_id = n.id and seen.room = n.room_name
+     order by n.id for update of n
+  ))`
+
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
   const daily = now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
   let connected: Participant[] = []
@@ -122,11 +133,8 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   const closing = new Set(wrong.map(({ room }) => room))
   // Someone without access is in a nursery's current room: give it a new one
   // first, or the token LiveKit last renewed for them would let them back in.
-  const nurseries = [...new Set(wrong.flatMap(({ nursery_id }) => nursery_id ?? []))]
-  if (nurseries.length) {
-    const [{ previous }] = await query<{ previous: string[] }>('select rotate_nursery_rooms($1::uuid[]) as previous', [nurseries])
-    for (const room of previous) closing.add(room)
-  }
+  const current = wrong.filter(({ nursery_id }) => nursery_id)
+  if (current.length) await query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)])
   if (!await closeRooms(closing)) throw new Error('A room that should be closed is still open; trying again next run')
   return { expired, closed: closing.size }
 }

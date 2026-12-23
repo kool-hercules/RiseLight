@@ -848,6 +848,46 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       expect(connected(theirs.nursery)).toEqual([kept])
     })
 
+    it.each(['has just finished', 'is changing the room right now'])('gives the nursery one new room when an overlapping run %s', async overlap => {
+      const { nursery, sitter } = await joinSitter()
+      const old = await enter(nursery)
+      await enter(sitter)
+      await windowEnds(sitter)
+      const plain = async (text: string, params?: unknown[]) => (await pool.query(text, params)).rows
+      let moved = ''
+      // This run has seen the sitter in the old room, and is about to change it.
+      useQueryForTests(async (text, params) => {
+        if (!text.includes('rotate_nursery_rooms')) return await plain(text, params) as never
+        useQueryForTests(plain as never)
+        if (overlap === 'has just finished') {
+          expect(await runAt(5)).toEqual({ expired: 0, closed: 1 })
+          moved = await enter(nursery)
+          return await plain(text, params) as never
+        }
+        const other = await pool.connect()
+        try {
+          await other.query('begin')
+          await other.query('select rotate_nursery_rooms(array[$1::uuid])', [nursery.monitorId])
+          moved = (await other.query('select room_name from monitors where id = $1', [nursery.monitorId])).rows[0].room_name
+          const waiting = plain(text, params)
+          await new Promise(resolve => setTimeout(resolve, 200))
+          await other.query('commit')
+          return await waiting as never
+        } finally {
+          other.release()
+        }
+      })
+      try {
+        expect(await runAt(5)).toEqual({ expired: 1, closed: 1 })
+      } finally {
+        useQueryForTests(plain as never)
+      }
+      expect(moved).not.toBe(old)
+      expect(await currentRoom(nursery)).toBe(moved)
+      expect(connected(sitter)).toEqual([])
+      expect(await enter(nursery)).toBe(moved)
+    })
+
     it('never closes a room of devices this database does not know', async () => {
       rooms.set('another-environment', new Map([[`${randomUUID()}:video`, '{"role":"viewer"}'], ['stranger', '']]))
       expect(await runAt(0)).toEqual({ expired: 0, closed: 0 })
