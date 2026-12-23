@@ -1,6 +1,6 @@
 import { endpoint, json, only, readJson, clientIp } from './_lib/http'
 import { query } from './_lib/db'
-import { credentialHash, enforceRateLimit, fingerprint, isSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName } from './_lib/server'
+import { consumeRateLimit, credentialHash, enforceRateLimit, fingerprint, isSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName } from './_lib/server'
 import { inviteCodeHash, INVITER_STILL_ALLOWED, MEMBER_REQUEST_LIFETIME_SECONDS } from './_lib/invites'
 import { normalizeInviteCode } from '../../utils/inviteCode'
 import type { InviteProblem, InvitePurpose } from '../../types/monitor'
@@ -13,6 +13,8 @@ const PROBLEMS: Record<InviteProblem, string> = {
   unavailable: 'This invitation no longer works. Ask for a new one.',
   unknown: 'Invitation is expired or already used'
 }
+
+const USE_THE_LINK = 'Codes can’t be used right now. Open the invitation link instead, or ask for its QR code.'
 
 interface JoinRequestRow {
   id: string
@@ -48,7 +50,11 @@ export default endpoint(async (request, context) => {
     const code = typeof body.code === 'string' && body.code.length <= 40 ? normalizeInviteCode(body.code) : null
     if (!code) return json({ error: 'That is not an invitation code' }, 400)
     await enforceRateLimit(`redeem:code:${ip}`, 5, 900)
-    await enforceRateLimit('redeem:global', 300)
+    // Somebody guessing from many networks can use this up for everyone, so
+    // point to the way in that it doesn't cover.
+    if (!await consumeRateLimit('redeem:global', 300)) {
+      return json({ error: USE_THE_LINK, reason: 'use_link' }, 429)
+    }
     column = 'short_code_hash'
     given = code
     givenHash = inviteCodeHash(code)

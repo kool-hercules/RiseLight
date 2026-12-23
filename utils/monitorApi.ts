@@ -13,7 +13,7 @@ import type {
 import { Capacitor } from '@capacitor/core'
 
 export class MonitorApiError extends Error {
-  constructor(public status: number, message: string, public reason?: InviteProblem) {
+  constructor(public status: number, message: string, public reason?: InviteProblem | 'use_link') {
     super(message)
   }
 }
@@ -39,7 +39,8 @@ const resolve = (path: string): string => {
 
 // Tells the server this client understands the family-access API, so it can
 // tell when builds that predate it are gone. Bump with breaking API changes.
-export const CLIENT_API_LEVEL = 1
+// 2: remote invites (requests carry a purpose and role).
+export const CLIENT_API_LEVEL = 2
 export const clientHeader = (): string => `riselight-${Capacitor.getPlatform()}; api=${CLIENT_API_LEVEL}`
 
 const request = async <T>(
@@ -52,7 +53,7 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: InviteProblem }
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: InviteProblem | 'use_link' }
   if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason)
   return payload as T
 }
@@ -131,7 +132,19 @@ export const getFamilyDevices = (
   credential: DeviceCredential
 ): Promise<{ devices: FamilyDevice[]; pending: PairingRequest[] }> => request('/family-devices', {}, credential)
 
-export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Promise<{ revoked: true }> => request(
+export interface Revoked {
+  revoked: true
+  /** False when a live view may still be open. Absent from older servers. */
+  disconnected?: boolean
+}
+
+export const removeFamilyMember = (memberId: string, credential: DeviceCredential): Promise<Revoked> => request(
+  `/family-devices?member=${encodeURIComponent(memberId)}`,
+  { method: 'DELETE' },
+  credential
+)
+
+export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Promise<Revoked> => request(
   `/family-devices/${encodeURIComponent(id)}`,
   { method: 'DELETE' },
   credential

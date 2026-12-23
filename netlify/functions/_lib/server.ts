@@ -44,6 +44,10 @@ export const clientVersion = (request: Request): string | null => {
   return CLIENT_VERSION.test(value) ? value : null
 }
 
+/** The CLIENT_API_LEVEL a request was made with; 0 for clients that don't say. */
+export const clientApiLevel = (request: Request): number =>
+  Number(/; api=(\d{1,4})$/.exec(clientVersion(request) ?? '')?.[1] ?? 0)
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SECRET = /^[A-Za-z0-9_-]{40,64}$/
 
@@ -64,7 +68,9 @@ export const liveKitConfig = () => ({
 
 export const roomService = (): RoomServiceClient => {
   const config = liveKitConfig()
-  return new RoomServiceClient(config.url.replace(/^ws/, 'http'), config.apiKey, config.apiSecret)
+  // Seconds. The SDK waits a minute by default, longer than the function lives,
+  // so a slow answer would end the request before it could be retried or logged.
+  return new RoomServiceClient(config.url.replace(/^ws/, 'http'), config.apiKey, config.apiSecret, { requestTimeout: 3 })
 }
 
 export const opaqueSecret = (): string => randomBytes(32).toString('base64url')
@@ -173,12 +179,17 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
   return context
 }
 
-export const enforceRateLimit = async (key: string, maximumHits: number, windowSeconds = 300): Promise<void> => {
+/** Counts a hit; false once the limit is reached. */
+export const consumeRateLimit = async (key: string, maximumHits: number, windowSeconds = 300): Promise<boolean> => {
   const [row] = await query<{ allowed: boolean }>(
     'select consume_monitor_rate_limit($1, $2, $3) as allowed',
     [key, windowSeconds, maximumHits]
   )
-  if (!row?.allowed) throw new HttpError(429, 'Too many requests')
+  return row?.allowed === true
+}
+
+export const enforceRateLimit = async (key: string, maximumHits: number, windowSeconds = 300): Promise<void> => {
+  if (!await consumeRateLimit(key, maximumHits, windowSeconds)) throw new HttpError(429, 'Too many requests')
 }
 
 export const fingerprint = (invite: string, requestId: string): string => {

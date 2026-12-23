@@ -56,6 +56,7 @@ interface PendingRow {
   grant_access_expires_at: string | null
   target_member_id: string | null
   target_role: MemberRole | null
+  target_name: string | null
   invited_by: string | null
   nursery_names: string[] | null
 }
@@ -87,7 +88,7 @@ export const waitingRequests = async (householdId: string, actor: Actor): Promis
   const rows = await query<PendingRow>(
     `select r.id, r.display_name, r.fingerprint, r.status::text as status, r.created_at,
             r.purpose::text as purpose, i.label, i.grant_role::text as grant_role, i.grant_access_expires_at,
-            i.target_member_id, t.access_role::text as target_role, c.display_name as invited_by,
+            i.target_member_id, t.access_role::text as target_role, t.display_name as target_name, c.display_name as invited_by,
             (select array_agg(n.display_name order by n.sort_order, n.created_at) from monitors n
               where n.id = any(i.grant_nursery_ids) and n.household_id = r.household_id and n.removed_at is null) as nursery_names
        from pairing_requests r
@@ -106,6 +107,7 @@ export const waitingRequests = async (householdId: string, actor: Actor): Promis
     createdAt: row.created_at,
     purpose: row.purpose,
     role: row.purpose === 'device' ? row.target_role : row.grant_role,
+    memberName: row.target_name,
     label: row.label,
     // The in-person code belongs to the nursery, not to a person.
     invitedBy: row.purpose === 'nursery_pairing' ? null : row.invited_by,

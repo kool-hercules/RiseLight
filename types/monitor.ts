@@ -20,6 +20,11 @@ export interface FamilyDevice {
   revokedAt: string | null
   /** Whether this device may revoke it. Absent from servers before family access. */
   canRevoke?: boolean
+  // Whose device it is. Absent from servers before remote invites.
+  memberId?: string
+  memberName?: string
+  /** Whether this device may remove the person, with every phone they have. */
+  canRemoveMember?: boolean
   /** What this person may do; `role` above is what older clients understand. */
   accessRole?: MemberRole
   /** When a babysitter's access ends. */
@@ -45,6 +50,8 @@ export interface PairingRequest {
   /** What the inviter called this person ("Grandma"). */
   label?: string | null
   invitedBy?: string | null
+  /** For another phone: the person it would be added to. */
+  memberName?: string | null
   accessExpiresAt?: string | null
   /** The nurseries they would see; null means all of them. */
   nurseryNames?: readonly string[] | null
@@ -127,3 +134,5 @@ export interface MonitorBootstrapResponse {
 
 /** The API's 404 message when a revoke target is already revoked or not in the household. */
 export const DEVICE_NOT_FOUND = 'Viewer device not found'
+/** The same, for removing a person. */
+export const MEMBER_NOT_FOUND = 'Family member not found'

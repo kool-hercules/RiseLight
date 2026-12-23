@@ -155,7 +155,9 @@ export const useJoinFamily = () => {
       wait()
       schedule()
     } catch (cause) {
-      if (cause instanceof MonitorApiError && cause.reason) await fail(cause.reason)
+      const reason = cause instanceof MonitorApiError ? cause.reason : undefined
+      if (reason === 'use_link') error.value = (cause as Error).message
+      else if (reason) await fail(reason)
       else if (cause instanceof MonitorApiError && cause.status === 429) error.value = 'Too many tries. Wait a few minutes, then try again.'
       else if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) error.value = cause.message
       else error.value = 'Couldn’t reach RiseLight. Check your connection and try again.'

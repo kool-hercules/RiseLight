@@ -1,49 +1,53 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { authenticate, databaseRule, isUuid, roomService } from './_lib/server'
+import { closeRooms } from './_lib/rooms'
+import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { waitingRequests } from './_lib/invites'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
-import { DEVICE_NOT_FOUND } from '../../types/monitor'
+import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../../types/monitor'
+
+const REMOTE_INVITES_API_LEVEL = 2
 
 export default endpoint(async request => {
   only(request, ['GET', 'DELETE'])
   const { device: current, actor } = await authenticate(request, 'family.view_devices')
 
   if (request.method === 'DELETE') {
-    const targetId = routeId(request, 'family-devices')
+    // ?member=<id> removes a person with every phone they have; a device ID in
+    // the path revokes that one phone.
+    const memberId = new URL(request.url).searchParams.get('member')
+    const targetId = memberId ?? routeId(request, 'family-devices')
     if (!isUuid(targetId)) throw new HttpError(400, 'Device ID required')
 
     let previousRooms: string[]
     try {
-      // Today's semantics on the member model: see revoke_monitor_device in
-      // db/migrations/0002_family_access.sql. Its third argument is kept for
+      // revoke_monitor_device keeps today's semantics on the member model (see
+      // db/migrations/0002_family_access.sql). Its third argument is kept for
       // the legacy signature and ignored; the database names the new rooms.
-      const [row] = await query<{ result: { previousRoom: string | null; previousRooms: string[] } }>(
-        'select revoke_monitor_device($1, $2, $3) as result',
-        [current.id, targetId, null]
+      const [row] = await query<{ result: { previousRooms: string[] } }>(
+        memberId !== null
+          ? 'select remove_member($1, $2) as result'
+          : 'select revoke_monitor_device($1, $2, null) as result',
+        [current.id, targetId]
       )
       previousRooms = row.result.previousRooms
     } catch (error) {
       return databaseRule(error, {
         'cannot revoke current device': new HttpError(400, 'The current device cannot revoke itself'),
+        'use leave_family to leave': new HttpError(400, 'You cannot remove yourself'),
         'device not found': new HttpError(404, DEVICE_NOT_FOUND),
-        'not authorized': new HttpError(403, 'This device cannot revoke that device')
+        'member not found': new HttpError(404, MEMBER_NOT_FOUND),
+        'not authorized': new HttpError(403, memberId !== null ? 'This device cannot remove that person' : 'This device cannot revoke that device')
       })
     }
 
     // The rooms were rotated, so closing the old ones drops everyone. The
     // nursery and remaining viewers reconnect to the new room within
     // seconds; the revoked device's leftover media token only opens the
-    // old, now empty room.
-    await Promise.all(previousRooms.map(async room => {
-      try {
-        await roomService().deleteRoom(room)
-      } catch {
-        // The room may already be closed. Revocation is already committed.
-      }
-    }))
-    return json({ revoked: true })
+    // old, now empty room. If closing fails, the access is still revoked but a
+    // view may still be open: say so, and expire-sitters.ts keeps trying.
+    return json({ revoked: true, disconnected: await closeRooms(previousRooms) })
   }
 
   const devices = await query<{
@@ -51,12 +55,13 @@ export default endpoint(async request => {
     display_name: string
     role: string
     member_id: string
+    member_name: string
     access_role: MemberRole
     access_expires_at: string | null
     last_seen_at: string | null
     revoked_at: string | null
   }>(
-    `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, m.id as member_id,
+    `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, m.id as member_id, m.display_name as member_name,
             m.access_role::text as access_role, m.access_expires_at, d.last_seen_at, d.revoked_at
        from devices d
        join members m on m.id = d.member_id and m.removed_at is null
@@ -65,7 +70,13 @@ export default endpoint(async request => {
     [current.household_id]
   )
 
-  const pending = await waitingRequests(current.household_id, actor)
+  const waiting = await waitingRequests(current.household_id, actor)
+  // Nursery builds from before remote invites show any request in the slot
+  // their QR code is in, without the role it asks for. They only get the kind
+  // they know; the rest is approved on a phone.
+  const pending = actor.kind === 'nursery' && clientApiLevel(request) < REMOTE_INVITES_API_LEVEL
+    ? waiting.filter(item => item.purpose === 'nursery_pairing')
+    : waiting
 
   let onlineIds = new Set<string>()
   try {
@@ -88,6 +99,9 @@ export default endpoint(async request => {
       // whom it may revoke. Mirrors revoke_monitor_device.
       canRevoke: device.id !== current.id && !device.revoked_at
         && can(actor, 'device.revoke', { memberId: device.member_id, role: device.access_role }),
+      memberId: device.member_id,
+      memberName: device.member_name,
+      canRemoveMember: can(actor, 'member.remove', { memberId: device.member_id, role: device.access_role }),
       accessRole: device.access_role,
       accessExpiresAt: device.access_expires_at
     })),

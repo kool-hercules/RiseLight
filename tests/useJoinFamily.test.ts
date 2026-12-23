@@ -122,6 +122,16 @@ describe('joining a family', () => {
     wrapper.unmount()
   })
 
+  it('points to the link when codes are blocked for everyone, keeping the invitation', async () => {
+    const { join, wrapper, MonitorApiError } = await launch()
+    await join.start({ code: '7K2M9QXDPA' })
+    api.askToJoin.mockRejectedValueOnce(new MonitorApiError(429, 'Open the invitation link instead', 'use_link'))
+    await join.ask('Grandma')
+    expect(join.step.value).toBe('ready')
+    expect(join.error.value).toBe('Open the invitation link instead')
+    wrapper.unmount()
+  })
+
   it('keeps waiting through an outage', async () => {
     const { join, wrapper, MonitorApiError } = await launch()
     await join.start({ token })

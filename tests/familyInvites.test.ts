@@ -33,7 +33,7 @@ import { credentialHash } from '../netlify/functions/_lib/server'
 import { inviteCodeHash } from '../netlify/functions/_lib/invites'
 import { randomSecret } from '../utils/monitorSecurity'
 import { normalizeInviteCode } from '../utils/inviteCode'
-import type { CreatedFamilyInvite, DeviceCredential, FamilyInvitesResponse, MemberRole, PairingRequest } from '../types/monitor'
+import type { CreatedFamilyInvite, DeviceCredential, FamilyDevice, FamilyInvitesResponse, MemberRole, PairingRequest } from '../types/monitor'
 import { migrate } from '../scripts/lib/migrations.mjs'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
@@ -43,7 +43,7 @@ let ipCounter = 0
 
 const freshIp = () => `10.${++ipCounter >> 8}.${ipCounter & 255}.1`
 const context = (ip = freshIp()) => ({ ip }) as never
-const auth = (credential: DeviceCredential) => ({ authorization: `Device ${credential.deviceId}.${credential.secret}` })
+const auth = (credential: DeviceCredential) => ({ authorization: `Device ${credential.deviceId}.${credential.secret}`, 'x-riselight-client': 'riselight-web; api=2' })
 const call = (method: string, path: string, headers: Record<string, string> = {}, body?: unknown) =>
   new Request(`https://riselight.test${path}`, {
     method,
@@ -203,6 +203,23 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       const body = await (await devicesEndpoint(call('GET', '/family-devices', auth(nursery)), context())).json() as { pending: PairingRequest[] }
       expect(body.pending).toEqual([expect.objectContaining({ id: joining.requestId, purpose: 'member', role: 'caregiver', canDecide: true })])
       expect((await decide(nursery, joining.requestId)).status).toBe(200)
+    })
+
+    it('keeps remote requests from nursery builds that would show them in place of their QR code, but not in-person ones', async () => {
+      const { owner, nursery } = await newFamily()
+      const remote = await ask(await create(owner, { role: 'admin' }))
+      const { invite } = await (await pairingInvites(call('POST', '/pairing-invites', auth(nursery), {}), context())).json() as { invite: string }
+      const { requestId: inPerson } = await (await redeem({ invite })).json() as { requestId: string }
+      const seen = async (who: DeviceCredential, client?: string) => {
+        const { authorization } = auth(who)
+        const headers = { authorization, ...(client ? { 'x-riselight-client': client } : {}) }
+        const body = await (await devicesEndpoint(call('GET', '/family-devices', headers), context())).json() as { pending: PairingRequest[] }
+        return body.pending.map(request => request.id).sort()
+      }
+      expect(await seen(nursery)).toEqual([inPerson])
+      expect(await seen(nursery, 'riselight-ios; api=1')).toEqual([inPerson])
+      expect(await seen(nursery, 'riselight-ios; api=2')).toEqual([inPerson, remote.requestId].sort())
+      expect(await seen(owner, 'riselight-ios; api=1')).toEqual([inPerson, remote.requestId].sort())
     })
   })
 
@@ -577,7 +594,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
 
       const joining = await ask(invite, 'Nana iPad')
       expect(joining.kind).toBe('device')
-      expect((await list(caregiver)).pending).toEqual([expect.objectContaining({ id: joining.requestId, purpose: 'device', canDecide: true })])
+      expect((await list(caregiver)).pending).toEqual([expect.objectContaining({ id: joining.requestId, purpose: 'device', memberName: 'Nana', canDecide: true })])
       expect((await decide(caregiver, joining.requestId)).status).toBe(200)
       const second = await collect(joining)
       expect((await memberOf(second)).id).toBe((await memberOf(caregiver)).id)
@@ -608,11 +625,26 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       expect((await redeem({ invite: tokenOf(invite.link) }, ip)).status).toBe(202)
     })
 
+    it('counts an IPv6 network once, so changing address inside it gives no more guesses', async () => {
+      const guess = async (ip: string) => (await redeem({ code: 'RL-00000-00000' }, ip)).status
+      const statuses = []
+      for (const host of ['1', 'abcd:1', 'ffff:ffff:ffff:ffff', '0:0:0:2', '9']) {
+        statuses.push(await guess(host.split(':').length === 4 ? `2001:db8:1:2:${host}` : `2001:db8:1:2::${host}`))
+      }
+      expect(statuses).toEqual([410, 410, 410, 410, 410])
+      expect(await guess('2001:0db8:0001:0002:aaaa::1')).toBe(429)
+      expect(await guess('2001:db8:1:3::1')).toBe(410)
+      // An outsider moving around one network leaves the shared limit alone.
+      expect((await sql(`select hits from api_rate_limits where key = 'redeem:global'`))[0].hits).toBe(6)
+    })
+
     it('has a breaker across all addresses for codes only', async () => {
       const { owner } = await newFamily()
       const invite = await create(owner)
       await sql(`insert into api_rate_limits (key, window_started_at, hits) values ('redeem:global', now(), 300)`)
-      expect((await redeem({ code: invite.code })).status).toBe(429)
+      const refused = await redeem({ code: invite.code })
+      expect(refused.status).toBe(429)
+      expect(await refused.json()).toEqual({ error: expect.stringContaining('Open the invitation link instead'), reason: 'use_link' })
       expect((await redeem({ invite: tokenOf(invite.link) })).status).toBe(202)
     })
 
@@ -635,57 +667,276 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
     })
   })
 
-  describe('babysitter access ending', () => {
-    const joinSitter = async () => {
-      const family = await newFamily()
-      const joining = await ask(await create(family.owner, { role: 'sitter', accessExpiresAt: inHours(2) }), 'Riley')
-      await decide(family.owner, joining.requestId)
-      const sitter = await collect(joining)
-      return { ...family, sitter }
+  // LiveKit as far as these functions see it: who is in which room. Closing a
+  // room empties it, unless `failing`; people reconnect only when a test says so.
+  const rooms = new Map<string, Map<string, string>>()
+  const failing = { deletes: false }
+  const enter = async (who: DeviceCredential, purpose = 'video'): Promise<string> => {
+    const response = await media(who)
+    expect(response.status).toBe(200)
+    const { token, roomName } = await response.json() as { token: string; roomName: string }
+    const { metadata } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as { metadata: string }
+    if (!rooms.has(roomName)) rooms.set(roomName, new Map())
+    rooms.get(roomName)!.set(`${who.deviceId}:${purpose}`, metadata)
+    return roomName
+  }
+  const connected = (who: DeviceCredential) => [...rooms].filter(([, people]) => [...people.keys()].some(id => id.startsWith(who.deviceId))).map(([room]) => room)
+  const currentRoom = async (who: DeviceCredential) => (await sql('select room_name from monitors where id = $1', [who.monitorId]))[0].room_name as string
+  const fakeLiveKit = () => {
+    rooms.clear()
+    failing.deletes = false
+    liveKit.listRooms.mockImplementation(async () => [...rooms.keys()].map(name => ({ name })))
+    liveKit.listParticipants.mockImplementation(async room => [...rooms.get(room) ?? []].map(([identity, metadata]) => ({ identity, metadata })))
+    liveKit.deleteRoom.mockImplementation(async room => {
+      if (failing.deletes) throw new Error('The operation was aborted due to timeout')
+      if (!rooms.delete(room)) throw Object.assign(new Error('room not found'), { status: 404, code: 'not_found' })
+    })
+  }
+  const runAt = (minute: number, hour = 20) => expireSitters(new Date(Date.UTC(2026, 11, 22, hour, minute, 10)))
+  const joinSitter = async () => {
+    const family = await newFamily()
+    const joining = await ask(await create(family.owner, { role: 'sitter', accessExpiresAt: inHours(2) }), 'Riley')
+    await decide(family.owner, joining.requestId)
+    return { ...family, sitter: await collect(joining) }
+  }
+  /** Ends the sitter's window, in the database and in the metadata their connection carries. */
+  const windowEnds = async (sitter: DeviceCredential) => {
+    const ended = '2026-12-01T00:00:00.000Z'
+    await sql('update members set access_expires_at = $2 where id = (select member_id from devices where id = $1)', [sitter.deviceId, ended])
+    for (const people of rooms.values()) {
+      for (const id of people.keys()) if (id.startsWith(sitter.deviceId)) people.set(id, JSON.stringify({ role: 'viewer', accessExpiresAt: ended }))
     }
-    const metadataOf = async (credential: DeviceCredential) => {
-      const { token } = await (await media(credential)).json() as { token: string }
-      return (JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as { metadata: string }).metadata
-    }
-    const quietHour = new Date('2026-12-22T20:03:00Z')
+  }
 
-    it('does not touch the database while nobody expired is connected', async () => {
-      const { sitter } = await joinSitter()
-      const metadata = await metadataOf(sitter)
-      liveKit.listRooms.mockResolvedValue([{ name: 'room' }])
-      liveKit.listParticipants.mockResolvedValue([{ identity: `${sitter.deviceId}:video`, metadata }, { identity: 'n', metadata: '{"role":"monitor"}' }, { identity: 'x', metadata: '' }])
+  describe('babysitter access ending', () => {
+    beforeEach(async () => {
+      // Nobody left over from another test may count as expired.
+      await sql('update members set removed_at = now() where access_expires_at <= now() and removed_at is null')
+      fakeLiveKit()
+    })
+
+    it('does not touch the database while nobody could need it', async () => {
+      const { nursery, sitter } = await joinSitter()
+      await enter(nursery)
       const queries = vi.fn(async () => [])
-      useQueryForTests(queries as never)
-      try {
-        expect(await expireSitters(new Date(Date.now() + 60_000))).toBe(0)
-      } finally {
-        useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+      const quiet = async (minute: number) => {
+        useQueryForTests(queries as never)
+        try {
+          expect(await runAt(minute)).toEqual({ expired: 0, closed: 0 })
+        } finally {
+          useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+        }
       }
+      for (const minute of [0, 5, 10, 15]) await quiet(minute)
+      const room = await enter(sitter)
+      rooms.get(room)!.set('x', '')
+      // The sitter's own window is still open at this time.
+      rooms.get(room)!.set(`${sitter.deviceId}:video`, JSON.stringify({ role: 'viewer', accessExpiresAt: '2026-12-23T00:00:00Z' }))
+      for (const minute of [5, 10, 20, 55]) await quiet(minute)
       expect(queries).not.toHaveBeenCalled()
     })
 
-    it('ends an expired sitter\'s open connection and nobody else\'s access', async () => {
-      const { sitter, owner } = await joinSitter()
-      const [{ room_name: room }] = await sql('select room_name from monitors where id = $1', [owner.monitorId])
-      const ended = new Date(Date.now() - 1000).toISOString()
-      await sql('update members set access_expires_at = $2 where id = (select member_id from devices where id = $1)', [sitter.deviceId, ended])
+    it('ends an expired sitter\'s open view, and moves the nursery and parents to one new room', async () => {
+      const { nursery, sitter, owner } = await joinSitter()
+      const before = await enter(nursery)
+      await enter(owner)
+      await enter(sitter)
+      await windowEnds(sitter)
       expect((await media(sitter)).status).toBe(401)
-
-      liveKit.listRooms.mockResolvedValue([{ name: room }])
-      liveKit.listParticipants.mockResolvedValue([{ identity: `${sitter.deviceId}:video`, metadata: JSON.stringify({ role: 'viewer', accessExpiresAt: ended }) }])
-      expect(await expireSitters(new Date(Math.max(Date.now(), quietHour.getTime())))).toBeGreaterThanOrEqual(1)
-      expect(liveKit.deleteRoom).toHaveBeenCalledWith(room)
+      expect(await runAt(5)).toEqual({ expired: 1, closed: 1 })
+      expect(connected(sitter)).toEqual([])
       expect((await sql('select revoked_at from devices where id = $1', [sitter.deviceId]))[0].revoked_at).not.toBeNull()
-      expect((await media(owner)).status).toBe(200)
+      // A token LiveKit renewed for the sitter opens only the old room.
+      const after = await enter(nursery)
+      expect(after).not.toBe(before)
+      expect(await enter(owner)).toBe(after)
+      expect(await runAt(10)).toEqual({ expired: 0, closed: 0 })
     })
 
-    it('sweeps once a day even with nobody connected', async () => {
-      const { sitter } = await joinSitter()
-      await sql(`update members set access_expires_at = now() - interval '1 second' where id = (select member_id from devices where id = $1)`, [sitter.deviceId])
-      liveKit.listRooms.mockResolvedValue([])
-      expect(await expireSitters(quietHour)).toBe(0)
-      expect(await expireSitters(new Date('2026-12-22T09:02:00Z'))).toBeGreaterThanOrEqual(1)
+    it('tries again on the next run when the room could not be closed, and logs it', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { nursery, sitter, owner } = await joinSitter()
+      const old = await enter(nursery)
+      await enter(sitter)
+      await windowEnds(sitter)
+      failing.deletes = true
+      await expect(runAt(5)).rejects.toThrow('still open')
+      expect(connected(sitter)).toEqual([old])
+      expect(log.mock.calls.flat().join(' ')).toContain('Closing a live room failed')
+      expect(log.mock.calls.flat().join(' ')).not.toContain(old)
+      // The access is already gone from the database: only the room gives it away.
       expect((await memberOf(sitter)).removed_at).not.toBeNull()
+      await expect(runAt(10)).rejects.toThrow('still open')
+
+      failing.deletes = false
+      expect(await runAt(20)).toEqual({ expired: 0, closed: 1 })
+      expect(connected(sitter)).toEqual([])
+      expect(await enter(nursery)).toBe(await enter(owner))
+    })
+
+    it('fetches a nursery left behind in the old room, even after the sitter has gone', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { nursery, sitter, owner } = await joinSitter()
+      const old = await enter(nursery)
+      await enter(sitter)
+      await windowEnds(sitter)
+      failing.deletes = true
+      await expect(runAt(5)).rejects.toThrow()
+      rooms.get(old)!.delete(`${sitter.deviceId}:video`)
+      // A reconnecting parent is sent to the new room, and finds nobody there.
+      const empty = await enter(owner)
+      expect(connected(nursery)).toEqual([old])
+      failing.deletes = false
+      expect(await runAt(10)).toEqual({ expired: 0, closed: 1 })
+      expect(connected(nursery)).toEqual([])
+      expect(connected(owner)).toEqual([empty])
+      expect(await enter(nursery)).toBe(empty)
+    })
+
+    it('goes by the database, not the metadata: an extended window is left alone', async () => {
+      const { nursery, sitter } = await joinSitter()
+      const room = await enter(nursery)
+      await enter(sitter)
+      await windowEnds(sitter)
+      await sql('update members set access_expires_at = $2 where id = (select member_id from devices where id = $1)', [sitter.deviceId, inHours(2)])
+      expect(await runAt(5)).toEqual({ expired: 0, closed: 0 })
+      expect(connected(sitter)).toEqual([room])
+    })
+
+    it('tidies up once a day without dropping anyone when the expired sitter is not connected', async () => {
+      const { nursery, sitter, owner } = await joinSitter()
+      const second = await ask(await create(owner), 'Someone')
+      // What the sitter left behind: a request to add a phone to them.
+      await sql(`update pairing_invites set target_member_id = (select member_id from devices where id = $1), purpose = 'device', grant_role = null
+                  where id = (select invite_id from pairing_requests where id = $2)`, [sitter.deviceId, second.requestId])
+      const room = await enter(nursery)
+      await enter(owner)
+      await windowEnds(sitter)
+      expect(await runAt(3, 9)).toEqual({ expired: 1, closed: 0 })
+      expect(await currentRoom(owner)).toBe(room)
+      expect(connected(owner)).toEqual([room])
+      expect(connected(nursery)).toEqual([room])
+      expect(liveKit.deleteRoom).not.toHaveBeenCalled()
+
+      const { id, removed_at: removed } = await memberOf(sitter)
+      expect(removed).not.toBeNull()
+      expect((await sql('select revoked_at from devices where id = $1', [sitter.deviceId]))[0].revoked_at).not.toBeNull()
+      expect((await sql('select status from pairing_requests where id = $1', [second.requestId]))[0].status).toBe('rejected')
+      expect((await sql('select kind from family_events where subject_member_id = $1 and kind = $2', [id, 'sitter_expired']))).toHaveLength(1)
+    })
+
+    it('runs the daily tidy-up with nobody connected, or LiveKit unreachable', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { sitter } = await joinSitter()
+      await windowEnds(sitter)
+      expect(await runAt(3)).toEqual({ expired: 0, closed: 0 })
+      liveKit.listRooms.mockRejectedValue(new Error('down'))
+      expect(await runAt(2, 9)).toEqual({ expired: 1, closed: 0 })
+      expect((await memberOf(sitter)).removed_at).not.toBeNull()
+    })
+
+    it('closes only the room that holds the expired sitter', async () => {
+      const mine = await joinSitter()
+      const theirs = await joinSitter()
+      await enter(mine.nursery)
+      await enter(mine.sitter)
+      const kept = await enter(theirs.nursery)
+      await windowEnds(mine.sitter)
+      await windowEnds(theirs.sitter)
+      expect(await runAt(5)).toEqual({ expired: 2, closed: 1 })
+      expect(await currentRoom(theirs.owner)).toBe(kept)
+      expect(connected(theirs.nursery)).toEqual([kept])
+    })
+
+    it('never closes a room of devices this database does not know', async () => {
+      rooms.set('another-environment', new Map([[`${randomUUID()}:video`, '{"role":"viewer"}'], ['stranger', '']]))
+      expect(await runAt(0)).toEqual({ expired: 0, closed: 0 })
+      expect(rooms.has('another-environment')).toBe(true)
+    })
+  })
+
+  describe('revoking from the family list', () => {
+    beforeEach(fakeLiveKit)
+    const revoke = (who: DeviceCredential, id: string) => devicesEndpoint(call('DELETE', `/family-devices/${id}`, auth(who)), context())
+    const remove = (who: DeviceCredential, id: string) => devicesEndpoint(call('DELETE', `/family-devices?member=${id}`, auth(who)), context())
+    const devicesOf = async (who: DeviceCredential) =>
+      (await (await devicesEndpoint(call('GET', '/family-devices', auth(who)), context())).json() as { devices: FamilyDevice[] }).devices
+    const addPhone = async (who: DeviceCredential, name: string) => {
+      const joining = await ask(await (await createRaw(who, { kind: 'device' })).json() as CreatedFamilyInvite, name)
+      expect((await decide(who, joining.requestId)).status).toBe(200)
+      return await collect(joining)
+    }
+
+    it('retries a room that would not close, says so, and leaves the rest to the scheduled run', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { nursery, owner, caregiver } = await newFamily()
+      const old = await enter(nursery)
+      await enter(caregiver)
+      failing.deletes = true
+      const response = await revoke(owner, caregiver.deviceId)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ revoked: true, disconnected: false })
+      expect(liveKit.deleteRoom).toHaveBeenCalledTimes(2)
+      expect(log).toHaveBeenCalled()
+      expect(connected(caregiver)).toEqual([old])
+
+      failing.deletes = false
+      // Nothing in LiveKit says this phone was revoked: the quarter-hour check finds it.
+      expect(await runAt(15)).toEqual({ expired: 0, closed: 1 })
+      expect(connected(caregiver)).toEqual([])
+      expect(await enter(nursery)).toBe(await enter(owner))
+    })
+
+    it('succeeds on the second try, and counts a room that is already gone as closed', async () => {
+      const { nursery, owner, caregiver, sitter } = await newFamily()
+      await enter(nursery)
+      await enter(caregiver)
+      liveKit.deleteRoom.mockRejectedValueOnce(new Error('timeout'))
+      expect(await (await revoke(owner, caregiver.deviceId)).json()).toEqual({ revoked: true, disconnected: true })
+      expect(connected(caregiver)).toEqual([])
+      expect(await (await revoke(owner, sitter.deviceId)).json()).toEqual({ revoked: true, disconnected: true })
+    })
+
+    it('says whose phone each one is, and removing the person ends all of them at once', async () => {
+      const { nursery, owner, caregiver } = await newFamily()
+      const tablet = await addPhone(caregiver, 'Nana iPad')
+      const { id: nana } = await memberOf(caregiver)
+      const listed = (await devicesOf(owner)).filter(device => device.memberId === nana)
+      expect(listed.map(device => [device.displayName, device.memberName, device.canRemoveMember])).toEqual([['Nana', 'Nana', true], ['Nana iPad', 'Nana', true]])
+
+      await enter(nursery)
+      await enter(caregiver)
+      await enter(tablet)
+      // Revoking one phone is only that phone.
+      expect((await revoke(owner, caregiver.deviceId)).status).toBe(200)
+      expect((await media(caregiver)).status).toBe(401)
+      await enter(tablet)
+
+      expect(await (await remove(owner, nana)).json()).toEqual({ revoked: true, disconnected: true })
+      expect(connected(tablet)).toEqual([])
+      expect((await media(tablet)).status).toBe(401)
+      expect((await remove(owner, nana)).status).toBe(404)
+    })
+
+    it('lets only those who manage a person remove them', async () => {
+      const family = await newFamily()
+      const other = await newFamily()
+      const ids = Object.fromEntries(await Promise.all(
+        (['owner', 'admin', 'caregiver', 'sitter'] as const).map(async role => [role, (await memberOf(family[role])).id as string])
+      ))
+      const attempt = async (who: DeviceCredential, role: string) => (await remove(who, ids[role])).status
+      expect(await attempt(family.caregiver, 'sitter')).toBe(403)
+      expect(await attempt(family.sitter, 'caregiver')).toBe(403)
+      expect(await attempt(family.nursery, 'caregiver')).toBe(403)
+      expect(await attempt(family.admin, 'owner')).toBe(403)
+      expect(await attempt(family.admin, 'admin')).toBe(400)
+      expect(await attempt(family.owner, 'owner')).toBe(400)
+      expect(await attempt(other.owner, 'caregiver')).toBe(404)
+      expect((await remove(family.owner, 'nonsense')).status).toBe(400)
+      const flags = (await devicesOf(family.admin)).map(device => [device.accessRole, device.canRemoveMember])
+      expect(flags).toEqual([['owner', false], ['admin', false], ['caregiver', true], ['sitter', true]])
+      expect(await attempt(family.admin, 'caregiver')).toBe(200)
+      expect(await attempt(family.owner, 'admin')).toBe(200)
     })
   })
 })
