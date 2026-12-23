@@ -148,9 +148,21 @@ A family can have several nurseries, each with its own device:
   and the picture, sound and alerts all follow the one chosen. Everyone in the
   family sees a new nursery, except members limited to certain nurseries.
   Owners and admins rename nurseries under **•••**.
+- **Remove one.** An owner or admin taps **Remove** next to the room, under
+  **•••** or in Settings > Nurseries on their phone, and confirms. Its device
+  loses access, its camera and microphone stop, and it offers **Set up this
+  device again**. The room disappears for everyone, and its name can be used
+  again. Anyone watching or listening is told it was removed and picks another
+  room themselves; the app never picks one for them. Someone who could only
+  see that room has no nursery until they are invited again, and unused
+  invitations limited to it stop working. A family's last nursery can't be
+  removed, only given a new device.
 
-A family with one nursery sees no buttons and no room names in alerts. There is
-no way to remove a nursery yet, only to rename it or replace its device.
+Phones on a build from before nurseries could be switched only know the room
+they were paired in. If that room is removed, the server refuses them and they
+stop monitoring until RiseLight is updated; they are never moved to another room.
+
+A family with one nursery sees no buttons and no room names in alerts.
 
 ### Inviting someone from your phone
 

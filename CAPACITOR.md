@@ -57,8 +57,14 @@ native apps are an additional target that reuses 100% of it.
   **Switching nurseries** is `start` with another `nurseryId`: the old room is
   silenced and left at once, a token for any other room is refused, and the
   drop alarm is armed from the start, so a room that never sends sound alarms
-  after 30s. A 404 (that room is gone) keeps retrying, so the alarm still
-  covers a locked phone. With more than one nursery, alerts name the room
+  after 30s. A 404 (not this person's room) keeps retrying, so the alarm still
+  covers a locked phone. A 410 (the family removed the room) stops for good
+  instead: a "... was removed" notification, no drop alarm, no move to another
+  room, and the room is forgotten in `KnownRooms`. The app asks again as soon
+  as the room closes, when the web view sees the room leave the list
+  (`recheck`), and once after 10s alone in a room (`AbsentNurseryCheck`), in
+  case LiveKit never closed it. Builds that don't know the 410 treat it as a
+  failed connection: they keep retrying and raise the drop alarm. With more than one nursery, alerts name the room
   (`MonitorAlertText`). The parent uses a mixable `.playback` session
   (`AudioSessionMode.parent`, `.mixWithOthers`), so a video or music in
   another app plays alongside the nursery and no longer interrupts it. A call
@@ -248,8 +254,10 @@ switch back and forth quickly and never hear the room you left; switch to a
 nursery that is off, lock the phone, and the alarm sounds after about 30s and
 names that room; repeat a switch with Background sound off, during a call, and
 on AirPods. Scan a nursery's code from the family sheet while its sound plays,
-and the sound carries on. With one nursery, alerts
-are worded exactly as before.
+and the sound carries on. Remove a room while a locked phone plays it: the
+sound stops, a "... was removed" notification comes within seconds, no alarm
+follows, and reopening the app shows that nothing is being monitored and offers
+the other rooms. With one nursery, alerts are worded exactly as before.
 
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
