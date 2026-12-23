@@ -28,6 +28,7 @@ const family = {
   revoke: vi.fn(async () => undefined)
 }
 
+vi.mock('../components/family/FamilyInvites.vue', () => ({ default: { template: '<div data-testid="family-invites" />' } }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => family }))
 
 const stubs = { NuxtLink: { template: '<a><slot /></a>' } }
@@ -92,6 +93,28 @@ describe('PeopleSection', () => {
     await revokeButtons[0].trigger('click')
     expect(family.revoke).toHaveBeenCalledWith('old')
     wrapper.unmount()
+  })
+
+  it('keeps people invited from a phone out of the pairing slot, in cards under the list', async () => {
+    family.pending.value = [{ ...request, id: 'remote', displayName: 'Grandma', purpose: 'member', role: 'caregiver', canDecide: true }]
+    const wrapper = mount(PeopleSection, { props: { enabled: true }, global: { stubs } })
+    expect(wrapper.findComponent(PairingSlot).text()).not.toContain('Grandma')
+    const card = wrapper.find('[data-testid="join-request"]')
+    expect(card.text()).toContain('Grandma wants to join')
+    await card.findAll('button').find(button => button.text() === 'Approve')!.trigger('click')
+    expect(family.decide).toHaveBeenCalledWith('remote', 'approve')
+    wrapper.unmount()
+  })
+
+  it('invites remotely on a parent’s phone, monitor on or off', async () => {
+    const nursery = family.credential.value
+    family.credential.value = { ...nursery as object, role: 'owner' }
+    const wrapper = mount(PeopleSection, { props: { enabled: false }, global: { stubs } })
+    expect(wrapper.find('[data-testid="family-invites"]').exists()).toBe(true)
+    expect(wrapper.findComponent(PairingSlot).exists()).toBe(false)
+    expect(buttonNamed(wrapper, 'Go to Nurseries')).toBeUndefined()
+    wrapper.unmount()
+    family.credential.value = nursery
   })
 
   it('points to Nurseries while the monitor is off', async () => {

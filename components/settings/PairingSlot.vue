@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import type { PairingRequest } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
-import { DECISION_CONFIRMATION_MS, pairingSlotView } from '../../utils/pairingSlot'
+import { DECISION_CONFIRMATION_MS, isInPersonRequest, pairingSlotView } from '../../utils/pairingSlot'
 
 // One fixed-size box for the whole pairing exchange on the nursery device:
 // Invite family, the QR code and its countdown, the approval card, a short
@@ -20,10 +20,11 @@ const copied = ref(false)
 let decidedTimer: ReturnType<typeof setTimeout> | null = null
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
-const request = computed<PairingRequest | null>(() => family.pending.value[0] ?? null)
+const pending = computed(() => family.pending.value.filter(isInPersonRequest))
+const request = computed<PairingRequest | null>(() => pending.value[0] ?? null)
 const view = computed(() => pairingSlotView({
   justDecided: decided.value !== null,
-  pendingCount: family.pending.value.length,
+  pendingCount: pending.value.length,
   qrLive: Boolean(family.inviteQr.value && !family.inviteExpired.value),
   inviteExpired: family.inviteExpired.value,
   creating: creating.value
@@ -121,7 +122,7 @@ onBeforeUnmount(() => {
 
       <div v-else-if="view === 'request' && request" class="pairing-slot__stack" data-testid="pairing-request">
         <p class="pairing-slot__eyebrow">
-          {{ family.pending.value.length > 1 ? `1 of ${family.pending.value.length} waiting` : 'Waiting for approval' }}
+          {{ pending.length > 1 ? `1 of ${pending.length} waiting` : 'Waiting for approval' }}
         </p>
         <p class="pairing-slot__title pairing-slot__name">{{ request.displayName }} wants to watch</p>
         <p class="pairing-slot__fingerprint">{{ request.fingerprint }}</p>

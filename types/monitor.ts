@@ -47,7 +47,7 @@ export interface PairingRequest {
   invitedBy?: string | null
   accessExpiresAt?: string | null
   /** The nurseries they would see; null means all of them. */
-  nurseryNames?: string[] | null
+  nurseryNames?: readonly string[] | null
   canDecide?: boolean
 }
 

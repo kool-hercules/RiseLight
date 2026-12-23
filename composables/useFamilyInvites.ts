@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, reactive, readonly, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, readonly, ref, watch } from 'vue'
 import type { CreatedFamilyInvite, CreateFamilyInvite, FamilyInvitesResponse } from '../types/monitor'
 import { cancelFamilyInvite, createFamilyInvite, decidePairing, getFamilyInvites, MonitorApiError } from '../utils/monitorApi'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -151,6 +151,8 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
     if (document.visibilityState === 'visible') void look()
     else stop()
   }
+  // The credential loads after mount, and changes when this phone joins or leaves.
+  watch(useMonitorCredential().credential, credential => { if (credential && !disposed) void look() })
   onMounted(() => {
     document.addEventListener('visibilitychange', onVisibility)
     void look()

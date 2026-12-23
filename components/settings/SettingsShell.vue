@@ -35,15 +35,19 @@ const family = useMonitorFamily()
 const shown = computed<SettingsSectionId>(() => props.section ?? DEFAULT_SECTION)
 const shownLabel = computed(() => SETTINGS_SECTIONS.find(item => item.id === shown.value)?.label ?? '')
 
+const isParentDevice = computed(() => ['owner', 'viewer'].includes(family.credential.value?.role ?? ''))
 const pendingCount = computed(() =>
-  props.settings.monitorEnabled && family.credential.value ? family.pending.value.length : 0
+  (props.settings.monitorEnabled && family.credential.value) || isParentDevice.value
+    ? family.pending.value.filter(request => request.canDecide !== false).length
+    : 0
 )
 const summaries = computed(() => sectionSummaries({
   settings: props.settings,
   now: new Date(),
   monitorState: props.monitorState ?? 'disabled',
   devices: family.devices.value,
-  pendingCount: pendingCount.value
+  pendingCount: pendingCount.value,
+  isParentDevice: isParentDevice.value
 }))
 
 const shell = ref<HTMLElement | null>(null)

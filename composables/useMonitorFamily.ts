@@ -2,6 +2,7 @@ import { computed, getCurrentInstance, onBeforeUnmount, reactive, readonly, ref 
 import type { FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
 import { DEVICE_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, revokeFamilyDevice } from '../utils/monitorApi'
+import { isInPersonRequest } from '../utils/pairingSlot'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const devices = ref<FamilyDevice[]>([])
@@ -137,10 +138,10 @@ export const useMonitorFamily = () => {
       if (generation !== familyGeneration) return
       devices.value = response.devices
       pending.value = response.pending
-      // A request newer than the invitation means someone used it: the code is
+      // An in-person request newer than the invitation means someone used it: the code is
       // spent, so take it down and let the approve/reject card take its place.
       const createdAt = createdOnServerAt
-      if (createdAt !== null && response.pending.some(request => Date.parse(request.createdAt) >= createdAt)) {
+      if (createdAt !== null && response.pending.some(request => isInPersonRequest(request) && Date.parse(request.createdAt) >= createdAt)) {
         clearInvite()
       }
     } catch (cause) {

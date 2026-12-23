@@ -4,9 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
 const family = vi.hoisted(() => ({
-  busyFlag: { value: false },
-  expired: { value: false },
-  makeInvite: vi.fn(async () => undefined),
+  role: 'owner',
   forget: vi.fn(),
   leave: vi.fn(async () => undefined)
 }))
@@ -14,24 +12,26 @@ const family = vi.hoisted(() => ({
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({
   useMonitorFamily: () => ({
-    busy: family.busyFlag,
-    inviteQr: ref(null),
-    inviteExpired: family.expired,
-    inviteCountdown: ref('4:55'),
+    busy: ref(false),
     pending: ref([]),
     devices: ref([]),
     error: ref(null),
     refresh: vi.fn(async () => undefined),
-    makeInvite: family.makeInvite,
     decide: vi.fn(),
     isDeciding: vi.fn(() => false),
     revoke: vi.fn(),
     forget: family.forget
   })
 }))
+const invites = vi.hoisted(() => ({ forget: vi.fn(), waiting: { value: 0 } }))
+vi.mock('../composables/useFamilyInvites', () => ({
+  useFamilyInvites: () => ({ waitingCount: invites.waiting, forget: invites.forget }),
+  useFamilyInvitesPolling: vi.fn()
+}))
+vi.mock('../components/family/FamilyInvites.vue', () => ({ default: { template: '<div data-testid="family-invites" />' } }))
 vi.mock('../composables/useMonitorViewer', () => ({
   useMonitorViewer: () => ({
-    credential: ref({ deviceId: 'o', secret: 's', role: 'owner', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
+    credential: ref({ deviceId: 'o', secret: 's', role: family.role, monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
     credentialReady: ref(true),
     state: ref('connected'),
     error: ref(null),
@@ -65,32 +65,24 @@ const openSheet = async () => {
 const button = (wrapper: Awaited<ReturnType<typeof openSheet>>, label: string) =>
   wrapper.findAll('button').find(candidate => candidate.text() === label)!
 
-describe('owner family sheet invite buttons', () => {
-  it('disables "Invite another device" while a family action is busy', async () => {
-    family.busyFlag.value = false
-    family.expired.value = false
+describe('family sheet', () => {
+  it.each(['owner', 'viewer'])('opens invitations for a %s phone', async role => {
+    family.role = role
     const wrapper = await openSheet()
-    expect(button(wrapper, 'Invite another device').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.family-sheet [data-testid="family-invites"]').exists()).toBe(true)
     wrapper.unmount()
-
-    family.busyFlag.value = true
-    const busy = await openSheet()
-    expect(button(busy, 'Invite another device').attributes('disabled')).toBeDefined()
-    busy.unmount()
-    family.busyFlag.value = false
+    family.role = 'owner'
   })
 
-  it('disables "New code" while busy', async () => {
-    family.expired.value = true
-    family.busyFlag.value = true
+  it('badges the family button while someone waits for approval', async () => {
+    invites.waiting.value = 2
     const wrapper = await openSheet()
-    expect(button(wrapper, 'New code').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.monitor-badge').text()).toBe('2')
     wrapper.unmount()
-    family.busyFlag.value = false
-    const idle = await openSheet()
-    expect(button(idle, 'New code').attributes('disabled')).toBeUndefined()
-    idle.unmount()
-    family.expired.value = false
+    invites.waiting.value = 0
+    const quiet = await openSheet()
+    expect(quiet.find('.monitor-badge').exists()).toBe(false)
+    quiet.unmount()
   })
 })
 
@@ -101,6 +93,7 @@ describe('Leave this family', () => {
     await button(wrapper as never, 'Leave').trigger('click')
     await vi.waitFor(() => expect(family.forget).toHaveBeenCalledTimes(1))
     expect(family.leave).toHaveBeenCalledTimes(1)
+    expect(invites.forget).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
