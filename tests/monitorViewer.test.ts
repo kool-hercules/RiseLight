@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const platform = vi.hoisted(() => ({ name: 'ios' }))
 const plugin = vi.hoisted(() => {
@@ -11,6 +11,7 @@ const plugin = vi.hoisted(() => {
     stop: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
     setBackgroundAudio: vi.fn(async () => undefined),
+    setBoost: vi.fn(async () => undefined),
     setAudioMode: vi.fn(async () => undefined),
     addListener: vi.fn(async (_event: string, fn: (status: unknown) => void) => {
       listener = fn
@@ -418,5 +419,268 @@ describe('parent viewer on the web', () => {
     expect(viewer.credential.value).toBeNull()
     expect(plugin.stop).not.toHaveBeenCalled()
     expect(plugin.start).not.toHaveBeenCalled()
+  })
+})
+
+describe('parent viewer on the web: listening boost', () => {
+  class FakeParam {
+    value = 1
+    setTargetAtTime = vi.fn((value: number) => { this.value = value })
+  }
+  class FakeNode {
+    connected: unknown[] = []
+    disconnected = false
+    connect(target: unknown) { this.connected.push(target); return target }
+    disconnect() { this.disconnected = true }
+  }
+  class FakeGain extends FakeNode { gain = new FakeParam() }
+  class FakeCompressor extends FakeNode {
+    threshold = new FakeParam(); knee = new FakeParam(); ratio = new FakeParam(); attack = new FakeParam(); release = new FakeParam()
+  }
+  class FakeShaper extends FakeNode { curve: Float32Array | null = null; oversample = 'none' }
+  class FakeContext {
+    static created: FakeContext[] = []
+    static startState: AudioContextState = 'running'
+    state: AudioContextState = FakeContext.startState
+    currentTime = 0
+    destination = new FakeNode()
+    onstatechange: (() => void) | null = null
+    gains: FakeGain[] = []
+    sources: FakeNode[] = []
+    resume = vi.fn(async () => { if (FakeContext.startState === 'running') this.state = 'running' })
+    close = vi.fn(async () => { this.state = 'closed' })
+    constructor() { FakeContext.created.push(this) }
+    createMediaStreamSource() { const node = new FakeNode(); this.sources.push(node); return node }
+    createGain() { const node = new FakeGain(); this.gains.push(node); return node }
+    createDynamicsCompressor() { return new FakeCompressor() }
+    createWaveShaper() { return new FakeShaper() }
+  }
+
+  const audioTrack = () => ({ kind: 'audio', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() })
+  const element = () => {
+    const audio = document.createElement('audio')
+    audio.play = vi.fn(async () => undefined)
+    return audio
+  }
+  const boostGain = (context: FakeContext) => context.gains[0].gain.value
+  const muteGain = (context: FakeContext) => context.gains[1].gain.value
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    forgetRefusedDevicesForTests()
+    localStorage.clear()
+    credential.value = { ...original }
+    platform.name = 'web'
+    FakeContext.created = []
+    FakeContext.startState = 'running'
+    vi.stubGlobal('AudioContext', FakeContext)
+    vi.stubGlobal('MediaStream', class { constructor(public tracks: unknown[]) {} })
+  })
+
+  const listen = async () => {
+    const mounted = mountViewer()
+    const audio = element()
+    mounted.viewer.setAudioElement(audio)
+    await mounted.viewer.connect()
+    const track = audioTrack()
+    liveKit.FakeRoom.last!.emit('trackSubscribed', track, publication('audio'))
+    await Promise.resolve()
+    await Promise.resolve()
+    return { ...mounted, audio, track, context: FakeContext.created[0] }
+  }
+
+  it('plays through the boost graph at Louder (+24 dB) by default, with the element silenced', async () => {
+    const { viewer, audio, context } = await listen()
+    expect(viewer.listenBoost.value).toBe('louder')
+    expect(boostGain(context)).toBeCloseTo(10 ** (24 / 20))
+    expect(muteGain(context)).toBe(1)
+    expect(context.sources[0].connected[0]).toBe(context.gains[0])
+    expect(context.gains[1].connected[0]).toBe(context.destination)
+    expect(audio.muted).toBe(true)
+    expect(audio.volume).toBe(0)
+    expect(viewer.audioBlocked.value).toBe(false)
+  })
+
+  it('applies and persists boost changes, and a remount keeps them', async () => {
+    const { viewer, context, wrapper } = await listen()
+    viewer.setListenBoost('max')
+    expect(boostGain(context)).toBeCloseTo(10 ** (36 / 20))
+    viewer.setListenBoost('normal')
+    expect(boostGain(context)).toBe(1)
+    expect(plugin.setBoost).not.toHaveBeenCalled()
+    wrapper.unmount()
+    expect(context.close).toHaveBeenCalled()
+    const again = mountViewer()
+    expect(again.viewer.listenBoost.value).toBe('normal')
+  })
+
+  it('mutes through the graph, never by unmuting the element', async () => {
+    const { viewer, audio, context } = await listen()
+    viewer.setMuted(true)
+    expect(muteGain(context)).toBe(0)
+    viewer.setMuted(false)
+    expect(muteGain(context)).toBe(1)
+    expect(audio.muted).toBe(true)
+  })
+
+  it('shows Listen while iOS keeps the context suspended, and resumes it on tap', async () => {
+    FakeContext.startState = 'suspended'
+    const { viewer, context } = await listen()
+    expect(viewer.audioBlocked.value).toBe(true)
+    FakeContext.startState = 'running'
+    await viewer.enableAudio()
+    expect(context.resume).toHaveBeenCalled()
+    expect(viewer.audioBlocked.value).toBe(false)
+    // A call interrupts it later: Listen comes back.
+    context.state = 'interrupted' as AudioContextState
+    context.onstatechange?.()
+    expect(viewer.audioBlocked.value).toBe(true)
+  })
+
+  it('tears the graph down when the track goes away', async () => {
+    const { context, track } = await listen()
+    liveKit.FakeRoom.last!.emit('trackUnsubscribed', track)
+    expect(context.gains.every(node => node.disconnected)).toBe(true)
+    expect(context.sources[0].disconnected).toBe(true)
+  })
+
+  it('builds the graph when the element arrives after the track', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    liveKit.FakeRoom.last!.emit('trackSubscribed', audioTrack(), publication('audio'))
+    expect(FakeContext.created).toHaveLength(0)
+    const audio = element()
+    viewer.setAudioElement(audio)
+    expect(FakeContext.created).toHaveLength(1)
+    expect(audio.muted).toBe(true)
+    // Vue re-runs the ref callback (null, then the element): the graph goes
+    // silent with the element and comes back with it, on the same context.
+    viewer.setAudioElement(null)
+    expect(FakeContext.created[0].sources[0].disconnected).toBe(true)
+    expect(FakeContext.created[0].gains.every(node => node.disconnected)).toBe(true)
+    viewer.setAudioElement(audio)
+    expect(FakeContext.created).toHaveLength(1)
+    expect(FakeContext.created[0].sources).toHaveLength(2)
+    expect(FakeContext.created[0].sources[1].disconnected).toBe(false)
+    expect(audio.muted).toBe(true)
+  })
+
+  it('keeps the element silent when LiveKit unmutes it (Listen, or iOS returning to the page)', async () => {
+    const { viewer, audio, context } = await listen()
+    // What room.startAudio() does to every attached element.
+    audio.muted = false
+    audio.volume = 1
+    audio.dispatchEvent(new Event('volumechange'))
+    expect(audio.muted).toBe(true)
+    expect(audio.volume).toBe(0)
+
+    const room = liveKit.FakeRoom.last!
+    room.startAudio.mockImplementationOnce(async () => { audio.muted = false })
+    viewer.setMuted(true)
+    await viewer.enableAudio()
+    expect(audio.muted).toBe(true)
+    expect(muteGain(context)).toBe(0)
+  })
+
+  it('resumes the context first on Listen, while the tap still counts as a gesture', async () => {
+    FakeContext.startState = 'suspended'
+    const { viewer, context } = await listen()
+    const room = liveKit.FakeRoom.last!
+    context.resume.mockClear()
+    await viewer.enableAudio()
+    expect(context.resume.mock.invocationCallOrder[0]).toBeLessThan(room.startAudio.mock.invocationCallOrder.at(-1)!)
+  })
+
+  it('does not throw from Listen when resuming the context fails', async () => {
+    const { viewer, context } = await listen()
+    context.resume.mockRejectedValueOnce(new Error('not allowed'))
+    await expect(viewer.enableAudio()).resolves.toBeUndefined()
+  })
+
+  it('falls back to the element at volume 1 where Web Audio is missing', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const { viewer, audio } = await listen()
+    expect(audio.muted).toBe(false)
+    expect(audio.volume).toBe(1)
+    viewer.setMuted(true)
+    expect(audio.muted).toBe(true)
+    viewer.setListenBoost('max')
+    expect(viewer.listenBoost.value).toBe('max')
+  })
+
+  it('keeps Mute on the element fallback when LiveKit unmutes it on returning to the page', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const { viewer, audio } = await listen()
+    viewer.setMuted(true)
+    audio.muted = false
+    audio.dispatchEvent(new Event('volumechange'))
+    expect(audio.muted).toBe(true)
+    viewer.setMuted(false)
+    expect(audio.muted).toBe(false)
+  })
+
+  it('falls back to the element if building the graph throws, leaving no nodes behind', async () => {
+    vi.stubGlobal('AudioContext', class extends FakeContext {
+      override createDynamicsCompressor(): never { throw new Error('no') }
+    })
+    const { audio, context } = await listen()
+    expect(audio.muted).toBe(false)
+    expect(audio.volume).toBe(1)
+    expect(context.sources[0].disconnected).toBe(true)
+    expect(context.gains.every(node => node.disconnected)).toBe(true)
+    expect(context.onstatechange).toBeNull()
+  })
+
+  it('keeps the element on iOS Safari without the Audio Session API (Web Audio would obey the silent switch)', async () => {
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)')
+    onTestFinished(() => ua.mockRestore())
+    const { audio } = await listen()
+    expect(FakeContext.created).toHaveLength(0)
+    expect(audio.muted).toBe(false)
+    expect(audio.volume).toBe(1)
+  })
+
+  it("asks for a 'playback' audio session where Safari has one, and gives it back on leaving the page", async () => {
+    const session = { type: 'auto' }
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)')
+    onTestFinished(() => ua.mockRestore())
+    Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true })
+    onTestFinished(() => { delete (navigator as { audioSession?: unknown }).audioSession })
+    const { wrapper } = await listen()
+    expect(FakeContext.created).toHaveLength(1)
+    expect(session.type).toBe('playback')
+    wrapper.unmount()
+    expect(session.type).toBe('auto')
+  })
+})
+
+describe('parent viewer on native iOS: listening boost', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    forgetRefusedDevicesForTests()
+    localStorage.clear()
+    credential.value = { ...original }
+    platform.name = 'ios'
+  })
+
+  it('sends the boost (a distinct step per level, up to 10x) before native audio starts, and every change after', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
+    expect(plugin.setBoost).toHaveBeenCalledWith({ gain: expect.closeTo(10 ** (15 / 20), 5) })
+    expect(plugin.setBoost.mock.invocationCallOrder[0]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
+    viewer.setListenBoost('max')
+    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: 10 })
+    viewer.setListenBoost('loud')
+    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: expect.closeTo(10 ** (10 / 20), 5) })
+    viewer.setListenBoost('normal')
+    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: 1 })
+  })
+
+  it('still starts audio if the boost call fails', async () => {
+    plugin.setBoost.mockRejectedValueOnce(new Error('nope'))
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
   })
 })

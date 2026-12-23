@@ -69,6 +69,9 @@ final class NurseryAudioController: NSObject {
     private var refusedDeviceIds: Set<String> = []
     /// Watches the real AVAudioEngine that plays the nursery.
     private let playout = PlayoutProbe()
+    /// Listening boost: watches the nursery's level and picks a gain that
+    /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
+    private let boostMeter = BoostMeter()
     private var room: Room?
     /// Bumped on every connect/stop so a stale async connect cannot win.
     private var generation = 0
@@ -97,6 +100,11 @@ final class NurseryAudioController: NSObject {
 
     override init() {
         super.init()
+        // At most one apply is queued at a time (each sets the track volume,
+        // which blocks on WebRTC's signaling thread); it applies the latest gain.
+        boostMeter.onChange = { [weak self] in
+            Task { @MainActor in self?.applyVolume(meterChange: true) }
+        }
         path.pathUpdateHandler = { [weak self] update in
             let available = update.status == .satisfied
             Task { @MainActor in self?.networkChanged(available: available) }
@@ -122,6 +130,8 @@ final class NurseryAudioController: NSObject {
         drop.reset()
         backoff.reset()
         playoutRestarts.reset()
+        // A loud sound from the last session must not hold this one's gain down.
+        boostMeter.reset()
         // A warning from an earlier run (the app was killed, or this device was
         // removed and re-paired) no longer applies.
         removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId])
@@ -151,6 +161,13 @@ final class NurseryAudioController: NSObject {
 
     func setMuted(_ muted: Bool) {
         status.muted = muted
+        applyVolume()
+    }
+
+    /// Listening boost, a linear gain from 1 (as sent) to 10 (+20 dB),
+    /// backed off automatically while a loud sound would clip.
+    func setBoost(_ gain: Double) {
+        boostMeter.setBoost(gain)
         applyVolume()
     }
 
@@ -238,6 +255,7 @@ final class NurseryAudioController: NSObject {
         drop.reset()
         backoff.reset()
         playoutRestarts.reset()
+        boostMeter.reset()
         activatePlaybackSession()
         startSilence()
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -363,8 +381,13 @@ final class NurseryAudioController: NSObject {
 
     /// The nursery's participant. Prefers one with a microphone published, in
     /// case a stale connection from the same nursery lingers in the room.
+    /// The nursery to play. With a stale connection still in the room, the
+    /// newest one that publishes audio, picked the same way on every call
+    /// (the participants dictionary has no order).
     private func nursery(in room: Room) -> RemoteParticipant? {
-        let nurseries = room.remoteParticipants.values.filter { isNurseryMetadata($0.metadata) }
+        let nurseries = room.remoteParticipants.values
+            .filter { isNurseryMetadata($0.metadata) }
+            .sorted { ($0.joinedAt ?? .distantPast, $0.identity?.stringValue ?? "") > ($1.joinedAt ?? .distantPast, $1.identity?.stringValue ?? "") }
         return nurseries.first { !$0.audioTracks.isEmpty } ?? nurseries.first
     }
 
@@ -402,11 +425,26 @@ final class NurseryAudioController: NSObject {
         }
     }
 
-    private func applyVolume() {
+    /// `meterChange`: called for the meter's queued onChange, which this
+    /// consumes, so the next change can queue another.
+    private func applyVolume(meterChange: Bool = false) {
+        let gain = boostMeter.takeGain(consumingChange: meterChange)
         guard let room else { return }
+        let measured = nursery(in: room)
         for participant in room.remoteParticipants.values {
+            let isNursery = participant === measured
             for publication in participant.audioTracks {
-                (publication.track as? RemoteAudioTrack)?.volume = status.muted ? 0 : 1
+                guard let track = publication.track as? RemoteAudioTrack else { continue }
+                // Only the nursery that plays is boosted, and it alone drives
+                // the clip guard: anything else (a stale connection) plays as
+                // sent, so it can neither clip nor hold the gain down.
+                // Idempotent: renderers are a set.
+                if isNursery {
+                    track.add(audioRenderer: boostMeter)
+                } else {
+                    track.remove(audioRenderer: boostMeter)
+                }
+                track.volume = status.muted ? 0 : (isNursery ? gain : 1)
             }
         }
     }
@@ -715,6 +753,7 @@ final class NurseryAudioController: NSObject {
         credential = nil
         policy.stopped()
         drop.reset()
+        boostMeter.reset()
         stopAlarm()
         silencePlayer?.stop()
         for observer in observers {
@@ -789,6 +828,84 @@ extension NurseryAudioController: RoomDelegate {
         guard room === self.room else { return }
         subscribeToNurseryAudio()
         evaluate()
+    }
+}
+
+// MARK: - Listening boost
+
+/// Measures each decoded buffer of the nursery's audio (WebRTC hands sinks the
+/// audio before the track's volume is applied) and keeps the boost under
+/// clipping with `BoostGuard`. Runs on LiveKit's renderer queue; `onChange`
+/// asks the controller to apply the new gain on the main actor.
+final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
+    var onChange: (@Sendable () -> Void)?
+    private let lock = NSLock()
+    private var guardrail = BoostGuard()
+    private var boost: Double = 1
+    private var applied: Double = 1
+    private var lastBuffer: TimeInterval?
+    /// An onChange is on its way to the main actor; later changes ride on it.
+    private var changeQueued = false
+
+    /// The gain to play at now. `consumingChange` is true only for the
+    /// queued onChange's own apply, which lets the next change queue again.
+    func takeGain(consumingChange: Bool) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        if consumingChange { changeQueued = false }
+        return applied
+    }
+
+    /// A new session: forget the last one's peaks and timing.
+    func reset() {
+        lock.lock()
+        guardrail.reset()
+        applied = boost
+        lastBuffer = nil
+        changeQueued = false
+        lock.unlock()
+    }
+
+    func setBoost(_ value: Double) {
+        lock.lock()
+        boost = min(10, max(1, value.isFinite ? value : 1))
+        applied = guardrail.gain(boost: boost)
+        lock.unlock()
+    }
+
+    func render(pcmBuffer: AVAudioPCMBuffer) {
+        let peak = Self.peak(of: pcmBuffer)
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let elapsed = lastBuffer.map { now - $0 } ?? 0
+        lastBuffer = now
+        let next = guardrail.gain(boost: boost, bufferPeak: peak, elapsed: elapsed)
+        let changed = BoostGuard.shouldApply(current: applied, next: next, boost: boost)
+        if changed { applied = next }
+        let notify = changed && !changeQueued
+        if notify { changeQueued = true }
+        lock.unlock()
+        if notify { onChange?() }
+    }
+
+    private static func peak(of buffer: AVAudioPCMBuffer) -> Double {
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        var peak: Float = 0
+        if let data = buffer.floatChannelData {
+            for channel in 0 ..< channels {
+                for frame in 0 ..< frames { peak = max(peak, abs(data[channel][frame])) }
+            }
+            return Double(peak)
+        }
+        if let data = buffer.int16ChannelData {
+            var maxSample: Int32 = 0
+            for channel in 0 ..< channels {
+                for frame in 0 ..< frames { maxSample = max(maxSample, abs(Int32(data[channel][frame]))) }
+            }
+            return Double(maxSample) / Double(Int16.max)
+        }
+        return 0
     }
 }
 

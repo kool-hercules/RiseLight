@@ -14,6 +14,16 @@ import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import { getBrowserStorage } from '../utils/safeStorage'
+import {
+  createListenContext,
+  createListenGraph,
+  setPlaybackAudioSession,
+  nativeBoostGain,
+  readListenBoost,
+  writeListenBoost,
+  type ListenBoost,
+  type ListenGraph
+} from '../utils/listenBoost'
 import { useMonitorCredential } from './useMonitorCredential'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
@@ -59,6 +69,9 @@ export const useMonitorViewer = () => {
   const nativeError = ref<string | null>(null)
   // iOS: keep playing with the app in the background or the phone locked.
   const backgroundSound = ref(readBackgroundSound())
+  // How much louder than the nursery sends. Web: Web Audio gain + leveller +
+  // limiter. iOS: native track gain with a clip guard.
+  const listenBoost = ref<ListenBoost>(readListenBoost())
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a stop from native (revocation, teardown) is not undone by the video
@@ -75,6 +88,10 @@ export const useMonitorViewer = () => {
   let audioElement: HTMLAudioElement | null = null
   let videoTrack: RemoteVideoTrack | null = null
   let audioTrack: RemoteAudioTrack | null = null
+  // Web only: the boost graph the nursery's audio plays through, when Web
+  // Audio is available. Without it the <audio> element plays at volume 1.
+  let listenContext: AudioContext | null = null
+  let listenGraph: ListenGraph | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let attempt = 0
   let disposed = false
@@ -88,10 +105,63 @@ export const useMonitorViewer = () => {
       audioTrack = track as RemoteAudioTrack
       if (audioElement) {
         audioTrack.attach(audioElement)
-        audioElement.muted = muted.value
+        connectListenGraph()
+        applyElementOutput()
         void audioElement.play().catch(() => { audioBlocked.value = true })
       }
     }
+  }
+
+  // With the boost graph playing, the element must stay silent (LiveKit's
+  // attach unmutes it). iOS ignores `volume`, hence both.
+  const applyElementOutput = (): void => {
+    if (!audioElement) return
+    audioElement.muted = listenGraph ? true : muted.value
+    audioElement.volume = listenGraph ? 0 : 1
+  }
+  // LiveKit's startAudio (on Listen, and on its own when an iOS page becomes
+  // visible again) unmutes every attached element. With the graph playing
+  // that would double the sound; without it, it would undo Mute. Put the
+  // element back either way. Setting the same values fires no further event.
+  const onElementVolumeChange = (): void => {
+    applyElementOutput()
+  }
+
+  const syncListenContextState = (): void => {
+    if (!listenContext || !listenGraph) return
+    // iOS suspends or interrupts the context (a call, Siri, autoplay rules):
+    // show Listen so a tap can resume it.
+    audioBlocked.value = listenContext.state !== 'running'
+  }
+
+  // Routes the nursery's audio through the boost graph. The element stays
+  // attached and muted: Chrome only feeds a remote WebRTC stream into Web
+  // Audio while an element consumes it. Any failure leaves the element
+  // playing on its own, as before.
+  const connectListenGraph = (): void => {
+    disconnectListenGraph()
+    if (!audioTrack) return
+    try {
+      listenContext ??= createListenContext()
+      if (!listenContext) return
+      listenContext.onstatechange = syncListenContextState
+      listenGraph = createListenGraph(
+        listenContext,
+        new MediaStream([audioTrack.mediaStreamTrack]),
+        listenBoost.value,
+        muted.value
+      )
+    } catch {
+      listenGraph = null
+      if (listenContext) listenContext.onstatechange = null
+      return
+    }
+    void listenContext.resume().catch(() => undefined).finally(syncListenContextState)
+  }
+
+  const disconnectListenGraph = (): void => {
+    listenGraph?.disconnect()
+    listenGraph = null
   }
 
   const detachTrack = (track: RemoteTrack): void => {
@@ -100,7 +170,10 @@ export const useMonitorViewer = () => {
       videoTrack = null
       videoAvailable.value = false
     }
-    if (track === audioTrack) audioTrack = null
+    if (track === audioTrack) {
+      audioTrack = null
+      disconnectListenGraph()
+    }
   }
 
   const stopNativeAudio = (): void => {
@@ -129,6 +202,15 @@ export const useMonitorViewer = () => {
     if (status.accessRemoved && state.value !== 'error') accessRemoved()
   }
 
+  // Never lets a boost failure (or a plugin without the method) stop audio.
+  const sendNativeBoost = (boost: ListenBoost): Promise<void> => {
+    try {
+      return MonitorAudio.setBoost({ gain: nativeBoostGain(boost) }).catch(() => undefined)
+    } catch {
+      return Promise.resolve()
+    }
+  }
+
   const isRefused = (deviceId: string | undefined): boolean => Boolean(deviceId && refusedDeviceIds.has(deviceId))
 
   const startNativeAudio = async (credential: { deviceId: string; secret: string }): Promise<void> => {
@@ -137,9 +219,12 @@ export const useMonitorViewer = () => {
     nativeError.value = null
     nativeListener ??= MonitorAudio.addListener('statusChange', applyNativeStatus)
     const current = ++nativeAttempt
-    // The setting must be in place before audio starts, so it applies from the
-    // first background transition.
-    await MonitorAudio.setBackgroundAudio({ enabled: backgroundSound.value }).catch(() => undefined)
+    // The settings must be in place before audio starts, so they apply from
+    // the first background transition and the first sound.
+    await Promise.all([
+      MonitorAudio.setBackgroundAudio({ enabled: backgroundSound.value }).catch(() => undefined),
+      sendNativeBoost(listenBoost.value)
+    ])
     // Stopped, left, unmounted, refused or re-paired while that was in flight:
     // starting now would play with nothing left to stop it.
     if (current !== nativeAttempt || disposed || isRefused(credential.deviceId) ||
@@ -177,6 +262,7 @@ export const useMonitorViewer = () => {
     audioTrack?.detach()
     videoTrack = null
     audioTrack = null
+    disconnectListenGraph()
     room?.disconnect()
     room = null
     state.value = 'disabled'
@@ -310,9 +396,31 @@ export const useMonitorViewer = () => {
   }
 
   const setAudioElement = (element: HTMLAudioElement | null): void => {
+    if (element === audioElement) return
     if (audioElement && audioTrack) audioTrack.detach(audioElement)
+    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
     audioElement = element
-    if (audioElement && audioTrack) audioTrack.attach(audioElement)
+    audioElement?.addEventListener('volumechange', onElementVolumeChange)
+    // No element, no sound: detaching it must silence the graph too (Safari
+    // keeps feeding it from the stream). A new element rebuilds it below.
+    if (!audioElement) disconnectListenGraph()
+    if (audioElement && audioTrack) {
+      audioTrack.attach(audioElement)
+      // The track arrived before the element: build the graph now.
+      if (!listenGraph) connectListenGraph()
+      applyElementOutput()
+      syncListenContextState()
+    }
+  }
+
+  const setListenBoost = (boost: ListenBoost): void => {
+    listenBoost.value = boost
+    writeListenBoost(boost)
+    if (nativeAudio) {
+      void sendNativeBoost(boost)
+      return
+    }
+    listenGraph?.setBoost(boost)
   }
 
   const setBackgroundSound = (enabled: boolean): void => {
@@ -327,6 +435,10 @@ export const useMonitorViewer = () => {
       void MonitorAudio.setMuted({ muted: value }).catch(() => undefined)
       return
     }
+    if (listenGraph) {
+      listenGraph.setMuted(value)
+      return
+    }
     if (audioElement) audioElement.muted = value
   }
 
@@ -336,8 +448,17 @@ export const useMonitorViewer = () => {
       if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
       return
     }
+    // A tap is the user gesture iOS needs to start (or restart) Web Audio, so
+    // resume before any await, while the gesture still counts.
+    const resuming = listenGraph && listenContext ? listenContext.resume().catch(() => undefined) : null
     await room?.startAudio()
     if (audioElement) await audioElement.play()
+    applyElementOutput()
+    if (resuming) {
+      await resuming
+      syncListenContextState()
+      return
+    }
     audioBlocked.value = false
   }
 
@@ -347,6 +468,13 @@ export const useMonitorViewer = () => {
     disposed = true
     document.removeEventListener('visibilitychange', handleVisibility)
     disconnect()
+    if (listenContext) {
+      listenContext.onstatechange = null
+      void listenContext.close().catch(() => undefined)
+      listenContext = null
+    }
+    if (!nativeAudio) setPlaybackAudioSession(false)
+    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
     void nativeListener?.then(handle => handle.remove()).catch(() => undefined)
   })
 
@@ -375,6 +503,8 @@ export const useMonitorViewer = () => {
     setMuted,
     backgroundSound: readonly(backgroundSound),
     setBackgroundSound,
+    listenBoost: readonly(listenBoost),
+    setListenBoost,
     enableAudio
   }
 }

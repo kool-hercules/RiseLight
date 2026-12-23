@@ -70,11 +70,19 @@ native apps are an additional target that reuses 100% of it.
   `paused`, posts a "Nursery monitor paused" notification so a parent locking
   the phone knows it isn't listening, and resumes by itself on return. Starting while already in the background
   (Listen tapped just before locking) suspends at once. A stop or "access
-  removed" is never undone by a resume. The suspend/resume decision is `BackgroundPolicy` in
-  `ios/MonitorCore`. It uses LiveKit's Swift SDK through Swift
-  Package Manager (`client-sdk-swift`, pinned in the Xcode project); the
+  removed" is never undone by a resume. The suspend/resume decision is
+  `BackgroundPolicy` in `ios/MonitorCore`. It uses LiveKit's Swift SDK through
+  Swift Package Manager (`client-sdk-swift`, pinned in the Xcode project); the
   drop-alarm timer, backoff and token handling live in the `ios/MonitorCore`
   package, tested with `swift test --package-path ios/MonitorCore`.
+- **Volume** (the parent's listening boost, saved per device;
+  `MonitorAudio.setBoost({ gain })`, called before `start` and on every
+  change). The gain, 1 to 10 (+20 dB, LiveKit's ceiling for a remote track),
+  is the nursery track's volume. WebRTC applies it as a saturating multiply, so
+  a `BoostMeter` renderer reads the nursery's decoded audio (before the
+  volume) and `BoostGuard` (`ios/MonitorCore`) lowers the gain while a recent
+  peak would pass -1 dBFS, recovering over about 2 seconds. The first ~10 ms
+  of a sudden loud sound can still clip.
 - Camera and microphone privacy descriptions are present for nursery streaming
   and family-invitation scanning. `ios/App/App/PrivacyInfo.xcprivacy` is the
   app's privacy manifest: `systemUptime` (system boot time, reason 35F9.1) and
@@ -186,7 +194,9 @@ monitor off are unchanged. Playing a YouTube video in another app while
 monitoring keeps both audible. With Background sound Off, audio stops when you
 leave the app and resumes on return (a "Nursery monitor paused" notification
 posts on leaving, and no drop alarm fires while away); with it On, audio
-continues locked and in other apps.
+continues locked and in other apps. Volume at Louder makes a quiet room's
+stirring audible on the speaker, and a shout or clap next to the nursery comes
+through loud but undistorted.
 
 CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, on
 every PR, so a native break shows up before release.

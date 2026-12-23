@@ -11,6 +11,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMuted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise)
     ]
@@ -71,6 +72,17 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         onMain { [self] in
             sharedController().setBackgroundAudio(enabled)
+            call.resolve()
+        }
+    }
+
+    @objc func setBoost(_ call: CAPPluginCall) {
+        guard let gain = call.getDouble("gain"), gain.isFinite else {
+            call.reject("gain is required")
+            return
+        }
+        onMain { [self] in
+            sharedController().setBoost(gain)
             call.resolve()
         }
     }
