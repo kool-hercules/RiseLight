@@ -1,6 +1,6 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { before, closeRooms } from './_lib/rooms'
+import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { waitingRequests } from './_lib/invites'
@@ -8,8 +8,6 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../../types/monitor'
 
 const REMOTE_INVITES_API_LEVEL = 2
-// The family list doesn't wait longer than this for who is online.
-const PRESENCE_LIMIT_MS = 3_000
 
 export default endpoint(async request => {
   only(request, ['GET', 'DELETE'])
@@ -62,9 +60,13 @@ export default endpoint(async request => {
     access_expires_at: string | null
     last_seen_at: string | null
     revoked_at: string | null
+    nursery_names: string[] | null
   }>(
     `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, m.id as member_id, m.display_name as member_name,
-            m.access_role::text as access_role, m.access_expires_at, d.last_seen_at, d.revoked_at
+            m.access_role::text as access_role, m.access_expires_at, d.last_seen_at, d.revoked_at,
+            case when exists (select 1 from member_nurseries s where s.member_id = m.id) then array(
+              select n.display_name from monitors n where n.id in (select member_nursery_ids(m.id)) order by n.sort_order, n.created_at
+            ) end as nursery_names
        from devices d
        join members m on m.id = d.member_id and m.removed_at is null
       where d.household_id = $1 and d.kind = 'member' and d.revoked_at is null
@@ -113,7 +115,8 @@ export default endpoint(async request => {
       memberName: device.member_name,
       canRemoveMember: can(actor, 'member.remove', { memberId: device.member_id, role: device.access_role }),
       accessRole: device.access_role,
-      accessExpiresAt: device.access_expires_at
+      accessExpiresAt: device.access_expires_at,
+      nurseryNames: device.nursery_names
     })),
     pending
   })

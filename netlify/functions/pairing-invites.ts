@@ -25,7 +25,13 @@ export default endpoint(async request => {
         where household_id = (select id from family) and purpose = 'nursery_pairing' and consumed_at is null and expires_at > now()
      )
      insert into pairing_invites (household_id, monitor_id, created_by_device_id, created_by_member_id, invite_hash, expires_at, purpose)
-     select id, $2, $3, $4, $5, $6, 'nursery_pairing' from family
+     -- An owner's or admin's phone whose home nursery was removed uses another.
+     select family.id, room.id, $3, $4, $5, $6, 'nursery_pairing'
+       from family cross join lateral (
+         select n.id from monitors n
+          where n.household_id = family.id and n.removed_at is null and (n.id = $2 or $4::uuid is not null)
+          order by n.id = $2 desc, n.sort_order, n.created_at limit 1
+       ) room
      returning id`,
     [device.household_id, device.monitor_id, device.id, member?.id ?? null, credentialHash(invite), expiresAt]
   )

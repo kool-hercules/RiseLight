@@ -105,13 +105,22 @@ const WRONG_ROOMS = `
 // Only nurseries still in the room this run saw. An overlapping run (or a
 // parent revoking someone) may have given one a new room already, and another
 // would strand whoever has joined it. "for update" waits for a change in
-// progress, then checks the room name again.
+// progress, then checks the room name again. Households first, as every family
+// function does: removing a person locks the same rooms, in no set order.
 const ROTATE_IF_CURRENT = `
-  select rotate_nursery_rooms(array(
+  with seen as (
+    select * from unnest($1::uuid[], $2::text[]) as seen(nursery_id, room)
+  ), families as materialized (
+    select h.id from households h
+     where h.id in (select n.household_id from monitors n join seen on seen.nursery_id = n.id)
+     order by h.id for update
+  ), current as materialized (
     select n.id from monitors n
-      join unnest($1::uuid[], $2::text[]) as seen(nursery_id, room) on seen.nursery_id = n.id and seen.room = n.room_name
+      join families on families.id = n.household_id
+      join seen on seen.nursery_id = n.id and seen.room = n.room_name
      order by n.id for update of n
-  ))`
+  )
+  select rotate_nursery_rooms(array(select id from current))`
 
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
   const daily = now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES

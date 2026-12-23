@@ -33,7 +33,7 @@ import pairingInvites from '../netlify/functions/pairing-invites'
 import redeemInvite from '../netlify/functions/pairing-redeem'
 import requests from '../netlify/functions/pairing-requests'
 import { migrate } from '../scripts/lib/migrations.mjs'
-import { NURSERY_NOT_FOUND, type DeviceCredential, type MemberRole } from '../types/monitor'
+import { LAST_NURSERY, NURSERY_NOT_FOUND, NURSERY_REMOVED, type DeviceCredential, type MemberRole } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
@@ -45,9 +45,12 @@ type Device = Pick<DeviceCredential, 'deviceId' | 'secret'>
 type Body = Record<string, any>
 
 const sql = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as Body[]
-const call = async (handler: typeof claims, path: string, device: Device | null, body?: unknown, extra: Record<string, string> = {}) => {
+const call = async (
+  handler: typeof claims, path: string, device: Device | null, body?: unknown, extra: Record<string, string> = {},
+  method = body === undefined ? 'GET' : 'POST'
+) => {
   const response = await handler(new Request(`https://riselight.test${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
+    method,
     body: body === undefined ? undefined : JSON.stringify(body),
     headers: {
       'x-riselight-client': 'riselight-web; api=2',
@@ -58,6 +61,8 @@ const call = async (handler: typeof claims, path: string, device: Device | null,
   }), { ip: `10.2.${address >> 8}.${address++ & 255}` } as never)
   return { status: response.status, body: await response.json() as Body }
 }
+
+const remove = (device: Device, nurseryId: string) => call(nurseries, `/nurseries/${nurseryId}`, device, undefined, {}, 'DELETE')
 
 const newNursery = async (): Promise<DeviceCredential> =>
   (await call(bootstrap, '/monitor-bootstrap', null, { displayName: 'Nursery' })).body.credential
@@ -335,6 +340,351 @@ describe.skipIf(!url)('several nurseries on Postgres', () => {
       }
     }, 30_000)
   })
+
+  describe('removing a nursery', () => {
+    /** What someone holding a member invite is told, and what became of the invite. */
+    const ask = async (owner: Device, nurseryIds?: string[]) => {
+      const created = await call(invites, '/family-invites', owner, { kind: 'member', role: 'caregiver', nurseryIds })
+      expect(created.status).toBe(201)
+      const token = new URLSearchParams(new URL(created.body.link).hash.slice(1)).get('i')
+      const deviceSecret = randomSecret()
+      const redeem = () => call(redeemInvite, '/pairing-invites/redeem', null, { invite: token, deviceName: 'Nana', deviceSecret })
+      const answer = (id: string) => call(requests, `/pairing-requests/${id}`, null, undefined, { 'x-pairing-device-secret': deviceSecret })
+      return { redeem, answer }
+    }
+    const listed = async (device: Device) => (await call(nurseries, '/nurseries', device)).body
+    /** Starts `work` while the family is locked, then does `steps` in that transaction and commits. */
+    const afterLock = async <T>(household: string, steps: [string, unknown[]][], work: () => Promise<T>): Promise<T> => {
+      const other = await pool.connect()
+      try {
+        await other.query('begin')
+        const { rows: [{ pid }] } = await other.query('select pg_backend_pid() as pid')
+        await other.query('select 1 from households where id = $1 for update', [household])
+        const waiting = work()
+        await vi.waitFor(async () => expect((await sql(
+          'select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))', [pid])).length).toBeGreaterThan(0), { timeout: 3000 })
+        for (const [text, params] of steps) await other.query(text, params)
+        await other.query('commit')
+        return await waiting
+      } finally {
+        await other.query('rollback').catch(() => undefined)
+        other.release()
+      }
+    }
+    const removing = <T>(by: Device, home: DeviceCredential, nurseryId: string, work: () => Promise<T>): Promise<T> =>
+      afterLock(home.householdId, [['select remove_nursery($1, $2)', [by.deviceId, nurseryId]]], work)
+
+    it('signs its device out, empties its room and takes it off every list', async () => {
+      const { maya, leo, owner } = await twoRooms()
+      const nana = await addPhone(maya, 'caregiver')
+      const [mayasRoom, leosRoom] = [await enter(maya), await enter(leo)]
+      await enter(owner, maya.monitorId)
+      await enter(nana, leo.monitorId)
+
+      expect(await remove(owner, leo.monitorId)).toEqual({
+        status: 200, body: { removed: { id: leo.monitorId, displayName: 'Leo' }, disconnected: true }
+      })
+      expect(liveKit.deleteRoom.mock.calls).toEqual([[leosRoom]])
+      expect(inside(leo)).toEqual([])
+      expect(inside(nana)).toEqual([])
+      expect(inside(owner)).toEqual([mayasRoom])
+      expect((await open(leo)).status).toBe(401)
+      expect((await call(claims, '/nursery-claims', leo)).status).toBe(401)
+      for (const phone of [owner, nana]) {
+        expect((await listed(phone)).nurseries.map((room: Body) => room.displayName)).toEqual(['Maya'])
+        const refused = await open(phone, leo.monitorId)
+        expect(refused).toMatchObject({ status: 410, body: { reason: 'nursery_removed', nurseryName: 'Leo' } })
+        expect((await open(phone, maya.monitorId)).body.roomName).toBe(mayasRoom)
+      }
+      expect((await sql("select detail from family_events where household_id = $1 and kind = 'nursery_removed'", [maya.householdId]))[0].detail)
+        .toEqual({ nurseryId: leo.monitorId, name: 'Leo' })
+      // Another family's phone learns nothing of it.
+      const stranger = (await twoRooms()).owner
+      expect(await open(stranger, leo.monitorId)).toEqual({ status: 404, body: { error: NURSERY_NOT_FOUND } })
+      expect((await remove(owner, leo.monitorId)).status).toBe(404)
+    })
+
+    it('is for owners and admins only', async () => {
+      const { maya, leo, owner } = await twoRooms()
+      const { owner: stranger } = await twoRooms()
+      expect((await remove(await addPhone(maya, 'caregiver'), leo.monitorId)).status).toBe(403)
+      expect((await remove(await invite(owner, 'sitter'), leo.monitorId)).status).toBe(403)
+      expect((await remove(maya, leo.monitorId)).status).toBe(403)
+      expect((await remove(leo, leo.monitorId)).status).toBe(403)
+      expect((await remove(stranger, leo.monitorId)).status).toBe(404)
+      // Not only the handler's check.
+      const nana = await addPhone(maya, 'caregiver')
+      await expect(sql('select remove_nursery($1, $2)', [nana.deviceId, leo.monitorId])).rejects.toThrow('not authorized')
+      await expect(sql('select remove_nursery($1, $2)', [leo.deviceId, leo.monitorId])).rejects.toThrow('not authorized')
+      expect((await listed(owner)).nurseries).toHaveLength(2)
+      expect((await remove(await addPhone(maya, 'admin'), leo.monitorId)).status).toBe(200)
+    })
+
+    it('keeps the last one, also when two people remove the last two at once', async () => {
+      const { maya, leo, owner } = await twoRooms()
+      const admin = await addPhone(maya, 'admin')
+      const answers = await Promise.all([remove(owner, maya.monitorId), remove(admin, leo.monitorId)])
+      expect(answers.map(({ status }) => status).sort()).toEqual([200, 409])
+      expect(answers.find(({ status }) => status === 409)!.body.error).toBe(LAST_NURSERY)
+      const { nurseries: [left, ...none] } = await listed(owner)
+      expect(none).toEqual([])
+      expect((await remove(owner, left.id)).status).toBe(409)
+      expect((await open(left.id === maya.monitorId ? maya : leo)).status).toBe(200)
+    })
+
+    it('warns when the room would not close, and the scheduled run closes it', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { leo, owner } = await twoRooms()
+      const old = await enter(leo)
+      await enter(owner, leo.monitorId)
+      closingFails = true
+      expect((await remove(owner, leo.monitorId)).body.disconnected).toBe(false)
+      expect(liveKit.deleteRoom.mock.calls).toEqual([[old], [old]])
+      expect(inside(owner)).toEqual([old])
+      closingFails = false
+      expect(await runAt(15)).toEqual({ expired: 0, closed: 1 })
+      expect(inside(owner)).toEqual([])
+    })
+
+    it('lets its name be used again, for the same iPad set up again', async () => {
+      const { maya, leo, owner } = await twoRooms()
+      await remove(owner, leo.monitorId)
+      const again = await newNursery()
+      expect((await decideClaim(owner, await readyToConfirm(again, owner, { displayName: 'leo' }))).body)
+        .toMatchObject({ status: 'approved', nursery: { displayName: 'leo' } })
+      expect(again.monitorId).not.toBe(leo.monitorId)
+      expect((await listed(owner)).nurseries.map((room: Body) => room.displayName)).toEqual(['Maya', 'leo'])
+      expect((await open(owner, leo.monitorId)).status).toBe(410)
+      expect((await open(maya)).status).toBe(200)
+    })
+
+    describe('someone limited to it', () => {
+      it.each(['sitter', 'caregiver'] as const)('sees no nursery rather than the others (%s)', async role => {
+        const { maya, leo, owner } = await twoRooms()
+        const limited = await invite(owner, role, [leo.monitorId])
+        await remove(owner, leo.monitorId)
+        expect(await listed(limited)).toMatchObject({ homeNurseryId: null, nurseries: [] })
+        expect((await open(limited, maya.monitorId)).status).toBe(404)
+        for (const refused of [await open(limited), await open(limited, leo.monitorId)]) {
+          expect(refused).toMatchObject({ status: 410, body: { reason: 'nursery_removed', nurseryName: 'Leo' } })
+          expect(refused.body.error).toContain('Ask the family for a new invitation')
+        }
+        const people = (await call(devices, '/family-devices', owner)).body.devices as Body[]
+        expect(people.find(person => person.id === limited.deviceId)!.nurseryNames).toEqual([])
+        expect(people.find(person => person.id === owner.deviceId)!.nurseryNames).toBeNull()
+        // Nor once another nursery joins.
+        const guest = await newNursery()
+        await decideClaim(owner, await readyToConfirm(guest, owner, { displayName: 'Guest' }))
+        expect((await listed(limited)).nurseries).toEqual([])
+      })
+
+      it('keeps the rooms on their list that are left', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const guest = await newNursery()
+        await decideClaim(owner, await readyToConfirm(guest, owner, { displayName: 'Guest' }))
+        const limited = await invite(owner, 'caregiver', [leo.monitorId, guest.monitorId])
+        await remove(owner, leo.monitorId)
+        expect((await listed(limited)).nurseries.map((room: Body) => room.displayName)).toEqual(['Guest'])
+        expect((await open(limited, maya.monitorId)).status).toBe(404)
+      })
+
+      it('cannot add a phone of their own to get in', async () => {
+        const { leo, owner } = await twoRooms()
+        const limited = await invite(owner, 'caregiver', [leo.monitorId])
+        await remove(owner, leo.monitorId)
+        const { body } = await call(invites, '/family-invites', limited, { kind: 'device' })
+        const token = new URLSearchParams(new URL(body.link).hash.slice(1)).get('i')
+        const { body: joining } = await call(redeemInvite, '/pairing-invites/redeem', null, { invite: token, deviceName: 'Tablet', deviceSecret: randomSecret() })
+        expect((await call(requests, `/pairing-requests/${joining.requestId}`, limited, { action: 'approve', code: joining.fingerprint })).status).toBe(409)
+      })
+    })
+
+    describe('invitations', () => {
+      it('ends those limited to it, waiting or not yet used, and leaves the rest', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const [unused, waiting, both, all] = [
+          await ask(owner, [leo.monitorId]), await ask(owner, [leo.monitorId]),
+          await ask(owner, [leo.monitorId, maya.monitorId]), await ask(owner)
+        ]
+        const { requestId, fingerprint } = (await waiting.redeem()).body
+        await remove(owner, leo.monitorId)
+        expect((await waiting.answer(requestId)).body).toEqual({ status: 'rejected', cancelled: true })
+        expect((await call(requests, `/pairing-requests/${requestId}`, owner, { action: 'approve', code: fingerprint })).status).toBeGreaterThanOrEqual(400)
+        expect(await unused.redeem()).toMatchObject({ status: 410, body: { reason: 'cancelled' } })
+        const states = (await call(invites, '/family-invites', owner)).body.invites.map((item: Body) => item.status)
+        expect(states.sort()).toEqual(['active', 'active', 'cancelled', 'cancelled'])
+        for (const [open_, sees] of [[both, ['Maya']], [all, null]] as const) {
+          const joining = (await open_.redeem()).body
+          const pending = (await call(invites, '/family-invites', owner)).body.pending.find((item: Body) => item.id === joining.requestId)
+          expect(pending.nurseryNames).toEqual(sees)
+          expect((await call(requests, `/pairing-requests/${joining.requestId}`, owner, { action: 'approve', code: joining.fingerprint })).status).toBe(200)
+          expect((await listed({ deviceId: (await open_.answer(joining.requestId)).body.credential.deviceId, secret: (await open_.answer(joining.requestId)).body.credential.secret })).nurseries).toHaveLength(1)
+        }
+      })
+
+      it('ends the pairing code its device was showing, and whoever scanned it', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const scan = async (from: Device) => {
+          const { invite: code } = (await call(pairingInvites, '/pairing-invites', from, {})).body
+          return () => call(redeemInvite, '/pairing-invites/redeem', null, { invite: code, deviceName: 'Phone', deviceSecret: randomSecret() })
+        }
+        const { requestId } = (await (await scan(leo))()).body
+        const shown = await scan(leo)
+        await remove(owner, leo.monitorId)
+        expect((await shown()).status).toBe(410)
+        expect((await call(requests, `/pairing-requests/${requestId}`, maya, { action: 'approve' })).status).toBe(404)
+      })
+
+      it('lets a phone whose home nursery was removed show a code for one that is left', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        await remove(owner, maya.monitorId)
+        const { invite: code } = (await call(pairingInvites, '/pairing-invites', owner, {})).body
+        const deviceSecret = randomSecret()
+        const { requestId } = (await call(redeemInvite, '/pairing-invites/redeem', null, { invite: code, deviceName: 'Phone', deviceSecret })).body
+        expect((await call(requests, `/pairing-requests/${requestId}`, owner, { action: 'approve' })).status).toBe(200)
+        expect((await call(requests, `/pairing-requests/${requestId}`, null, undefined, { 'x-pairing-device-secret': deviceSecret })).body.credential.monitorId)
+          .toBe(leo.monitorId)
+      })
+    })
+
+    describe('a phone whose home nursery it was', () => {
+      it('is refused when it names no room, and watches the others when it does', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        await remove(owner, maya.monitorId)
+        const refused = await open(owner)
+        // Not 401 or 403, which every build takes to mean it was itself removed.
+        expect(refused.status).toBe(410)
+        expect(refused.body.error).toBe(`${NURSERY_REMOVED}, so this device is not monitoring. Update RiseLight, or reload its page, to choose another nursery.`)
+        expect(refused.body.token).toBeUndefined()
+        expect((await open(owner, leo.monitorId)).status).toBe(200)
+        expect(await listed(owner)).toMatchObject({ homeNurseryId: null, canManage: true, nurseries: [{ displayName: 'Leo' }] })
+        expect((await call(devices, '/family-devices', owner)).status).toBe(200)
+        // The same after the next one joins: never the only room by default.
+        expect((await open(owner)).status).toBe(410)
+      })
+    })
+
+    describe('at the same moment as', () => {
+      it('switching to it: the phone gets the old, closed room or a refusal, never the new name', async () => {
+        for (let round = 0; round < 5; round++) {
+          const { leo, owner } = await twoRooms()
+          const before = (await open(owner, leo.monitorId)).body.roomName
+          const [removed, switched] = await Promise.all([remove(owner, leo.monitorId), open(owner, leo.monitorId)])
+          expect(removed.status).toBe(200)
+          if (switched.status === 200) expect(switched.body.roomName).toBe(before)
+          else expect(switched.status).toBe(410)
+          expect((await open(owner, leo.monitorId)).status).toBe(410)
+        }
+      })
+
+      it('replacing its device: the claim is refused and brings nothing back', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const next = await newNursery()
+        const requestId = await readyToConfirm(next, owner, { replaceNurseryId: leo.monitorId })
+        const confirmed = await removing(owner, maya, leo.monitorId, () => decideClaim(owner, requestId))
+        expect(confirmed).toEqual({ status: 410, body: { error: 'The nursery to replace is no longer in that family' } })
+        expect((await listed(owner)).nurseries.map((room: Body) => room.displayName)).toEqual(['Maya'])
+        // The new device keeps its own family, and can be added as a new room.
+        expect((await open(next)).status).toBe(200)
+        expect((await decideClaim(owner, await readyToConfirm(next, owner, { displayName: 'Leo' }))).body.status).toBe('approved')
+      })
+
+      it('replacing its device, when that comes first: the new device is signed out too', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const next = await newNursery()
+        const requestId = await readyToConfirm(next, owner, { replaceNurseryId: leo.monitorId })
+        const removed = await afterLock(maya.householdId, [["select claim_nursery($1, $2, 'approve')", [requestId, owner.deviceId]]],
+          () => remove(owner, leo.monitorId))
+        expect(removed.status).toBe(200)
+        expect((await open(next)).status).toBe(401)
+        expect((await open(leo)).status).toBe(401)
+      })
+
+      it('adding a nursery: both happen, and the family is never left without one', async () => {
+        for (let round = 0; round < 5; round++) {
+          const { maya, leo, owner } = await twoRooms()
+          await remove(owner, maya.monitorId)
+          const next = await newNursery()
+          const requestId = await readyToConfirm(next, owner, { displayName: 'Third' })
+          const [removed, confirmed] = await Promise.all([remove(owner, leo.monitorId), decideClaim(owner, requestId)])
+          expect(confirmed.body.status).toBe('approved')
+          expect([200, 409]).toContain(removed.status)
+          expect((await listed(owner)).nurseries).toHaveLength(removed.status === 200 ? 1 : 2)
+          await sql('delete from api_rate_limits')
+        }
+      }, 20_000)
+
+      it('approving an invitation limited to it: nobody gets in', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const nana = await ask(owner, [leo.monitorId])
+        const { requestId, fingerprint } = (await nana.redeem()).body
+        const approved = await removing(owner, maya, leo.monitorId, () =>
+          call(requests, `/pairing-requests/${requestId}`, owner, { action: 'approve', code: fingerprint }))
+        expect(approved.status).toBe(404)
+        expect((await nana.answer(requestId)).body.status).toBe('rejected')
+      })
+
+      it('approving it, when that comes first: they are in the family with no nursery', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const nana = await ask(owner, [leo.monitorId])
+        const { requestId } = (await nana.redeem()).body
+        await afterLock(maya.householdId, [["select decide_join_request($1, $2, 'approve')", [requestId, owner.deviceId]]],
+          () => remove(owner, leo.monitorId))
+        const { credential } = (await nana.answer(requestId)).body
+        expect((await listed(credential)).nurseries).toEqual([])
+        expect((await open(credential, maya.monitorId)).status).toBe(404)
+      })
+
+      it('using or making an invitation limited to it', async () => {
+        const { maya, leo, owner } = await twoRooms()
+        const nana = await ask(owner, [leo.monitorId])
+        expect((await removing(owner, maya, leo.monitorId, nana.redeem)).status).toBe(410)
+        // Made against a list read just before: it opens nothing.
+        await sql("update pairing_invites set revoked_at = null where household_id = $1 and purpose = 'member'", [maya.householdId])
+        expect(await nana.redeem()).toMatchObject({ status: 410, body: { reason: 'unavailable' } })
+      })
+    })
+  })
+
+  it('takes the family before its rooms when moving rooms on, so removing someone never fails', async () => {
+    const { maya, leo, owner } = await twoRooms()
+    const [mayasRoom, leosRoom] = [await enter(maya), await enter(leo)]
+    const gone = await addPhone(maya, 'caregiver')
+    await enter(gone, maya.monitorId)
+    await enter(gone, leo.monitorId)
+    await sql('update devices set revoked_at = now() where id = $1', [gone.deviceId])
+    // As remove_member does: the family, then its rooms, here highest ID first.
+    const [low, high] = [maya.monitorId, leo.monitorId].sort()
+    const other = await pool.connect()
+    try {
+      await other.query('begin')
+      const { rows: [{ pid }] } = await other.query('select pg_backend_pid() as pid')
+      await other.query('select 1 from households where id = $1 for update', [maya.householdId])
+      await other.query('select 1 from monitors where id = $1 for update', [high])
+      const run = runAt(15)
+      await vi.waitFor(async () => expect((await sql(
+        'select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))', [pid])).length).toBeGreaterThan(0), { timeout: 3000 })
+      await other.query('select 1 from monitors where id = $1 for update', [low])
+      await other.query('commit')
+      expect(await run).toEqual({ expired: 0, closed: 2 })
+    } finally {
+      await other.query('rollback').catch(() => undefined)
+      other.release()
+    }
+    expect([mayasRoom, leosRoom]).not.toContain((await open(owner, maya.monitorId)).body.roomName)
+  })
+
+  it('lists nurseries within the limit even if LiveKit does not answer', async () => {
+    const { maya, leo, owner } = await twoRooms()
+    const stuck = await enter(maya)
+    await enter(leo)
+    const answer = liveKit.listParticipants.getMockImplementation()!
+    liveKit.listParticipants.mockImplementation(room => room === stuck ? new Promise(() => undefined) : answer(room))
+    const started = Date.now()
+    const { body } = await call(nurseries, '/nurseries', owner)
+    expect(Date.now() - started).toBeLessThan(4500)
+    expect(body.nurseries.map((room: Body) => room.online)).toEqual([null, true])
+  }, 10_000)
 
   describe('the code an approver types', () => {
     const waiting = async (owner: Device) => {

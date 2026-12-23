@@ -163,7 +163,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       const home = await newFamily('Maya', 'Leo')
       const parent = await addMember(home, 'owner')
       await pool.query('update monitors set removed_at = now() where id = $1', [home.rooms[1].id])
-      expect((await token(parent, { nurseryId: home.rooms[1].id })).status).toBe(404)
+      expect((await token(parent, { nurseryId: home.rooms[1].id })).status).toBe(410)
     })
 
     it('never lets a nursery device into another room, even in its own family', async () => {

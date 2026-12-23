@@ -1,6 +1,6 @@
 -- Multiple nurseries (F4): a nursery device that started its own family joins
--- an existing one, and nurseries are renamed. Additive: three nullable columns,
--- one check and two new functions. No existing function, row or client-visible
+-- an existing one, and nurseries are renamed and removed. Additive: three
+-- nullable columns, one check and three new functions. No existing function, row or client-visible
 -- behavior changes, so it is safe to apply while the previous app version is
 -- live.
 --
@@ -236,5 +236,77 @@ begin
   insert into family_events (household_id, actor_member_id, actor_device_id, kind, detail)
   values (actor.household_id, actor.member_id, actor.device_id, 'nursery_renamed',
           jsonb_build_object('nurseryId', renamed_monitor_id, 'from', previous_name, 'to', next_name));
+end;
+$$;
+
+-- Removes a nursery: its device loses access and nobody can open the room again.
+-- The family's last one stays (its device can be replaced instead). Under the
+-- household lock, so of two people removing the last two rooms at the same
+-- moment, the second is refused.
+--
+-- member_nurseries keeps its rows for the removed room on purpose. No rows
+-- means every nursery, so without them someone limited to this room would see
+-- all the others; with them they see none. Phones keep it as their home
+-- nursery for the same reason: a build that can't name a room must be refused,
+-- not moved to another one that it can't label.
+--
+-- A claim waiting to replace this nursery is refused by claim_nursery.
+-- previousRooms are for the caller to close after commit.
+create function remove_nursery(
+  actor_device_id uuid,
+  removed_monitor_id uuid
+) returns jsonb
+language plpgsql as $$
+declare
+  actor family_actor;
+  nursery_name text;
+  revoked_device_id uuid;
+  ended_invites uuid[];
+  rooms text[];
+begin
+  actor := lock_family_actor(actor_device_id);
+  if actor.kind <> 'member' or actor.access_role not in ('owner', 'admin') then raise exception 'not authorized'; end if;
+
+  select display_name into nursery_name from monitors
+   where id = removed_monitor_id and household_id = actor.household_id and removed_at is null;
+  if not found then raise exception 'nursery not found'; end if;
+  if not exists (
+    select 1 from monitors
+     where household_id = actor.household_id and removed_at is null and id <> removed_monitor_id
+  ) then
+    raise exception 'last nursery';
+  end if;
+
+  -- Media tokens still out there must only open an empty room.
+  rooms := rotate_nursery_rooms(array[removed_monitor_id]);
+  update devices set revoked_at = now(), revoked_by_member_id = actor.member_id
+   where monitor_id = removed_monitor_id and kind = 'nursery' and revoked_at is null
+  returning id into revoked_device_id;
+  update monitors set removed_at = now() where id = removed_monitor_id;
+
+  -- Codes this nursery showed, and invitations to it and no room that is left.
+  select coalesce(array_agg(i.id), '{}') into ended_invites
+    from pairing_invites i
+   where i.household_id = actor.household_id and i.revoked_at is null
+     and (
+       i.monitor_id = removed_monitor_id
+       or (removed_monitor_id = any(i.grant_nursery_ids) and not exists (
+         select 1 from monitors n
+          where n.id = any(i.grant_nursery_ids) and n.household_id = i.household_id and n.removed_at is null
+       ))
+     )
+     and (
+       (i.consumed_at is null and i.expires_at > now())
+       or exists (select 1 from pairing_requests r where r.invite_id = i.id and r.status = 'pending')
+     );
+  update pairing_requests set status = 'rejected', decided_by_device_id = actor.device_id, decided_at = now()
+   where invite_id = any(ended_invites) and status = 'pending';
+  update pairing_invites set revoked_at = now() where id = any(ended_invites);
+
+  insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_device_id, detail)
+  values (actor.household_id, actor.member_id, actor.device_id, 'nursery_removed', revoked_device_id,
+          jsonb_build_object('nurseryId', removed_monitor_id, 'name', nursery_name));
+
+  return jsonb_build_object('nurseryName', nursery_name, 'previousRooms', to_jsonb(rooms));
 end;
 $$;

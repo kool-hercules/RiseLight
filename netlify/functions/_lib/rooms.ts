@@ -14,6 +14,9 @@ const ATTEMPTS = 2
 const READ_LIMIT_MS = 15_000
 const CLOSE_LIMIT_MS = 11_000
 
+/** Lists don't wait longer than this for who is online. */
+export const PRESENCE_LIMIT_MS = 3_000
+
 /** The call's answer, or an error once the deadline passes. The call itself can't be stopped. */
 export const before = async <T>(deadline: number, call: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined

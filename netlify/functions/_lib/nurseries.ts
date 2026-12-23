@@ -1,7 +1,7 @@
 import { HttpError } from './http'
 import { query } from './db'
 import type { AuthContext } from './server'
-import { NURSERY_NOT_FOUND } from '../../../types/monitor'
+import { NURSERY_NOT_FOUND, NURSERY_REMOVED } from '../../../types/monitor'
 
 export interface NurseryRecord {
   id: string
@@ -42,14 +42,37 @@ export const accessibleNurseries = ({ device }: AuthContext): Promise<NurseryRec
 /**
  * The nursery this caller asked for, or their home nursery when they named
  * none (every client from before nurseries could be chosen). Another family's
- * nursery, a removed one and one outside the member's scope all look the same.
+ * nursery and one outside the member's scope look the same. One they could
+ * watch until it was removed is reported as removed.
  *
- * 404, not 403: clients take 401/403 to mean this device was removed from the
- * family and stop for good, which being refused one room is not.
+ * 404 and 410, not 403: clients take 401/403 to mean this device was removed
+ * from the family and stop for good, which being refused one room is not.
  */
 export const requireNursery = async (auth: AuthContext, nurseryId?: string): Promise<NurseryRecord> => {
   const wanted = nurseryId?.toLowerCase()
-  const nursery = (await accessibleNurseries(auth)).find(item => wanted ? item.id === wanted : item.home)
-  if (!nursery) throw new HttpError(404, NURSERY_NOT_FOUND)
-  return nursery
+  const nurseries = await accessibleNurseries(auth)
+  const nursery = nurseries.find(item => wanted ? item.id === wanted : item.home)
+  if (nursery) return nursery
+  const [removed] = await query<{ display_name: string }>(
+    `select n.display_name
+       from devices d
+       join monitors n on n.household_id = d.household_id and n.id = coalesce($2::uuid, d.monitor_id) and n.removed_at is not null
+      where d.id = $1 and d.kind = 'member'
+        and (
+          not exists (select 1 from member_nurseries s where s.member_id = d.member_id)
+          or exists (select 1 from member_nurseries s where s.member_id = d.member_id and s.monitor_id = n.id)
+        )`,
+    [auth.device.id, wanted ?? null]
+  )
+  if (!removed) throw new HttpError(404, NURSERY_NOT_FOUND)
+  // Clients that know `reason` offer the rooms that are left. Builds from
+  // before rooms could be chosen print the message, keep retrying (which
+  // changes nothing) and, on a locked iPhone, sound their alarm.
+  throw new HttpError(
+    410,
+    `${NURSERY_REMOVED}, so this device is not monitoring. ${nurseries.length
+      ? 'Update RiseLight, or reload its page, to choose another nursery.'
+      : 'Ask the family for a new invitation.'}`,
+    { reason: 'nursery_removed', nurseryName: removed.display_name }
+  )
 }

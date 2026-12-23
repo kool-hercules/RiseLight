@@ -96,6 +96,7 @@ export default endpoint(async (request, context) => {
             select 1 from monitors n
              where n.household_id = i.household_id and n.removed_at is null
                and (i.monitor_id is null or n.id = i.monitor_id)
+               and (coalesce(cardinality(i.grant_nursery_ids), 0) = 0 or n.id = any(i.grant_nursery_ids))
           )
         returning i.id, i.household_id, i.monitor_id, i.purpose, i.expires_at, i.grant_access_expires_at, i.created_by_member_id
      ), request as (

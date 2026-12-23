@@ -29,6 +29,8 @@ export interface FamilyDevice {
   accessRole?: MemberRole
   /** When a babysitter's access ends. */
   accessExpiresAt?: string | null
+  /** The nurseries they may watch, when limited to some; empty once those were removed. Null means all. */
+  nurseryNames?: readonly string[] | null
 }
 
 export type MemberRole = 'owner' | 'admin' | 'caregiver' | 'sitter'
@@ -54,7 +56,7 @@ export interface PairingRequest {
   /** For another phone: the person it would be added to. */
   memberName?: string | null
   accessExpiresAt?: string | null
-  /** The nurseries they would see; null means all of them. */
+  /** The nurseries they would see; null means all of them, empty none. */
   nurseryNames?: readonly string[] | null
   canDecide?: boolean
 }
@@ -141,8 +143,8 @@ export interface Nursery {
 
 export interface NurseryList {
   familyName: string
-  /** The room a request that names none gets. */
-  homeNurseryId: string
+  /** The room a request that names none gets. Null when that one was removed or isn't theirs to watch. */
+  homeNurseryId: string | null
   canManage: boolean
   nurseries: Nursery[]
 }
@@ -154,6 +156,16 @@ export interface MonitorBootstrapResponse {
 
 /** The API's 404 message for a nursery that is gone, or that this device may not watch. */
 export const NURSERY_NOT_FOUND = 'That nursery is not available to this device'
+/** How the API's 410 for a nursery that was removed begins; its `reason` is 'nursery_removed'. */
+export const NURSERY_REMOVED = 'This nursery was removed'
+export const LAST_NURSERY = 'This is your family’s only nursery, so it can’t be removed. Replace its device instead.'
+
+/** DELETE /nurseries/:id */
+export interface RemovedNursery {
+  removed: Pick<Nursery, 'id' | 'displayName'>
+  /** False: its room could not be closed yet, so a phone may still be showing it. */
+  disconnected: boolean
+}
 export const NURSERY_NAME_TAKEN = 'Another nursery already has that name'
 
 export interface NurseryClaimInvite {

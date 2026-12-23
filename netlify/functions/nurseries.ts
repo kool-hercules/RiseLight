@@ -1,15 +1,17 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
+import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, validName } from './_lib/server'
 import { accessibleNurseries } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
-import { NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND } from '../../types/monitor'
+import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type RemovedNursery } from '../../types/monitor'
 
-// GET  /nurseries      the rooms this device may watch (a nursery device: its own)
-// POST /nurseries/:id  { displayName } renames one (owner or admin)
+// GET    /nurseries      the rooms this device may watch (a nursery device: its own)
+// POST   /nurseries/:id  { displayName } renames one (owner or admin)
+// DELETE /nurseries/:id  removes one, with its device's access (owner or admin)
 export default endpoint(async request => {
-  only(request, ['GET', 'POST'])
+  only(request, ['GET', 'POST', 'DELETE'])
 
   if (request.method === 'POST') {
     const { device } = await authenticate(request, 'nursery.manage')
@@ -29,6 +31,29 @@ export default endpoint(async request => {
     return json({ nursery: { id: nurseryId, displayName } })
   }
 
+  if (request.method === 'DELETE') {
+    const { device } = await authenticate(request, 'nursery.manage')
+    const nurseryId = routeId(request, 'nurseries')
+    if (!isUuid(nurseryId)) throw new HttpError(400, 'Nursery ID required')
+    await enforceRateLimit(`nursery-remove:${device.id}`, 30, 3600)
+    let result: { nurseryName: string; previousRooms: string[] }
+    try {
+      [{ result }] = await query<{ result: typeof result }>('select remove_nursery($1, $2) as result', [device.id, nurseryId])
+    } catch (error) {
+      return databaseRule(error, {
+        'nursery not found': new HttpError(404, NURSERY_NOT_FOUND),
+        'last nursery': new HttpError(409, LAST_NURSERY),
+        'not authorized': new HttpError(403, 'This device cannot perform that action')
+      })
+    }
+    // Everyone in the room, its device included, is only put out by closing
+    // it. If that fails, say so; expire-sitters.ts keeps trying.
+    return json({
+      removed: { id: nurseryId, displayName: result.nurseryName },
+      disconnected: await closeRooms(result.previousRooms)
+    } satisfies RemovedNursery)
+  }
+
   const auth = await authenticate(request)
   const [nurseries, cameras] = await Promise.all([
     accessibleNurseries(auth),
@@ -38,10 +63,11 @@ export default endpoint(async request => {
     )
   ])
   const cameraOf = new Map(cameras.map(camera => [camera.monitor_id, camera.id]))
-  // Best effort: null means unknown, never "off".
+  // Best effort: null means unknown, never "off". One limit for all rooms.
+  const deadline = Date.now() + PRESENCE_LIMIT_MS
   const online = await Promise.all(nurseries.map(async nursery => {
     try {
-      const participants = await roomService().listParticipants(nursery.room_name)
+      const participants = await before(deadline, roomService().listParticipants(nursery.room_name))
       return participants.some(participant => deviceIdFromIdentity(participant.identity) === cameraOf.get(nursery.id))
     } catch {
       return null
@@ -50,7 +76,8 @@ export default endpoint(async request => {
 
   return json({
     familyName: auth.household.display_name,
-    homeNurseryId: auth.device.monitor_id,
+    // Null once it was removed, or is no longer theirs to watch.
+    homeNurseryId: nurseries.find(nursery => nursery.home)?.id ?? null,
     canManage: can(auth.actor, 'nursery.manage'),
     nurseries: nurseries.map((nursery, index) => ({ id: nursery.id, displayName: nursery.display_name, online: online[index] }))
   })
