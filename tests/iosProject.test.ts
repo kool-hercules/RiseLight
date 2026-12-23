@@ -88,3 +88,11 @@ describe('iOS time-sensitive notifications', () => {
     expect(call('suspendedNotificationId')).toContain('sound: false')
   })
 })
+
+describe('iOS native media token request', () => {
+  it('sends the same client tag as the web API client, so it is not counted as a legacy client', async () => {
+    const { CLIENT_API_LEVEL } = await import('../utils/monitorApi')
+    const controller = read('ios/App/App/NurseryAudioController.swift')
+    expect(controller).toContain(`request.setValue("riselight-ios; api=${CLIENT_API_LEVEL}", forHTTPHeaderField: "x-riselight-client")`)
+  })
+})

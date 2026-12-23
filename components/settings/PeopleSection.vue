@@ -42,7 +42,7 @@ const devices = computed(() => family.devices.value.filter(device => !device.rev
             <span class="block text-xs text-gray-500">{{ ROLE_LABEL[device.role] ?? device.role }}</span>
           </span>
           <button
-            v-if="!device.current"
+            v-if="!device.current && device.canRevoke !== false"
             class="people-revoke"
             :disabled="family.busy.value"
             @click="family.revoke(device.id)"

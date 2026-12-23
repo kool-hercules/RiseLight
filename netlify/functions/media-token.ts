@@ -22,7 +22,7 @@ const purposeOf = async (request: Request): Promise<MediaPurpose> => {
 
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
-  const device = await authenticate(request)
+  const { device } = await authenticate(request)
   const purpose = await purposeOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
   const config = liveKitConfig()
@@ -39,9 +39,9 @@ export default endpoint(async (request, context) => {
   access.addGrant({
     roomJoin: true,
     room: device.room_name,
-    canPublish: device.role === 'monitor',
-    canPublishData: device.role === 'monitor',
-    canSubscribe: device.role !== 'monitor'
+    canPublish: device.kind === 'nursery',
+    canPublishData: device.kind === 'nursery',
+    canSubscribe: device.kind === 'member'
   })
 
   return json({

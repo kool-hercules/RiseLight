@@ -19,8 +19,8 @@ export default endpoint(async (request, context) => {
        select id, $1, $2 from household
        returning id, household_id, display_name
      ), device as (
-       insert into devices (household_id, monitor_id, display_name, role, credential_hash)
-       select household_id, id, $3, 'monitor', $4 from monitor
+       insert into devices (household_id, monitor_id, display_name, kind, role, credential_hash)
+       select household_id, id, $3, 'nursery', 'monitor', $4 from monitor
        returning id
      )
      select device.id as device_id, monitor.id as monitor_id, monitor.household_id, monitor.display_name

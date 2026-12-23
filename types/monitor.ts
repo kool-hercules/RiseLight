@@ -18,6 +18,8 @@ export interface FamilyDevice {
   online: boolean
   current: boolean
   revokedAt: string | null
+  /** Whether this device may revoke it. Absent from servers before family access. */
+  canRevoke?: boolean
 }
 
 export interface PairingRequest {

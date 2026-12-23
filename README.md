@@ -46,7 +46,7 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **Customizable**: per-phase colour and brightness with a live full-screen
   **preview**, story-time length, wake-up window, how long green shows.
 - **Private family monitor**: an optional nursery camera and microphone stream
-  for up to two approved family devices. Pairing uses a one-time QR invitation,
+  for approved family devices. Pairing uses a one-time QR invitation,
   an approval fingerprint, and individually revocable device access. Media is
   live only and is never recorded by RiseLight.
 
@@ -106,9 +106,10 @@ count against Netlify's limits.
    The native apps load from the device, so they need the deployed address;
    the build refuses to run without it.
 
-Up to two family devices can be paired. Revoking a device closes the live
-room, so everyone else reconnects within a few seconds and the revoked device
-cannot rejoin.
+There is no limit on how many family devices can be paired; invites and
+pairing are rate limited instead. Revoking a device closes the live room, so
+everyone else reconnects within a few seconds and the revoked device cannot
+rejoin.
 
 The nursery device enables **Baby monitor** in Settings > Nurseries, then
 invites and approves parents in Settings > People & invites. The first approved
