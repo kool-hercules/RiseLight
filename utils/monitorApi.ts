@@ -4,6 +4,10 @@ import type {
   MediaTokenResponse,
   MonitorBootstrapResponse,
   Nursery,
+  NurseryClaimDecision,
+  NurseryClaimInvite,
+  NurseryClaimState,
+  NurseryClaimStatus,
   NurseryList,
   PairingInvite,
   PairingRequest
@@ -119,3 +123,27 @@ export const renameNursery = (
   { method: 'POST', body: JSON.stringify({ displayName }) },
   credential
 )
+
+export const createNurseryClaim = (credential: DeviceCredential): Promise<NurseryClaimInvite> =>
+  request('/nursery-claims', { method: 'POST', body: '{}' }, credential)
+
+export const getNurseryClaimState = (credential: DeviceCredential): Promise<NurseryClaimState> =>
+  request('/nursery-claims', {}, credential)
+
+export const decideNurseryClaim = (
+  id: string,
+  action: 'approve' | 'reject',
+  credential: DeviceCredential
+): Promise<NurseryClaimDecision> => request(
+  `/nursery-claims/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) }, credential)
+
+/** Asks to add the nursery showing this code, under a new name or in place of an existing nursery. */
+export const redeemNurseryClaim = (
+  claim: string,
+  as: { displayName: string } | { replaceNurseryId: string },
+  credential: DeviceCredential
+): Promise<{ requestId: string; fingerprint: string; status: 'pending' }> => request(
+  '/nursery-claims/redeem', { method: 'POST', body: JSON.stringify({ claim, ...as }) }, credential)
+
+export const getNurseryClaimStatus = (id: string, credential: DeviceCredential): Promise<NurseryClaimStatus> =>
+  request(`/nursery-claims/${encodeURIComponent(id)}`, {}, credential)

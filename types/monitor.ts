@@ -75,5 +75,40 @@ export interface MonitorBootstrapResponse {
 export const NURSERY_NOT_FOUND = 'That nursery is not available to this device'
 export const NURSERY_NAME_TAKEN = 'Another nursery already has that name'
 
+export interface NurseryClaimInvite {
+  claim: string
+  qrPayload: string
+  expiresAt: string
+  expiresInSeconds: number
+}
+
+/** What a nursery device sees: where it belongs now, and who wants to add it. */
+export interface NurseryClaimState {
+  householdId: string
+  familyName: string
+  nursery: Pick<Nursery, 'id' | 'displayName'>
+  pending: {
+    id: string
+    nurseryName: string
+    fingerprint: string
+    /** It takes over an existing nursery of that name. */
+    replaces: boolean
+    familyName: string
+    requestedBy: string
+  } | null
+}
+
+export type NurseryClaimDecision =
+  | { status: 'approved'; householdId: string; nursery: Pick<Nursery, 'id' | 'displayName'> }
+  | { status: 'rejected' }
+
+export interface NurseryClaimStatus {
+  status: 'pending' | 'approved' | 'rejected' | 'expired'
+}
+
+export const CLAIM_HAS_PHONES =
+  'Phones are already paired with this nursery device. Remove them here first, in Settings > People & invites, then try again.'
+export const CLAIM_HAS_NURSERIES = 'This nursery device is already part of a family with other nurseries'
+
 /** The API's 404 message when a revoke target is already revoked or not in the household. */
 export const DEVICE_NOT_FOUND = 'Viewer device not found'

@@ -17,11 +17,12 @@ export default endpoint(async (request, context) => {
   // devices racing on the same QR code get exactly one request between them.
   // A request lives 30 minutes, or until the invite would have expired if
   // that is later (remote invites). An invite for a deleted family, or with no
-  // live nursery to home the request on, is treated as expired.
+  // live nursery to home the request on, is treated as expired. A nursery's
+  // claim code adds a room, not a phone: nursery-claims.ts redeems those.
   const [created] = await query<{ id: string }>(
     `with invite as (
        update pairing_invites set consumed_at = now()
-        where invite_hash = $1 and consumed_at is null and revoked_at is null and expires_at > now()
+        where invite_hash = $1 and purpose <> 'nursery_claim' and consumed_at is null and revoked_at is null and expires_at > now()
           and exists (select 1 from households h where h.id = pairing_invites.household_id and h.deleted_at is null)
           and exists (
             select 1 from monitors n

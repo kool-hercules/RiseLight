@@ -66,7 +66,7 @@ export default endpoint(async request => {
   const pending = await query<{ id: string; display_name: string; fingerprint: string; status: string; created_at: string }>(
     `select id, display_name, fingerprint, status::text as status, created_at
        from pairing_requests
-      where household_id = $1 and status = 'pending' and expires_at > now()
+      where household_id = $1 and purpose <> 'nursery_claim' and status = 'pending' and expires_at > now()
       order by created_at`,
     [current.household_id]
   )
