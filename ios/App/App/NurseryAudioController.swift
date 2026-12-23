@@ -98,9 +98,8 @@ final class NurseryAudioController: NSObject {
     /// Rejoins (which restart a stopped playout engine) with their own backoff.
     private var playoutRestarts = PlayoutRestartPolicy()
     private var watchdog = StopWatchdog()
-    /// Set while iOS has taken the audio session (a phone call, Siri).
-    private var interruptedAt: Date?
-    private var lastResumeProbe = Date.distantPast
+    /// A phone call or Siri holding the audio session.
+    private var interruption = InterruptionTracker()
     private var lastSubscribeAttempt = Date.distantPast
     /// Ticks in a row the nursery's microphone stayed unsubscribed.
     private var subscribeFailures = 0
@@ -234,7 +233,7 @@ final class NurseryAudioController: NSObject {
         drop.restart()
         stopAlarm()
         silencePlayer?.stop()
-        interruptedAt = nil
+        interruption.ended()
         clearPausedNotification()
         disarmWatchdog()
         subscribeFailures = 0
@@ -503,14 +502,16 @@ final class NurseryAudioController: NSObject {
             let microphone = nursery.audioTracks.first { $0.track != nil } ?? nursery.audioTracks.first
             present = ListeningSnapshot(
                 connected: true,
+                microphonePublished: microphone != nil,
                 microphoneSubscribed: microphone?.track != nil,
                 microphoneMuted: microphone?.isMuted ?? false,
                 playoutRunning: playout.isRunning,
-                interrupted: interruptedAt != nil
+                interrupted: interruption.isInterrupted
             ).isHearingNursery
         }
         status.nurseryPresent = present
-        if present {
+        // During a call nothing is heard, so it doesn't count as having been.
+        if present, !interruption.isInterrupted {
             remember(credential?.nurseryId)
             if let nurseryId = status.nurseryId { remember(nurseryId) }
         }
@@ -542,7 +543,7 @@ final class NurseryAudioController: NSObject {
     /// Keeps the "monitor stopped" notification pushed into the future while
     /// this runs. Not during an interruption: the "paused" warning covers it.
     private func rearmWatchdog() {
-        guard isRunning, interruptedAt == nil,
+        guard isRunning, !interruption.isInterrupted,
               watchdog.shouldRearm(now: ProcessInfo.processInfo.systemUptime) else { return }
         // If the last one fired (iOS held the app long enough), take the
         // delivered banner down once the parent is back in the app, not while
@@ -566,17 +567,15 @@ final class NurseryAudioController: NSObject {
     /// subscribed but WebRTC's engine stopped, rejoin, which restarts it.
     private func ensureAudioRunning() {
         guard isRunning else { return }
-        // While iOS has the session (a call), don't fight it. If it never says
-        // the interruption ended, probe once a minute after 5 minutes: the
-        // session only reactivates once nothing more important holds it.
-        if let interruptedAt {
+        // While a call has the session, don't fight it, but try now and then
+        // (InterruptionTracker): it only reactivates once nothing more
+        // important holds it.
+        if interruption.isInterrupted {
             // The engine is meant to be stopped meanwhile: once the call ends,
             // WebRTC gets the full grace to restart it before we rejoin.
             _ = playoutRestarts.update(expected: false, running: false, now: ProcessInfo.processInfo.systemUptime)
-            guard Date().timeIntervalSince(interruptedAt) > 300,
-                  Date().timeIntervalSince(lastResumeProbe) > 60 else { return }
-            lastResumeProbe = Date()
-            guard (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
+            guard interruption.shouldProbe(now: ProcessInfo.processInfo.systemUptime),
+                  (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
             resumeAfterInterruption()
             return
         }
@@ -596,9 +595,17 @@ final class NurseryAudioController: NSObject {
 
     // MARK: - Audio session, keep-alive and alarm
 
-    private func activatePlaybackSession() {
-        AudioSessionMode.apply(.parent, force: true)
+    /// Finding a call in progress counts as an interruption: monitoring that
+    /// starts, switches rooms or returns during one is never told about it.
+    /// False then.
+    @discardableResult
+    private func activatePlaybackSession() -> Bool {
+        guard AudioSessionMode.apply(.parent, force: true) else {
+            if interruption.foundHeld(now: ProcessInfo.processInfo.systemUptime) { warnInterrupted() }
+            return false
+        }
         try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.02)
+        return true
     }
 
     private func startSilence() {
@@ -714,7 +721,7 @@ final class NurseryAudioController: NSObject {
                 self.perform(self.policy.didReturnToForeground())
                 // Back from Settings, maybe with notifications turned on.
                 self.refreshNotificationPermission()
-                guard self.interruptedAt != nil else { return }
+                guard self.interruption.isInterrupted else { return }
                 self.resumeAfterInterruption()
             }
         })
@@ -740,7 +747,11 @@ final class NurseryAudioController: NSObject {
     /// run until the app is opened.
     private func interruptionBegan() {
         guard isRunning else { return }
-        interruptedAt = Date()
+        interruption.announced(now: ProcessInfo.processInfo.systemUptime)
+        warnInterrupted()
+    }
+
+    private func warnInterrupted() {
         // iOS may suspend us now; this warning says why, so the watchdog's
         // "stopped" one would only repeat it.
         disarmWatchdog()
@@ -756,7 +767,7 @@ final class NurseryAudioController: NSObject {
     /// during an interruption (calls move the route around), and not for
     /// category changes, which we cause ourselves.
     private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
-        guard isRunning, interruptedAt == nil else { return }
+        guard isRunning, !interruption.isInterrupted else { return }
         switch reason {
         case .categoryChange, .override, .routeConfigurationChange, .wakeFromSleep:
             return
@@ -774,9 +785,11 @@ final class NurseryAudioController: NSObject {
 
     private func resumeAfterInterruption() {
         guard isRunning else { return }
-        interruptedAt = nil
+        // Opening the app during a call gets here too: it is only over once
+        // the session is ours, and the warning stays until then.
+        guard activatePlaybackSession() else { return }
+        interruption.ended()
         clearPausedNotification()
-        activatePlaybackSession()
         startSilence()
         if status.alerting { alarmPlayer?.play() }
         // WebRTC gets the policy's grace to restart its own engine; after that
@@ -824,7 +837,7 @@ final class NurseryAudioController: NSObject {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
-        interruptedAt = nil
+        interruption.ended()
         clearPausedNotification()
         disarmWatchdog()
         removeNotifications([Self.suspendedNotificationId])

@@ -36,17 +36,22 @@ enum AudioSessionMode: String {
     /// Applies the mode unless the session is already in it. Compares the live
     /// session (not a cached value), since iOS, WebKit and media-services
     /// resets can change the category behind our back.
-    static func apply(_ mode: AudioSessionMode, force: Bool = false) {
+    /// False only when something more important (a phone call) holds the audio;
+    /// any other failure is ours, and must not pass for a call.
+    @discardableResult
+    static func apply(_ mode: AudioSessionMode, force: Bool = false) -> Bool {
         intended = mode
         isDeactivated = false
         let session = AVAudioSession.sharedInstance()
-        guard force || session.category != mode.category || session.categoryOptions != mode.options else { return }
+        guard force || session.category != mode.category || session.categoryOptions != mode.options else { return true }
         do {
             try session.setCategory(mode.category, mode: .default, options: mode.options)
             try session.setActive(true)
+            return true
         } catch {
             // Non-fatal: audio just won't survive backgrounding.
             print("RiseLight: failed to configure audio session for \(mode): \(error)")
+            return (error as NSError).code != AVAudioSession.ErrorCode.insufficientPriority.rawValue
         }
     }
 

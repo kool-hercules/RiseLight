@@ -62,7 +62,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
 
 vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),
-  getNurseries: vi.fn(async () => ({}))
+  getNurseries: vi.fn(async () => ({})),
+  getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null }))
 }))
 
 import Monitor from '../pages/monitor.vue'

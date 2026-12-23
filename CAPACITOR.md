@@ -65,7 +65,12 @@ native apps are an additional target that reuses 100% of it.
   or Siri still does: if one holds the audio for more than 15s, a "Nursery
   audio paused" notification posts, and it resumes by itself when the call
   ends (if it never hands the audio back, iOS suspends the app and the parent
-  has to reopen RiseLight). When monitoring stops (suspended or not), the
+  has to reopen RiseLight). iOS doesn't announce a call that was already on when
+  monitoring starts, switches rooms or is reopened, so a session that a call
+  keeps from activating counts as interrupted too (`InterruptionTracker`): the
+  nursery isn't blamed for this phone's silence, and the session is retried
+  every 5s, so a room still silent after the call alarms about 30s later. A
+  nursery that is itself gone still alarms during a call. When monitoring stops (suspended or not), the
   session is given back once the room has left, so other apps' audio is not
   interrupted, and left in the `.light` category for the next light sound.
 - **Background sound** (a toggle in the parent's bottom toolbar, native iOS
@@ -206,7 +211,10 @@ leave the app and resumes on return (a "Nursery monitor paused" notification
 posts on leaving, and no drop alarm fires while away); turn the nursery off
 while away, and the alarm sounds about 30s after returning. Force-quit and
 reopen the app with a nursery off that it played before, and the alarm sounds
-after about 30s. With Background sound On, audio
+after about 30s. During a call, open the
+app or switch rooms: no "check the device" alert while that camera is on, sound
+returns after the call, and a room turned off meanwhile alarms. With Background
+sound On, audio
 continues locked and in other apps. Volume at Louder makes a quiet room's
 stirring audible on the speaker, and a shout or clap next to the nursery comes
 through loud but undistorted.
