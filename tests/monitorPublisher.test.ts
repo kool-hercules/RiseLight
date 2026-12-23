@@ -533,7 +533,7 @@ describe('switching the nursery monitor off mid-connect', () => {
     room.remoteParticipants.set(`${phone}:video`, {})
     room.emit('join')
     await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
-    const tracks = room.localParticipant.publishTrack.mock.calls.map(([published]) => published as { stop: ReturnType<typeof vi.fn> })
+    const tracks = (room.localParticipant.publishTrack.mock.calls as unknown as [{ stop: () => void }][]).map(([published]) => published)
     vi.mocked(getMediaToken).mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
     room.emit('disconnected', 5)
     await vi.waitFor(() => { for (const track of tracks) expect(track.stop).toHaveBeenCalled() })

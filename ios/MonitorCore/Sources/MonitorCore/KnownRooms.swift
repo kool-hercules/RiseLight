@@ -37,6 +37,11 @@ public struct KnownRooms: Codable, Equatable {
         rooms.insert(Self.key(nurseryId)).inserted
     }
 
+    /// The room was removed from the family.
+    public mutating func remove(_ nurseryId: String?) {
+        rooms.remove(Self.key(nurseryId))
+    }
+
     private static func key(_ nurseryId: String?) -> String {
         nurseryId?.lowercased() ?? "home"
     }

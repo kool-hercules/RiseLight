@@ -49,6 +49,14 @@ public struct MonitorAlertText: Equatable {
         )
     }
 
+    /// The family removed this nursery; the phone may still watch others.
+    public static func nurseryRemoved(room: String?) -> MonitorAlertText {
+        MonitorAlertText(
+            title: room.map { "\($0) was removed" } ?? "Nursery removed",
+            body: "Your family removed \(room ?? "this nursery") from RiseLight, so this phone is not listening to any room. Open RiseLight to choose another."
+        )
+    }
+
     /// The family removed this phone: every room at once, so none is named.
     public static let removed = MonitorAlertText(
         title: "Nursery monitor stopped",

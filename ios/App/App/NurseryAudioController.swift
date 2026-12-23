@@ -28,6 +28,8 @@ final class NurseryAudioController: NSObject {
         var nurseryPresent = false
         var alerting = false
         var accessRemoved = false
+        /// `nurseryId` was removed from the family; stopped, with no alarm.
+        var nurseryRemoved = false
         /// False when the parent turned off RiseLight's notifications: a drop,
         /// a removal or iOS stopping the app can then only be heard, not seen.
         var notificationsAllowed = true
@@ -38,7 +40,8 @@ final class NurseryAudioController: NSObject {
         var dictionary: [String: Any] {
             var values: [String: Any] = [
                 "state": state.rawValue, "muted": muted, "nurseryPresent": nurseryPresent,
-                "alerting": alerting, "accessRemoved": accessRemoved, "notificationsAllowed": notificationsAllowed
+                "alerting": alerting, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
+                "notificationsAllowed": notificationsAllowed
             ]
             values["nurseryId"] = nurseryId
             values["nurseryName"] = nurseryName
@@ -60,6 +63,9 @@ final class NurseryAudioController: NSObject {
     private static let suspendedNotificationId = "riselight-monitor-suspended"
     /// The server refused this device: monitoring stopped for good.
     private static let removedNotificationId = "riselight-monitor-removed"
+    /// The room was removed from the family: monitoring stopped until the
+    /// parent chooses another.
+    private static let nurseryRemovedNotificationId = "riselight-monitor-nursery-removed"
     /// The dead man's switch (StopWatchdog): fires only if the app dies.
     private static let stoppedNotificationId = "riselight-monitor-stopped"
 
@@ -94,6 +100,7 @@ final class NurseryAudioController: NSObject {
     private let drop = DropAlertTimer(threshold: 30)
     /// Rooms that alarm from the start, across launches.
     private var knownRooms: KnownRooms?
+    private var absence = AbsentNurseryCheck()
     private var tick: Timer?
     /// Rejoins (which restart a stopped playout engine) with their own backoff.
     private var playoutRestarts = PlayoutRestartPolicy()
@@ -155,12 +162,13 @@ final class NurseryAudioController: NSObject {
         if switchingRooms { remember(nurseryId) }
         if knownRooms?.contains(nurseryId) == true { drop.arm() }
         backoff.reset()
+        absence.reset()
         playoutRestarts.reset()
         // A loud sound from the last session must not hold this one's gain down.
         boostMeter.reset()
         // A warning from an earlier run (the app was killed, or this device was
         // removed and re-paired) no longer applies.
-        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId])
+        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId, Self.nurseryRemovedNotificationId])
 
         // We own the session: LiveKit's automatic handling would deactivate it
         // whenever the room drops, which suspends the app before the alarm.
@@ -183,6 +191,13 @@ final class NurseryAudioController: NSObject {
     func stop() {
         teardown()
         status = Status(muted: status.muted, accessRemoved: status.accessRemoved, notificationsAllowed: status.notificationsAllowed)
+    }
+
+    /// The app has reason to think the room was removed: leave it and ask the
+    /// server. While suspended, `resume` asks anyway.
+    func recheck() {
+        guard isRunning else { return }
+        connect()
     }
 
     /// A rename, or a second nursery joining the family, while running.
@@ -323,10 +338,15 @@ final class NurseryAudioController: NSObject {
                 accessRemoved()
                 return
             }
+            if case let .nurseryRemoved(name) = result, self.credential == credential {
+                nurseryRemoved(name: name)
+                return
+            }
             guard attempt == generation else { return }
             switch result {
-            case .accessRemoved:
-                accessRemoved()
+            case .accessRemoved, .nurseryRemoved:
+                // Handled above; for a credential no longer in use, ignored.
+                break
             case .retry:
                 scheduleRetry()
             case let .token(token, wsUrl, nursery):
@@ -404,6 +424,26 @@ final class NurseryAudioController: NSObject {
         postAlert(
             id: Self.removedNotificationId,
             text: .removed
+        )
+    }
+
+    /// The family removed this room on purpose, so this is no alarm, but the
+    /// phone may be locked with the parent relying on it: say it plainly. Never
+    /// carries on in another room; the parent chooses one.
+    private func nurseryRemoved(name: String?) {
+        guard let credential else { return }
+        let removedId = credential.nurseryId ?? status.nurseryId
+        knownRooms?.remove(credential.nurseryId)
+        if let removedId { knownRooms?.remove(removedId) }
+        UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)
+        teardown()
+        status = Status(
+            muted: status.muted, nurseryRemoved: true, notificationsAllowed: status.notificationsAllowed,
+            nurseryId: removedId, nurseryName: name
+        )
+        postAlert(
+            id: Self.nurseryRemovedNotificationId,
+            text: .nurseryRemoved(room: name)
         )
     }
 
@@ -538,6 +578,12 @@ final class NurseryAudioController: NSObject {
         evaluate()
         ensureAudioRunning()
         rearmWatchdog()
+        if absence.update(
+            connected: status.state == .connected, nurseryInRoom: room.flatMap { nursery(in: $0) } != nil,
+            now: ProcessInfo.processInfo.systemUptime
+        ) {
+            connect()
+        }
     }
 
     /// Keeps the "monitor stopped" notification pushed into the future while

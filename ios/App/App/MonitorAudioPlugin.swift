@@ -9,6 +9,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "recheck", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setNurseryName", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMuted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
@@ -61,6 +62,13 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func stop(_ call: CAPPluginCall) {
         onMain { [self] in
             controller?.stop()
+            call.resolve()
+        }
+    }
+
+    @objc func recheck(_ call: CAPPluginCall) {
+        onMain { [self] in
+            controller?.recheck()
             call.resolve()
         }
     }

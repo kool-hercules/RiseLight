@@ -29,6 +29,44 @@ final class NurserySelectionTests: XCTestCase {
         XCTAssertEqual(result("{}", status: 403), .accessRemoved)
     }
 
+    func testARemovedRoomStopsWithoutBeingTakenForARemovedDeviceOrAFailure() {
+        let json = #"{"reason":"nursery_removed","nurseryName":"Leo","error":"This nursery was removed"}"#
+        XCTAssertEqual(result(json, status: 410, expecting: "leo"), .nurseryRemoved(name: "Leo"))
+        XCTAssertEqual(result(#"{"reason":"nursery_removed"}"#, status: 410), .nurseryRemoved(name: nil))
+        // Only the server's own word: anything else may be a passing fault.
+        XCTAssertEqual(result("Gone", status: 410, expecting: "leo"), .retry)
+        XCTAssertEqual(result(#"{"error":"Gone"}"#, status: 410, expecting: "leo"), .retry)
+        XCTAssertEqual(result(json, status: 503, expecting: "leo"), .retry)
+    }
+
+    func testARemovedRoomIsNamedInItsNotification() {
+        XCTAssertEqual(MonitorAlertText.nurseryRemoved(room: "Leo").title, "Leo was removed")
+        XCTAssertTrue(MonitorAlertText.nurseryRemoved(room: "Leo").body.contains("not listening"))
+        XCTAssertEqual(MonitorAlertText.nurseryRemoved(room: nil).title, "Nursery removed")
+    }
+
+    func testAsksOnceAboutARoomWithNoNurseryInIt() {
+        var check = AbsentNurseryCheck(after: 10)
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: false, now: 100))
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: false, now: 109))
+        XCTAssertTrue(check.update(connected: true, nurseryInRoom: false, now: 110))
+        // Rejoining, and then still nobody there: not again.
+        XCTAssertFalse(check.update(connected: false, nurseryInRoom: false, now: 111))
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: false, now: 200))
+        // It came back and went again: ask again.
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: true, now: 201))
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: false, now: 202))
+        XCTAssertTrue(check.update(connected: true, nurseryInRoom: false, now: 212))
+    }
+
+    func testDoesNotCountTimeSpentReconnecting() {
+        var check = AbsentNurseryCheck(after: 10)
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: false, now: 100))
+        XCTAssertFalse(check.update(connected: false, nurseryInRoom: false, now: 105))
+        XCTAssertFalse(check.update(connected: true, nurseryInRoom: false, now: 112))
+        XCTAssertTrue(check.update(connected: true, nurseryInRoom: false, now: 122))
+    }
+
     func testAnArmedTimerAlarmsForARoomThatNeverSendsSound() {
         let timer = DropAlertTimer(threshold: 30)
         timer.reset()

@@ -7,6 +7,10 @@ public enum MediaTokenResult: Equatable {
     case token(token: String, wsUrl: String, nursery: TokenNursery?)
     /// 401/403: the device was revoked or is unknown. Never retry.
     case accessRemoved
+    /// 410: the nursery was removed from the family, on purpose, while this
+    /// device is still in it. Stop without an alarm, and never open another
+    /// room instead. `name` is what it was called.
+    case nurseryRemoved(name: String?)
     /// Anything else (5xx, 429, garbage, a nursery that is no longer available,
     /// or a token for another room than the one asked for): retry with backoff.
     /// The drop alarm tells the parent if it doesn't recover.
@@ -34,6 +38,13 @@ public enum MediaTokenResult: Equatable {
             }
         case 401, 403:
             self = .accessRemoved
+        case 410:
+            struct Refusal: Decodable {
+                let reason: String?
+                let nurseryName: String?
+            }
+            let refusal = try? JSONDecoder().decode(Refusal.self, from: body)
+            self = refusal?.reason == "nursery_removed" ? .nurseryRemoved(name: refusal?.nurseryName) : .retry
         default:
             self = .retry
         }

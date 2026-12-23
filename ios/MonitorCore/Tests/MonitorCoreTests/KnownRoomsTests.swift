@@ -19,6 +19,18 @@ final class KnownRoomsTests: XCTestCase {
         XCTAssertTrue(KnownRooms(stored: known.data, deviceId: "phone").contains(nil))
     }
 
+    func testForgetsARemovedRoomAndKeepsTheRest() {
+        var known = KnownRooms(deviceId: "phone")
+        known.insert("leo")
+        known.insert("maya")
+        known.insert(nil)
+        known.remove("LEO")
+        let relaunched = KnownRooms(stored: known.data, deviceId: "phone")
+        XCTAssertFalse(relaunched.contains("leo"))
+        XCTAssertTrue(relaunched.contains("maya"))
+        XCTAssertTrue(relaunched.contains(nil))
+    }
+
     func testStartsFromNothingForAnotherDeviceOrUnreadableData() {
         var known = KnownRooms(deviceId: "phone")
         known.insert("leo")
