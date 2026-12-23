@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import type { AmbientSoundId, DaySchedule, LightMode, Settings } from '../types'
+import type { AmbientSoundId, DaySchedule, LightMode, PictureChoice, Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import type { SettingsSectionId } from '../utils/settingsSections'
 import SettingsShell from './settings/SettingsShell.vue'
@@ -36,6 +36,7 @@ const emit = defineEmits<{
   'update-wind-down': [minutes: number]
   'update-awake-hold': [minutes: number]
   'update-toggle': [key: 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled' | 'monitorEnabled', enabled: boolean]
+  'update-picture': [choice: PictureChoice]
   'flip-monitor-camera': []
   'preview-monitor-camera': [element: HTMLVideoElement]
   'stop-monitor-camera-preview': []
@@ -168,6 +169,7 @@ const updatePreviewColor = (event: Event) => {
           @update-wind-down="minutes => emit('update-wind-down', minutes)"
           @update-awake-hold="minutes => emit('update-awake-hold', minutes)"
           @update-toggle="(key, enabled) => emit('update-toggle', key, enabled)"
+          @update-picture="choice => emit('update-picture', choice)"
           @update-brightness="(state, value) => emit('update-brightness', state, value)"
           @update-color="(state, color) => emit('update-color', state, color)"
           @preview-mode="mode => emit('preview-mode', mode)"

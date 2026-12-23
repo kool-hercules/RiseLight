@@ -1,15 +1,36 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import type { LightMode, LightState } from '../types'
+import { SCENE_MODES, sceneColourAmount, sceneOpacity, sceneTintLift } from '../utils/sceneArt'
+import { whenServiceWorkerControls } from '../utils/serviceWorkerControl'
+import storySmall from '../assets/scenes/bedroom/story-640.webp'
+import storyLarge from '../assets/scenes/bedroom/story-1024.webp'
+import nightSmall from '../assets/scenes/bedroom/night-640.webp'
+import nightLarge from '../assets/scenes/bedroom/night-1024.webp'
+import wakeSmall from '../assets/scenes/bedroom/wake-640.webp'
+import wakeLarge from '../assets/scenes/bedroom/wake-1024.webp'
+import awakeSmall from '../assets/scenes/bedroom/awake-640.webp'
+import awakeLarge from '../assets/scenes/bedroom/awake-1024.webp'
+import nightBreath1 from '../assets/scenes/bedroom/breath/night-1.webp'
+import nightBreath2 from '../assets/scenes/bedroom/breath/night-2.webp'
+import nightBreath3 from '../assets/scenes/bedroom/breath/night-3.webp'
+import nightBreath4 from '../assets/scenes/bedroom/breath/night-4.webp'
+import wakeBreath1 from '../assets/scenes/bedroom/breath/wake-1.webp'
+import wakeBreath2 from '../assets/scenes/bedroom/breath/wake-2.webp'
+import wakeBreath3 from '../assets/scenes/bedroom/breath/wake-3.webp'
+import wakeBreath4 from '../assets/scenes/bedroom/breath/wake-4.webp'
 
-// The kid-readable picture: an inline SVG drawn in code (no assets), painted
-// only in the current light colour so it never adds white or blue light at
-// night. Driven by the phase and its progress:
-//   story time  a lamp, an open book, stars appearing one by one
-//   stay in bed the moon arcs across and sets; a sleeping friend; stars twinkle
-//   almost time the sun rises over the hills (the countdown a toddler can read)
-//   okay to get up  full sun, friend awake with a gentle bounce
-//   idle        nothing
+// The kid-readable picture: one bunny in its own bedroom, and its pose is the
+// rule.
+//   story time      sitting up in bed with a book, the lamp on
+//   stay in bed     tucked in asleep, lamp off, moon in the window; breathing
+//   almost time     eyes opening, one ear up, the window warming; breathing
+//   okay to get up  out of bed and stretching, sun in the window
+//   idle            nothing
+// All four paintings stay mounted (hidden while idle) and crossfade, so a phase
+// change is a gentle dissolve and every painting is fetched while the app is
+// online, even if it was first opened in the daytime.
 
 const props = defineProps<{
   state: LightState
@@ -20,202 +41,297 @@ const props = defineProps<{
   muted?: boolean // parent controls are open: step back so their text stays legible
 }>()
 
+const ART: Record<LightMode, string> = {
+  bedtime: `${storySmall} 640w, ${storyLarge} 1024w`,
+  night: `${nightSmall} 640w, ${nightLarge} 1024w`,
+  wake: `${wakeSmall} 640w, ${wakeLarge} 1024w`,
+  awake: `${awakeSmall} 640w, ${awakeLarge} 1024w`
+}
+
+// The two sleeping paintings breathe. Each frame is a crop of the painting
+// around the bunny's chest, warped so the chest, paws and blanket sit a quarter
+// step higher than the last (about 11 px of the 1024 px painting at the top of
+// the breath; the head and ears stay still). The frames crossfade in turn, so
+// the warp, not a blend of offset copies, carries the movement and nothing
+// ghosts. See .kid-scene__frames.
+const BREATH_FRAMES: Partial<Record<LightMode, readonly string[]>> = {
+  night: [nightBreath1, nightBreath2, nightBreath3, nightBreath4],
+  wake: [wakeBreath1, wakeBreath2, wakeBreath3, wakeBreath4]
+}
+
+// Mirrors .kid-scene__art's width so the browser picks the right file.
+const SIZES = 'min(96vw, 88vh, 40rem)'
+
 const scene = computed<LightState>(() => props.previewMode ?? props.state)
-// A preview shows the scene mid-phase so every element is visible.
+// A preview shows the scene mid-phase.
 const p = computed(() => (props.previewMode ? 0.5 : Math.min(1, Math.max(0, props.progress))))
 
-// Dim with the light; never fully invisible while lit, never glaring.
-const sceneOpacity = computed(() =>
-  props.muted ? 0.06 : Math.min(0.85, Math.max(0.18, props.brightness * 1.6))
-)
-
-const STARS = [
-  [48, 40, 2.2], [92, 72, 1.6], [140, 30, 2], [188, 62, 1.4], [236, 26, 2.4],
-  [282, 58, 1.6], [330, 34, 2], [362, 80, 1.5], [70, 110, 1.4], [312, 112, 1.8],
-  [160, 100, 1.3], [250, 96, 1.5]
-] as const
-
-// Story time: stars appear one by one as wind-down progresses.
-const visibleStars = computed(() =>
-  scene.value === 'bedtime' ? Math.ceil(p.value * STARS.length) : STARS.length
-)
-
-// Night: the moon rises on the left and sets on the right.
-const moon = computed(() => ({
-  x: 60 + 280 * p.value,
-  y: 170 - Math.sin(Math.PI * p.value) * 120
+const artStyle = computed(() => ({
+  '--scene-color': props.color,
+  '--scene-lift': String(sceneTintLift(scene.value, props.color)),
+  '--scene-colour-amount': String(sceneColourAmount(scene.value, p.value, props.color)),
+  opacity: String(sceneOpacity(scene.value, props.brightness, props.muted ?? false))
 }))
 
-// Wake: the sun climbs from behind the hills.
-const HORIZON = 232
-const sunY = computed(() => HORIZON + 30 - 120 * p.value)
+// A painting that fails to load is hidden rather than shown as a broken image;
+// the glow alone still does the job.
+const failed = reactive<Record<string, boolean>>({})
+
+// Load the paintings once the offline worker is in control so they are cached
+// for a night without Wi-Fi (native builds ship them locally).
+const SERVICE_WORKER_WAIT_MS = 4000
+const loadArt = ref(false)
+onMounted(async () => {
+  const container = Capacitor.isNativePlatform() || import.meta.dev || typeof navigator === 'undefined'
+    ? undefined
+    : navigator.serviceWorker
+  await whenServiceWorkerControls(container, SERVICE_WORKER_WAIT_MS)
+  loadArt.value = true
+})
 </script>
 
 <template>
-  <div v-if="scene !== 'inactive'" class="kid-scene" :style="{ color, opacity: sceneOpacity }" aria-hidden="true">
-    <svg viewBox="0 0 400 300" class="kid-scene__svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-      <defs>
-        <clipPath id="kid-sky">
-          <rect x="0" y="0" width="400" :height="HORIZON" />
-        </clipPath>
-        <!-- Ground fades out at the picture's edges so it melts into the glow
-             instead of ending in a hard-edged box. -->
-        <radialGradient id="kid-ground-fade-gradient" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(200 236) scale(195 66)">
-          <stop offset="0.3" stop-color="white" />
-          <stop offset="1" stop-color="black" />
-        </radialGradient>
-        <mask id="kid-ground-fade">
-          <rect x="0" y="0" width="400" height="300" fill="url(#kid-ground-fade-gradient)" stroke="none" />
-        </mask>
-        <mask id="kid-crescent">
-          <rect x="0" y="0" width="400" height="300" fill="white" stroke="none" />
-          <circle :cx="moon.x + 11" :cy="moon.y - 7" r="22" fill="black" stroke="none" />
-        </mask>
-      </defs>
-
-      <!-- Stars: story time and night -->
-      <g v-if="scene === 'bedtime' || scene === 'night'" fill="currentColor" stroke="none">
-        <circle
-          v-for="(star, index) in STARS"
-          v-show="index < visibleStars"
-          :key="index"
-          :cx="star[0]"
-          :cy="star[1]"
-          :r="star[2]"
-          class="kid-star"
-          :class="{ 'kid-star--twinkle': scene === 'night' }"
-          :style="{ animationDelay: `${(index * 0.73) % 4}s` }"
-          opacity="0.6"
-        />
-      </g>
-
-      <!-- Story time: lamp and open book -->
-      <g v-if="scene === 'bedtime'" stroke-width="3">
-        <circle cx="96" cy="150" r="46" fill="currentColor" stroke="none" opacity="0.12" />
-        <path d="M74 150 L118 150 L106 118 L86 118 Z" fill="currentColor" fill-opacity="0.35" />
-        <path d="M96 150 V214" />
-        <path d="M78 216 H114" />
-        <path d="M200 236 C178 222 152 220 128 224 V180 C152 176 178 178 200 192 Z" fill="currentColor" fill-opacity="0.2" />
-        <path d="M200 236 C222 222 248 220 272 224 V180 C248 176 222 178 200 192 Z" fill="currentColor" fill-opacity="0.2" />
-        <path d="M200 192 V236" />
-        <path d="M148 196 C162 194 176 196 186 200 M148 208 C162 206 176 208 186 212 M214 200 C224 196 238 194 252 196 M214 212 C224 208 238 206 252 208" stroke-width="2" opacity="0.6" />
-      </g>
-
-      <!-- Night: crescent moon arcing across, a friend asleep under a blanket -->
-      <g v-if="scene === 'night'" stroke-width="3">
-        <circle :cx="moon.x" :cy="moon.y" r="24" fill="currentColor" stroke="none" mask="url(#kid-crescent)" opacity="0.8" />
-        <path d="M110 262 C110 236 140 226 200 226 C260 226 300 236 300 262 Z" fill="currentColor" fill-opacity="0.18" />
-        <circle cx="132" cy="226" r="20" fill="currentColor" fill-opacity="0.25" />
-        <path d="M122 226 q4 4 8 0 M136 226 q4 4 8 0" stroke-width="2.5" />
-        <g class="kid-zzz" stroke-width="2.5">
-          <path d="M158 196 h10 l-10 12 h10" />
-          <path d="M176 178 h7 l-7 9 h7" opacity="0.7" />
-        </g>
-      </g>
-
-      <!-- Almost time: the sun rises over the hills -->
-      <g v-if="scene === 'wake'" stroke-width="3">
-        <g clip-path="url(#kid-sky)">
-          <circle cx="200" :cy="sunY" r="34" fill="currentColor" fill-opacity="0.55" stroke="none" />
-          <g v-if="p > 0.45" :opacity="(p - 0.45) * 1.8">
-            <path
-              v-for="angle in [-60, -30, 0, 30, 60]"
-              :key="angle"
-              :transform="`rotate(${angle} 200 ${sunY})`"
-              :d="`M200 ${sunY - 46} V${sunY - 60}`"
-            />
-          </g>
-        </g>
-        <path :d="`M0 ${HORIZON} C70 200 130 206 200 ${HORIZON} C270 206 330 200 400 ${HORIZON} V300 H0 Z`" fill="currentColor" fill-opacity="0.22" stroke="none" mask="url(#kid-ground-fade)" />
-        <path :d="`M0 ${HORIZON} C70 200 130 206 200 ${HORIZON} C270 206 330 200 400 ${HORIZON}`" mask="url(#kid-ground-fade)" />
-      </g>
-
-      <!-- Okay to get up: full sun, friend awake -->
-      <g v-if="scene === 'awake'" stroke-width="3">
-        <g class="kid-sun">
-          <circle cx="200" cy="86" r="38" fill="currentColor" fill-opacity="0.6" stroke="none" />
-          <path
-            v-for="angle in [0, 45, 90, 135, 180, 225, 270, 315]"
-            :key="angle"
-            :transform="`rotate(${angle} 200 86)`"
-            d="M200 30 V14"
-          />
-        </g>
-        <path :d="`M0 ${HORIZON + 20} C90 220 310 220 400 ${HORIZON + 20} V300 H0 Z`" fill="currentColor" fill-opacity="0.18" stroke="none" mask="url(#kid-ground-fade)" />
-        <path :d="`M0 ${HORIZON + 20} C90 220 310 220 400 ${HORIZON + 20}`" mask="url(#kid-ground-fade)" />
-        <g class="kid-bounce">
-          <circle cx="200" cy="196" r="22" fill="currentColor" fill-opacity="0.3" />
-          <circle cx="192" cy="192" r="2.5" fill="currentColor" stroke="none" />
-          <circle cx="208" cy="192" r="2.5" fill="currentColor" stroke="none" />
-          <path d="M191 202 q9 8 18 0" stroke-width="2.5" />
-          <path d="M200 218 V244 M200 226 L180 210 M200 226 L220 210 M200 244 L188 262 M200 244 L212 262" />
-        </g>
-      </g>
-    </svg>
+  <div class="kid-scene" :class="{ 'kid-scene--idle': scene === 'inactive', 'kid-scene--muted': muted }" aria-hidden="true">
+    <div class="kid-scene__art" :style="artStyle">
+      <div
+        v-for="mode in SCENE_MODES"
+        :key="mode"
+        class="kid-scene__layer"
+        :class="{ 'kid-scene__layer--active': mode === scene }"
+        :data-scene="mode"
+      >
+        <template v-if="loadArt && !failed[mode]">
+          <div class="kid-scene__tinted">
+            <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false" @error="failed[mode] = true">
+            <div v-if="BREATH_FRAMES[mode]" class="kid-scene__frames">
+              <img v-for="frame in BREATH_FRAMES[mode]" :key="frame" :src="frame" alt="" decoding="async" draggable="false">
+            </div>
+            <div class="kid-scene__tint" />
+          </div>
+          <div class="kid-scene__colour">
+            <img :srcset="ART[mode]" :sizes="SIZES" alt="" decoding="async" draggable="false">
+            <div v-if="BREATH_FRAMES[mode]" class="kid-scene__frames">
+              <img v-for="frame in BREATH_FRAMES[mode]" :key="frame" :src="frame" alt="" decoding="async" draggable="false">
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .kid-scene {
   position: absolute;
-  inset: 0;
+  /* Clear of the notch, the home indicator and the dim clock. */
+  inset:
+    max(3.5rem, env(safe-area-inset-top, 0px))
+    max(0.5rem, env(safe-area-inset-right, 0px))
+    max(1rem, env(safe-area-inset-bottom, 0px))
+    max(0.5rem, env(safe-area-inset-left, 0px));
   z-index: 5;
   display: flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  transition: opacity 0.4s ease, color 1s ease;
+  container-type: size;
 }
 
-.kid-scene__svg {
-  width: min(78vw, 70vh * 4 / 3);
-  height: auto;
+.kid-scene--idle {
+  visibility: hidden;
 }
 
-.kid-star--twinkle {
-  animation: kid-twinkle 4s ease-in-out infinite;
+.kid-scene__art {
+  position: relative;
+  /* A square that fits the free space in either orientation, at any zoom. */
+  width: min(100cqw, 100cqh, 40rem);
+  aspect-ratio: 1;
+  transition: opacity 0.6s ease;
+  /* Feathered edges so the painting melts into the glow instead of ending in
+     a hard-edged box. */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent, #000 7%, #000 93%, transparent),
+    linear-gradient(to bottom, transparent, #000 7%, #000 93%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent, #000 7%, #000 93%, transparent),
+    linear-gradient(to bottom, transparent, #000 7%, #000 93%, transparent);
+  mask-composite: intersect;
 }
 
-.kid-zzz {
-  animation: kid-float 5s ease-in-out infinite;
+.kid-scene__layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 1.6s ease-in-out;
 }
 
-.kid-sun {
-  transform-origin: 200px 86px;
-  animation: kid-spin 60s linear infinite;
+.kid-scene__layer--active {
+  opacity: 1;
 }
 
-.kid-bounce {
-  animation: kid-bounce 1.6s ease-in-out infinite;
+.kid-scene__layer img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
-@keyframes kid-twinkle {
-  0%, 100% { opacity: 0.6; }
-  50% { opacity: 0.2; }
+/* Breathing frames: crops of the painting at (205, 451)-(758, 829) of 1024,
+   laid exactly over it. Each fades in over the one before as the breath rises
+   and back out as it falls: a 2.4 s inhale and a 3.6 s exhale, about ten
+   breaths a minute. At rest every frame is clear and the painting shows as
+   is. The edges are feathered, where the warp is zero, so the crops' own
+   compression never shows as a seam. Only the visible painting breathes; it
+   pauses while the parent controls are open and is still with reduced
+   motion. */
+.kid-scene__frames {
+  position: absolute;
+  left: calc(205 / 1024 * 100%);
+  top: calc(451 / 1024 * 100%);
+  width: calc(553 / 1024 * 100%);
+  height: calc(378 / 1024 * 100%);
+  -webkit-mask-image:
+    linear-gradient(to right, transparent, #000 3%, #000 97%, transparent),
+    linear-gradient(to bottom, transparent, #000 12%, #000 96%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent, #000 3%, #000 97%, transparent),
+    linear-gradient(to bottom, transparent, #000 12%, #000 96%, transparent);
+  mask-composite: intersect;
 }
 
-@keyframes kid-float {
-  0%, 100% { transform: translateY(0); opacity: 0.9; }
-  50% { transform: translateY(-6px); opacity: 0.5; }
+.kid-scene__frames img {
+  opacity: 0;
 }
 
-@keyframes kid-spin {
-  to { transform: rotate(360deg); }
+.kid-scene__layer--active .kid-scene__frames img {
+  animation: 6s linear infinite;
 }
 
-@keyframes kid-bounce {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(1) { animation-name: kid-scene-breath-1; }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(2) { animation-name: kid-scene-breath-2; }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(3) { animation-name: kid-scene-breath-3; }
+.kid-scene__layer--active .kid-scene__frames img:nth-child(4) { animation-name: kid-scene-breath-4; }
+
+.kid-scene--muted .kid-scene__frames img {
+  animation-play-state: paused;
+}
+
+/* Frame n's opacity as the breath passes its quarter, on a cosine-eased
+   inhale (0 to 40%) and exhale (40% to 100%). */
+@keyframes kid-scene-breath-1 {
+  0% { opacity: 0; }
+  5.23% { opacity: 0.17; }
+  7.46% { opacity: 0.33; }
+  9.2% { opacity: 0.5; }
+  10.71% { opacity: 0.67; }
+  12.07% { opacity: 0.83; }
+  13.33% { opacity: 1; }
+  80% { opacity: 1; }
+  81.9% { opacity: 0.83; }
+  83.94% { opacity: 0.67; }
+  86.2% { opacity: 0.5; }
+  88.81% { opacity: 0.33; }
+  92.15% { opacity: 0.17; }
+  100% { opacity: 0; }
+}
+
+@keyframes kid-scene-breath-2 {
+  0% { opacity: 0; }
+  13.33% { opacity: 0; }
+  14.53% { opacity: 0.17; }
+  15.67% { opacity: 0.33; }
+  16.78% { opacity: 0.5; }
+  17.87% { opacity: 0.67; }
+  18.94% { opacity: 0.83; }
+  20% { opacity: 1; }
+  70% { opacity: 1; }
+  71.59% { opacity: 0.83; }
+  73.2% { opacity: 0.67; }
+  74.83% { opacity: 0.5; }
+  76.49% { opacity: 0.33; }
+  78.21% { opacity: 0.17; }
+  80% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes kid-scene-breath-3 {
+  0% { opacity: 0; }
+  20% { opacity: 0; }
+  21.06% { opacity: 0.17; }
+  22.13% { opacity: 0.33; }
+  23.22% { opacity: 0.5; }
+  24.33% { opacity: 0.67; }
+  25.47% { opacity: 0.83; }
+  26.67% { opacity: 1; }
+  60% { opacity: 1; }
+  61.79% { opacity: 0.83; }
+  63.51% { opacity: 0.67; }
+  65.17% { opacity: 0.5; }
+  66.8% { opacity: 0.33; }
+  68.41% { opacity: 0.17; }
+  70% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes kid-scene-breath-4 {
+  0% { opacity: 0; }
+  26.67% { opacity: 0; }
+  27.93% { opacity: 0.17; }
+  29.29% { opacity: 0.33; }
+  30.8% { opacity: 0.5; }
+  32.54% { opacity: 0.67; }
+  34.77% { opacity: 0.83; }
+  40% { opacity: 1; }
+  47.85% { opacity: 0.83; }
+  51.19% { opacity: 0.67; }
+  53.8% { opacity: 0.5; }
+  56.06% { opacity: 0.33; }
+  58.1% { opacity: 0.17; }
+  60% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+/* The painting's light and dark only, multiplied by the light colour. */
+.kid-scene__tinted {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+}
+
+.kid-scene__tinted img {
+  filter: grayscale(1) brightness(var(--scene-lift, 1)) contrast(1.08);
+}
+
+.kid-scene__tint {
+  position: absolute;
+  inset: 0;
+  background: var(--scene-color);
+  mix-blend-mode: multiply;
+  transition: background-color 1s ease;
+}
+
+/* The true colours, faded in across the wake ramp. */
+.kid-scene__colour {
+  position: absolute;
+  inset: 0;
+  opacity: var(--scene-colour-amount, 0);
+  transition: opacity 1s ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kid-scene,
-  .kid-star--twinkle,
-  .kid-zzz,
-  .kid-sun,
-  .kid-bounce {
-    animation: none;
+  .kid-scene__art,
+  .kid-scene__layer,
+  .kid-scene__tint,
+  .kid-scene__colour {
     transition: none;
+  }
+
+  .kid-scene__layer--active .kid-scene__frames img {
+    animation: none;
   }
 }
 </style>

@@ -9,23 +9,31 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **A daily routine that runs itself**: no nightly tap. Every day the light
   moves through
   - **Story time**: a warm, soft amber to wind down before lights out.
-  - **Stay in bed**: a dim, low-blue-light red through the night.
-  - **Almost time**: a continuous sunrise ramp through amber during the wake-up
-    window just before green.
-  - **Okay to get up!**: a gentle green at the time you set, held for a set
+  - **Stay in bed**: a dim, soft warm white through the night (any colour can
+    be picked in Settings; a red keeps blue light lowest).
+  - **Almost time**: a continuous ramp through blue during the wake-up window
+    just before okay to get up.
+  - **Okay to get up!**: a soft coral pink at the time you set, held for a set
     time, then the screen goes quiet (near-black, dim clock) for the day.
+  Every phase's colour can be changed in Settings.
 - **Weekly schedule**: bedtime and okay-to-get-up time per day, with "Same
   every day", "Weekdays & weekends" and "Custom" presets. The editor shows
   when each morning's sunrise starts; changing the wake-up window moves the
-  sunrise, never the green time.
-- **One-tap nap**: night → short sunrise → 15 minutes of green. A nap that runs
-  into the evening routine hands straight back to it with no green.
+  sunrise, never the okay-to-get-up time.
+- **One-tap nap**: night → short sunrise → 15 minutes of okay to get up. A nap
+  that runs into the evening routine hands straight back to it with no get-up
+  light.
 - **Off for now / Start now**: switch off until the routine's next step (the
   morning cue still comes), or start the night early. Start now right after
   Off for now is an undo: the schedule carries on where it was.
 - **Kid-first screen with a child lock**: the kid screen is purely visual -- a
-  glow and a simple scene (lamp and book, moon and sleeping friend, sun rising
-  over hills, full sun) painted only in the current light colour. Parent
+  glow and a painted bunny in its bedroom whose pose is the rule (reading by
+  the lamp, tucked in asleep under the moon, stirring as the window warms, up
+  and stretching in the sun). While it sleeps and stirs, the bunny breathes
+  slowly under its blanket (still with reduced motion). At story time and
+  overnight the picture is tinted to the light colour; its real colours return
+  with the morning. Settings can swap it for the original line drawing (a moon
+  that sets and a sun that rises), or turn the picture off. Parent
   controls open with a tap and hide themselves again. The child lock (off by
   default, a Settings switch) makes taps do nothing: a 2-second hold in the
   top-right corner opens the controls for that visit, and the screen locks
@@ -44,7 +52,7 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **Stays awake**: holds a screen wake lock while the routine is armed, and
   warns if the browser can't.
 - **Customizable**: per-phase colour and brightness with a live full-screen
-  **preview**, story-time length, wake-up window, how long green shows.
+  **preview**, story-time length, wake-up window, how long okay to get up shows.
 - **Private family monitor**: an optional nursery camera and microphone stream
   for approved family devices. Pairing uses a one-time QR invitation,
   an approval fingerprint, and individually revocable device access. Media is
@@ -53,7 +61,7 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 ## How it works
 
 1. Set bedtimes and okay-to-get-up times (and optionally a sound) in
-   settings. The sunrise starts one wake-up window before green.
+   settings. The sunrise starts one wake-up window before okay to get up.
 2. Leave RiseLight open, on screen and plugged in by the bed. It runs story
    time → stay in bed → almost time → okay to get up every day on its own.
 3. To open the parent controls, **tap the night light**. To keep little hands
@@ -154,7 +162,7 @@ brightness helps the picture more than any setting here.
 QA tips:
 
 - `?clock=06:29&rate=120` starts the simulated clock at 06:29 today and runs it
-  120× faster, so the default 30-minute sunrise (06:30, green at 07:00) plays
+  120× faster, so the default 30-minute sunrise (06:30, okay to get up at 07:00) plays
   out in 15 seconds.
 - `?clock=2026-10-17T05:50` starts at a full local date and time, to test a
   specific weekday's schedule row (e.g. a Saturday wake-up).

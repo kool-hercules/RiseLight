@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import type { DaySchedule, LightMode, Settings } from '../../types'
+import { computed } from 'vue'
+import type { DaySchedule, LightMode, PictureChoice, Settings } from '../../types'
 import { MODE_ORDER, MODE_PRESENTATION } from '../../utils/modes'
 import ModeIcon from '../ModeIcon.vue'
 import ScheduleEditor from '../ScheduleEditor.vue'
 
-defineProps<{ settings: Settings }>()
+const props = defineProps<{ settings: Settings }>()
 
 const emit = defineEmits<{
   'update-schedule': [schedule: DaySchedule[]]
@@ -13,6 +14,7 @@ const emit = defineEmits<{
   'update-wind-down': [minutes: number]
   'update-awake-hold': [minutes: number]
   'update-toggle': [key: 'autoSchedule' | 'sceneEnabled', enabled: boolean]
+  'update-picture': [choice: PictureChoice]
   'update-brightness': [state: keyof Settings['brightness'], value: number]
   'update-color': [state: keyof Settings['colors'], color: string]
   'preview-mode': [mode: LightMode]
@@ -20,7 +22,19 @@ const emit = defineEmits<{
 
 const modes = MODE_ORDER.map(key => ({ key, ...MODE_PRESENTATION[key] }))
 
-const checked = (event: Event): boolean => (event.target as HTMLInputElement).checked
+const pictureOptions: { key: PictureChoice, label: string }[] = [
+  { key: 'painted', label: 'Bunny' },
+  { key: 'lines', label: 'Line drawing' },
+  { key: 'off', label: 'Off' }
+]
+const picture = computed<PictureChoice>(() =>
+  props.settings.sceneEnabled ? props.settings.sceneStyle : 'off'
+)
+const pictureHelp = computed(() => ({
+  painted: 'A painted bunny in bed that shows little ones what time it is.',
+  lines: 'A simple line drawing in the light colour: a moon that sets and a sun that rises.',
+  off: 'Just the glow.'
+})[picture.value])
 
 const updateBrightness = (state: LightMode, event: Event) => {
   const value = parseInt((event.target as HTMLInputElement).value)
@@ -49,22 +63,23 @@ const updateColor = (state: LightMode, event: Event) => {
     <h3 class="settings-section__heading mt-8">Colors &amp; brightness</h3>
     <p class="text-xs text-gray-500 mb-3">Tap Preview to see any color fill the screen.</p>
 
-    <label class="flex items-center justify-between gap-4 cursor-pointer mb-4">
-      <span>
-        <span class="block text-sm font-medium">Show picture</span>
-        <span class="block text-xs text-gray-500 mt-1">
-          A simple moon-and-sun scene little ones can read. Off: just the glow.
-        </span>
-      </span>
-      <input
-        type="checkbox"
-        role="switch"
-        :checked="settings.sceneEnabled"
-        @change="emit('update-toggle', 'sceneEnabled', checked($event))"
-        class="chime-toggle shrink-0"
-        aria-label="Show picture"
-      >
-    </label>
+    <div class="mb-4">
+      <span id="picture-label" class="block text-sm font-medium mb-2">Picture</span>
+      <div class="timer-row" role="radiogroup" aria-labelledby="picture-label">
+        <button
+          v-for="option in pictureOptions"
+          :key="option.key"
+          role="radio"
+          :aria-checked="picture === option.key"
+          class="timer-chip"
+          :class="{ 'timer-chip--active': picture === option.key }"
+          @click="emit('update-picture', option.key)"
+        >
+          {{ option.label }}
+        </button>
+      </div>
+      <p class="text-xs text-gray-500 mt-2">{{ pictureHelp }}</p>
+    </div>
 
     <div
       v-for="mode in modes"

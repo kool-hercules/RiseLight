@@ -17,6 +17,12 @@ export type DaySchedule = {
 // The ambient sounds RiseLight can play. Defined here (not in utils/ambient) so
 // both the settings layer and the audio engine import the same source of truth
 // without creating a utils↔utils dependency cycle.
+// The kid picture's look. 'painted' is the bunny in its bedroom; 'lines' is the
+// original line drawing.
+export type SceneStyle = 'painted' | 'lines'
+// The picture choice in Settings: a style, or off.
+export type PictureChoice = SceneStyle | 'off'
+
 export type AmbientSoundId =
   | 'white'
   | 'pink'
@@ -57,6 +63,7 @@ export type Settings = {
   ambientAutoStart: boolean // start the saved sound at bedtime
   childLock: boolean // when on, taps do nothing; a 2-second corner hold opens the controls for one visit
   sceneEnabled: boolean // show the kid picture over the glow
+  sceneStyle: SceneStyle // which picture: the painted bunny or the original line drawing
   monitorEnabled: boolean // keep the secure monitor connection available while the app is open
   chimeEnabled: boolean // play a gentle chime when it becomes okay to get up
   ambientSound: AmbientSoundId | null // last-selected ambient sound, null = none

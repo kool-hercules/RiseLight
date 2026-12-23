@@ -14,7 +14,8 @@
       @lock="updateToggle('childLock', true)"
     >
       <template #scene>
-        <KidScene
+        <component
+          :is="settings.sceneStyle === 'lines' ? KidSceneLines : KidScene"
           v-if="settings.sceneEnabled"
           :state="currentState"
           :progress="progress"
@@ -75,6 +76,7 @@
       @update-wind-down="updateWindDownMinutes"
       @update-awake-hold="updateAwakeHoldMinutes"
       @update-toggle="updateToggle"
+      @update-picture="updatePicture"
       @update-brightness="updateBrightness"
       @update-color="updateColor"
       @update-chime="updateChimeEnabled"
@@ -118,6 +120,8 @@ import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
+import KidScene from '../components/KidScene.vue'
+import KidSceneLines from '../components/KidSceneLines.vue'
 
 const {
   settings,
@@ -131,6 +135,7 @@ const {
   updateWindDownMinutes,
   updateAwakeHoldMinutes,
   updateToggle,
+  updatePicture,
   updateBrightness,
   updateColor,
   updateChimeEnabled,

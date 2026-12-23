@@ -33,13 +33,13 @@ const legacyColors: Partial<Record<LightMode, string>> = {
   awake: '#ec4899'
 }
 
-// Bedroom-tuned defaults: a dim warm red for "stay in bed" (low blue light),
-// easing to amber during the wake window, then a gentle green for "okay to get
-// up". Brightness climbs with the cycle but stays low enough not to light up a
+// Bedroom-tuned defaults: a dim, soft warm white for "stay in bed",
+// easing through blue during the wake window, then a soft coral pink for "okay
+// to get up". Brightness climbs with the cycle but stays low enough not to light up a
 // dark room.
 // The okay-to-get-up time is the one parents set; the sunrise ramp starts one
 // wake-up window before it. (v2 stored the ramp start: 06:30 + 30 min, so the
-// default green is unchanged.)
+// default okay-to-get-up time is unchanged.)
 export const DEFAULT_OKAY_TIME = '07:00'
 export const DEFAULT_BEDTIME = '19:30'
 
@@ -58,6 +58,7 @@ export const createDefaultSettings = (): Settings => ({
   ambientAutoStart: true,
   childLock: false,
   sceneEnabled: true,
+  sceneStyle: 'painted',
   monitorEnabled: false,
   chimeEnabled: false,
   ambientSound: null,
@@ -71,9 +72,9 @@ export const createDefaultSettings = (): Settings => ({
   },
   colors: {
     bedtime: '#ffb347',
-    night: '#ff3b30',
-    wake: '#ff9500',
-    awake: '#34c759'
+    night: '#ffe6c7',
+    wake: '#3b82f6',
+    awake: '#ff8a80'
   }
 })
 
@@ -151,6 +152,10 @@ export const isValidBrightness = (brightness: unknown): brightness is number => 
 
 export const isValidAmbientSound = (value: unknown): value is AmbientSoundId | null => {
   return value === null || (typeof value === 'string' && AMBIENT_SOUND_IDS.includes(value as AmbientSoundId))
+}
+
+export const isValidSceneStyle = (value: unknown): value is Settings['sceneStyle'] => {
+  return value === 'painted' || value === 'lines'
 }
 
 // A whole number of minutes, 0 (off) through 480 (8h). We accept the full range
@@ -305,6 +310,8 @@ export const parseSettings = (stored: unknown): Settings => {
     ambientAutoStart: bool(source.ambientAutoStart, defaults.ambientAutoStart),
     childLock: bool(source.childLock, defaults.childLock),
     sceneEnabled: bool(source.sceneEnabled, defaults.sceneEnabled),
+    // Saved before the choice existed: everyone gets the painted bunny.
+    sceneStyle: isValidSceneStyle(source.sceneStyle) ? source.sceneStyle : defaults.sceneStyle,
     monitorEnabled: bool(source.monitorEnabled, defaults.monitorEnabled),
     chimeEnabled: typeof source.chimeEnabled === 'boolean'
       ? source.chimeEnabled
