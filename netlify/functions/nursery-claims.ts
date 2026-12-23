@@ -5,7 +5,7 @@ import {
   opaqueSecret, PAIRING_REQUEST_LIFETIME_SECONDS, roomService, validName, type AuthContext
 } from './_lib/server'
 import {
-  CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND,
+  CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, CLAIM_HAS_PHONES_THERE, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND,
   type NurseryClaimDecision, type NurseryClaimState, type NurseryClaimStatus
 } from '../../types/monitor'
 
@@ -183,7 +183,7 @@ const decide = async (request: Request, requestId: string): Promise<Response> =>
     return databaseRule(error, {
       'not pending': new HttpError(404, 'That request is no longer waiting. Make a new code.'),
       'nursery has not approved': new HttpError(409, 'Approve it on the nursery device first'),
-      'nursery family has phones': new HttpError(409, CLAIM_HAS_PHONES),
+      'nursery family has phones': new HttpError(409, auth.device.kind === 'nursery' ? CLAIM_HAS_PHONES : CLAIM_HAS_PHONES_THERE),
       'nursery family has other nurseries': new HttpError(409, CLAIM_HAS_NURSERIES),
       'claimant no longer has access': new HttpError(410, 'The phone that asked can no longer add a nursery to that family'),
       'nursery name taken': new HttpError(409, `${NURSERY_NAME_TAKEN} in that family. Make a new code and choose another name.`),

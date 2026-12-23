@@ -25,7 +25,7 @@ import nurseries from '../netlify/functions/nurseries'
 import redeemInvite from '../netlify/functions/pairing-redeem'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { runChecks } from '../scripts/lib/family-access-checks.mjs'
-import { CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, type DeviceCredential, type NurseryClaimState, type NurseryList } from '../types/monitor'
+import { CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, CLAIM_HAS_PHONES_THERE, type DeviceCredential, type NurseryClaimState, type NurseryList } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
@@ -205,8 +205,12 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     const ipad = await newNursery()
     const { requestId } = (await ask(ipad, owner, { displayName: 'Leo' })).body
     await decide(ipad, requestId)
-    await addPhone(ipad, 'owner')
-    expect(await decide(owner, requestId)).toEqual({ status: 409, body: { error: CLAIM_HAS_PHONES } })
+    const phone = await addPhone(ipad, 'owner')
+    expect(await decide(owner, requestId)).toEqual({ status: 409, body: { error: CLAIM_HAS_PHONES_THERE } })
+    expect(CLAIM_HAS_PHONES_THERE).toContain('On that device')
+    // Doing what it says works, with the same request.
+    await call(family, `/family-devices/${phone.deviceId}`, ipad, undefined, 'DELETE')
+    expect((await decide(owner, requestId)).status).toBe(200)
   })
 
   it('gives the joining nursery a new room, so a phone removed from its old family can\'t use a leftover token', async () => {

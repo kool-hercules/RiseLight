@@ -111,6 +111,9 @@ export interface NurseryClaimStatus {
 
 export const CLAIM_HAS_PHONES =
   'Phones are already paired with this nursery device. Remove them here first, in Settings > People & invites, then try again.'
+/** The same refusal, on the phone that is confirming. */
+export const CLAIM_HAS_PHONES_THERE =
+  'A phone has been paired with the new nursery device. On that device, open Settings > People & invites and remove it, then confirm here again.'
 export const CLAIM_HAS_NURSERIES = 'This nursery device is already part of a family with other nurseries'
 
 /** The API's 404 message when a revoke target is already revoked or not in the household. */
