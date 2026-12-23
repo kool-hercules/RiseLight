@@ -95,15 +95,18 @@ export interface NurseryClaimState {
     replaces: boolean
     familyName: string
     requestedBy: string
+    /** Approved on this device, and waiting for that phone to confirm. */
+    approvedHere: boolean
   } | null
 }
 
 export type NurseryClaimDecision =
-  | { status: 'approved'; householdId: string; nursery: Pick<Nursery, 'id' | 'displayName'> }
-  | { status: 'rejected' }
+  | { status: 'approved'; nursery: Pick<Nursery, 'id' | 'displayName'> }
+  | { status: 'confirm' | 'rejected' }
 
 export interface NurseryClaimStatus {
-  status: 'pending' | 'approved' | 'rejected' | 'expired'
+  /** 'confirm': the nursery approved, and this phone has the last word. */
+  status: 'pending' | 'confirm' | 'approved' | 'rejected' | 'expired'
 }
 
 export const CLAIM_HAS_PHONES =

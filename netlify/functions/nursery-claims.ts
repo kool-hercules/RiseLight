@@ -11,15 +11,18 @@ import {
 
 // A nursery device that started its own family joins an existing one. The new
 // nursery shows a code, an owner's or admin's phone scans it and names the
-// room, and someone standing at the nursery approves (claim_nursery in 0004).
+// room, someone standing at the nursery approves, and the phone confirms. Only
+// the confirmation moves anything (claim_nursery in 0004): a nursery device can
+// pair phones and remove people, so its own approval must never be enough.
 //
 // Nursery device:
 //   POST /nursery-claims              makes a five-minute code
 //   GET  /nursery-claims              which family it is in, and who is asking
-//   POST /nursery-claims/:id          { action } approves or rejects
+//   POST /nursery-claims/:id          { action } approves, or rejects
 // Owner's or admin's phone:
 //   POST /nursery-claims/redeem       { claim, displayName } or { claim, replaceNurseryId }
-//   GET  /nursery-claims/:id          what the nursery decided
+//   GET  /nursery-claims/:id          'confirm' once the nursery approved
+//   POST /nursery-claims/:id          { action } confirms, or rejects
 
 const CLAIM_LIFETIME_SECONDS = 300
 
@@ -72,9 +75,10 @@ const nurseryState = async (request: Request): Promise<Response> => {
   nurseryOnly(auth)
   const [[nursery], [pending]] = await Promise.all([
     query<{ display_name: string }>('select display_name from monitors where id = $1', [auth.device.monitor_id]),
-    query<{ id: string; name: string; fingerprint: string; replaces: boolean; family_name: string; requested_by: string }>(
+    query<{ id: string; name: string; fingerprint: string; replaces: boolean; family_name: string; requested_by: string; approved: boolean }>(
       `select r.id, coalesce(old.display_name, r.display_name) as name, r.fingerprint,
-              r.replaces_monitor_id is not null as replaces, h.display_name as family_name, d.display_name as requested_by
+              r.replaces_monitor_id is not null as replaces, h.display_name as family_name, d.display_name as requested_by,
+              r.nursery_approved_at is not null as approved
          from pairing_requests r
          join devices d on d.id = r.claimed_by_device_id
          join households h on h.id = d.household_id
@@ -91,7 +95,7 @@ const nurseryState = async (request: Request): Promise<Response> => {
     pending: pending
       ? {
           id: pending.id, nurseryName: pending.name, fingerprint: pending.fingerprint, replaces: pending.replaces,
-          familyName: pending.family_name, requestedBy: pending.requested_by
+          familyName: pending.family_name, requestedBy: pending.requested_by, approvedHere: pending.approved
         }
       : null
   } satisfies NurseryClaimState)
@@ -153,7 +157,10 @@ const claimStatus = async (request: Request, requestId: string): Promise<Respons
   // answer to its own request, and only its own.
   const { device } = await authenticate(request)
   const [claim] = await query<{ status: NurseryClaimStatus['status'] }>(
-    `select case when status = 'pending' and expires_at <= now() then 'expired' else status::text end as status
+    `select case when status <> 'pending' then status::text
+                 when expires_at <= now() then 'expired'
+                 when nursery_approved_at is not null then 'confirm'
+                 else 'pending' end as status
        from pairing_requests where id = $1 and purpose = 'nursery_claim' and claimed_by_device_id = $2`,
     [requestId, device.id]
   )
@@ -162,17 +169,19 @@ const claimStatus = async (request: Request, requestId: string): Promise<Respons
 }
 
 const decide = async (request: Request, requestId: string): Promise<Response> => {
+  // claim_nursery checks who may do which: the nursery itself approves, and
+  // only the phone that scanned its code confirms.
   const auth = await authenticate(request)
-  nurseryOnly(auth)
   const { action } = await readJson<{ action?: string }>(request)
   if (action !== 'approve' && action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
-  let result: { status: 'approved' | 'rejected'; householdId?: string; monitorId?: string; nurseryName?: string; previousRooms?: string[] }
+  let result: { status: 'confirm' | 'approved' | 'rejected'; householdId?: string; monitorId?: string; nurseryName?: string; previousRooms?: string[] }
   try {
     [{ result }] = await query<{ result: typeof result }>(
       'select claim_nursery($1, $2, $3) as result', [requestId, auth.device.id, action])
   } catch (error) {
     return databaseRule(error, {
       'not pending': new HttpError(404, 'That request is no longer waiting. Make a new code.'),
+      'nursery has not approved': new HttpError(409, 'Approve it on the nursery device first'),
       'nursery family has phones': new HttpError(409, CLAIM_HAS_PHONES),
       'nursery family has other nurseries': new HttpError(409, CLAIM_HAS_NURSERIES),
       'claimant no longer has access': new HttpError(410, 'The phone that asked can no longer add a nursery to that family'),
@@ -185,8 +194,8 @@ const decide = async (request: Request, requestId: string): Promise<Response> =>
   // The rooms were renamed, so an old media token only opens an empty one.
   await Promise.all((result.previousRooms ?? []).map(room => roomService().deleteRoom(room).catch(() => undefined)))
   return json((result.status === 'approved'
-    ? { status: 'approved', householdId: result.householdId!, nursery: { id: result.monitorId!, displayName: result.nurseryName! } }
-    : { status: 'rejected' }) satisfies NurseryClaimDecision)
+    ? { status: 'approved', nursery: { id: result.monitorId!, displayName: result.nurseryName! } }
+    : { status: result.status }) satisfies NurseryClaimDecision)
 }
 
 export default endpoint(async (request, context) => {

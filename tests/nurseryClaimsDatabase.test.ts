@@ -74,8 +74,13 @@ const newFamily = async () => {
 const makeCode = async (nursery: Device): Promise<string> => (await call(claims, '/nursery-claims', nursery, {})).body.claim
 const ask = async (nursery: Device, phone: Device, as: Body) =>
   call(claims, '/nursery-claims/redeem', phone, { claim: await makeCode(nursery), ...as })
-const decide = (nursery: Device, id: string, action = 'approve') => call(claims, `/nursery-claims/${id}`, nursery, { action })
-const add = async (nursery: Device, phone: Device, as: Body) => decide(nursery, (await ask(nursery, phone, as)).body.requestId)
+const decide = (device: Device, id: string, action = 'approve') => call(claims, `/nursery-claims/${id}`, device, { action })
+/** The whole way in: scan, approve on the nursery, confirm on the phone. */
+const add = async (nursery: Device, phone: Device, as: Body) => {
+  const { requestId } = (await ask(nursery, phone, as)).body
+  const approved = await decide(nursery, requestId)
+  return approved.status === 200 ? decide(phone, requestId) : approved
+}
 const roomOf = async (monitorId: string): Promise<string> => (await one('select room_name from monitors where id = $1', [monitorId])).room_name
 const token = (device: Device, nurseryId?: string) => call(mediaToken, '/media-token', device, { nurseryId })
 const list = async (device: Device) => (await call(nurseries, '/nurseries', device)).body as NurseryList
@@ -114,16 +119,19 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     const { pending } = (await call(claims, '/nursery-claims', ipad)).body as NurseryClaimState
     expect(pending).toEqual({
       id: asked.body.requestId, nurseryName: "Leo's room", fingerprint: asked.body.fingerprint, replaces: false,
-      familyName: 'Our family', requestedBy: "Evan's iPhone"
+      familyName: 'Our family', requestedBy: "Evan's iPhone", approvedHere: false
     })
     expect((await call(claims, `/nursery-claims/${asked.body.requestId}`, owner)).body).toEqual({ status: 'pending' })
 
-    const approved = await decide(ipad, asked.body.requestId)
-    expect(approved.body).toEqual({
-      status: 'approved', householdId: camera.householdId, nursery: { id: ipad.monitorId, displayName: "Leo's room" }
+    expect((await decide(ipad, asked.body.requestId)).body).toEqual({ status: 'confirm' })
+    expect((await call(claims, '/nursery-claims', ipad)).body).toMatchObject({ householdId: ipad.householdId, pending: { approvedHere: true } })
+    expect((await call(claims, `/nursery-claims/${asked.body.requestId}`, owner)).body).toEqual({ status: 'confirm' })
+
+    expect((await decide(owner, asked.body.requestId)).body).toEqual({
+      status: 'approved', nursery: { id: ipad.monitorId, displayName: "Leo's room" }
     })
     expect((await call(claims, `/nursery-claims/${asked.body.requestId}`, owner)).body).toEqual({ status: 'approved' })
-    // An iPad that never got that answer learns the same from its next look.
+    // The iPad learns it from its next look.
     expect((await call(claims, '/nursery-claims', ipad)).body).toMatchObject({
       householdId: camera.householdId, nursery: { id: ipad.monitorId }, pending: null
     })
@@ -131,6 +139,52 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     const [published, watched] = [await token(ipad), await token(owner, ipad.monitorId)]
     expect(published.body.roomName).toBe(watched.body.roomName)
     expect((await token(owner)).body.nursery.displayName).toBe('Maya')
+  })
+
+  it('leaves the family alone until the phone confirms, however often the nursery approves', async () => {
+    const { camera, owner } = await newFamily()
+    const stranger = await newNursery()
+    const { requestId } = (await ask(stranger, owner, { displayName: 'Leo' })).body
+    const before = await roomOf(stranger.monitorId)
+    for (let index = 0; index < 3; index++) expect((await decide(stranger, requestId)).body).toEqual({ status: 'confirm' })
+
+    expect(await names(owner)).toEqual(['Maya'])
+    expect(await one('select household_id from devices where id = $1', [stranger.deviceId])).toEqual({ household_id: stranger.householdId })
+    expect(await roomOf(stranger.monitorId)).toBe(before)
+    // None of what a nursery device may do in a family.
+    expect((await token(stranger, camera.monitorId)).status).toBe(404)
+    expect((await call(family, `/family-devices/${owner.deviceId}`, stranger, undefined, 'DELETE')).status).not.toBe(200)
+    expect((await token(owner)).status).toBe(200)
+
+    expect((await decide(owner, requestId, 'reject')).body).toEqual({ status: 'rejected' })
+    expect((await decide(stranger, requestId)).status).toBe(404)
+    expect((await decide(owner, requestId)).status).toBe(404)
+    expect(await names(owner)).toEqual(['Maya'])
+  })
+
+  it('takes the confirmation only from the phone that scanned, after the nursery, while it may still add one', async () => {
+    const { camera, owner } = await newFamily()
+    const [admin, caregiver] = [await addPhone(camera, 'admin'), await addPhone(camera, 'caregiver')]
+    const ipad = await newNursery()
+    const { requestId } = (await ask(ipad, admin, { displayName: 'Leo' })).body
+    expect(await decide(admin, requestId)).toEqual({ status: 409, body: { error: 'Approve it on the nursery device first' } })
+    expect((await decide(ipad, requestId)).status).toBe(200)
+    for (const other of [owner, caregiver]) expect((await decide(other, requestId)).status).toBe(403)
+    expect((await decide(camera, requestId)).status).toBe(404)
+    await pool.query("update members set access_role = 'caregiver' where id = $1", [admin.memberId])
+    expect((await decide(admin, requestId)).status).toBe(410)
+    expect(await names(owner)).toEqual(['Maya'])
+    await pool.query("update members set access_role = 'admin' where id = $1", [admin.memberId])
+    expect((await decide(admin, requestId)).status).toBe(200)
+  })
+
+  it('checks for phones again on the confirmation', async () => {
+    const { owner } = await newFamily()
+    const ipad = await newNursery()
+    const { requestId } = (await ask(ipad, owner, { displayName: 'Leo' })).body
+    await decide(ipad, requestId)
+    await addPhone(ipad, 'owner')
+    expect(await decide(owner, requestId)).toEqual({ status: 409, body: { error: CLAIM_HAS_PHONES } })
   })
 
   it('gives the joining nursery a new room, so a phone removed from its old family can\'t use a leftover token', async () => {
@@ -195,7 +249,7 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     expect(await call(claims, '/nursery-claims', ipad, {})).toEqual({ status: 409, body: { error: CLAIM_HAS_NURSERIES } })
   })
 
-  it('only lets an owner or admin ask, and only the nursery itself approve', async () => {
+  it('only lets an owner or admin ask', async () => {
     const { camera, owner } = await newFamily()
     const ipad = await newNursery()
     for (const role of ['caregiver', 'sitter'] as const) {
@@ -204,7 +258,7 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     const admin = await addPhone(camera, 'admin')
     const asked = await ask(ipad, admin, { displayName: 'Leo' })
     expect(asked.status).toBe(202)
-    expect((await decide(admin, asked.body.requestId)).status).toBe(403)
+    expect((await decide(admin, asked.body.requestId)).status).toBe(409)
     expect((await decide(camera, asked.body.requestId)).status).toBe(404)
     expect((await call(claims, `/nursery-claims/${asked.body.requestId}`, owner)).status).toBe(404)
     expect((await call(claims, '/nursery-claims', owner, {})).status).toBe(403)
@@ -232,12 +286,14 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
   it('lets only one of several nurseries take a name asked for at the same time', async () => {
     const { owner } = await newFamily()
     const results = []
-    const waiting: [DeviceCredential, string][] = []
+    const waiting: string[] = []
     for (let index = 0; index < 3; index++) {
       const ipad = await newNursery()
-      waiting.push([ipad, (await ask(ipad, owner, { displayName: 'Leo' })).body.requestId])
+      const { requestId } = (await ask(ipad, owner, { displayName: 'Leo' })).body
+      await decide(ipad, requestId)
+      waiting.push(requestId)
     }
-    results.push(...await Promise.all(waiting.map(([ipad, id]) => decide(ipad, id))))
+    results.push(...await Promise.all(waiting.map(id => decide(owner, id))))
     expect(results.map(result => result.status).sort()).toEqual([200, 409, 409])
   })
 
@@ -276,6 +332,31 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     expect((await call(family, '/family-devices', ipad)).body.pending).toEqual([])
     await expect(pool.query("select decide_join_request($1, $2, 'approve')", [requestId, ipad.deviceId])).rejects.toThrow('unsupported pairing purpose')
   })
+
+  it('gives up quickly, changing nothing, when something holds the table', async () => {
+    const blocked = `${schema}_blocked`
+    const [client, holder] = [new pg.Client({ connectionString: url }), new pg.Client({ connectionString: url })]
+    await Promise.all([client.connect(), holder.connect()])
+    try {
+      await client.query(`create schema ${blocked}`)
+      for (const each of [client, holder]) await each.query(`set search_path to ${blocked}`)
+      await migrate(client, { through: '0003_family_access_fixes.sql' })
+      await holder.query('begin')
+      await holder.query('select 1 from pairing_requests')
+      const started = Date.now()
+      await expect(migrate(client)).rejects.toThrow('lock timeout')
+      expect(Date.now() - started).toBeLessThan(6000)
+      await holder.query('commit')
+      // Nothing was left behind, so running it again works, and the limit
+      // didn't outlive the migration.
+      expect(await migrate(client)).toEqual(['0004_nursery_claim.sql'])
+      expect((await client.query('show lock_timeout')).rows).toEqual([{ lock_timeout: '0' }])
+    } finally {
+      await holder.end()
+      await client.query(`drop schema if exists ${blocked} cascade`)
+      await client.end()
+    }
+  }, 15_000)
 
   it('applies over claim rows that predate it, and never approves one', async () => {
     const old = `${schema}_old`
