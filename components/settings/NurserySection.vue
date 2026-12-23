@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { MonitorConnectionState } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
+import JoinFamily from './JoinFamily.vue'
 
-// This nursery's camera and microphone. Family access will turn this into a
-// list of nurseries; the controls below become one nursery's page.
+// This nursery's camera and microphone, and joining it to a family that
+// already has another one.
 
 const props = defineProps<{
   enabled: boolean
@@ -45,15 +46,28 @@ const togglePreview = async (): Promise<void> => {
   if (previewVideo.value) emit('preview-camera', previewVideo.value)
 }
 
+// Sets this device up as a nursery the first time. False if that failed.
+const setUp = async (): Promise<boolean> => {
+  if (family.credential.value) return true
+  try {
+    await family.initialize('Nursery')
+    return true
+  } catch {
+    return false
+  }
+}
+
+const turnOn = async (): Promise<boolean> => {
+  if (!await setUp()) return false
+  if (!props.enabled) emit('update-enabled', true)
+  return true
+}
+
 const toggle = async (event: Event): Promise<void> => {
   const enabled = (event.target as HTMLInputElement).checked
-  if (enabled && !family.credential.value) {
-    try {
-      await family.initialize('Nursery')
-    } catch {
-      ;(event.target as HTMLInputElement).checked = false
-      return
-    }
+  if (enabled && !await setUp()) {
+    ;(event.target as HTMLInputElement).checked = false
+    return
   }
   emit('update-enabled', enabled)
   if (enabled) await family.refresh()
@@ -131,6 +145,9 @@ onBeforeUnmount(() => {
       </button>
       <video v-if="previewing" ref="previewVideo" class="w-full aspect-video object-cover rounded-xl bg-black mt-3" autoplay muted playsinline />
     </template>
+
+    <!-- Not on a parent's phone: it is already in a family as a viewer. -->
+    <JoinFamily v-if="!family.credential.value || family.credential.value.role === 'monitor'" :prepare="turnOn" />
   </div>
 </template>
 

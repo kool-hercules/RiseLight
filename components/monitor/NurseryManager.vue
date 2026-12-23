@@ -2,10 +2,11 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
+import NurseryAdd from './NurseryAdd.vue'
 
 // The owner's and admins' list of nurseries, in the family sheet.
 
-const props = defineProps<{ credential: DeviceCredential | null }>()
+const props = defineProps<{ credential: DeviceCredential | null; claim?: string | null }>()
 
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
@@ -41,7 +42,7 @@ onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | nu
 </script>
 
 <template>
-  <section v-if="rooms.length" class="mt-6" aria-labelledby="nurseries-heading">
+  <section class="mt-6" aria-labelledby="nurseries-heading">
     <h3 id="nurseries-heading" class="text-sm font-semibold text-white/70">Nurseries</h3>
     <ul>
       <li v-for="room in rooms" :key="room.id" class="border-b border-white/10 py-2">
@@ -57,6 +58,7 @@ onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | nu
       </li>
     </ul>
     <p v-if="error" class="text-red-300 text-sm mt-2" role="alert">{{ error }}</p>
+    <NurseryAdd :credential="credential" :claim="claim ?? null" />
   </section>
 </template>
 

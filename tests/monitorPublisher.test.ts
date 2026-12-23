@@ -69,11 +69,14 @@ const liveKit = vi.hoisted(() => {
 })
 vi.mock('livekit-client', () => liveKit.module)
 
+const nursery = { deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }
+// The latest mount's own; publishers from earlier tests stay mounted.
+let credential = ref(nursery)
 vi.mock('../composables/useMonitorCredential', () => ({
-  useMonitorCredential: () => ({
-    credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }),
-    load: async () => undefined
-  })
+  useMonitorCredential: () => {
+    credential = ref(nursery)
+    return { credential, load: async () => undefined }
+  }
 }))
 vi.mock('../composables/useMonitorDevices', () => ({
   useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
@@ -509,5 +512,27 @@ describe('switching the nursery monitor off mid-connect', () => {
     expect(second.localParticipant.unpublishTrack).not.toHaveBeenCalled()
     expect(publisher().state.value).toBe('connected')
     expect(publisher().viewerCount.value).toBe(1)
+  })
+
+  it('moves to its new room by itself when it joins another family', async () => {
+    const { publisher, room } = await mountNursery()
+    credential.value = { ...nursery, householdId: 'other-family' }
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+    await vi.waitFor(() => expect(publisher.state.value).toBe('connected'))
+    expect(room.disconnect).toHaveBeenCalled()
+    expect(getMediaToken).toHaveBeenCalledTimes(2)
+    // The server closing the old room late must not disturb the new one.
+    room.emit('disconnected', 5)
+    await idle()
+    expect(publisher.state.value).toBe('connected')
+    publisher.disconnect()
+  })
+
+  it('stays put when its credential is saved again unchanged', async () => {
+    const { publisher, room } = await mountNursery()
+    credential.value = { ...nursery, displayName: 'Renamed' }
+    await idle()
+    expect(liveKit.FakeRoom.last).toBe(room)
+    publisher.disconnect()
   })
 })

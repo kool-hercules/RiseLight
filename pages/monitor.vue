@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
-import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
+import { randomSecret, parseNurseryClaim, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
@@ -38,6 +38,8 @@ const approving = ref(false)
 const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
+// Set when it was opened from the code a new nursery device shows.
+const linkClaim = ref<string | null>(null)
 const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
 let scannerControls: IScannerControls | null = null
@@ -52,6 +54,8 @@ const cancelPairing = (): void => {
   pairingPoll = null
 }
 let familyPoll: ReturnType<typeof setInterval> | null = null
+
+const CLAIM_NEEDS_OWNER = "That code adds a nursery. Scan it on an owner's or admin's phone: open the baby monitor there, tap •••, then Add a nursery."
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
@@ -215,7 +219,20 @@ onMounted(async () => {
   familyPoll = setInterval(() => {
     if (showFamily.value && family.inviteQr.value && !family.inviteExpired.value) void family.refresh()
   }, 5000)
+  const claimed = url.searchParams.get('claim')
+  if (claimed) {
+    url.searchParams.delete('claim')
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+  }
   await viewer.loadCredential()
+  if (claimed) {
+    if (credentialRole.value === 'owner') {
+      linkClaim.value = parseNurseryClaim(claimed)
+      await toggleFamily()
+    } else {
+      pairingError.value = CLAIM_NEEDS_OWNER
+    }
+  }
   if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
 })
 onBeforeUnmount(() => {
@@ -312,6 +329,10 @@ onBeforeUnmount(() => {
         @switch="viewer.switchNursery"
       />
 
+      <p v-if="pairingError === CLAIM_NEEDS_OWNER" class="monitor-claim-notice" role="alert">
+        {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
+      </p>
+
       <p v-if="nativeAudioNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value }" role="status">{{ nativeAudioNotice }}</p>
 
       <header class="monitor-toolbar monitor-toolbar--top">
@@ -387,7 +408,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
-        <NurseryManager :credential="viewer.credential.value" />
+        <NurseryManager :credential="viewer.credential.value" :claim="linkClaim" />
       </aside>
     </template>
   </main>
@@ -409,6 +430,7 @@ onBeforeUnmount(() => {
 .monitor-hint--warning { @apply bg-amber-600/85 text-white; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .monitor-audio-notice--below-rooms { top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
+.monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }
