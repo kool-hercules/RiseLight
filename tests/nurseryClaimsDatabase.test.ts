@@ -178,6 +178,28 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     expect((await decide(admin, requestId)).status).toBe(200)
   })
 
+  it('lets in only the device that approved, not one that took its place since', async () => {
+    const { owner } = await newFamily()
+    const ipad = await newNursery()
+    const { requestId } = (await ask(ipad, owner, { displayName: 'Leo' })).body
+    expect((await decide(ipad, requestId)).body).toEqual({ status: 'confirm' })
+    await pool.query('update devices set revoked_at = now() where id = $1', [ipad.deviceId])
+    const secret = randomSecret()
+    const { id: deviceId } = await one(
+      `insert into devices (household_id, monitor_id, display_name, kind, credential_hash)
+       values ($1, $2, 'Other iPad', 'nursery', $3) returning id`, [ipad.householdId, ipad.monitorId, credentialHash(secret)])
+    const other = { deviceId, secret }
+
+    expect(await decide(owner, requestId)).toEqual({ status: 409, body: { error: 'Approve it on the nursery device first' } })
+    expect(await names(owner)).toEqual(['Maya'])
+    expect((await call(claims, `/nursery-claims/${requestId}`, owner)).body).toEqual({ status: 'pending' })
+    expect((await call(claims, '/nursery-claims', other)).body.pending).toMatchObject({ approvedHere: false })
+    // Its own approval counts, as for any device.
+    expect((await decide(other, requestId)).status).toBe(200)
+    expect((await decide(owner, requestId)).status).toBe(200)
+    expect((await token(ipad)).status).toBe(401)
+  })
+
   it('checks for phones again on the confirmation', async () => {
     const { owner } = await newFamily()
     const ipad = await newNursery()

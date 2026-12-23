@@ -23,14 +23,15 @@ alter table pairing_requests
   -- Set when the new device takes over an existing nursery (lost or replaced
   -- hardware); null adds a new one.
   add column replaces_monitor_id uuid references monitors(id) on delete cascade,
-  -- When the new device approved. The claimant's confirmation needs it.
-  add column nursery_approved_at timestamptz,
+  -- The new device, once it approved. The claimant's confirmation lets in this
+  -- device and no other that has since taken its place.
+  add column nursery_approved_by_device_id uuid references devices(id) on delete cascade,
   -- One direction only, so it holds for every row that exists when this runs
   -- (the columns are new and null). A claim with no claimant is refused by
   -- claim_nursery instead.
   add constraint pairing_requests_claim_shape check (
     purpose = 'nursery_claim' or (
-      claimed_by_device_id is null and replaces_monitor_id is null and nursery_approved_at is null
+      claimed_by_device_id is null and replaces_monitor_id is null and nursery_approved_by_device_id is null
     )
   );
 
@@ -142,12 +143,13 @@ begin
 
   -- Step 2: the device agrees, and nothing moves yet.
   if acting.kind = 'nursery' then
-    update pairing_requests set nursery_approved_at = coalesce(nursery_approved_at, now()) where id = pending.id;
+    if acting.device_id <> nursery.device_id then raise exception 'pairing request is not pending'; end if;
+    update pairing_requests set nursery_approved_by_device_id = nursery.device_id where id = pending.id;
     return jsonb_build_object('status', 'confirm');
   end if;
 
-  -- Step 3: the family lets it in.
-  if pending.nursery_approved_at is null then raise exception 'nursery has not approved'; end if;
+  -- Step 3: the family lets in the device that approved.
+  if pending.nursery_approved_by_device_id is distinct from nursery.device_id then raise exception 'nursery has not approved'; end if;
 
   joined_monitor_id := pending.monitor_id;
   if pending.replaces_monitor_id is null then

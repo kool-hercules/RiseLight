@@ -78,14 +78,14 @@ const nurseryState = async (request: Request): Promise<Response> => {
     query<{ id: string; name: string; fingerprint: string; replaces: boolean; family_name: string; requested_by: string; approved: boolean }>(
       `select r.id, coalesce(old.display_name, r.display_name) as name, r.fingerprint,
               r.replaces_monitor_id is not null as replaces, h.display_name as family_name, d.display_name as requested_by,
-              r.nursery_approved_at is not null as approved
+              r.nursery_approved_by_device_id is not distinct from $2 as approved
          from pairing_requests r
          join devices d on d.id = r.claimed_by_device_id
          join households h on h.id = d.household_id
          left join monitors old on old.id = r.replaces_monitor_id
         where r.household_id = $1 and r.purpose = 'nursery_claim' and r.status = 'pending' and r.expires_at > now()
         order by r.created_at desc limit 1`,
-      [auth.device.household_id]
+      [auth.device.household_id, auth.device.id]
     )
   ])
   return json({
@@ -159,7 +159,8 @@ const claimStatus = async (request: Request, requestId: string): Promise<Respons
   const [claim] = await query<{ status: NurseryClaimStatus['status'] }>(
     `select case when status <> 'pending' then status::text
                  when expires_at <= now() then 'expired'
-                 when nursery_approved_at is not null then 'confirm'
+                 when exists (select 1 from devices d where d.id = nursery_approved_by_device_id
+                                and d.monitor_id = pairing_requests.monitor_id and d.revoked_at is null) then 'confirm'
                  else 'pending' end as status
        from pairing_requests where id = $1 and purpose = 'nursery_claim' and claimed_by_device_id = $2`,
     [requestId, device.id]

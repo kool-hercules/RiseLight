@@ -120,8 +120,9 @@ const watchDecision = (id: string, mine: number): void => {
       // Left, or an answer to the confirmation got here first.
       if (mine !== attempt || requestId !== id) return
       offline.value = false
-      if (status === 'confirm') step.value = 'confirm'
-      else if (status !== 'pending') return finish(status)
+      if (status !== 'confirm' && status !== 'pending') return finish(status)
+      // Back to waiting if another device has taken the place of the one that approved.
+      step.value = status === 'confirm' ? 'confirm' : 'waiting'
     } catch (cause) {
       if (mine !== attempt || requestId !== id) return
       if (cause instanceof MonitorApiError && [401, 403, 404].includes(cause.status)) {
