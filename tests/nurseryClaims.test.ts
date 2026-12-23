@@ -115,6 +115,32 @@ describe('a nursery device joining a family', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['is refused', new MonitorApiError(404, 'That request is no longer waiting. Make a new code.')],
+    ['gets no answer', new TypeError('Failed to fetch')]
+  ])('says it joined after all when cancelling %s because the phone had just confirmed', async (_what, cause) => {
+    await approve()
+    api.decideNurseryClaim.mockRejectedValue(cause)
+    api.getNurseryClaimState.mockResolvedValue(after)
+    await press(wrapper, 'Cancel')
+    expect(credential.value?.householdId).toBe('theirs')
+    expect(wrapper.text()).toContain('This is now “Leo\'s room”')
+    expect(wrapper.find('[role="alert"]').text()).toContain('The phone confirmed before you cancelled')
+    expect(wrapper.text()).toContain('“The new device for Leo\'s room”')
+  })
+
+  it('keeps the request on screen when cancelling did not get through', async () => {
+    await approve()
+    api.decideNurseryClaim.mockRejectedValue(new TypeError('Failed to fetch'))
+    await press(wrapper, 'Cancel')
+    expect(wrapper.text()).toContain('Now confirm on iPhone')
+    expect(wrapper.text()).toContain('Could not turn it down')
+    // Still watching, so a confirmation is not missed, and it says it came too late to cancel.
+    api.getNurseryClaimState.mockResolvedValue(after)
+    await pass(2000)
+    expect(wrapper.text()).toContain('The phone confirmed before you cancelled')
+  })
+
   it('says so when it joined but its camera never connected', async () => {
     await approve()
     api.getNurseries.mockResolvedValue(online(false))
@@ -242,6 +268,38 @@ describe('a parent\'s phone adding a nursery', () => {
     await reachConfirm()
     await press(wrapper, "Don't add it")
     expect(api.decideNurseryClaim.mock.calls).toEqual([['r1', 'reject', owner]])
+    expect(wrapper.text()).toBe('Add a nursery')
+  })
+
+  it('says it was added, and how to shut it out, when a lost confirmation had gone through', async () => {
+    await reachConfirm()
+    api.decideNurseryClaim.mockRejectedValue(new TypeError('Failed to fetch'))
+    api.getNurseryClaimStatus.mockRejectedValue(new TypeError('Failed to fetch'))
+    await press(wrapper, 'Confirm')
+    api.decideNurseryClaim.mockRejectedValue(new MonitorApiError(404, 'That request is no longer waiting. Make a new code.'))
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'approved' })
+    await press(wrapper, "Don't add it")
+    const notice = wrapper.find('[data-testid="nursery-added-anyway"]').text()
+    expect(notice).toContain("Leo's room was already added")
+    expect(notice).toContain("“The new device for Leo's room”")
+  })
+
+  it('stays open while it cannot tell whether the device was added', async () => {
+    await reachConfirm()
+    api.decideNurseryClaim.mockRejectedValue(new TypeError('Failed to fetch'))
+    api.getNurseryClaimStatus.mockRejectedValue(new TypeError('Failed to fetch'))
+    await press(wrapper, "Don't add it")
+    expect(wrapper.find('[role="alert"]').text()).toContain('Still checking')
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'approved' })
+    await pass(2000)
+    expect(wrapper.text()).toContain('was already added')
+  })
+
+  it('closes when the request was over anyway', async () => {
+    await reachConfirm()
+    api.decideNurseryClaim.mockRejectedValue(new MonitorApiError(404, 'gone'))
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'expired' })
+    await press(wrapper, "Don't add it")
     expect(wrapper.text()).toBe('Add a nursery')
   })
 

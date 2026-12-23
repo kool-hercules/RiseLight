@@ -28,6 +28,8 @@ const qr = ref<string | null>(null)
 const secondsLeft = ref(0)
 const pending = ref<NurseryClaimState['pending']>(null)
 const deciding = ref(false)
+/** Cancelled here, so finding that it joined anyway is news. */
+const turnedDown = ref(false)
 const error = ref<string | null>(null)
 const joined = ref<{ nursery: string; family: string | null } | null>(null)
 const camera = ref<'checking' | 'live' | 'missing'>('checking')
@@ -170,6 +172,7 @@ const decide = async (action: 'approve' | 'reject'): Promise<void> => {
   if (!credential || !request || deciding.value) return
   deciding.value = true
   error.value = null
+  turnedDown.value = action === 'reject'
   if (action === 'approve') view.value = 'joining'
   try {
     const result = await decideNurseryClaim(request.id, action, credential)
@@ -185,17 +188,20 @@ const decide = async (action: 'approve' | 'reject'): Promise<void> => {
     }
   } catch (cause) {
     const refused = cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500 ? cause : null
-    if (action === 'approve' && (!refused || refused.status === 404)) {
+    if (action === 'reject') {
+      // Too late to cancel if the phone has just confirmed: say where this
+      // device is now, not that the request is gone.
+      const moved = await sync(true).catch(() => null)
+      if (!moved && pending.value) error.value = 'Could not turn it down. Check the connection and try again.'
+    } else if (!refused || refused.status === 404) {
       // The answer got lost, or an earlier one did and the phone has confirmed
       // since: "no longer waiting" can mean it worked.
       await settle(refused?.message)
-    } else if (refused) {
+    } else {
       error.value = refused.message
       pending.value = null
       stopTimers()
       view.value = 'idle'
-    } else {
-      error.value = 'Could not turn it down. Check the connection and try again.'
     }
   } finally {
     deciding.value = false
@@ -290,6 +296,7 @@ onBeforeUnmount(() => {
 
       <div v-else-if="view === 'joined' && joined" class="join__card" role="status">
         <p class="join__name">This is now “{{ joined.nursery }}”{{ joined.family ? ` in “${joined.family}”` : '' }}</p>
+        <p v-if="turnedDown" class="text-sm text-amber-200" role="alert">The phone confirmed before you cancelled. To take this device out, an owner or admin can tap Add a nursery with another device and choose “The new device for {{ joined.nursery }}”.</p>
         <p v-if="camera === 'checking'" class="text-sm text-gray-300">Connecting its camera…</p>
         <p v-else-if="camera === 'live'" class="text-sm text-green-300">Connected. Parents can pick it on their phones now.</p>
         <template v-else>

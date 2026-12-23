@@ -30,6 +30,8 @@ const error = ref<string | null>(null)
 const offline = ref(false)
 const added = ref('')
 const replacing = ref(false)
+/** Turned down here, so finding it added anyway is news. */
+const unwanted = ref(false)
 const scanVideo = ref<HTMLVideoElement | null>(null)
 const scanning = ref(false)
 let scanner: IScannerControls | null = null
@@ -48,6 +50,7 @@ const reset = (): void => {
   if (poll) clearTimeout(poll)
   poll = null
   requestId = null
+  unwanted.value = false
   offline.value = false
   stopScan()
   error.value = null
@@ -142,6 +145,7 @@ const confirm = async (): Promise<void> => {
   const mine = attempt
   busy.value = true
   error.value = null
+  unwanted.value = false
   try {
     const { status } = await decideNurseryClaim(id, 'approve', props.credential as DeviceCredential)
     if (mine === attempt && requestId === id && status !== 'confirm') finish(status)
@@ -161,12 +165,37 @@ const confirm = async (): Promise<void> => {
   }
 }
 
-/** Leaves, telling the nursery so it doesn't wait. Unconfirmed, it can't get in either way. */
-const giveUp = (): void => {
-  if (requestId && props.credential) {
-    void decideNurseryClaim(requestId, 'reject', props.credential as DeviceCredential).catch(() => undefined)
+/** Leaves, telling the nursery so it doesn't wait. */
+const giveUp = async (): Promise<void> => {
+  const id = requestId
+  if (!id || !props.credential) return close()
+  const credential = props.credential as DeviceCredential
+  if (step.value !== 'confirm') {
+    // Nothing gets in without this phone's confirmation, so there is nothing to check.
+    void decideNurseryClaim(id, 'reject', credential).catch(() => undefined)
+    return close()
   }
-  close()
+  if (busy.value) return
+  const mine = attempt
+  busy.value = true
+  error.value = null
+  unwanted.value = true
+  try {
+    await decideNurseryClaim(id, 'reject', credential)
+    if (mine === attempt && requestId === id) close()
+  } catch {
+    if (mine !== attempt || requestId !== id) return
+    // An earlier confirmation may have gone through with its answer lost. Never
+    // close as if the device was refused without knowing.
+    const known = await getNurseryClaimStatus(id, credential).catch(() => null)
+    if (mine !== attempt || requestId !== id) return
+    if (!known) offline.value = true
+    else if (known.status === 'approved') finish('approved')
+    else if (known.status === 'rejected' || known.status === 'expired') close()
+    else error.value = 'The nursery has not been told yet. It was not added. Check the connection and try again.'
+  } finally {
+    if (mine === attempt) busy.value = false
+  }
 }
 
 const submit = async (): Promise<void> => {
@@ -238,6 +267,12 @@ onBeforeUnmount(reset)
         <p class="text-sm text-amber-200">This device will be able to add and remove people in your family, including you.</p>
         <p class="text-sm text-white/70 mt-2">Confirm only if it is in front of you and shows this number.{{ replacing ? ` The device in ${added} now stops being its monitor.` : '' }}</p>
         <button class="control-button w-full mt-4" :disabled="busy" @click="confirm">{{ busy ? 'Adding…' : 'Confirm' }}</button>
+      </div>
+
+      <div v-else-if="unwanted" class="text-center" role="alert" data-testid="nursery-added-anyway">
+        <p class="font-medium break-words">{{ added }} was already added</p>
+        <p class="text-sm text-amber-200 mt-1">Your earlier confirmation went through, so this device is in your family and can add and remove people.</p>
+        <p class="text-sm text-white/70 mt-2">To shut it out, tap Add a nursery with another device, and choose “The new device for {{ added }}”. This one is signed out when you confirm.</p>
       </div>
 
       <div v-else class="text-center" role="status">
