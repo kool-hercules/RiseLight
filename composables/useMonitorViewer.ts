@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, readonly, ref } from 'vue'
+import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import {
   DisconnectReason,
   RemoteAudioTrack,
@@ -10,7 +10,7 @@ import {
   Track
 } from 'livekit-client'
 import type { PluginListenerHandle } from '@capacitor/core'
-import type { MonitorConnectionState } from '../types/monitor'
+import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import { getBrowserStorage } from '../utils/safeStorage'
@@ -25,6 +25,7 @@ import {
   type ListenGraph
 } from '../utils/listenBoost'
 import { useMonitorCredential } from './useMonitorCredential'
+import { readNurseryChoice, useNurseries, writeNurseryChoice, type NurseryChoice } from './useNurseries'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
 
@@ -58,6 +59,7 @@ export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 
 export const useMonitorViewer = () => {
   const credentials = useMonitorCredential()
+  const nurseries = useNurseries()
   const state = ref<MonitorConnectionState>('disabled')
   const error = ref<string | null>(null)
   const muted = ref(false)
@@ -72,11 +74,24 @@ export const useMonitorViewer = () => {
   // How much louder than the nursery sends. Web: Web Audio gain + leveller +
   // limiter. iOS: native track gain with a clip guard.
   const listenBoost = ref<ListenBoost>(readListenBoost())
+  // The room this viewer is for: `target` is what the parent chose (null: the
+  // device's home nursery) and `live` is the room the server says the current
+  // connection opened. Labels go by `live`, so they can't name a room that
+  // isn't the one playing.
+  const target = ref<NurseryChoice | null>(null)
+  const live = ref<NurseryChoice | null>(null)
+  const nurseryCount = ref(1)
+  // The server refused the room itself (removed, or no longer shared with
+  // this parent) while the device is still in the family.
+  const nurseryUnavailable = ref(false)
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a stop from native (revocation, teardown) is not undone by the video
   // connection's own retries.
   let nativeStarted = false
+  // Set by a switch: the next native start begins unmuted. Unmuting before that
+  // start would let the old room be heard for a moment.
+  let nativeUnmute = false
   // Bumped by every native start and stop, so a start still waiting on the
   // Background sound call never lands after a stop (leaving, unmount).
   let nativeAttempt = 0
@@ -233,9 +248,16 @@ export const useMonitorViewer = () => {
       applyNativeStatus(await MonitorAudio.start({
         apiBase: monitorApiBase(),
         deviceId: credential.deviceId,
-        secret: credential.secret
+        secret: credential.secret,
+        nurseryId: target.value?.id,
+        nurseryName: alertName.value ?? undefined,
+        muted: nativeUnmute ? false : undefined
       }))
+      if (current === nativeAttempt) nativeUnmute = false
     } catch (cause) {
+      // A session for the room before a switch may still be playing: silence
+      // it rather than leave the wrong room's sound under this one's name.
+      if (current === nativeAttempt) void MonitorAudio.stop().catch(() => undefined)
       // Show the failure (and the Listen button to retry) instead of leaving
       // the parent watching silent video.
       nativeStarted = false
@@ -243,6 +265,26 @@ export const useMonitorViewer = () => {
       nativeError.value = cause instanceof Error ? cause.message : 'Nursery audio could not start'
     }
   }
+
+  const nurseryId = computed(() => live.value?.id ?? target.value?.id ?? nurseries.list.value?.homeNurseryId ?? null)
+  // The list is fresher than the connection after a rename.
+  const nurseryName = computed(() =>
+    nurseries.list.value?.nurseries.find(item => item.id === nurseryId.value)?.displayName ??
+    live.value?.displayName ?? target.value?.displayName ?? null)
+  // Families with one nursery never see room names.
+  const severalNurseries = computed(() => Math.max(nurseryCount.value, nurseries.list.value?.nurseries.length ?? 0) > 1)
+  /** The room's name for native alerts, only when there is more than one to tell apart. */
+  const alertName = computed(() => severalNurseries.value ? nurseryName.value : null)
+
+  // A rename, or a second nursery joining, while native audio runs.
+  watch([nurseryId, alertName], ([id, name]) => {
+    if (!nativeAudio || !nativeStarted || !id) return
+    try {
+      void MonitorAudio.setNurseryName({ nurseryId: id, name }).catch(() => undefined)
+    } catch {
+      // Naming an alert must never stop audio.
+    }
+  })
 
   const scheduleRetry = (): void => {
     if (disposed || retryTimer) return
@@ -254,20 +296,60 @@ export const useMonitorViewer = () => {
     }, Math.min(30_000, 1_000 * 2 ** attempt++))
   }
 
-  const disconnect = (): void => {
+  // Leaves the room at once and lets go of its tracks, so nothing from it can
+  // be seen or heard afterwards, whatever its connection does next.
+  const closeRoom = (): void => {
     connectAttempt++
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
+    const closing = room
+    room = null
     videoTrack?.detach()
     audioTrack?.detach()
     videoTrack = null
     audioTrack = null
     disconnectListenGraph()
-    room?.disconnect()
-    room = null
-    state.value = 'disabled'
+    // No last frame of the old room behind the new one's name.
+    if (videoElement) videoElement.srcObject = null
     videoAvailable.value = false
+    live.value = null
+    closing?.disconnect()
+  }
+
+  const disconnect = (): void => {
+    closeRoom()
+    state.value = 'disabled'
     stopNativeAudio()
+  }
+
+  /**
+   * Moves video and audio (native too, locked phone included) to another room.
+   * The old room goes silent immediately and is never a fallback: if the new
+   * one can't be reached this keeps trying it, and says so.
+   */
+  const switchNursery = async (next: NurseryChoice): Promise<void> => {
+    const credential = credentials.credential.value
+    if (!credential || credential.role === 'monitor' || disposed || isRefused(credential.deviceId)) return
+    const current = target.value?.id ?? live.value?.id
+    writeNurseryChoice(credential.deviceId, next)
+    if (current === next.id && !nurseryUnavailable.value) return
+    closeRoom()
+    target.value = { id: next.id, displayName: next.displayName }
+    nurseryUnavailable.value = false
+    error.value = null
+    audioBlocked.value = false
+    attempt = 0
+    // Choosing a room is choosing to hear it. Mute carried over from the last
+    // one would make a crying baby look like a quiet room.
+    if (nativeAudio) {
+      muted.value = false
+      nativeUnmute = true
+    } else {
+      setMuted(false)
+    }
+    nativeStarted = false
+    nativeStatus.value = null
+    await connect()
   }
 
   // Forget this family so the device can pair with another. Refused device IDs
@@ -297,6 +379,11 @@ export const useMonitorViewer = () => {
     nativeError.value = null
     nativeStarted = false
     attempt = 0
+    nativeUnmute = false
+    target.value = null
+    nurseryCount.value = 1
+    nurseryUnavailable.value = false
+    nurseries.forget()
   }
 
   const syncVideoSubscription = (): void => {
@@ -326,6 +413,8 @@ export const useMonitorViewer = () => {
       if (state.value !== 'error') accessRemoved()
       return
     }
+    target.value ??= readNurseryChoice(credential.deviceId)
+    const wanted = target.value?.id
     const current = ++connectAttempt
     const stale = (): boolean => current !== connectAttempt || disposed
     room?.disconnect()
@@ -335,28 +424,38 @@ export const useMonitorViewer = () => {
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
     let nextRoom: Room | null = null
     try {
-      const media = await getMediaToken(credential, 'video')
+      const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
       if (stale()) return
+      // A server that ignores the choice (rolled back to before nurseries)
+      // would hand out the home room: never show that under this one's name.
+      if (wanted && media.nursery?.id !== wanted) throw new Error('Could not open that room')
+      live.value = media.nursery ?? null
+      nurseryCount.value = media.nurseryCount ?? 1
+      nurseryUnavailable.value = false
       nextRoom = new Room({ adaptiveStream: true })
       room = nextRoom
-      if (nativeAudio) nextRoom.on(RoomEvent.TrackPublished, publication => subscribeToVideo(publication))
-      nextRoom.on(RoomEvent.TrackSubscribed, (track, publication) => {
+      const joined = nextRoom
+      // Late events from a room that has been left are ignored, or a track
+      // still arriving from it would play over the room switched to.
+      const own = <A extends unknown[]>(handler: (...args: A) => void) => (...args: A): void => {
+        if (room === joined) handler(...args)
+      }
+      if (nativeAudio) nextRoom.on(RoomEvent.TrackPublished, own(publication => subscribeToVideo(publication)))
+      nextRoom.on(RoomEvent.TrackSubscribed, own((track, publication) => {
         // Native owns audio on iOS; never play a web audio track there.
         if (nativeAudio && track.kind === Track.Kind.Audio) {
           void publication.setSubscribed(false)
           return
         }
         attachTrack(track)
-      })
+      }))
       nextRoom.on(RoomEvent.TrackUnsubscribed, track => detachTrack(track))
-      nextRoom.on(RoomEvent.Reconnecting, () => { state.value = 'reconnecting' })
-      nextRoom.on(RoomEvent.Reconnected, () => { state.value = 'connected'; attempt = 0 })
-      const joined = nextRoom
-      nextRoom.on(RoomEvent.Disconnected, reason => {
-        if (joined !== room) return
+      nextRoom.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
+      nextRoom.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; attempt = 0 }))
+      nextRoom.on(RoomEvent.Disconnected, own(reason => {
         videoAvailable.value = false
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleRetry()
-      })
+      }))
       await nextRoom.connect(media.wsUrl, media.token, { autoSubscribe: !nativeAudio })
       if (stale()) {
         nextRoom.disconnect()
@@ -384,6 +483,15 @@ export const useMonitorViewer = () => {
       }
       // Refused, but for a credential that has since been replaced: ignore it.
       if (refused) return
+      if (cause instanceof MonitorApiError && cause.status === 404 && cause.message === NURSERY_NOT_FOUND) {
+        // Retrying can't help; the parent has to pick another room. Never pick
+        // one for them. Native audio is left trying, so with the phone locked
+        // its alarm still says this room was lost.
+        nurseryUnavailable.value = true
+        error.value = `${nurseryName.value ?? 'This nursery'} is no longer available to this phone. Choose another room.`
+        state.value = 'error'
+        return
+      }
       error.value = cause instanceof Error ? cause.message : 'Could not connect to the nursery'
       scheduleRetry()
     }
@@ -496,6 +604,12 @@ export const useMonitorViewer = () => {
     saveCredential: credentials.save,
     connect,
     disconnect,
+    /** The room playing now, or being connected to. */
+    nurseryId,
+    nurseryName,
+    severalNurseries,
+    nurseryUnavailable: readonly(nurseryUnavailable),
+    switchNursery,
     leave,
     accessRemovedMessage: ACCESS_REMOVED,
     setVideoElement,

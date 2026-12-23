@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const platform = vi.hoisted(() => ({ name: 'ios' }))
 const plugin = vi.hoisted(() => {
@@ -10,6 +10,7 @@ const plugin = vi.hoisted(() => {
     start: vi.fn(async () => ({ state: 'connecting', muted: false, nurseryPresent: false, alerting: false, accessRemoved: false })),
     stop: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
+    setNurseryName: vi.fn(async () => undefined),
     setBackgroundAudio: vi.fn(async () => undefined),
     setBoost: vi.fn(async () => undefined),
     setAudioMode: vi.fn(async () => undefined),
@@ -98,6 +99,7 @@ vi.mock('../utils/monitorApi', async original => ({
 
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { MonitorApiError } from '../utils/monitorApi'
+import { NURSERY_NOT_FOUND } from '../types/monitor'
 
 const mountViewer = () => {
   let viewer!: ReturnType<typeof useMonitorViewer>
@@ -682,5 +684,195 @@ describe('parent viewer on native iOS: listening boost', () => {
     const { viewer } = mountViewer()
     await viewer.connect()
     await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
+  })
+})
+
+describe('switching nurseries', () => {
+  const maya = { id: 'maya', displayName: 'Maya' }
+  const leo = { id: 'leo', displayName: 'Leo' }
+  const tokenFor = (nursery: { id: string; displayName: string }) =>
+    ({ token: `jwt-${nursery.id}`, wsUrl: 'wss://test', roomName: nursery.id, role: 'owner', purpose: 'video', nursery, nurseryCount: 2 })
+  const track = (kind: 'audio' | 'video') => ({ kind, mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() })
+  const serve = () => api.getMediaToken.mockImplementation((async (_credential: unknown, _purpose: string, nurseryId?: string) =>
+    tokenFor(nurseryId === 'leo' ? leo : maya)) as never)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    forgetRefusedDevicesForTests()
+    localStorage.clear()
+    credential.value = { ...original }
+    platform.name = 'web'
+    serve()
+  })
+  afterEach(() => {
+    api.getMediaToken.mockImplementation(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' }))
+  })
+
+  it('opens the home nursery by default and names the room the server opened', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    expect(api.getMediaToken).toHaveBeenCalledWith(credential.value, 'video')
+    expect(viewer.nurseryId.value).toBe('maya')
+    expect(viewer.nurseryName.value).toBe('Maya')
+    expect(viewer.severalNurseries.value).toBe(true)
+  })
+
+  it('drops the old room\'s picture and sound at once, before the new room answers', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    const oldRoom = liveKit.FakeRoom.last!
+    const picture = track('video')
+    const sound = track('audio')
+    viewer.setAudioElement(document.createElement('audio'))
+    oldRoom.emit('trackSubscribed', picture, publication('video'))
+    oldRoom.emit('trackSubscribed', sound, publication('audio'))
+    expect(viewer.videoAvailable.value).toBe(true)
+
+    api.getMediaToken.mockImplementationOnce(() => new Promise(() => undefined))
+    void viewer.switchNursery(leo)
+    expect(oldRoom.disconnect).toHaveBeenCalled()
+    expect(picture.detach).toHaveBeenCalled()
+    expect(sound.detach).toHaveBeenCalled()
+    expect(viewer.videoAvailable.value).toBe(false)
+    expect(viewer.nurseryName.value).toBe('Leo')
+    await vi.waitFor(() => expect(viewer.state.value).toBe('connecting'))
+  })
+
+  it('ignores everything the old room still sends after the switch', async () => {
+    const { viewer } = mountViewer()
+    viewer.setAudioElement(document.createElement('audio'))
+    await viewer.connect()
+    const oldRoom = liveKit.FakeRoom.last!
+    await viewer.switchNursery(leo)
+    const late = track('audio')
+    oldRoom.emit('trackSubscribed', late, publication('audio'))
+    oldRoom.emit('trackSubscribed', track('video'), publication('video'))
+    oldRoom.emit('reconnecting')
+    oldRoom.emit('disconnected', 99)
+    expect(late.attach).not.toHaveBeenCalled()
+    expect(viewer.videoAvailable.value).toBe(false)
+    expect(viewer.state.value).toBe('connected')
+    expect(viewer.nurseryName.value).toBe('Leo')
+  })
+
+  it('ends in the last room tapped, whatever order the servers answer in', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    let answerLeo!: () => void
+    api.getMediaToken.mockImplementationOnce((() => new Promise(resolve => { answerLeo = () => resolve(tokenFor(leo)) })) as never)
+    const first = viewer.switchNursery(leo)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await viewer.switchNursery(maya)
+    const winner = liveKit.FakeRoom.last
+    answerLeo()
+    await first
+    expect(liveKit.FakeRoom.last).toBe(winner)
+    expect(viewer.nurseryName.value).toBe('Maya')
+    expect(viewer.state.value).toBe('connected')
+  })
+
+  it('keeps trying the chosen room after a failure and never falls back to the old one', async () => {
+    vi.useFakeTimers()
+    try {
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      api.getMediaToken.mockRejectedValueOnce(new Error('network down'))
+      await viewer.switchNursery(leo)
+      expect(viewer.state.value).toBe('reconnecting')
+      expect(viewer.nurseryName.value).toBe('Leo')
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(api.getMediaToken).toHaveBeenLastCalledWith(credential.value, 'video', 'leo')
+      expect(viewer.state.value).toBe('connected')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a token for another room than the one chosen', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    const before = liveKit.FakeRoom.last
+    api.getMediaToken.mockResolvedValueOnce(tokenFor(maya) as never)
+    await viewer.switchNursery(leo)
+    expect(liveKit.FakeRoom.last).toBe(before)
+    expect(viewer.state.value).toBe('reconnecting')
+    viewer.disconnect()
+  })
+
+  it('says so when the room is no longer available, without retrying or removing the device', async () => {
+    platform.name = 'ios'
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(404, NURSERY_NOT_FOUND))
+    await viewer.switchNursery(leo)
+    expect(viewer.nurseryUnavailable.value).toBe(true)
+    expect(viewer.state.value).toBe('error')
+    expect(viewer.error.value).toBe('Leo is no longer available to this phone. Choose another room.')
+    // Native keeps trying, so its alarm still covers a locked phone.
+    expect(plugin.stop).not.toHaveBeenCalled()
+    await viewer.switchNursery(maya)
+    expect(viewer.state.value).toBe('connected')
+    expect(viewer.nurseryUnavailable.value).toBe(false)
+  })
+
+  it('unmutes on a switch, so a muted room can\'t make the next one seem quiet', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    viewer.setMuted(true)
+    await viewer.switchNursery(leo)
+    expect(viewer.muted.value).toBe(false)
+  })
+
+  it('moves native audio with the picture, unmuting only in the new room', async () => {
+    platform.name = 'ios'
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(1))
+    viewer.setMuted(true)
+    plugin.setMuted.mockClear()
+    await viewer.switchNursery(leo)
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+    expect(plugin.start).toHaveBeenLastCalledWith({
+      apiBase: 'https://riselight.test', deviceId: original.deviceId, secret: original.secret,
+      nurseryId: 'leo', nurseryName: 'Leo', muted: false
+    })
+    expect(plugin.setMuted).not.toHaveBeenCalled()
+    // Never stopped in between: with the phone about to lock, iOS could suspend the app.
+    expect(plugin.stop).not.toHaveBeenCalled()
+  })
+
+  it('silences native audio if the new room\'s start fails, rather than leave the old room playing', async () => {
+    platform.name = 'ios'
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(1))
+    plugin.start.mockRejectedValueOnce(new Error('bridge failed'))
+    await viewer.switchNursery(leo)
+    await vi.waitFor(() => expect(plugin.stop).toHaveBeenCalled())
+    expect(viewer.nativeAudioStopped.value).toBe(true)
+  })
+
+  it('reopens the last chosen room, but not one chosen under an earlier pairing', async () => {
+    const first = mountViewer()
+    await first.viewer.connect()
+    await first.viewer.switchNursery(leo)
+    first.wrapper.unmount()
+
+    const again = mountViewer()
+    await again.viewer.connect()
+    expect(api.getMediaToken).toHaveBeenLastCalledWith(credential.value, 'video', 'leo')
+    again.wrapper.unmount()
+
+    credential.value = { ...original, deviceId: 'another-device' }
+    await mountViewer().viewer.connect()
+    expect(api.getMediaToken).toHaveBeenLastCalledWith(credential.value, 'video')
+  })
+
+  it('does nothing when the room already playing is tapped', async () => {
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    const room = liveKit.FakeRoom.last!
+    await viewer.switchNursery(maya)
+    expect(room.disconnect).not.toHaveBeenCalled()
   })
 })

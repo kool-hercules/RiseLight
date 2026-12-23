@@ -1,0 +1,93 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted } from 'vue'
+import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
+import { useNurseries } from '../../composables/useNurseries'
+
+// One button per nursery, always on screen while a family has more than one,
+// so the parent can see which room is playing and change it with one tap.
+// Families with one nursery see nothing.
+
+const props = defineProps<{
+  credential: DeviceCredential | null
+  /** The room playing, or being connected to. */
+  currentId: string | null
+  state: MonitorConnectionState
+  videoAvailable: boolean
+  /** The server refused the current room: show the others even if only one is left. */
+  unavailable: boolean
+}>()
+const emit = defineEmits<{ switch: [nursery: Pick<Nursery, 'id' | 'displayName'>] }>()
+
+const REFRESH_MS = 60_000
+
+const nurseries = useNurseries()
+const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
+const visible = computed(() => rooms.value.length > 1 || (props.unavailable && rooms.value.length > 0))
+
+const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.currentId && !props.unavailable
+const live = computed(() => props.state === 'connected' && props.videoAvailable)
+const currentStatus = computed(() => {
+  if (live.value) return 'Live'
+  if (props.state === 'connected') return 'Waiting for camera'
+  if (props.state === 'offline') return 'Offline'
+  return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'
+})
+const statusOf = (room: Nursery): string | null =>
+  isCurrent(room) ? currentStatus.value : room.online === false ? 'Camera off' : null
+
+// Best effort: the connection itself says when a room is gone.
+const refresh = (): void => {
+  if (document.visibilityState === 'visible') void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined)
+}
+let timer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  refresh()
+  timer = setInterval(refresh, REFRESH_MS)
+  document.addEventListener('visibilitychange', refresh)
+})
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', refresh)
+})
+</script>
+
+<template>
+  <div v-if="visible" class="nursery-switcher" role="group" aria-label="Nursery">
+    <button
+      v-for="room in rooms"
+      :key="room.id"
+      class="nursery-switcher__room"
+      :aria-pressed="isCurrent(room)"
+      @click="emit('switch', { id: room.id, displayName: room.displayName })"
+    >
+      <span class="nursery-switcher__name">{{ room.displayName }}</span>
+      <span v-if="statusOf(room)" class="nursery-switcher__status">
+        <span v-if="isCurrent(room)" class="nursery-switcher__dot" :class="{ 'nursery-switcher__dot--live': live }" aria-hidden="true" />
+        {{ statusOf(room) }}
+      </span>
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.nursery-switcher {
+  @apply absolute z-10 left-0 right-0 flex gap-2 px-4 overflow-x-auto;
+  top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem);
+  /* Centred when the rooms fit, scrollable from the first one when they don't. */
+  justify-content: safe center;
+  scrollbar-width: none;
+}
+.nursery-switcher__room {
+  @apply shrink-0 rounded-2xl bg-black/65 px-4 text-white/85 flex flex-col items-center justify-center;
+  min-height: 3rem;
+  min-width: 6rem;
+  max-width: 11rem;
+  touch-action: manipulation;
+}
+.nursery-switcher__room[aria-pressed='true'] { @apply bg-white text-gray-900; }
+.nursery-switcher__room:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+.nursery-switcher__name { @apply block max-w-full truncate text-sm font-semibold; }
+.nursery-switcher__status { @apply flex items-center gap-1.5 text-xs opacity-80 whitespace-nowrap; }
+.nursery-switcher__dot { @apply w-2 h-2 rounded-full bg-amber-500; }
+.nursery-switcher__dot--live { @apply bg-green-600; }
+</style>

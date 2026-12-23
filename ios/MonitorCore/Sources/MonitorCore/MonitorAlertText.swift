@@ -1,0 +1,57 @@
+import Foundation
+
+/// The wording of the parent's notifications. `room` is the nursery's name when
+/// the family has more than one, so an alert always says which room it is
+/// about; nil keeps the wording families with one nursery have always had.
+public struct MonitorAlertText: Equatable {
+    public let title: String
+    public let body: String
+
+    /// The nursery or the connection has been gone for 30 seconds.
+    public static func lost(room: String?, connected: Bool) -> MonitorAlertText {
+        guard let room else {
+            return MonitorAlertText(
+                title: "Nursery monitor lost",
+                body: connected
+                    ? "The nursery stopped sending audio. Check the nursery device."
+                    : "This phone lost its connection to the nursery."
+            )
+        }
+        return MonitorAlertText(
+            title: "\(room): monitor lost",
+            body: connected
+                ? "No sound is coming from \(room). Check the device in that room."
+                : "This phone lost its connection to \(room)."
+        )
+    }
+
+    /// Background sound is off and the app left the foreground.
+    public static func suspended(room: String?) -> MonitorAlertText {
+        MonitorAlertText(
+            title: room.map { "\($0): monitor paused" } ?? "Nursery monitor paused",
+            body: "Background sound is off, so RiseLight only listens while it is open. Open RiseLight to resume, or turn Background sound on."
+        )
+    }
+
+    /// iOS stopped the app.
+    public static func stopped(room: String?) -> MonitorAlertText {
+        MonitorAlertText(
+            title: room.map { "\($0): monitor stopped" } ?? "Nursery monitor stopped",
+            body: "RiseLight is no longer running, so this phone is not listening to \(room ?? "the nursery"). Open RiseLight to resume."
+        )
+    }
+
+    /// A call or Siri holds the audio.
+    public static func interrupted(room: String?) -> MonitorAlertText {
+        MonitorAlertText(
+            title: room.map { "\($0): audio paused" } ?? "Nursery audio paused",
+            body: "A call or Siri is using the audio. It resumes when that ends; otherwise open RiseLight."
+        )
+    }
+
+    /// The family removed this phone: every room at once, so none is named.
+    public static let removed = MonitorAlertText(
+        title: "Nursery monitor stopped",
+        body: "This phone no longer has access to the nursery, so it is not listening. Ask the family to invite it again."
+    )
+}

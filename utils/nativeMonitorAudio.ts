@@ -27,11 +27,24 @@ export interface NativeMonitorAudioStatus {
    * phone. Re-read on start and whenever the app becomes active while running. Absent from builds before it was added: treat that as allowed.
    */
   notificationsAllowed?: boolean
+  /** The room native audio is on, once the server confirmed it. */
+  nurseryId?: string
+  nurseryName?: string
 }
 
 export interface MonitorAudioPlugin {
   /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */
-  start(options: { apiBase: string; deviceId: string; secret: string }): Promise<NativeMonitorAudioStatus>
+  /**
+   * `nurseryId` picks the room (omitted: the device's home nursery). Starting
+   * with a different one while running switches to it: the old room goes silent
+   * at once, and the drop alarm is armed from the start, so a room that never
+   * sends sound alarms after 30s. `nurseryName` goes into alerts; pass it only
+   * when the family has more than one nursery. `muted` replaces the current
+   * mute state (omitted: kept).
+   */
+  start(options: { apiBase: string; deviceId: string; secret: string; nurseryId?: string; nurseryName?: string; muted?: boolean }): Promise<NativeMonitorAudioStatus>
+  /** Renames the room in alerts, if `nurseryId` is the one playing. null goes back to the unnamed wording. */
+  setNurseryName(options: { nurseryId: string; name: string | null }): Promise<void>
   stop(): Promise<void>
   setMuted(options: { muted: boolean }): Promise<void>
   /**

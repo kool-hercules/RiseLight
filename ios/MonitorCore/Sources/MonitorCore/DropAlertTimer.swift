@@ -8,7 +8,8 @@ import Foundation
 /// It arms once health has been good at least once (a nursery that was never
 /// on is "waiting", not "dropped"), raises the alarm once health has then been
 /// bad for `threshold` seconds without a break, clears it as soon as health
-/// returns, and re-arms for the next drop.
+/// returns, and re-arms for the next drop. `arm()` skips the "good at least once"
+/// condition.
 public final class DropAlertTimer {
     public enum Event: Equatable {
         case alarmStarted
@@ -43,6 +44,13 @@ public final class DropAlertTimer {
         guard !isAlerting, now - since >= threshold else { return nil }
         isAlerting = true
         return .alarmStarted
+    }
+
+    /// Arms without having been healthy yet: the parent just moved from one
+    /// nursery to another and expects sound, so a room that never sends any
+    /// must alarm like one that went quiet.
+    public func arm() {
+        isArmed = true
     }
 
     /// Forgets any drop in progress and disarms (monitoring stopped or

@@ -8,6 +8,8 @@ import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
+import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import NurseryManager from '../components/monitor/NurseryManager.vue'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
@@ -60,7 +62,10 @@ const statusLabel = computed(() => {
 const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value
   if (!viewer.nativeAudio || !status || viewer.state.value === 'error') return null
-  if (status.alerting) return 'Nursery audio lost'
+  const room = viewer.severalNurseries.value ? viewer.nurseryName.value : null
+  // Should never last: the sound and the picture are from different rooms.
+  if (room && status.nurseryId && status.nurseryId !== viewer.nurseryId.value) return `Audio is from ${status.nurseryName ?? 'another room'}`
+  if (status.alerting) return room ? `${room}: audio lost` : 'Nursery audio lost'
   if (viewer.nativeError.value) return 'Audio unavailable'
   if (status.state === 'stopped') return 'Audio stopped'
   if (status.state === 'paused') return 'Audio paused: Background sound is off'
@@ -291,13 +296,23 @@ onBeforeUnmount(() => {
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
         <div class="pulse-ring" />
+        <p v-if="viewer.severalNurseries.value" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
         <p class="mt-5 capitalize">{{ statusLabel }}</p>
         <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
         <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
-      <p v-if="nativeAudioNotice" class="monitor-audio-notice" role="status">{{ nativeAudioNotice }}</p>
+      <NurserySwitcher
+        :credential="viewer.credential.value"
+        :current-id="viewer.nurseryId.value"
+        :state="viewer.state.value"
+        :video-available="viewer.videoAvailable.value"
+        :unavailable="viewer.nurseryUnavailable.value"
+        @switch="viewer.switchNursery"
+      />
+
+      <p v-if="nativeAudioNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value }" role="status">{{ nativeAudioNotice }}</p>
 
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
@@ -372,6 +387,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
+        <NurseryManager :credential="viewer.credential.value" />
       </aside>
     </template>
   </main>
@@ -392,6 +408,7 @@ onBeforeUnmount(() => {
 .monitor-hint { @apply order-first basis-full max-w-sm mx-auto rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white/80; }
 .monitor-hint--warning { @apply bg-amber-600/85 text-white; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
+.monitor-audio-notice--below-rooms { top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }

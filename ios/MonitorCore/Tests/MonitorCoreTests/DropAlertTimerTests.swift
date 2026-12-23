@@ -85,7 +85,7 @@ final class ReconnectBackoffTests: XCTestCase {
 final class MediaTokenResultTests: XCTestCase {
     func testReadsTheTokenAndServerURL() {
         let body = Data(#"{"token":"jwt","wsUrl":"wss://example.livekit.cloud","roomName":"r","role":"owner","purpose":"audio"}"#.utf8)
-        XCTAssertEqual(MediaTokenResult(status: 200, body: body), .token(token: "jwt", wsUrl: "wss://example.livekit.cloud"))
+        XCTAssertEqual(MediaTokenResult(status: 200, body: body), .token(token: "jwt", wsUrl: "wss://example.livekit.cloud", nursery: nil))
     }
 
     func testStopsForGoodOnlyWhenAccessIsRefused() {

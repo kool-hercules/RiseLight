@@ -9,6 +9,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setNurseryName", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMuted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
@@ -43,9 +44,16 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("apiBase (https), deviceId and secret are required")
             return
         }
+        // Optional: without a nursery the server picks the device's home one.
+        let nurseryId = call.getString("nurseryId")
+        let nurseryName = call.getString("nurseryName")
+        let muted = call.getBool("muted")
         onMain { [self] in
             let controller = sharedController()
-            controller.start(apiBase: apiBase, deviceId: deviceId, secret: secret)
+            controller.start(
+                apiBase: apiBase, deviceId: deviceId, secret: secret,
+                nurseryId: nurseryId, nurseryName: nurseryName, muted: muted
+            )
             call.resolve(controller.status.dictionary)
         }
     }
@@ -53,6 +61,18 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func stop(_ call: CAPPluginCall) {
         onMain { [self] in
             controller?.stop()
+            call.resolve()
+        }
+    }
+
+    @objc func setNurseryName(_ call: CAPPluginCall) {
+        guard let nurseryId = call.getString("nurseryId") else {
+            call.reject("nurseryId is required")
+            return
+        }
+        let name = call.getString("name")
+        onMain { [self] in
+            controller?.setNurseryName(name, for: nurseryId)
             call.resolve()
         }
     }
