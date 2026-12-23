@@ -54,8 +54,9 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
 - **Customizable**: per-phase colour and brightness with a live full-screen
   **preview**, story-time length, wake-up window, how long okay to get up shows.
 - **Private family monitor**: an optional nursery camera and microphone stream
-  for approved family devices. Pairing uses a one-time QR invitation,
-  an approval fingerprint, and individually revocable device access. Media is
+  for approved family devices. Pair in the room with a one-time QR code, or
+  invite someone from your own phone with a link; either way a person approves
+  them first, and each device can be revoked on its own. Media is
   live only and is never recorded by RiseLight.
 
 ## How it works
@@ -125,6 +126,38 @@ parent becomes the family owner and can approve or revoke other devices. A
 parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
 for the displayed fingerprint to be approved.
 
+### Inviting someone from your phone
+
+An owner or admin can invite another adult without touching the nursery device:
+
+1. On your phone, open the monitor's ••• button (or Settings > People &
+   invites) and tap **Invite someone**. Pick what they can do and how long the
+   invitation works (1 hour, 24 hours or 7 days), then share the link, or read
+   out the short code (`RL-XXXXX-XXXXX`).
+2. They open the link on their own phone (or type the code at `/join/`), enter
+   their name, and see a six-digit code. They can close the page and come back;
+   the request waits up to 24 hours.
+3. Your ••• button shows a badge. Ask them for their code, and approve only if
+   it matches. There is no push notification, so open RiseLight to see it.
+
+| Role | Watch and listen | Add their own phone | Invite, approve, revoke |
+|---|---|---|---|
+| Owner (one) | yes | yes | everyone |
+| Admin | yes | yes | caregivers and babysitters |
+| Caregiver | yes | yes | no |
+| Babysitter | until a set time | no | no |
+
+An invitation works once and gives nothing until someone approves it. The
+server stores only hashes of the link's token and the code, so they can't be
+shown again: cancel a lost invitation and make another. The token travels in
+the link's fragment (`#i=`), which browsers never send to a server, and the
+join page removes it from the address bar at once. When a babysitter's time is
+up they can't reconnect, and `expire-sitters` (a Netlify scheduled function,
+every five minutes) closes a view that is still open.
+
+**Add another phone of mine** does the same for your own second device, with a
+15-minute invitation.
+
 Monitor credentials are stored in the iOS Keychain. The web fallback uses
 local storage for development and foreground-only viewing, so production family
 monitoring should use the native iOS app.
@@ -187,7 +220,8 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   first-run hand-off, offline launch from the service worker, the monitor's
   privacy rules (the worker never caches API responses; leaving a family
   removes the device secret and any cached API response), and the mobile
-  audio-unlock tap, plus the security headers (`e2e/securityHeaders.spec.ts`).
+  audio-unlock tap, plus joining from an invitation (`e2e/join.spec.ts`) and the
+  security headers (`e2e/securityHeaders.spec.ts`).
   They run against the static `npm run generate` build, served with its
   `_headers` (so under the production CSP) on a port in 4310-4909 picked from
   the checkout's path, so parallel worktrees don't collide (override with
@@ -200,6 +234,12 @@ npx playwright install chromium   # once
 npm run e2e         # generate + browser tests
 npx playwright test e2e/offline.spec.ts   # one spec, against the last build
 ```
+
+The API tests that need Postgres (`tests/familyInvites.test.ts`,
+`tests/monitorDatabase.test.ts` and others) are skipped unless
+`MONITOR_TEST_DATABASE_URL` points at a disposable database; CI always runs
+them. Never use a deploy preview for this: previews share the production
+database.
 
 Notes: the audio spec runs against Chromium's real autoplay policy. Playwright
 grants the page a user activation whenever it runs script there (evaluate,

@@ -67,12 +67,12 @@ test('a parent device connects to LiveKit and shows an invitation QR under the C
     token: 'e2e-token', wsUrl: `wss://${LIVEKIT_HOST}`, roomName: 'room', role: 'owner', purpose: 'video'
   })))
   await page.route('**/family-devices', route => route.fulfill(json({ devices: [], pending: [] })))
-  await page.route('**/pairing-invites', route => route.fulfill(json({
-    invite: 'i'.repeat(43),
-    qrPayload: `https://riselight.netlify.app/monitor/?invite=${'i'.repeat(43)}`,
-    expiresAt: new Date(Date.now() + 300_000).toISOString(),
-    expiresInSeconds: 300
-  })))
+  await page.route('**/family-invites', route => route.fulfill(route.request().method() === 'POST'
+    ? json({
+        id: 'i1', kind: 'device', code: 'RL-7K2M9-QXDPA', expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        link: `https://riselight.netlify.app/join/#i=${'i'.repeat(43)}&t=device`
+      })
+    : json({ role: 'owner', accessExpiresAt: null, invitableRoles: ['caregiver'], canAddOwnDevice: true, nurseries: [], invites: [], pending: [] })))
   // Region discovery and connection validation on the LiveKit host. Reaching
   // the route at all means connect-src let the request out.
   const liveKitHttp: string[] = []
@@ -94,8 +94,8 @@ test('a parent device connects to LiveKit and shows an invitation QR under the C
   await expect.poll(() => liveKitHttp.length).toBeGreaterThan(0)
 
   await page.getByRole('button', { name: 'Family access' }).click()
-  await page.getByRole('button', { name: 'Invite another device' }).click()
-  const qr = page.getByRole('img', { name: 'Family invitation QR' })
+  await page.getByRole('button', { name: 'Add another phone of mine' }).click()
+  const qr = page.getByRole('img', { name: 'Invitation QR code' })
   await expect(qr).toHaveAttribute('src', /^data:image\/png;base64,/)
   await expect.poll(() => qr.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
 })
