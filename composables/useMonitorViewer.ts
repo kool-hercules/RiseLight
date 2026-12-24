@@ -1,23 +1,14 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
-import {
-  DisconnectReason,
-  RemoteAudioTrack,
-  RemoteTrack,
-  RemoteTrackPublication,
-  RemoteVideoTrack,
-  Room,
-  RoomEvent,
-  Track
-} from 'livekit-client'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import { getBrowserStorage } from '../utils/safeStorage'
+import { holdListenContext, quietListenContext, releaseListenContext } from '../utils/listenContext'
+import { createLiveKitSource, type RoomSource, type RoomTrack } from '../utils/roomSource'
+import type { SoundReceived } from '../utils/soundEvidence'
 import {
-  createListenContext,
   createListenGraph,
-  setPlaybackAudioSession,
   nativeBoostGain,
   readListenBoost,
   writeListenBoost,
@@ -25,6 +16,7 @@ import {
   type ListenGraph
 } from '../utils/listenBoost'
 import { useMonitorCredential } from './useMonitorCredential'
+import { usePictureWatch } from './usePictureWatch'
 import { readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
@@ -57,7 +49,17 @@ const refusedDeviceIds = new Set<string>()
 /** Tests start each case with no refused devices through this seam. */
 export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 
-export const useMonitorViewer = () => {
+export interface MonitorViewerOptions {
+  /**
+   * Watch this one room, next to another viewer that watches another. It never
+   * changes which room the phone opens when watching just one.
+   */
+  nursery?: NurseryChoice
+  /** See LiveKitOptions. */
+  pixelDensity?: number
+}
+
+export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewerOptions = {}) => {
   const credentials = useMonitorCredential()
   const nurseries = useNurseries()
   const state = ref<MonitorConnectionState>('disabled')
@@ -65,6 +67,8 @@ export const useMonitorViewer = () => {
   const muted = ref(false)
   const audioBlocked = ref(false)
   const videoAvailable = ref(false)
+  /** There is a sound track; useRoomWatch says whether anything arrives on it. */
+  const soundAvailable = ref(false)
   // iOS: audio plays natively (keeps going locked); this view only shows video.
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
@@ -78,7 +82,7 @@ export const useMonitorViewer = () => {
   // device's home nursery) and `live` is the room the server says the current
   // connection opened. Labels go by `live`, so they can't name a room that
   // isn't the one playing.
-  const target = ref<NurseryChoice | null>(null)
+  const target = ref<NurseryChoice | null>(fixed ? { id: fixed.id, displayName: fixed.displayName } : null)
   const live = ref<NurseryChoice | null>(null)
   const nurseryCount = ref(1)
   // The server refused the room itself (removed, or no longer shared with
@@ -101,26 +105,31 @@ export const useMonitorViewer = () => {
   // Bumped by every connect, disconnect and revocation, so a request still in
   // flight from an earlier attempt can never overwrite a later state.
   let connectAttempt = 0
-  let room: Room | null = null
+  let source: RoomSource | null = null
   let videoElement: HTMLVideoElement | null = null
   let audioElement: HTMLAudioElement | null = null
-  let videoTrack: RemoteVideoTrack | null = null
-  let audioTrack: RemoteAudioTrack | null = null
+  let videoTrack: RoomTrack | null = null
+  let audioTrack: RoomTrack | null = null
   // Web only: the boost graph the nursery's audio plays through, when Web
   // Audio is available. Without it the <audio> element plays at volume 1.
+  const listenHolder = {}
   let listenContext: AudioContext | null = null
   let listenGraph: ListenGraph | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let attempt = 0
   let disposed = false
 
-  const attachTrack = (track: RemoteTrack): void => {
-    if (track.kind === Track.Kind.Video) {
-      videoTrack = track as RemoteVideoTrack
+  const pictureWatch = usePictureWatch(() => videoElement)
+
+  const attachTrack = (track: RoomTrack): void => {
+    if (track.kind === 'video') {
+      videoTrack = track
       videoAvailable.value = true
       if (videoElement) videoTrack.attach(videoElement)
-    } else if (track.kind === Track.Kind.Audio) {
-      audioTrack = track as RemoteAudioTrack
+      pictureWatch.start()
+    } else {
+      audioTrack = track
+      soundAvailable.value = true
       if (audioElement) {
         audioTrack.attach(audioElement)
         connectListenGraph()
@@ -145,6 +154,12 @@ export const useMonitorViewer = () => {
     applyElementOutput()
   }
 
+  // Without the graph the element is what plays, and a call or the browser can
+  // pause it: show Listen until it plays again.
+  const onElementPlayState = (event: Event): void => {
+    if (!listenGraph && audioTrack) audioBlocked.value = event.type === 'pause'
+  }
+
   const syncListenContextState = (): void => {
     if (!listenContext || !listenGraph) return
     // iOS suspends or interrupts the context (a call, Siri, autoplay rules):
@@ -160,9 +175,8 @@ export const useMonitorViewer = () => {
     disconnectListenGraph()
     if (!audioTrack) return
     try {
-      listenContext ??= createListenContext()
+      listenContext = holdListenContext(listenHolder, syncListenContextState)
       if (!listenContext) return
-      listenContext.onstatechange = syncListenContextState
       listenGraph = createListenGraph(
         listenContext,
         new MediaStream([audioTrack.mediaStreamTrack]),
@@ -171,9 +185,12 @@ export const useMonitorViewer = () => {
       )
     } catch {
       listenGraph = null
-      if (listenContext) listenContext.onstatechange = null
+      quietListenContext(listenHolder)
       return
     }
+    // Now as well as afterwards: until the first tap, Chrome's resume() never
+    // settles, and the page would look as if the room could be heard.
+    syncListenContextState()
     void listenContext.resume().catch(() => undefined).finally(syncListenContextState)
   }
 
@@ -182,14 +199,16 @@ export const useMonitorViewer = () => {
     listenGraph = null
   }
 
-  const detachTrack = (track: RemoteTrack): void => {
+  const detachTrack = (track: RoomTrack): void => {
     track.detach()
     if (track === videoTrack) {
       videoTrack = null
       videoAvailable.value = false
+      pictureWatch.stop()
     }
     if (track === audioTrack) {
       audioTrack = null
+      soundAvailable.value = false
       disconnectListenGraph()
     }
   }
@@ -206,10 +225,13 @@ export const useMonitorViewer = () => {
     if (refused) refusedDeviceIds.add(refused)
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
-    room?.disconnect()
-    room = null
+    source?.leave()
+    source = null
     videoAvailable.value = false
     stopNativeAudio()
+    // Losing the family outweighs an earlier word about one of its rooms.
+    removedNursery.value = null
+    nurseryUnavailable.value = false
     connectionError.value = ACCESS_REMOVED
     state.value = 'error'
   }
@@ -226,7 +248,7 @@ export const useMonitorViewer = () => {
     connectionError.value = null
     state.value = 'error'
     if (!credential) return
-    writeRemovedNursery(credential.deviceId, removedNursery.value.name)
+    if (!fixed) writeRemovedNursery(credential.deviceId, removedNursery.value.name)
     void nurseries.refresh(credential).catch(() => undefined)
   }
 
@@ -338,6 +360,16 @@ export const useMonitorViewer = () => {
     if (!list.nurseries.some(nursery => nursery.id === id)) void connect()
   })
 
+  // The list is asked for every half minute, so it can hear before this
+  // connection does that the phone's access has ended.
+  watch(() => nurseries.refusal.value, refusal => {
+    if (!refusal || refusal.deviceId !== credentials.credential.value?.deviceId) return
+    // While native audio runs, it asks for itself: only it can post the
+    // notification a locked phone needs. If it is refused too, it says so.
+    if (nativeStarted && nativeStatus.value?.state !== 'stopped' && !isRefused(refusal.deviceId)) recheckNativeAudio()
+    else accessRemoved()
+  })
+
   // A room removed while this phone was joining it was closed too early to end
   // this connection, and the list may have been read before that. So look again
   // once connected; the watch above does the rest.
@@ -362,24 +394,38 @@ export const useMonitorViewer = () => {
     connectAttempt++
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
-    const closing = room
-    room = null
+    const closing = source
+    source = null
     videoTrack?.detach()
     audioTrack?.detach()
     videoTrack = null
+    pictureWatch.stop()
     audioTrack = null
+    soundAvailable.value = false
     disconnectListenGraph()
     // No last frame of the old room behind the new one's name.
     if (videoElement) videoElement.srcObject = null
     videoAvailable.value = false
     live.value = null
-    closing?.disconnect()
+    closing?.leave()
   }
 
   const disconnect = (): void => {
     closeRoom()
     state.value = 'disabled'
     stopNativeAudio()
+  }
+
+  // Choosing a room is a tap, and Safari starts sound only during one. The
+  // room's track arrives too late for that, so the context is readied now.
+  const unlockSound = (): void => {
+    if (nativeAudio) return
+    try {
+      listenContext = holdListenContext(listenHolder, syncListenContextState)
+      void listenContext?.resume().catch(() => undefined)
+    } catch {
+      // The <audio> element plays instead, as in connectListenGraph.
+    }
   }
 
   /**
@@ -392,7 +438,7 @@ export const useMonitorViewer = () => {
     if (!credential || credential.role === 'monitor' || disposed || isRefused(credential.deviceId)) return
     const current = target.value?.id ?? live.value?.id
     writeNurseryChoice(credential.deviceId, next)
-    if (current === next.id && !nurseryUnavailable.value) {
+    if (current === next.id && !nurseryUnavailable.value && state.value !== 'disabled') {
       // Already on it, perhaps only as the home nursery. Now that the parent
       // chose it, native must alarm if it never sends sound.
       target.value = { id: next.id, displayName: next.displayName }
@@ -400,6 +446,7 @@ export const useMonitorViewer = () => {
       return
     }
     closeRoom()
+    unlockSound()
     target.value = { id: next.id, displayName: next.displayName }
     nurseryUnavailable.value = false
     removedNursery.value = null
@@ -454,24 +501,7 @@ export const useMonitorViewer = () => {
     nurseries.forget()
   }
 
-  const syncVideoSubscription = (): void => {
-    const subscribe = document.visibilityState === 'visible'
-    for (const participant of room?.remoteParticipants.values() ?? []) {
-      for (const publication of participant.trackPublications.values()) {
-        if (publication.kind === Track.Kind.Video) {
-          void (publication as RemoteTrackPublication).setSubscribed(subscribe)
-        }
-      }
-    }
-  }
-
-  // With native audio the room is joined without auto-subscribe, so the
-  // nursery's microphone is never played twice (or echoed) by the web view.
-  const subscribeToVideo = (publication: RemoteTrackPublication): void => {
-    if (publication.kind === Track.Kind.Video && document.visibilityState === 'visible') {
-      void publication.setSubscribed(true)
-    }
-  }
+  const pictureWanted = (): boolean => document.visibilityState === 'visible'
 
   const connect = async (): Promise<void> => {
     await credentials.load()
@@ -481,20 +511,20 @@ export const useMonitorViewer = () => {
       if (state.value !== 'error') accessRemoved()
       return
     }
-    target.value ??= readNurseryChoice(credential.deviceId)
+    if (!fixed) target.value ??= readNurseryChoice(credential.deviceId)
     if (!target.value) {
-      const removed = removedNursery.value ?? readRemovedNursery(credential.deviceId)
+      const removed = removedNursery.value ?? (fixed ? null : readRemovedNursery(credential.deviceId))
       if (removed) return nurseryRemoved(removed.name)
     }
     const wanted = target.value?.id
     const current = ++connectAttempt
     const stale = (): boolean => current !== connectAttempt || disposed
-    room?.disconnect()
-    room = null
+    source?.leave()
+    source = null
     state.value = 'connecting'
     connectionError.value = null
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
-    let nextRoom: Room | null = null
+    let next: RoomSource | null = null
     try {
       const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
       if (stale()) return
@@ -504,39 +534,25 @@ export const useMonitorViewer = () => {
       live.value = media.nursery ?? null
       nurseryCount.value = media.nurseryCount ?? 1
       nurseryUnavailable.value = false
-      nextRoom = new Room({ adaptiveStream: true })
-      room = nextRoom
-      const joined = nextRoom
-      // Late events from a room that has been left are ignored, or a track
-      // still arriving from it would play over the room switched to.
-      const own = <A extends unknown[]>(handler: (...args: A) => void) => (...args: A): void => {
-        if (room === joined) handler(...args)
-      }
-      if (nativeAudio) nextRoom.on(RoomEvent.TrackPublished, own(publication => subscribeToVideo(publication)))
-      nextRoom.on(RoomEvent.TrackSubscribed, own((track, publication) => {
+      next = createLiveKitSource({
+        wsUrl: media.wsUrl,
+        token: media.token,
         // Native owns audio on iOS; never play a web audio track there.
-        if (nativeAudio && track.kind === Track.Kind.Audio) {
-          void publication.setSubscribed(false)
-          return
-        }
-        attachTrack(track)
-      }))
-      nextRoom.on(RoomEvent.TrackUnsubscribed, track => detachTrack(track))
-      nextRoom.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
-      nextRoom.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; attempt = 0; recheckRoom() }))
-      nextRoom.on(RoomEvent.Disconnected, own(reason => {
-        videoAvailable.value = false
-        if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleRetry()
-      }))
-      await nextRoom.connect(media.wsUrl, media.token, { autoSubscribe: !nativeAudio })
+        pictureOnly: nativeAudio,
+        pictureWanted,
+        pixelDensity
+      }, {
+        track: attachTrack,
+        trackGone: detachTrack,
+        reconnecting: () => { state.value = 'reconnecting' },
+        reconnected: () => { state.value = 'connected'; attempt = 0; recheckRoom() },
+        lost: () => { videoAvailable.value = false; scheduleRetry() }
+      })
+      source = next
+      await next.join()
       if (stale()) {
-        nextRoom.disconnect()
+        next.leave()
         return
-      }
-      if (nativeAudio) {
-        for (const participant of nextRoom.remoteParticipants.values()) {
-          for (const publication of participant.trackPublications.values()) subscribeToVideo(publication)
-        }
       }
       attempt = 0
       state.value = 'connected'
@@ -546,12 +562,12 @@ export const useMonitorViewer = () => {
       // A refusal for the credential still in use counts even when a newer
       // attempt superseded this one; an old credential's refusal does not.
       if (refused && credentials.credential.value?.deviceId === credential.deviceId) {
-        nextRoom?.disconnect()
+        next?.leave()
         accessRemoved()
         return
       }
       if (stale()) {
-        nextRoom?.disconnect()
+        next?.leave()
         return
       }
       // Refused, but for a credential that has since been replaced: ignore it.
@@ -583,12 +599,20 @@ export const useMonitorViewer = () => {
     if (videoElement && videoTrack) videoTrack.attach(videoElement)
   }
 
+  const stopFollowingElement = (): void => {
+    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
+    audioElement?.removeEventListener('pause', onElementPlayState)
+    audioElement?.removeEventListener('playing', onElementPlayState)
+  }
+
   const setAudioElement = (element: HTMLAudioElement | null): void => {
     if (element === audioElement) return
     if (audioElement && audioTrack) audioTrack.detach(audioElement)
-    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
+    stopFollowingElement()
     audioElement = element
     audioElement?.addEventListener('volumechange', onElementVolumeChange)
+    audioElement?.addEventListener('pause', onElementPlayState)
+    audioElement?.addEventListener('playing', onElementPlayState)
     // No element, no sound: detaching it must silence the graph too (Safari
     // keeps feeding it from the stream). A new element rebuilds it below.
     if (!audioElement) disconnectListenGraph()
@@ -630,7 +654,13 @@ export const useMonitorViewer = () => {
     if (audioElement) audioElement.muted = value
   }
 
+  /** Plays the picture again if the browser paused it; call it from a tap. */
+  const resumePicture = (): void => {
+    if (videoElement && videoTrack) void videoElement.play().catch(() => undefined)
+  }
+
   const enableAudio = async (): Promise<void> => {
+    resumePicture()
     if (nativeAudio) {
       const credential = credentials.credential.value
       if (removedNursery.value) return
@@ -640,8 +670,9 @@ export const useMonitorViewer = () => {
     // A tap is the user gesture iOS needs to start (or restart) Web Audio, so
     // resume before any await, while the gesture still counts.
     const resuming = listenGraph && listenContext ? listenContext.resume().catch(() => undefined) : null
-    await room?.startAudio()
-    if (audioElement) await audioElement.play()
+    await source?.startAudio()
+    // Without a track, play() would wait for one and never settle.
+    if (audioElement && audioTrack) await audioElement.play()
     applyElementOutput()
     if (resuming) {
       await resuming
@@ -651,19 +682,19 @@ export const useMonitorViewer = () => {
     audioBlocked.value = false
   }
 
-  const handleVisibility = (): void => syncVideoSubscription()
+  const handleVisibility = (): void => {
+    source?.setPictureWanted(pictureWanted())
+    // Phones pause the picture of a page that was away.
+    if (pictureWanted()) resumePicture()
+  }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibility)
   onBeforeUnmount(() => {
     disposed = true
     document.removeEventListener('visibilitychange', handleVisibility)
     disconnect()
-    if (listenContext) {
-      listenContext.onstatechange = null
-      void listenContext.close().catch(() => undefined)
-      listenContext = null
-    }
-    if (!nativeAudio) setPlaybackAudioSession(false)
-    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
+    listenContext = null
+    if (!nativeAudio) releaseListenContext(listenHolder)
+    stopFollowingElement()
     void nativeListener?.then(handle => handle.remove()).catch(() => undefined)
   })
 
@@ -675,6 +706,10 @@ export const useMonitorViewer = () => {
     muted: readonly(muted),
     audioBlocked: readonly(audioBlocked),
     videoAvailable: readonly(videoAvailable),
+    /** Whether the picture on screen is moving; a track alone doesn't say so. */
+    picture: pictureWatch.picture,
+    resumePicture,
+    soundAvailable: readonly(soundAvailable),
     nativeAudio,
     nativeStatus: readonly(nativeStatus),
     /** Why native audio failed to start, if it did. */
@@ -702,6 +737,14 @@ export const useMonitorViewer = () => {
     setBackgroundSound,
     listenBoost: readonly(listenBoost),
     setListenBoost,
-    enableAudio
+    enableAudio,
+    /** What has arrived of the room's sound, whether or not it is being heard. Null while there is none. */
+    soundReceived: async (): Promise<SoundReceived | null> => {
+      const bytes = await source?.soundBytes() ?? null
+      if (bytes === null) return null
+      // Measured in our own graph: WebRTC's figures read zero in Chrome while
+      // the element is muted, which it always is next to the graph.
+      return { bytes, peak: listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null }
+    }
   }
 }

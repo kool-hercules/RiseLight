@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
+import type { PictureState } from '../../utils/pictureEvidence'
 
 // One button per nursery, always on screen while a family has more than one,
 // so the parent can see which room is playing and change it with one tap.
@@ -13,6 +14,8 @@ const props = defineProps<{
   currentId: string | null
   state: MonitorConnectionState
   videoAvailable: boolean
+  /** Whether what is on screen moves. */
+  picture?: PictureState | 'none'
   /** The server refused the current room: show the others even if only one is left. */
   unavailable: boolean
 }>()
@@ -25,9 +28,12 @@ const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
 const visible = computed(() => rooms.value.length > 1 || (props.unavailable && rooms.value.length > 0))
 
 const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.currentId && !props.unavailable
-const live = computed(() => props.state === 'connected' && props.videoAvailable)
+const live = computed(() => props.state === 'connected' && props.videoAvailable &&
+  !['frozen', 'missing', 'unchecked'].includes(props.picture ?? ''))
 const currentStatus = computed(() => {
   if (live.value) return 'Live'
+  if (props.state === 'connected' && props.picture === 'frozen') return 'Picture frozen'
+  if (props.state === 'connected' && props.picture === 'unchecked') return 'Picture not checked'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
   return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'

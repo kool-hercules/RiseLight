@@ -644,6 +644,30 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.muted).toBe(false)
   })
 
+  it('shows Listen while the element is paused where nothing else plays, but not next to the graph', async () => {
+    const graph = await listen()
+    graph.audio.dispatchEvent(new Event('pause'))
+    expect(graph.viewer.audioBlocked.value).toBe(false)
+    vi.stubGlobal('AudioContext', undefined)
+    graph.wrapper.unmount()
+    const { viewer, audio } = await listen()
+    audio.dispatchEvent(new Event('pause'))
+    expect(viewer.audioBlocked.value).toBe(true)
+    audio.dispatchEvent(new Event('playing'))
+    expect(viewer.audioBlocked.value).toBe(false)
+  })
+
+  it('readies sound within the tap that chooses a room, and keeps it when another view closes', async () => {
+    const other = await listen()
+    const { viewer } = mountViewer()
+    other.context.resume.mockClear()
+    const switching = viewer.switchNursery({ id: 'leo', displayName: 'Leo' })
+    expect(other.context.resume).toHaveBeenCalled()
+    other.wrapper.unmount()
+    expect(other.context.close).not.toHaveBeenCalled()
+    await switching.catch(() => undefined)
+  })
+
   it('falls back to the element if building the graph throws, leaving no nodes behind', async () => {
     vi.stubGlobal('AudioContext', class extends FakeContext {
       override createDynamicsCompressor(): never { throw new Error('no') }
@@ -956,6 +980,20 @@ describe('switching nurseries', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    it('says the phone lost access once it has, not that a room was removed before', async () => {
+      const { viewer } = await watching()
+      api.getMediaToken.mockRejectedValueOnce(removed())
+      await viewer.connect()
+      expect(viewer.nurseryRemoved.value).toBe(true)
+      viewer.disconnect()
+      // Another view of the same phone (two rooms at once) hears of it first.
+      api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'no'))
+      await mountViewer().viewer.switchNursery(maya)
+      await viewer.connect()
+      expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
+      expect(viewer.nurseryRemoved.value).toBe(false)
     })
 
     it('still says so when opened again, rather than show the home room, until one is picked', async () => {
