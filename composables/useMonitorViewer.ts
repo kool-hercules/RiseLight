@@ -362,8 +362,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
 
   // The list is asked for every half minute, so it can hear before this
   // connection does that the phone's access has ended.
-  watch(() => nurseries.refusedDevice.value, refused => {
-    if (refused && refused === credentials.credential.value?.deviceId) accessRemoved()
+  watch(() => nurseries.refusal.value, refusal => {
+    if (!refusal || refusal.deviceId !== credentials.credential.value?.deviceId) return
+    // While native audio runs, it asks for itself: only it can post the
+    // notification a locked phone needs. If it is refused too, it says so.
+    if (nativeStarted && nativeStatus.value?.state !== 'stopped' && !isRefused(refusal.deviceId)) recheckNativeAudio()
+    else accessRemoved()
   })
 
   // A room removed while this phone was joining it was closed too early to end

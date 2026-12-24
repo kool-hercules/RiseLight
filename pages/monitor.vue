@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
@@ -18,6 +19,7 @@ import NurseryManager from '../components/monitor/NurseryManager.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
+import { useKeepAwake } from '../composables/useKeepAwake'
 import { useWakeLock } from '../composables/useWakeLock'
 
 const viewer = useMonitorViewer()
@@ -105,10 +107,12 @@ const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const keepScreenOn = computed(() => Boolean(viewer.credential.value) && credentialRole.value !== 'monitor' &&
   !viewer.nativeAudio && viewer.error.value !== viewer.accessRemovedMessage)
 const wakeLock = useWakeLock(keepScreenOn)
+// The Android app's own way, as on the night light page.
+const keepAwake = Capacitor.getPlatform() === 'android' ? useKeepAwake(keepScreenOn) : null
 // Not at once: being granted takes a moment, also on coming back to the page.
 const screenMaySleep = ref(false)
 let sleepTimer: ReturnType<typeof setTimeout> | null = null
-watch(() => keepScreenOn.value && !wakeLock.held.value, unheld => {
+watch(() => keepScreenOn.value && !keepAwake?.supported && !wakeLock.held.value, unheld => {
   if (sleepTimer) clearTimeout(sleepTimer)
   sleepTimer = null
   if (unheld) sleepTimer = setTimeout(() => { screenMaySleep.value = true }, 2_000)
@@ -124,6 +128,7 @@ const statusLabel = computed(() => {
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
+  if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
@@ -408,7 +413,7 @@ onBeforeUnmount(() => {
         :current-id="viewer.nurseryId.value"
         :state="viewer.state.value"
         :video-available="viewer.videoAvailable.value"
-        :frozen="viewer.picture.value === 'frozen'"
+        :picture="viewer.picture.value"
         :unavailable="viewer.nurseryUnavailable.value"
         @switch="viewer.switchNursery"
       />

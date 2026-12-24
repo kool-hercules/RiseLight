@@ -1,15 +1,35 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { computed, defineComponent, ref } from 'vue'
 
 // The monitor page with its real viewers, one per room; only LiveKit, the
 // server and Web Audio are made up.
 
+const platform = vi.hoisted(() => ({ name: 'web' }))
+/** The iPhone app's native sound. */
+const native = vi.hoisted(() => {
+  let listener: ((status: unknown) => void) | null = null
+  const playing = { state: 'connected', muted: false, nurseryPresent: true, alerting: false, accessRemoved: false }
+  const done = () => vi.fn(async () => undefined)
+  return {
+    playing,
+    start: vi.fn(async () => playing), stop: done(), recheck: done(), setMuted: done(), setNurseryName: done(),
+    setBackgroundAudio: done(), setBoost: done(), setAudioMode: done(),
+    addListener: vi.fn(async (_event: string, heard: (status: unknown) => void) => { listener = heard; return { remove: done() } }),
+    emit: (status: unknown) => listener?.(status)
+  }
+})
 vi.mock('@capacitor/core', () => ({
-  Capacitor: { getPlatform: () => 'web', isNativePlatform: () => false, isPluginAvailable: () => false },
-  registerPlugin: () => ({})
+  Capacitor: {
+    getPlatform: () => platform.name,
+    isNativePlatform: () => platform.name !== 'web',
+    isPluginAvailable: (name: string) => platform.name === 'ios' && name === 'MonitorAudio'
+  },
+  registerPlugin: () => native
 }))
+const keepAwake = vi.hoisted(() => ({ keepAwake: vi.fn(async () => undefined), allowSleep: vi.fn(async () => undefined) }))
+vi.mock('@capacitor-community/keep-awake', () => ({ KeepAwake: keepAwake }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 
 const liveKit = vi.hoisted(() => {
@@ -90,6 +110,7 @@ class BlockedContext {
 import MonitorPage from '../pages/monitor.vue'
 import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
 import { NURSERY_CHOICE_STORAGE_KEY, useNurseries } from '../composables/useNurseries'
+import { useKeepAwake } from '../composables/useKeepAwake'
 import { MonitorApiError } from '../utils/monitorApi'
 
 enableAutoUnmount(afterEach)
@@ -100,6 +121,7 @@ describe('two rooms with real viewers', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    platform.name = 'web'
     localStorage.clear()
     forgetRefusedDevicesForTests()
     useNurseries().forget()
@@ -141,13 +163,15 @@ describe('two rooms with real viewers', () => {
   const tile = (page: Page, name: string) => page.get(`section[aria-label="${name}"]`)
   const status = (page: Page, name: string) => tile(page, name).get('.room-tile__status').text()
 
-  /** The room's picture and sound arrive. `video.frames` is what the element has shown. */
-  const arrive = async (page: Page, name: string) => {
-    const element = tile(page, name).get('video').element as HTMLVideoElement
+  /** The room's picture and sound arrive, in its tile or the single view. `video.frames` is what the element has shown. */
+  const arrive = async (page: Page, name: string, place: { get: Page['get'] } = tile(page, name), browser: Partial<HTMLVideoElement> = {}) => {
+    const element = place.get('video').element as HTMLVideoElement
     const video = { frames: 0, moving: true, paused: false, kind: 'video', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() }
     Object.defineProperty(element, 'paused', { get: () => video.paused })
     element.getVideoPlaybackQuality = () => ({ totalVideoFrames: video.moving ? ++video.frames : video.frames }) as VideoPlaybackQuality
     element.play = vi.fn(async () => { video.paused = false })
+    // Where this browser differs.
+    for (const [key, value] of Object.entries(browser)) Object.defineProperty(element, key, { value })
     const audio = { kind: 'audio', bytes: 0, mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: audio.bytes += 100 }) }
     const room = roomOf(name.toLowerCase())
     room.emit('trackSubscribed', video, { kind: 'video' })
@@ -234,21 +258,152 @@ describe('two rooms with real viewers', () => {
     expect(page.text()).toContain('This device no longer has access')
   })
 
-  it('and when the half-minute check hears it first', async () => {
-    const page = await openTwo()
-    api.list.mockRejectedValue(new MonitorApiError(401, 'no'))
-    await pass(30_500)
-    expect(page.find('.room-tile').exists()).toBe(false)
-    expect(rooms()).toHaveLength(0)
-    expect(page.text()).toContain('This device no longer has access')
+  describe('a refused half-minute check', () => {
+    const no = () => new MonitorApiError(401, 'no')
+    const lost = 'This device no longer has access'
+
+    it('ends both rooms once a second one, seconds later, is refused too', async () => {
+      const page = await openTwo()
+      api.list.mockRejectedValue(no())
+      await pass(30_500)
+      expect(page.findAll('.room-tile')).toHaveLength(2)
+      await pass(5_000)
+      expect(page.find('.room-tile').exists()).toBe(false)
+      expect(rooms()).toHaveLength(0)
+      expect(page.text()).toContain(lost)
+    })
+
+    it('and the single view', async () => {
+      const page = await openPage()
+      api.list.mockRejectedValue(no())
+      await pass(35_500)
+      expect(rooms()).toHaveLength(0)
+      expect(page.text()).toContain(lost)
+    })
+
+    it.each<[string, () => void]>([
+      ['the list again', () => undefined],
+      ['no network', () => api.list.mockRejectedValueOnce(new TypeError('no network'))],
+      ['a server in trouble', () => api.list.mockRejectedValueOnce(new MonitorApiError(503, 'down'))]
+    ])('ends nothing by itself: then %s', async (_, then) => {
+      const page = await openTwo()
+      const watched = rooms()
+      const asked = api.list.mock.calls.length
+      api.list.mockRejectedValueOnce(no())
+      then()
+      await pass(29_000)
+      expect(api.list.mock.calls.length).toBe(asked)
+      await pass(65_000)
+      expect(rooms()).toEqual(watched)
+      expect(page.findAll('.room-tile')).toHaveLength(2)
+      expect(page.text()).not.toContain(lost)
+    })
+
+    it('says nothing about a phone that has joined again since', async () => {
+      const page = await openPage()
+      api.list.mockRejectedValue(no())
+      await pass(31_000)
+      credential.value = { ...phone, deviceId: 'phone again' }
+      await pass(5_000)
+      expect(rooms()).toHaveLength(1)
+      expect(page.text()).not.toContain(lost)
+    })
+
+    describe('in the iPhone app', () => {
+      beforeEach(() => { platform.name = 'ios' })
+
+      it('has native look for itself, and ends when native is refused', async () => {
+        const page = await openPage()
+        api.list.mockRejectedValueOnce(no())
+        await pass(40_000)
+        expect(native.recheck).not.toHaveBeenCalled()
+        api.list.mockRejectedValue(no())
+        await pass(36_000)
+        expect(native.recheck).toHaveBeenCalled()
+        expect(native.stop).not.toHaveBeenCalled()
+        expect(rooms()).toHaveLength(1)
+        native.emit({ ...native.playing, state: 'stopped', accessRemoved: true })
+        await pass(100)
+        expect(rooms()).toHaveLength(0)
+        expect(page.text()).toContain(lost)
+      })
+
+      it('ends by itself when native has stopped and can\'t say', async () => {
+        const page = await openPage()
+        native.emit({ ...native.playing, state: 'stopped' })
+        api.list.mockRejectedValue(no())
+        await pass(36_000)
+        expect(native.recheck).not.toHaveBeenCalled()
+        expect(page.text()).toContain(lost)
+      })
+    })
   })
 
-  it('hears it in the single view too', async () => {
-    const page = await openPage()
-    api.list.mockRejectedValue(new MonitorApiError(401, 'no'))
-    await pass(30_500)
-    expect(rooms()).toHaveLength(0)
-    expect(page.text()).toContain('This device no longer has access')
+  describe('the single view\'s picture', () => {
+    const header = (page: Page) => page.get('main > header').text()
+    const hide = (hidden: boolean) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    afterEach(() => { Reflect.deleteProperty(document, 'visibilityState') })
+
+    it('says when it is frozen', async () => {
+      const page = await openPage()
+      const { video } = await arrive(page, 'Maya', page)
+      await pass(2_000)
+      expect(header(page)).toContain('Live')
+      video.moving = false
+      await pass(7_000)
+      expect(header(page)).toContain('Picture frozen')
+      expect(page.get('.nursery-switcher [aria-pressed=true]').text()).toContain('Picture frozen')
+      video.moving = true
+      await page.findAll('button').find(button => button.text() === 'Restart picture')!.trigger('click')
+      await pass(1_500)
+      expect(header(page)).toContain('Live')
+    })
+
+    it('is not frozen because the page is hidden, and plays again on return', async () => {
+      const page = await openPage()
+      const { video, element } = await arrive(page, 'Maya', page)
+      await pass(2_000)
+      hide(true)
+      video.moving = false
+      video.paused = true
+      await pass(60_000)
+      expect(header(page)).not.toContain('frozen')
+      expect(element.play).not.toHaveBeenCalled()
+      video.moving = true
+      hide(false)
+      expect(element.play).toHaveBeenCalled()
+      await pass(1_000)
+      expect(header(page)).toContain('Live')
+    })
+
+    it('says it can\'t be checked where frames aren\'t counted', async () => {
+      const page = await openPage()
+      await arrive(page, 'Maya', page, { getVideoPlaybackQuality: undefined, videoWidth: 640, readyState: 4 })
+      for (let second = 0; second < 30; second++) {
+        await pass(1_000)
+        expect(header(page)).not.toMatch(/Live|frozen|No picture/)
+      }
+      expect(header(page)).toContain('picture not checked')
+      expect(page.get('.nursery-switcher [aria-pressed=true]').text()).toContain('Picture not checked')
+      expect(page.find('.nursery-switcher__dot--live').exists()).toBe(false)
+    })
+
+    it('counts frames by callback where the total stays at zero', async () => {
+      const page = await openPage()
+      let callback: (() => void) | null = null
+      await arrive(page, 'Maya', page, {
+        getVideoPlaybackQuality: () => ({ totalVideoFrames: 0 }) as VideoPlaybackQuality,
+        requestVideoFrameCallback: next => { callback = next as never; return 1 },
+        cancelVideoFrameCallback: () => undefined
+      })
+      for (let i = 0; i < 20; i++) { callback!(); await pass(500) }
+      expect(header(page)).toContain('Live')
+      await pass(7_000)
+      expect(header(page)).toContain('Picture frozen')
+    })
   })
 
   it.each([new TypeError('no network'), new MonitorApiError(503, 'down'), new MonitorApiError(403, 'not that')])('keeps watching when that check fails otherwise: %s', async cause => {
@@ -294,6 +449,37 @@ describe('two rooms with real viewers', () => {
       await page.get('.room-tile__picture').trigger('click')
       await pass(100)
       expect(page.text()).not.toContain('turn its screen off')
+    })
+
+    it('is left to the iPhone app\'s own habit, and nothing is claimed about it', async () => {
+      platform.name = 'ios'
+      const page = await openPage()
+      await pass(5_000)
+      expect(wakeLock.request).not.toHaveBeenCalled()
+      expect(keepAwake.keepAwake).not.toHaveBeenCalled()
+      expect(keepAwake.allowSleep).not.toHaveBeenCalled()
+      expect(page.text()).not.toContain('turn its screen off')
+    })
+
+    it('is kept on natively in the Android app, also across to and from the night light', async () => {
+      platform.name = 'android'
+      wakeLock.request.mockRejectedValue(new Error('no'))
+      const light = () => mount(defineComponent({ setup() { useKeepAwake(computed(() => true)); return () => null } }))
+      const before = light()
+      const page = await openPage()
+      // The new page starts before the old one ends.
+      before.unmount()
+      await pass(5_000)
+      expect(keepAwake.keepAwake).toHaveBeenCalledTimes(2)
+      expect(keepAwake.allowSleep).not.toHaveBeenCalled()
+      expect(page.text()).not.toContain('turn its screen off')
+      const after = light()
+      page.unmount()
+      await flushPromises()
+      expect(keepAwake.allowSleep).not.toHaveBeenCalled()
+      after.unmount()
+      await flushPromises()
+      expect(keepAwake.allowSleep).toHaveBeenCalledTimes(1)
     })
   })
 })

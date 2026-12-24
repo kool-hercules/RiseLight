@@ -29,12 +29,16 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.sound) {
     if (facts.picture === 'frozen') return { label: 'Picture frozen', tone: 'bad' }
     if (facts.picture === 'waiting') return { label: 'Waiting for picture', tone: 'waiting' }
+    if (facts.picture === 'unchecked') {
+      return { label: facts.microphone === 'live' ? 'Picture not checked' : 'Picture and microphone not checked', tone: 'waiting' }
+    }
     if (facts.picture !== 'moving') return { label: 'Sound only, no picture', tone: 'waiting' }
     return facts.microphone === 'live' ? { label: 'Live', tone: 'good' } : { label: 'Microphone not checked', tone: 'waiting' }
   }
+  const seen = facts.picture === 'moving' || facts.picture === 'unchecked'
   // The list is checked every half minute, so something still arriving outranks it.
-  if (facts.off && facts.picture !== 'moving') return { label: 'Off', tone: 'bad' }
-  return facts.heardBefore ? { label: 'No sound arriving', tone: 'bad' } : { label: facts.picture === 'moving' ? 'Waiting for sound' : 'Waiting for the iPad', tone: 'waiting' }
+  if (facts.off && !seen) return { label: 'Off', tone: 'bad' }
+  return facts.heardBefore ? { label: 'No sound arriving', tone: 'bad' } : { label: seen ? 'Waiting for sound' : 'Waiting for the iPad', tone: 'waiting' }
 }
 
 export type SoundChoice = 'both' | string

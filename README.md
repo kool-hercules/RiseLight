@@ -160,8 +160,10 @@ A family can have several nurseries, each with its own device:
 - **What "Live" means.** New frames are arriving. After 5 seconds without one,
   the monitor says **Picture frozen**. With two rooms it also means that the
   microphone was really heard; where a browser can't measure that (before the
-  first tap, or without Web Audio), it says **Microphone not checked**.
-- **The screen stays on** while a browser has the monitor open. If the browser
+  first tap, or without Web Audio), it says **Microphone not checked**. A
+  browser that doesn't count frames gets **Picture not checked**.
+- **The screen stays on** while a browser or the Android app has the monitor
+  open. If the browser
   refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
   **•••** or in Settings > Nurseries on their phone, and confirms. Its device

@@ -11,6 +11,8 @@ describe('what a room says about itself', () => {
     ['Sound only, no picture', { picture: 'missing' }],
     ['Waiting for picture', { picture: 'waiting' }],
     ['Picture frozen', { picture: 'frozen' }],
+    ['Picture not checked', { picture: 'unchecked' }],
+    ['Picture and microphone not checked', { picture: 'unchecked', microphone: 'unknown' }],
     ['Microphone not checked', { microphone: 'unknown' }],
     ['No sound arriving', { sound: false }],
     ['Waiting for sound', { sound: false, heardBefore: false }],
@@ -25,7 +27,7 @@ describe('what a room says about itself', () => {
 
   it('is only ever good when the picture moves and a working microphone is heard', () => {
     for (const state of ['connected', 'connecting', 'reconnecting', 'offline', 'error', 'disabled'] as const) {
-      for (const picture of ['none', 'waiting', 'missing', 'frozen', 'moving'] as const) for (const sound of [true, false]) for (const microphone of ['live', 'dead', 'unknown'] as const) {
+      for (const picture of ['none', 'waiting', 'missing', 'frozen', 'unchecked', 'moving'] as const) for (const sound of [true, false]) for (const microphone of ['live', 'dead', 'unknown'] as const) {
         const good = roomStatus(facts({ state, picture, sound, microphone })).tone === 'good'
         expect(good).toBe(state === 'connected' && picture === 'moving' && sound && microphone === 'live')
       }

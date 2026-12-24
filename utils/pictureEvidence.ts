@@ -9,13 +9,21 @@ const LATE_LOOK_MS = 3_000
 
 /**
  * waiting: a track is there, but no new frame yet. missing: and none ever came.
- * frozen: what is on screen is old.
+ * frozen: what is on screen is old. unchecked: there is a picture, but this
+ * browser doesn't count its frames, so nobody can say whether it moves.
  */
-export type PictureState = 'waiting' | 'moving' | 'missing' | 'frozen'
+export type PictureState = 'waiting' | 'moving' | 'missing' | 'frozen' | 'unchecked'
+
+export interface PictureLook {
+  /** Frames shown so far; null where the browser has no way to count them. */
+  frames: number | null
+  /** The element has something to show. */
+  picture: boolean
+  paused: boolean
+}
 
 export interface PictureEvidence {
-  /** One look at the frames shown so far (null where the browser doesn't count them). */
-  look(frames: number | null, paused: boolean, now: number): PictureState
+  look(seen: PictureLook, now: number): PictureState
   /** The page was away, so frames may rightly have stopped: give them time to come back. */
   returned(): void
 }
@@ -24,29 +32,34 @@ export interface PictureEvidence {
 export const createPictureEvidence = (): PictureEvidence => {
   let state: PictureState = 'waiting'
   let baseline: number | null = null
+  let counted = false
   let shown = false
   let since: number | null = null
   let lastLook = 0
 
   return {
-    look(frames, paused, now) {
+    look({ frames, picture, paused }, now) {
       const late = since === null || now - lastLook > LATE_LOOK_MS
       lastLook = now
-      // Not counted by this browser: only a pause can be told.
-      const fresh = !late && !paused && (frames === null || (baseline !== null && frames > baseline))
+      const fresh = !late && !paused && frames !== null && baseline !== null && frames > baseline
       // Fewer than before is a new stream, which proves nothing yet.
       baseline = frames
+      if (frames) counted = true
+      if (picture) shown = true
       if (fresh) {
         shown = true
         since = now
-        state = 'moving'
-      } else if (late) {
-        since = now
-        if (state === 'moving') state = 'waiting'
-      } else if ((paused && state === 'moving') || now - since! >= FROZEN_AFTER_MS) {
-        state = shown ? 'frozen' : 'missing'
+        return state = 'moving'
       }
-      return state
+      if (late) {
+        since = now
+        return state = state === 'frozen' ? state : 'waiting'
+      }
+      const live = state === 'moving' || state === 'unchecked'
+      if (!(paused && live) && now - since! < FROZEN_AFTER_MS) return state
+      if (!shown) return state = 'missing'
+      // Never one frame counted, though there is a picture: the count is what's missing.
+      return state = counted || paused ? 'frozen' : 'unchecked'
     },
     returned() {
       since = null
