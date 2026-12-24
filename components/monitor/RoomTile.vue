@@ -169,7 +169,8 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 .room-tile { @apply relative min-w-0 min-h-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; }
 .room-tile--large { flex-grow: 4; }
 .room-tile--small { flex-grow: 1; }
-.room-tile--warning { box-shadow: inset 0 0 0 3px #dc2626; }
+/* Over the picture, which would hide it. */
+.room-tile--warning::after { content: ''; @apply absolute inset-0 rounded-2xl pointer-events-none; box-shadow: inset 0 0 0 3px #dc2626; }
 .room-tile__picture { @apply absolute inset-0 w-full h-full; touch-action: manipulation; }
 .room-tile__picture:focus-visible { outline: 2px solid #60a5fa; outline-offset: -4px; }
 .room-tile__frame { @apply absolute inset-0 flex overflow-hidden; container-type: size; }

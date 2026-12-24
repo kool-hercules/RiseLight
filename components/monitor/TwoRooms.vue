@@ -162,6 +162,7 @@ onBeforeUnmount(() => {
   .two-rooms__summary, .two-rooms__unblock { order: 2; }
   .two-rooms__summary { @apply text-left; }
   .two-rooms__unblock { @apply h-9 max-w-none; }
-  .two-rooms__note { order: 3; }
+  /* As wide as the buttons above it, never wider: that would squeeze the sound choice. */
+  .two-rooms__note { order: 3; width: 0; min-width: 100%; }
 }
 </style>
