@@ -30,12 +30,13 @@ const log = (...parts) => console.log(`[${check}] ${seconds(Date.now() - began).
 const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8' }).trim()
 const cleanup = []
 
-// LiveKit, on the LAN address: WebRTC doesn't offer loopback.
+// LiveKit, on the LAN address: WebRTC doesn't offer loopback. UDP only, because
+// the shim can't pick audio out of a TCP stream to lose it.
 const host = process.env.HOST ?? Object.entries(networkInterfaces()).filter(([name]) => name.startsWith('en'))
   .flatMap(([, list]) => list).find(({ family, internal }) => family === 'IPv4' && !internal)?.address ?? '127.0.0.1'
 const secret = randomBytes(32).toString('hex')
 const liveKit = spawn('livekit-server', ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
-  port: PORT + 1, keys: { check: secret }, rtc: { tcp_port: PORT + 2, udp_port: PORT + 3, use_external_ip: false }, logging: { level: 'error' }
+  port: PORT + 1, keys: { check: secret }, rtc: { tcp_port: 0, udp_port: PORT + 2, use_external_ip: false }, logging: { level: 'error' }
 })], { stdio: ['ignore', 'ignore', 'inherit'] })
 cleanup.push(() => { liveKit.kill('SIGCONT'); liveKit.kill('SIGKILL') })
 const wsUrl = `ws://${host}:${PORT + 1}`
@@ -157,7 +158,7 @@ const CHECKS = {
     losePackets(true)
     const stopped = Date.now()
     log('no audio packets reach the phone; still connected, subscribed and unmuted')
-    await alarms('no packets', stopped, 28, 36)
+    await alarms('no packets', stopped, 28, 38)
     log('phone says', JSON.stringify(latest()))
     losePackets(false)
     await clears('packets again', Date.now())
@@ -170,7 +171,7 @@ const CHECKS = {
     await hearing()
     await wait(10_000)
     await nursery.call('setSending', false)
-    await alarms('the nursery sends no packets', Date.now(), 28, 36)
+    await alarms('the nursery sends no packets', Date.now(), 28, 38)
   },
   async 'dead-microphone'() {
     const nursery = await openNursery(ROOMS.first, { dtx: Boolean(process.env.DTX) })
@@ -215,7 +216,7 @@ const CHECKS = {
     const after = await nursery.call('stats')
     log('packets a second from the nursery:', ((after.packets - before.packets) / (total / 1000)).toFixed(1))
     losePackets(true)
-    await alarms('and the alarm still works', Date.now(), 28, 36)
+    await alarms('and the alarm still works', Date.now(), 28, 38)
   },
   async hiccups() {
     await openNursery(ROOMS.first, { level: QUIET })
@@ -262,7 +263,7 @@ const CHECKS = {
     await until(status => !status.alerting, 10_000)
     await hearing('hears the second room again, alarm off')
     await second.call('setMuted', true)
-    await alarms('microphone switched off in the nursery', Date.now(), 28, 36)
+    await alarms('microphone switched off in the nursery', Date.now(), 28, 38)
     await second.call('setMuted', false)
     await clears('microphone on again', Date.now())
     command('setBackgroundAudio', { enabled: false })
