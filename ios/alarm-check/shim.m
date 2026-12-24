@@ -1,0 +1,94 @@
+// Loaded into the app by run.mjs, in the simulator only. The app itself is
+// unchanged.
+#import <AVFAudio/AVFAudio.h>
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <sys/socket.h>
+#import <unistd.h>
+
+// 1. While the file named by ALARM_CHECK_DROP exists, incoming media packets
+// vanish. ICE, DTLS, RTCP and signaling still get through, so everything stays
+// connected and subscribed. While the same name with "-udp" exists, everything
+// over UDP vanishes: a network that lets nothing but signaling through. TCP is
+// read with recv(), which this leaves alone.
+static const char *dropFlag, *udpFlag;
+
+static BOOL dropped(int fd, const uint8_t *packet, ssize_t length) {
+    int type = 0;
+    socklen_t size = sizeof type;
+    if (!dropFlag || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_DGRAM) return NO;
+    if (access(udpFlag, F_OK) == 0) return YES;
+    // RTP version 2 and not RTCP (RFC 5761).
+    if (length < 12 || packet[0] >> 6 != 2 || (packet[1] >= 192 && packet[1] <= 223)) return NO;
+    return access(dropFlag, F_OK) == 0;
+}
+
+__attribute__((constructor)) static void readFlags(void) {
+    const char *flag = getenv("ALARM_CHECK_DROP");
+    if (!flag) return;
+    asprintf((char **)&udpFlag, "%s-udp", flag);
+    dropFlag = strdup(flag);
+}
+
+static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
+    socklen_t nameLength = message->msg_namelen;
+    socklen_t controlLength = message->msg_controllen;
+    for (;;) {
+        message->msg_namelen = nameLength;
+        message->msg_controllen = controlLength;
+        ssize_t length = recvmsg(fd, message, flags);
+        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length)) return length;
+    }
+}
+
+#define INTERPOSE(replacement, original) \
+    __attribute__((used)) static struct { const void *new; const void *old; } interpose_##original \
+    __attribute__((section("__DATA,__interpose"))) = { (const void *)replacement, (const void *)original };
+INTERPOSE(checked_recvmsg, recvmsg)
+
+// 2. While the same name with "-call" exists, the app is told that a phone call
+// interrupted its audio, as iOS would; when it goes, that the call ended. The
+// audio itself is not touched, which a real call would do.
+__attribute__((constructor)) static void simulateCalls(void) {
+    static dispatch_source_t timer;
+    static BOOL inCall;
+    if (!getenv("ALARM_CHECK_DROP")) return;
+    NSString *flag = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-call"];
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        BOOL now = access(flag.fileSystemRepresentation, F_OK) == 0;
+        if (now == inCall) return;
+        inCall = now;
+        [NSNotificationCenter.defaultCenter postNotificationName:AVAudioSessionInterruptionNotification object:AVAudioSession.sharedInstance userInfo:@{
+            AVAudioSessionInterruptionTypeKey: @(now ? AVAudioSessionInterruptionTypeBegan : AVAudioSessionInterruptionTypeEnded)
+        }];
+    });
+    dispatch_resume(timer);
+}
+
+// 3. With a VPN on the Mac,
+// WebRTC in a simulator offers nothing but the VPN's address, which can't reach
+// a server on the same Mac. This tells it to leave the VPN out.
+
+@interface NSObject (FactoryOptions)
+@property(nonatomic) BOOL ignoreVPNNetworkAdapter;
+- (void)setOptions:(id)options;
+@end
+
+typedef id (*Create)(id, SEL, id, id, id);
+static Create original;
+
+static id create(id factory, SEL selector, id configuration, id constraints, id delegate) {
+    id options = [NSClassFromString(@"LKRTCPeerConnectionFactoryOptions") new];
+    [options setIgnoreVPNNetworkAdapter:YES];
+    [factory setOptions:options];
+    return original(factory, selector, configuration, constraints, delegate);
+}
+
+__attribute__((constructor)) static void install(void) {
+    Method method = class_getInstanceMethod(NSClassFromString(@"LKRTCPeerConnectionFactory"), NSSelectorFromString(@"peerConnectionWithConfiguration:constraints:delegate:"));
+    if (!method) { NSLog(@"alarm-check: WebRTC not found, VPN not skipped"); return; }
+    original = (Create)method_getImplementation(method);
+    method_setImplementation(method, (IMP)create);
+}
