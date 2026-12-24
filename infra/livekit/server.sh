@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Creates and reaches RiseLight's media server from the owner's Mac.
 #
+#   ./server.sh login                  sign in through the browser, with only the access needed
 #   ./server.sh create                 one $6 server in San Francisco, set up and firewalled
 #   ./server.sh allow-me               let this network's address in for SSH (it changes)
 #   ./server.sh check                  is it healthy, is the certificate real, how full is it
@@ -8,7 +9,7 @@
 #   ./server.sh app-keys FILE          save the three settings the app needs, without showing them
 #   ./server.sh ssh [COMMAND]
 #
-# Needs doctl, signed in with `doctl auth login` (opens the browser).
+# Needs doctl (brew install doctl).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -21,6 +22,8 @@ FOLDER=/opt/riselight-livekit
 KEY="${RISELIGHT_SSH_KEY:-$HOME/.ssh/riselight_livekit}"
 KNOWN_HOSTS="$KEY.known_hosts"
 
+# Always this sign-in, never another DigitalOcean account's.
+doctl() { command doctl --context "$NAME" "$@"; }
 fail() { echo "$*" >&2; exit 1; }
 droplet() { doctl compute droplet list --format ID,Name,PublicIPv4 --no-header | awk -v name="$NAME" -v field="$1" '$2 == name { print $field }'; }
 address() {
@@ -117,9 +120,15 @@ app_keys() {
   echo "Saved to $1, readable only by you. Delete it when you are done."
 }
 
+# Enough to create and find a server, but not to delete anything or see bills.
+login() {
+  doctl auth login "$@" --scopes 'account:read actions:read droplet:create droplet:read firewall:create firewall:read firewall:update image:read regions:read sizes:read ssh_key:create ssh_key:read tag:create tag:read'
+}
+
 command="${1:-}"
 shift || true
 case "$command" in
+  login) login "$@" ;;
   create) create ;;
   allow-me) firewall; echo 'This network can reach the server by SSH.' ;;
   check) check ;;
@@ -127,5 +136,5 @@ case "$command" in
   app-keys) app_keys "$@" ;;
   ssh) remote "$@" ;;
   first-boot) first_boot ;;
-  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 1 ;;
+  *) sed -n '2,13s/^# \{0,1\}//p' server.sh; exit 1 ;;
 esac

@@ -7,7 +7,8 @@ certificates and port 443. Why, what it costs and how to move over:
 ## Set up a server
 
 ```sh
-brew install doctl && doctl auth login    # signs in through the browser
+brew install doctl
+./server.sh login     # opens the browser; asks for no more access than it needs
 ./server.sh create
 ```
 

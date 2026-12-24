@@ -13,7 +13,11 @@ signs in on their own Mac; the tools use that sign-in.
 
 1. Sign in at cloud.digitalocean.com, in Chrome on the Mac.
 2. Left menu: **Billing**, then **Add Payment Method**. Enter the card and save. Skip offers for credits, backups or support plans.
-3. Later, when a browser page asks to let **doctl** use the account: check it says DigitalOcean, then approve. This replaces copying a key.
+3. Later, a page titled **"doctl is requesting permission to access your account"**
+   opens. Check it lists only: account, actions, image, regions and sizes (read);
+   droplet, ssh_key and tag (create, read); firewall (create, read, update). The team is
+   **My Team**. Click **Authorize**. It can't delete anything or see billing. The page is
+   valid for five minutes, so be at the Mac for it.
 
 **UptimeRobot (the alarm if the server stops, free)**
 
@@ -38,7 +42,7 @@ signs in on their own Mac; the tools use that sign-in.
 
 ```sh
 brew install doctl
-doctl auth login                       # opens the browser
+infra/livekit/server.sh login          # opens the browser
 infra/livekit/server.sh create         # about five minutes
 ```
 
@@ -57,23 +61,21 @@ wait for the phone, then `docker compose up -d --wait` the same way and wait for
 A second Netlify site with its own empty Neon database. Never a Neon branch or
 copy of the live database: those hold real family data.
 
-| | Fits the free plan? |
-|---|---|
-| Neon | Yes. A new project has its own allowance (100 compute hours, 1 GB), so it can't use up the live one's |
-| Netlify | Yes by size, **but the allowance is shared by every site in the account**: 100 GB, 125,000 function calls and 300 build minutes a month. If tests used it all up, the live site could stop too |
+Neon gives each project its own allowance, so the test one can't use up the live one's.
+Netlify's (100 GB, 300 build minutes and 125,000 function calls a month) is **shared by every
+site in the account**, so:
 
-The five-minute sweep makes about 9,000 calls a month and a night's test a few
-hundred. The site is built on the Mac, so it uses no build minutes. The risk to the live site is
-small but not zero, so it needs the owner's yes. The way to avoid it entirely is a
-separate Netlify account.
+- The test site isn't connected to GitHub, and is built on the Mac. It deploys only when someone runs the command, and uses no build minutes.
+- Look at **Usage & billing** before and after each session. Stop if any allowance passes 25%.
+- Between sessions, stop the five-minute sweep (about 9,000 calls a month) by taking the published site down.
 
 Setup, in an empty folder with its own clone, so the live site's link is never in reach:
 
 ```sh
 umask 077
 npx neon login
-npx neon projects create --name riselight-test --region-id aws-us-west-2
-netlify sites:create --name <test name> --account-slug <account>     # not connected to GitHub
+npx neon projects create --name riselight-test --region-id aws-us-east-2 --pg-version 18   # as live
+netlify sites:create --name <test name> --account-slug <account> --disable-linking   # not connected to GitHub
 export NETLIFY_SITE_ID=<the new site's id>                           # every command below uses this
 infra/livekit/server.sh app-keys test.env
 # Add to test.env, without printing them: DATABASE_URL (from `npx neon connection-string
@@ -118,15 +120,17 @@ security update in between.
 
 ## 5. Rehearse the switch and the way back
 
-On the test copy only. The "old" side is a separate LiveKit Cloud *test* project, never
-the live one. First check that its use can't count against the live project's allowance.
+On the test copy only. LiveKit's free allowance is shared by all of a person's free
+projects, so a LiveKit Cloud test project could use up the live app's. The "old" side
+is instead a second LiveKit on the same server, under its own name, keys and
+ports. That tests every step except LiveKit Cloud itself, which the app uses today.
 
-1. Start on the old side: `LIVEKIT_URL` and keys of the test project, and
-   `LIVEKIT_EXTRA_ORIGINS=wss://live.<domain>`. Deploy. Open the nursery and two phones, on web and in the app.
+1. Start on the old side: `LIVEKIT_URL` and keys of the second LiveKit, and both
+   addresses in `LIVEKIT_EXTRA_ORIGINS`. Deploy. Open the nursery and two phones, on web and in the app.
 2. Leave the nursery page open. **Do not reload it from here on.** Note the time.
 3. **Switch:** import the new server's three settings, deploy, then delete the old
    rooms (`lk room list`, `lk room delete <name>`). Time from the deletion until every device has sound.
-4. Check: the server's room list shows the nursery and both phones; the old project's list is empty; removing a phone works.
+4. Check: the server's room list shows the nursery and both phones; the old side's list is empty; removing a phone works.
 5. Skip the room deletion once, on purpose, and see that a phone that reconnects can't find the nursery. That proves why the step matters.
 6. **Way back:** import the old settings, deploy, delete the rooms on the new server. Time it.
 7. **Way back with the server dead:** stop the server first, then only change the settings and deploy.
