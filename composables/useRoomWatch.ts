@@ -1,6 +1,6 @@
 import { onBeforeUnmount, readonly, ref } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
-import { createSoundEvidence, WARN_AFTER_MS, type SoundReceived } from '../utils/soundEvidence'
+import { createSoundEvidence, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
 
 const LOOK_EVERY_MS = 1_000
 
@@ -14,9 +14,9 @@ export const useRoomWatch = (room: {
   soundReceived: () => Promise<SoundReceived | null>
 }) => {
   const evidence = createSoundEvidence()
-  /** Sound from a live microphone is reaching this phone now. */
+  /** Sound is reaching this phone now, and not from a microphone known to be dead. */
   const arriving = ref(false)
-  const microphoneDead = ref(false)
+  const microphone = ref<Microphone>('unknown')
   /** Since when nothing has been received, once that is long enough to warn about. */
   const lostSince = ref<Date | null>(null)
   /** It was received at some point since this view opened. */
@@ -34,8 +34,8 @@ export const useRoomWatch = (room: {
     if (stopped) return
     const now = Date.now()
     evidence.record(room.state.value === 'connected' ? sample : null, now)
-    microphoneDead.value = evidence.isMicrophoneDead(now)
-    arriving.value = evidence.isArriving(now) && !microphoneDead.value
+    microphone.value = evidence.microphone(now)
+    arriving.value = evidence.isArriving(now) && microphone.value !== 'dead'
     if (arriving.value) {
       lastReceived = now
       everReceived.value = true
@@ -53,7 +53,7 @@ export const useRoomWatch = (room: {
 
   return {
     arriving: readonly(arriving),
-    microphoneDead: readonly(microphoneDead),
+    microphone: readonly(microphone),
     lostSince: readonly(lostSince),
     everReceived: readonly(everReceived)
   }

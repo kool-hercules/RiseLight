@@ -20,10 +20,13 @@ interface FakeViewer {
   error: Ref<string | null>
   audioBlocked: Ref<boolean>
   videoAvailable: Ref<boolean>
+  picture: Ref<string>
+  resumePicture: ReturnType<typeof vi.fn>
   soundAvailable: Ref<boolean>
   nurseryUnavailable: Ref<boolean>
   bytes: number | 'fails' | 'hangs'
   stalled: boolean
+  peak: number | null
   setMuted: ReturnType<typeof vi.fn>
   enableAudio: ReturnType<typeof vi.fn>
 }
@@ -36,7 +39,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
       id: nursery.id,
       state: ref('connected'), error: ref(null), audioBlocked: ref(false), videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
       nurseryUnavailable: ref(false), nurseryName: ref(nursery.displayName), accessRemovedMessage: 'refused',
-      bytes: 0 as FakeViewer['bytes'], stalled: false,
+      picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(),
+      bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
       connect: vi.fn(async () => undefined), setMuted: vi.fn(), setListenBoost: vi.fn(),
       setVideoElement: vi.fn(), setAudioElement: vi.fn(), enableAudio: vi.fn(async () => undefined),
       soundReceived: async () => {
@@ -44,7 +48,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
         if (viewer.bytes === 'fails') throw new Error('gone')
         if (viewer.bytes === 'hangs') return new Promise<never>(() => undefined)
         if (!viewer.stalled) viewer.bytes += 100
-        return { bytes: viewer.bytes, peak: 0.01 }
+        return { bytes: viewer.bytes, peak: viewer.peak }
       }
     }
     viewers.set(nursery.id, viewer)
@@ -53,7 +57,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
 }))
 
 import TwoRooms from '../components/monitor/TwoRooms.vue'
-import { TWO_ROOMS_IN_IPHONE_APP, twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
+import { TWO_ROOMS_IN_APPS, twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import { useNurseries } from '../composables/useNurseries'
 
 enableAutoUnmount(afterEach)
@@ -148,7 +152,7 @@ describe('two rooms on one screen', () => {
     const wrapper = await open()
     viewer('maya').soundAvailable.value = false
     await nextTick()
-    expect(summary(wrapper)).toBe('Hearing Leo. No sound from Maya')
+    expect(summary(wrapper)).toBe('No sound from Maya. Hearing Leo')
     viewer('leo').state.value = 'reconnecting'
     await nextTick()
     expect(summary(wrapper)).toBe('No sound from Maya or Leo right now')
@@ -184,6 +188,30 @@ describe('two rooms on one screen', () => {
     await nextTick()
     await wrapper.findAll('button').find(button => button.text() === 'One room')!.trigger('click')
     expect(wrapper.emitted('single')).toEqual([[leo]])
+  })
+
+  it('says when a picture is frozen, by room, and a tap tries it again', async () => {
+    const wrapper = await open()
+    expect(tile(wrapper, 'Maya').find('.room-tile__retry').exists()).toBe(false)
+    viewer('maya').picture.value = 'frozen'
+    await nextTick()
+    expect(status(wrapper, 'Maya')).toBe('Picture frozen')
+    expect(status(wrapper, 'Leo')).toBe('Live')
+    await tile(wrapper, 'Maya').get('.room-tile__retry').trigger('click')
+    await tile(wrapper, 'Maya').get('.room-tile__picture').trigger('click')
+    expect(viewer('maya').resumePicture).toHaveBeenCalledTimes(2)
+    expect(viewer('leo').resumePicture).not.toHaveBeenCalled()
+  })
+
+  it('doesn\'t call a room live or heard while its microphone can\'t be checked', async () => {
+    const wrapper = await open()
+    viewer('leo').peak = null
+    await pass(1_000)
+    expect(status(wrapper, 'Leo')).toBe('Microphone not checked')
+    expect(tile(wrapper, 'Leo').get('.room-tile__sound').text()).toBe('Playing')
+    expect(summary(wrapper)).toBe("Hearing Maya. Playing Leo, but this phone can't check the microphone")
+    await pass(60_000)
+    expect(tile(wrapper, 'Leo').find('[role=alert]').exists()).toBe(false)
   })
 
   it('enlarges a tapped room and goes back on the next tap', async () => {
@@ -250,10 +278,10 @@ describe('which two rooms', () => {
     }
   })
 
-  it('stays off in the iPhone app, even if it was left on', () => {
+  it.each(['ios', 'android'])('stays off in the %s app, even if it was left on', name => {
     useTwoRooms().start('phone', 'maya', family)
-    platform.name = 'ios'
-    expect(TWO_ROOMS_IN_IPHONE_APP).toBe(false)
+    platform.name = name
+    expect(TWO_ROOMS_IN_APPS).toBe(false)
     expect(twoRoomsAvailable()).toBe(false)
     expect(useTwoRooms().restore('phone')).toBe(false)
     expect(useTwoRooms().start('phone', 'maya', family)).toBe(false)

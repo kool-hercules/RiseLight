@@ -16,6 +16,7 @@ import {
   type ListenGraph
 } from '../utils/listenBoost'
 import { useMonitorCredential } from './useMonitorCredential'
+import { usePictureWatch } from './usePictureWatch'
 import { readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
@@ -118,11 +119,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   let attempt = 0
   let disposed = false
 
+  const pictureWatch = usePictureWatch(() => videoElement)
+
   const attachTrack = (track: RoomTrack): void => {
     if (track.kind === 'video') {
       videoTrack = track
       videoAvailable.value = true
       if (videoElement) videoTrack.attach(videoElement)
+      pictureWatch.start()
     } else {
       audioTrack = track
       soundAvailable.value = true
@@ -200,6 +204,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (track === videoTrack) {
       videoTrack = null
       videoAvailable.value = false
+      pictureWatch.stop()
     }
     if (track === audioTrack) {
       audioTrack = null
@@ -355,6 +360,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (!list.nurseries.some(nursery => nursery.id === id)) void connect()
   })
 
+  // The list is asked for every half minute, so it can hear before this
+  // connection does that the phone's access has ended.
+  watch(() => nurseries.refusedDevice.value, refused => {
+    if (refused && refused === credentials.credential.value?.deviceId) accessRemoved()
+  })
+
   // A room removed while this phone was joining it was closed too early to end
   // this connection, and the list may have been read before that. So look again
   // once connected; the watch above does the rest.
@@ -384,6 +395,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     videoTrack?.detach()
     audioTrack?.detach()
     videoTrack = null
+    pictureWatch.stop()
     audioTrack = null
     soundAvailable.value = false
     disconnectListenGraph()
@@ -638,7 +650,13 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (audioElement) audioElement.muted = value
   }
 
+  /** Plays the picture again if the browser paused it; call it from a tap. */
+  const resumePicture = (): void => {
+    if (videoElement && videoTrack) void videoElement.play().catch(() => undefined)
+  }
+
   const enableAudio = async (): Promise<void> => {
+    resumePicture()
     if (nativeAudio) {
       const credential = credentials.credential.value
       if (removedNursery.value) return
@@ -660,7 +678,11 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     audioBlocked.value = false
   }
 
-  const handleVisibility = (): void => source?.setPictureWanted(pictureWanted())
+  const handleVisibility = (): void => {
+    source?.setPictureWanted(pictureWanted())
+    // Phones pause the picture of a page that was away.
+    if (pictureWanted()) resumePicture()
+  }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibility)
   onBeforeUnmount(() => {
     disposed = true
@@ -680,6 +702,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     muted: readonly(muted),
     audioBlocked: readonly(audioBlocked),
     videoAvailable: readonly(videoAvailable),
+    /** Whether the picture on screen is moving; a track alone doesn't say so. */
+    picture: pictureWatch.picture,
+    resumePicture,
     soundAvailable: readonly(soundAvailable),
     nativeAudio,
     nativeStatus: readonly(nativeStatus),

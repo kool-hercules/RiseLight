@@ -1,6 +1,6 @@
 import { readonly, ref } from 'vue'
 import type { DeviceCredential, Nursery, NurseryList, RemovedNursery } from '../types/monitor'
-import { getNurseries, removeNursery, renameNursery } from '../utils/monitorApi'
+import { getNurseries, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
 import { getBrowserStorage } from '../utils/safeStorage'
 
 // The family's nurseries, and which one this phone last chose. Which room is
@@ -12,6 +12,8 @@ export type NurseryChoice = Pick<Nursery, 'id' | 'displayName'>
 export const NURSERY_CHOICE_STORAGE_KEY = 'riselight-monitor-nursery-v1'
 
 const list = ref<NurseryList | null>(null)
+/** The device the server no longer knows, as the list was told. Every viewer using it stops (useMonitorViewer). */
+const refusedDevice = ref<string | null>(null)
 let latestRefresh = 0
 
 /** The room this device chose, or null for its home nursery. A choice made under an earlier pairing doesn't count. */
@@ -62,7 +64,11 @@ export const readRemovedNursery = (deviceId: string): { name: string | null } | 
 const refresh = async (credential: DeviceCredential | null): Promise<void> => {
   if (!credential) return
   const current = ++latestRefresh
-  const next = await getNurseries(credential)
+  const next = await getNurseries(credential).catch((cause: unknown) => {
+    // Only the server's own refusal: no network, or a server in trouble, says nothing about access.
+    if (cause instanceof MonitorApiError && cause.status === 401) refusedDevice.value = credential.deviceId
+    throw cause
+  })
   // A server from before nurseries answers with something else entirely.
   if (current === latestRefresh && Array.isArray(next.nurseries)) list.value = next
 }
@@ -83,6 +89,7 @@ const remove = async (id: string, credential: DeviceCredential): Promise<Removed
 const forget = (): void => {
   latestRefresh++
   list.value = null
+  refusedDevice.value = null
   try {
     getBrowserStorage()?.removeItem(NURSERY_CHOICE_STORAGE_KEY)
   } catch {
@@ -90,4 +97,4 @@ const forget = (): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), refresh, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), refusedDevice: readonly(refusedDevice), refresh, rename, remove, forget })

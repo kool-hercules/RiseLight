@@ -44,17 +44,17 @@ describe('proof that a room can be heard', () => {
   const run = (peak: number | null, seconds: number) => {
     const evidence = createSoundEvidence()
     for (let s = 0; s <= seconds; s++) evidence.record({ bytes: 100 * (s + 1), peak }, s * 1_000)
-    return evidence.isMicrophoneDead(seconds * 1_000)
+    return evidence.microphone(seconds * 1_000)
   }
 
   it('calls a microphone dead after ten seconds of digital silence', () => {
-    expect(run(0, MICROPHONE_WINDOW_MS / 1_000 - 1)).toBe(false)
-    expect(run(0, MICROPHONE_WINDOW_MS / 1_000)).toBe(true)
+    expect(run(0, MICROPHONE_WINDOW_MS / 1_000 - 1)).toBe('unknown')
+    expect(run(0, MICROPHONE_WINDOW_MS / 1_000)).toBe('dead')
   })
 
   it('never does so for a quiet room, or where loudness can\'t be measured', () => {
-    expect(run(QUIET, 600)).toBe(false)
-    expect(run(null, 600)).toBe(false)
+    expect(run(QUIET, 600)).toBe('live')
+    expect(run(null, 600)).toBe('unknown')
   })
 
   it('takes one sound as proof of life, and does not blame the microphone for a lost connection', () => {
@@ -62,8 +62,8 @@ describe('proof that a room can be heard', () => {
     for (let s = 0; s <= 9; s++) evidence.record({ bytes: 100 * (s + 1), peak: 0 }, s * 1_000)
     evidence.record({ bytes: 1_100, peak: QUIET }, 10_000)
     evidence.record({ bytes: 1_200, peak: 0 }, 11_000)
-    expect(evidence.isMicrophoneDead(20_000)).toBe(false)
+    expect(evidence.microphone(20_000)).toBe('live')
     for (let s = 12; s <= 40; s++) evidence.record({ bytes: 1_200, peak: 0 }, s * 1_000)
-    expect(evidence.isMicrophoneDead(40_000)).toBe(false)
+    expect(evidence.microphone(40_000)).toBe('unknown')
   })
 })

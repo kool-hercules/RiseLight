@@ -14,6 +14,8 @@ const props = defineProps<{
   rooms: readonly [NurseryChoice, NurseryChoice]
   boost: ListenBoost
   pictureFilter?: string
+  /** The browser won't keep the screen on. */
+  screenMaySleep?: boolean
 }>()
 const emit = defineEmits<{
   replace: [id: string, nursery: NurseryChoice]
@@ -34,11 +36,12 @@ const sizeOf = (room: NurseryChoice) => !large.value ? 'half' : large.value === 
 
 // Not kept across reloads: a room silenced yesterday must not look quiet today.
 const sound = ref<SoundChoice>('both')
-const heard = reactive<Record<string, { hearing: boolean; blocked: boolean; gone: boolean }>>({})
+const heard = reactive<Record<string, { playing: boolean; checked: boolean; blocked: boolean; gone: boolean }>>({})
 const report = computed(() => props.rooms.map(room => ({
   name: nameOf(room),
   chosen: isChosen(sound.value, room.id),
-  hearing: heard[room.id]?.hearing ?? false,
+  playing: heard[room.id]?.playing ?? false,
+  checked: heard[room.id]?.checked ?? false,
   blocked: heard[room.id]?.blocked ?? false
 })))
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked))
@@ -119,7 +122,10 @@ onBeforeUnmount(() => {
         <button @click="single">One room</button>
         <slot />
       </div>
-      <p class="two-rooms__note">Both rooms are watched only while this page is open on your screen.</p>
+      <p class="two-rooms__note">
+        Both rooms are watched only while this page is open on your screen.
+        <strong v-if="screenMaySleep">This phone may turn its screen off by itself.</strong>
+      </p>
     </div>
   </div>
 </template>
@@ -132,7 +138,7 @@ onBeforeUnmount(() => {
 }
 .two-rooms__tiles { @apply flex flex-1 flex-col gap-2 min-h-0; }
 .two-rooms__controls { @apply flex flex-col items-center gap-2; }
-.two-rooms__summary { @apply max-w-full truncate text-sm font-semibold; }
+.two-rooms__summary { @apply max-w-full text-center text-sm font-semibold; overflow-wrap: anywhere; }
 .two-rooms__unblock { @apply h-11 w-full max-w-md rounded-full bg-amber-500 px-4 text-sm font-semibold text-gray-900; }
 .two-rooms__sound { @apply grid grid-cols-3 gap-1 w-full max-w-md rounded-full bg-white/10 p-1; }
 .two-rooms__sound button { @apply h-11 min-w-0 truncate rounded-full px-3 text-sm; touch-action: manipulation; }
@@ -140,6 +146,7 @@ onBeforeUnmount(() => {
 .two-rooms__actions { @apply flex flex-wrap justify-center gap-2; }
 .two-rooms__actions :deep(button), .two-rooms__actions button { @apply h-11 rounded-full bg-white/10 px-3 text-xs; }
 .two-rooms__note { @apply text-center text-xs text-white/65; }
+.two-rooms__note strong { @apply font-semibold text-amber-300; }
 .two-rooms button:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
 @media (orientation: landscape) {
   .two-rooms { padding-left: max(.5rem, env(safe-area-inset-left)); padding-right: max(.5rem, env(safe-area-inset-right)); }
@@ -153,6 +160,7 @@ onBeforeUnmount(() => {
   .two-rooms__actions { @apply flex-nowrap; }
   .two-rooms__sound, .two-rooms__actions { order: 1; }
   .two-rooms__summary, .two-rooms__unblock { order: 2; }
+  .two-rooms__summary { @apply text-left; }
   .two-rooms__unblock { @apply h-9 max-w-none; }
   .two-rooms__note { order: 3; }
 }

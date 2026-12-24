@@ -25,17 +25,22 @@ export interface SoundReceived {
   peak: number | null
 }
 
+export type Microphone = 'live' | 'dead' | 'unknown'
+
 export interface SoundEvidence {
   /** One look at the sound received so far, at `now` (ms). Null: there is no sound track. */
   record(sample: SoundReceived | null, now: number): void
   isArriving(now: number): boolean
-  isMicrophoneDead(now: number): boolean
+  /** What is known of the microphone. Unknown until it is heard, and wherever loudness can't be measured. */
+  microphone(now: number): Microphone
 }
 
 export const createSoundEvidence = (): SoundEvidence => {
   let previousBytes = 0
   let lastArrival: number | null = null
   let silentSince: number | null = null
+  /** Something louder than digital silence came, and nothing since has put it in doubt. */
+  let heard = false
 
   const isArriving = (now: number): boolean => lastArrival !== null && now - lastArrival <= ARRIVAL_WINDOW_MS
 
@@ -44,6 +49,7 @@ export const createSoundEvidence = (): SoundEvidence => {
       if (!sample) {
         lastArrival = null
         silentSince = null
+        heard = false
         return
       }
       // Compared with the last count even after a gap in the looks, so bytes
@@ -51,11 +57,20 @@ export const createSoundEvidence = (): SoundEvidence => {
       // stream, which proves nothing yet.
       if (sample.bytes > previousBytes) lastArrival = now
       previousBytes = sample.bytes
-      // Not measured: no judgement on the microphone.
-      if (sample.peak === null || sample.peak > MICROPHONE_FLOOR || !isArriving(now)) silentSince = null
-      else silentSince ??= now
+      if (sample.peak === null || !isArriving(now)) {
+        silentSince = null
+        heard = false
+      } else if (sample.peak > MICROPHONE_FLOOR) {
+        silentSince = null
+        heard = true
+      } else {
+        silentSince ??= now
+      }
     },
     isArriving,
-    isMicrophoneDead: now => silentSince !== null && now - silentSince >= MICROPHONE_WINDOW_MS
+    microphone: now => {
+      if (silentSince !== null && now - silentSince >= MICROPHONE_WINDOW_MS) return 'dead'
+      return heard ? 'live' : 'unknown'
+    }
   }
 }

@@ -31,7 +31,7 @@ const emit = defineEmits<{
   dismiss: []
   /** This device lost access to the family. */
   refused: []
-  report: [value: { hearing: boolean; blocked: boolean; gone: boolean }]
+  report: [value: { playing: boolean; checked: boolean; blocked: boolean; gone: boolean }]
 }>()
 
 // 1: a picture this size needs no more than one pixel per CSS pixel to be
@@ -50,24 +50,31 @@ const arriving = computed(() => viewer.state.value === 'connected' && viewer.sou
 const status = computed(() => roomStatus({
   state: viewer.state.value,
   off: props.off,
-  picture: viewer.videoAvailable.value,
+  picture: viewer.picture.value,
   sound: arriving.value,
-  microphoneDead: roomWatch.microphoneDead.value,
+  microphone: roomWatch.microphone.value,
   heardBefore: roomWatch.everReceived.value
 }))
 const warning = computed(() => roomWatch.lostSince.value && !gone.value
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : null)
 
-// Heard means it: chosen, not held back by the browser, and really arriving.
+// Old, or never came although the track did. A tap may start it again.
+const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
+
+// Heard means it: chosen, not held back by the browser, really arriving, and
+// from a microphone known to work.
 const blocked = computed(() => props.chosen && viewer.audioBlocked.value)
-const hearing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
+const playing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
+const checked = computed(() => roomWatch.microphone.value === 'live')
+const hearing = computed(() => playing.value && checked.value)
 const soundLabel = computed(() => {
   if (!props.chosen) return 'Muted'
   if (blocked.value) return 'Tap to hear'
-  return hearing.value ? 'Sound on' : 'No sound'
+  if (!playing.value) return 'No sound'
+  return checked.value ? 'Sound on' : 'Playing'
 })
-watch([hearing, blocked, gone], () => emit('report', { hearing: hearing.value, blocked: blocked.value, gone: gone.value }), { immediate: true })
+watch([playing, checked, blocked, gone], () => emit('report', { playing: playing.value, checked: checked.value, blocked: blocked.value, gone: gone.value }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
 
@@ -96,22 +103,28 @@ const pick = (event: Event): void => {
   if (next) emit('replace', { id: next.id, displayName: next.displayName })
 }
 
+const stuckLabel = computed(() => viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture')
+const tapPicture = (): void => {
+  viewer.resumePicture()
+  emit('resize')
+}
+
 defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() => undefined) })
 </script>
 
 <template>
-  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone }]" :aria-label="name">
+  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <button
       class="room-tile__picture"
       :aria-label="size === 'large' ? `Make ${name} smaller` : `Enlarge ${name}`"
       :aria-expanded="size === 'large'"
-      @click="emit('resize')"
+      @click="tapPicture"
     >
       <span ref="frame" class="room-tile__frame">
         <video
           :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }"
           class="room-tile__video"
-          :class="{ 'room-tile__video--hidden': !viewer.videoAvailable.value }"
+          :class="{ 'room-tile__video--hidden': !viewer.videoAvailable.value, 'room-tile__video--stuck': pictureStuck }"
           :style="{ '--ratio': ratio, filter: pictureFilter }"
           autoplay
           playsinline
@@ -137,7 +150,10 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
       <p>{{ viewer.error.value }}</p>
       <button class="room-tile__button" @click="emit('dismiss')">OK, show one room</button>
     </div>
-    <p v-else-if="warning" class="room-tile__warning" role="alert">{{ warning }}</p>
+    <div v-else class="room-tile__notices">
+      <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.resumePicture">{{ stuckLabel }}. <u>Try again</u></button>
+      <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}</p>
+    </div>
 
     <label v-if="others.length && size !== 'small'" class="room-tile__pick">
       <span aria-hidden="true">Change room</span>
@@ -173,7 +189,10 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 .room-tile__dot--bad { @apply bg-red-500; }
 .room-tile__sound { @apply shrink-0 rounded-full bg-black/65 px-3 py-1.5 text-xs text-white/85; }
 .room-tile__sound--on { @apply bg-white text-gray-900 font-semibold; }
-.room-tile__warning { @apply absolute inset-x-2 bottom-2 mx-auto w-fit max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold pointer-events-none; }
+.room-tile__video--stuck { opacity: .45; }
+.room-tile__notices { @apply absolute inset-x-2 bottom-2 flex flex-col items-center gap-1 pointer-events-none; }
+.room-tile__warning { @apply max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold; }
+.room-tile__retry { @apply max-w-full min-h-[2.75rem] rounded-xl bg-red-600 px-3 text-sm font-semibold pointer-events-auto; touch-action: manipulation; }
 .room-tile__gone { @apply absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 pt-12 pb-2 text-center text-sm text-red-200; }
 .room-tile__button { @apply h-11 rounded-full bg-blue-600 px-4 text-sm text-white; }
 .room-tile__pick { @apply absolute right-2 top-11 rounded-full bg-black/65 px-3 py-2 text-xs; }

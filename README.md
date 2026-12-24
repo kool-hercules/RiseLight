@@ -154,9 +154,15 @@ A family can have several nurseries, each with its own device:
   hear both unless you pick one, and the page says which rooms are really being
   heard. Each room has its own connection and is checked every second, heard or
   not; after 30 seconds without sound it is outlined in red with its name. That
-  warning is only on the screen, and only while the page is open. The iPhone app
-  doesn't offer this yet, because its native sound and alarm follow one room
-  (`TWO_ROOMS_IN_IPHONE_APP` in `composables/useTwoRooms.ts`).
+  warning is only on the screen, and only while the page is open. The iPhone and
+  Android apps don't offer this yet, because the iPhone app's native sound and
+  alarm follow one room (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
+- **What "Live" means.** New frames are arriving. After 5 seconds without one,
+  the monitor says **Picture frozen**. With two rooms it also means that the
+  microphone was really heard; where a browser can't measure that (before the
+  first tap, or without Web Audio), it says **Microphone not checked**.
+- **The screen stays on** while a browser has the monitor open. If the browser
+  refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
   **•••** or in Settings > Nurseries on their phone, and confirms. Its device
   loses access, its camera and microphone stop, and it offers **Set up this

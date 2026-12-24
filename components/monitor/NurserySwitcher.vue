@@ -13,6 +13,8 @@ const props = defineProps<{
   currentId: string | null
   state: MonitorConnectionState
   videoAvailable: boolean
+  /** What is on screen is old. */
+  frozen?: boolean
   /** The server refused the current room: show the others even if only one is left. */
   unavailable: boolean
 }>()
@@ -25,9 +27,10 @@ const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
 const visible = computed(() => rooms.value.length > 1 || (props.unavailable && rooms.value.length > 0))
 
 const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.currentId && !props.unavailable
-const live = computed(() => props.state === 'connected' && props.videoAvailable)
+const live = computed(() => props.state === 'connected' && props.videoAvailable && !props.frozen)
 const currentStatus = computed(() => {
   if (live.value) return 'Live'
+  if (props.state === 'connected' && props.frozen) return 'Picture frozen'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
   return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'

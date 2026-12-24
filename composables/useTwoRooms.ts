@@ -4,13 +4,13 @@ import type { NurseryChoice } from './useNurseries'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 /**
- * THE SWITCH for watching two rooms in the iPhone app. Its native audio and
- * drop alarm follow one room, so a second one on screen would have no alarm.
- * Turn it on in the change that makes them handle two.
+ * THE SWITCH for watching two rooms in the iPhone and Android apps. The iPhone
+ * app's native audio and drop alarm follow one room, so a second one on screen
+ * would have no alarm. Turn it on in the change that makes them handle two.
  */
-export const TWO_ROOMS_IN_IPHONE_APP = false
+export const TWO_ROOMS_IN_APPS = false
 
-export const twoRoomsAvailable = (): boolean => TWO_ROOMS_IN_IPHONE_APP || Capacitor.getPlatform() !== 'ios'
+export const twoRoomsAvailable = (): boolean => TWO_ROOMS_IN_APPS || Capacitor.getPlatform() === 'web'
 
 export const TWO_ROOMS_STORAGE_KEY = 'riselight-monitor-two-rooms-v1'
 

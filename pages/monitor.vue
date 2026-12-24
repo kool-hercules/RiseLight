@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
@@ -18,6 +18,7 @@ import NurseryManager from '../components/monitor/NurseryManager.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
+import { useWakeLock } from '../composables/useWakeLock'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
@@ -98,9 +99,32 @@ const cancelPairing = (): void => {
 const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only works by scanning. If the device is in front of you, open this on an owner's or admin's phone, tap •••, then Add a nursery. If someone sent you the link, ignore it."
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
+
+// A browser stops the picture and sound when the screen turns off, so keep it
+// on. Not in the iPhone app: its sound and alarm go on with the phone locked.
+const keepScreenOn = computed(() => Boolean(viewer.credential.value) && credentialRole.value !== 'monitor' &&
+  !viewer.nativeAudio && viewer.error.value !== viewer.accessRemovedMessage)
+const wakeLock = useWakeLock(keepScreenOn)
+// Not at once: being granted takes a moment, also on coming back to the page.
+const screenMaySleep = ref(false)
+let sleepTimer: ReturnType<typeof setTimeout> | null = null
+watch(() => keepScreenOn.value && !wakeLock.held.value, unheld => {
+  if (sleepTimer) clearTimeout(sleepTimer)
+  sleepTimer = null
+  if (unheld) sleepTimer = setTimeout(() => { screenMaySleep.value = true }, 2_000)
+  else screenMaySleep.value = false
+}, { immediate: true })
+onBeforeUnmount(() => { if (sleepTimer) clearTimeout(sleepTimer) })
+// Refused before (Low Power Mode, say), but perhaps not now.
+const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
+
+// What is on screen is old, or never came although the camera is connected.
+const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
 const statusLabel = computed(() => {
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
+  if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
+  if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
 // iOS plays nursery audio natively; surface its state next to the video's.
@@ -286,7 +310,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="monitor-page">
+  <main class="monitor-page" @click="retryScreen">
     <template v-if="!viewer.credentialReady.value">
       <div class="monitor-card">Loading secure access…</div>
     </template>
@@ -358,6 +382,7 @@ onBeforeUnmount(() => {
         :rooms="twoRooms.rooms.value"
         :boost="viewer.listenBoost.value"
         :picture-filter="nightView.filter.value"
+        :screen-may-sleep="screenMaySleep"
         @replace="replaceRoom"
         @single="seeOne"
         @refused="twoRoomsRefused"
@@ -366,7 +391,7 @@ onBeforeUnmount(() => {
         <button :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
       </TwoRooms>
       <template v-else>
-      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
+      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :class="{ 'monitor-video--stuck': pictureStuck }" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
@@ -383,6 +408,7 @@ onBeforeUnmount(() => {
         :current-id="viewer.nurseryId.value"
         :state="viewer.state.value"
         :video-available="viewer.videoAvailable.value"
+        :frozen="viewer.picture.value === 'frozen'"
         :unavailable="viewer.nurseryUnavailable.value"
         @switch="viewer.switchNursery"
       />
@@ -431,6 +457,8 @@ onBeforeUnmount(() => {
         >
           Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
         </button>
+        <p v-if="screenMaySleep" class="monitor-hint monitor-hint--warning" role="status">This phone may turn its screen off by itself. The room is watched only while this page is open on your screen.</p>
+        <button v-if="pictureStuck" class="monitor-round-button monitor-round-button--primary" @click="viewer.resumePicture">Restart picture</button>
         <button v-if="viewer.audioBlocked.value || viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
         <button v-if="canSeeTwo" class="monitor-round-button" @click="seeTwo">{{ roomCount > 2 ? 'See two rooms' : 'See both rooms' }}</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
@@ -458,6 +486,7 @@ onBeforeUnmount(() => {
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
 .night-view-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 .monitor-video { @apply absolute inset-0 w-full h-full object-contain bg-black; }
+.monitor-video--stuck { opacity: .45; }
 .monitor-empty { @apply absolute inset-0 flex flex-col items-center justify-center text-white/75; }
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
 .monitor-toolbar { @apply absolute left-0 right-0 z-10 flex items-center justify-between px-4; }
