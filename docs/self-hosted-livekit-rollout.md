@@ -3,8 +3,8 @@
 > **Paused on 24 December 2026.** No server was created and nothing here costs money. The live app still uses LiveKit Cloud.
 >
 > **Done:** the server setup (`server.sh`, `bootstrap.sh`), tested on a local Ubuntu machine but never on DigitalOcean;
-> the `LIVEKIT_EXTRA_ORIGINS` change, on this branch only; and the test copy, with an empty
-> migrated database and an unpublished draft of the site that has a placeholder media server address.
+> the `LIVEKIT_EXTRA_ORIGINS` change, on this branch only; and the test copy, with its own
+> migrated database (it holds one made-up nursery) and an unpublished draft of the site that has a placeholder media server address.
 >
 > **Left:** a DigitalOcean payment method, the server, the UptimeRobot phone app, a domain, finding Netlify's
 > function-call count, the night test, the rehearsal, and
