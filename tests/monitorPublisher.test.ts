@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const modes = vi.hoisted(() => [] as string[])
 vi.mock('../utils/nativeMonitorAudio', () => ({
@@ -68,7 +68,7 @@ const liveKit = vi.hoisted(() => {
     FakeRoom,
     module: {
       Room: FakeRoom,
-      RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected' },
+      RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected', LocalTrackUnpublished: 'unpublished', ConnectionStateChanged: 'state' },
       DisconnectReason: { CLIENT_INITIATED: 1 },
       Track: { Source: { Camera: 'camera', Microphone: 'microphone' } },
       TrackEvent: { Ended: 'ended', Restarted: 'restarted' },
@@ -81,7 +81,7 @@ const liveKit = vi.hoisted(() => {
 vi.mock('livekit-client', () => liveKit.module)
 
 const nursery = { deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }
-// The latest mount's own; publishers from earlier tests stay mounted.
+// The latest mount's own.
 let credential = ref(nursery)
 vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => {
@@ -99,6 +99,9 @@ vi.mock('../utils/monitorApi', async original => ({
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
+
+// A publisher left mounted would go on retrying during the next test.
+enableAutoUnmount(afterEach)
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
 const settle = () => vi.waitFor(() => expect(liveKit.created.video + liveKit.created.audio).toBeGreaterThan(0))
@@ -598,8 +601,22 @@ describe('a full LiveKit reconnect', () => {
     for (const track of room.trackPublications.keys()) (track as FakeTrack).reopened()
     if (parents) room.remoteParticipants.set(`${phone}:video`, {})
     room.state = 'connected'
+    room.emit('state', 'connected')
     room.emit('reconnected')
   }
+  const asking = vi.spyOn(navigator.permissions, 'query')
+  const permission = (state: string) =>
+    asking.mockImplementation(async () => ({ state }) as PermissionStatus)
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+  const busy = () => Promise.reject(Object.assign(new Error('Could not start audio source'), { name: 'NotReadableError' }))
+  const openMicrophone = liveKit.module.createLocalAudioTrack as unknown as ReturnType<typeof vi.fn>
+  const openedMicrophone = openMicrophone.getMockImplementation()!
+  afterEach(() => {
+    openMicrophone.mockImplementation(openedMicrophone)
+    vi.useRealTimers()
+    asking.mockReset()
+  })
+
   const watched = async () => {
     const settings = ref({ monitorEnabled: true })
     let publisher!: ReturnType<typeof useMonitorPublisher>
@@ -719,5 +736,152 @@ describe('a full LiveKit reconnect', () => {
     expect(room.unpublishedWhile).toEqual([])
     expect(room.trackPublications.size).toBe(0)
     expect(publisher.error.value).toBeNull()
+  })
+
+  describe('when the camera or microphone does not open', () => {
+    it('opens a fresh room, with both off, when LiveKit waits too long to send them again', async () => {
+      const { publisher, room, tracks } = await watched()
+      vi.useFakeTimers()
+      lose(room)
+      // A server that is simply away is LiveKit's to wait for.
+      await pass(60_000)
+      expect(liveKit.FakeRoom.last).toBe(room)
+
+      // Connected again, it takes the tracks down to reopen them, and never says Reconnected.
+      room.emit('unpublished')
+      await pass(9_000)
+      expect(liveKit.FakeRoom.last).toBe(room)
+      await pass(2_000)
+      expect(room.disconnect).toHaveBeenCalled()
+      for (const track of tracks) expect(track.stop).toHaveBeenCalled()
+      await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
+      const fresh = liveKit.FakeRoom.last!
+      expect(fresh).not.toBe(room)
+
+      // Nobody is watching: everything stays off, even if the old request is answered now.
+      await pass(60_000)
+      expect(liveKit.created).toEqual({ video: 1, audio: 1 })
+      for (const track of tracks) {
+        track.stop.mockClear()
+        track.reopened()
+        expect(track.stop).toHaveBeenCalled()
+      }
+      join(fresh)
+      await vi.waitFor(() => expect(fresh.trackPublications.size).toBe(2))
+      expect(publisher.state.value).toBe('connected')
+    })
+
+    it('does not open a fresh room when LiveKit does send them again in time', async () => {
+      const { room } = await watched()
+      vi.useFakeTimers()
+      lose(room)
+      room.emit('unpublished')
+      await pass(5_000)
+      recover(room)
+      await pass(60_000)
+      expect(liveKit.FakeRoom.last).toBe(room)
+    })
+
+    it('keeps trying a busy microphone in the fresh room, ever less often, until it opens', async () => {
+      const { publisher, room, tracks } = await watched()
+      vi.useFakeTimers()
+      lose(room)
+      room.trackPublications.delete(tracks[1])
+      openMicrophone.mockClear().mockImplementation(busy)
+      recover(room)
+      await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+      const fresh = liveKit.FakeRoom.last!
+      await vi.waitFor(() => expect(fresh.state).toBe('connected'))
+      join(fresh)
+      await vi.waitFor(() => expect(publisher.state.value).toBe('error'))
+      expect(publisher.error.value).toBe('Could not start audio source')
+
+      await pass(14_000)
+      expect(publisher.state.value).toBe('error')
+      // At once, then after about 1, 2, 4 and 8 s: not a tight loop.
+      expect(openMicrophone.mock.calls.length).toBeGreaterThanOrEqual(3)
+      expect(openMicrophone.mock.calls.length).toBeLessThanOrEqual(5)
+      expect(fresh.trackPublications.size).toBe(0)
+
+      openMicrophone.mockImplementation(openedMicrophone)
+      await pass(17_000)
+      expect(fresh.trackPublications.size).toBe(2)
+      expect(publisher.state.value).toBe('connected')
+      expect(publisher.error.value).toBeNull()
+      expect(liveKit.FakeRoom.last).toBe(fresh)
+      const calls = openMicrophone.mock.calls.length
+      await pass(120_000)
+      expect(openMicrophone).toHaveBeenCalledTimes(calls)
+    })
+
+    it('stops trying a busy microphone once nobody is watching', async () => {
+      const { room } = await mountNursery()
+      openMicrophone.mockClear().mockImplementation(busy)
+      vi.useFakeTimers()
+      join(room)
+      await vi.waitFor(() => expect(openMicrophone).toHaveBeenCalled())
+      room.remoteParticipants.clear()
+      room.emit('leave')
+      const calls = openMicrophone.mock.calls.length
+      await pass(120_000)
+      expect(openMicrophone).toHaveBeenCalledTimes(calls)
+      expect(room.trackPublications.size).toBe(0)
+    })
+
+    it('does not ask again after a refusal until another parent joins', async () => {
+      permission('prompt')
+      const { publisher, room } = await mountNursery()
+      openMicrophone.mockClear().mockImplementation(() => Promise.reject(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })))
+      vi.useFakeTimers()
+      join(room)
+      await vi.waitFor(() => expect(publisher.state.value).toBe('error'))
+      await pass(300_000)
+      expect(openMicrophone).toHaveBeenCalledTimes(1)
+      join(room)
+      await pass(1_000)
+      expect(openMicrophone).toHaveBeenCalledTimes(2)
+    })
+
+    it('turns the camera off while a prompt waits, asks once, and starts when it is answered', async () => {
+      permission('prompt')
+      const { publisher, room } = await mountNursery()
+      let answer!: () => void
+      const asked = new Promise<void>(resolve => { answer = resolve })
+      openMicrophone.mockClear().mockImplementationOnce(() => asked.then(openedMicrophone as () => Promise<FakeTrack>))
+      vi.useFakeTimers()
+      join(room)
+      await vi.waitFor(() => expect(room.trackPublications.size).toBe(1))
+      const [camera] = [...room.trackPublications.keys()] as FakeTrack[]
+      await pass(11_000)
+      expect(camera.stop).toHaveBeenCalled()
+      expect(room.trackPublications.size).toBe(0)
+      expect(publisher.state.value).toBe('error')
+      join(room)
+      await pass(300_000)
+      expect(openMicrophone).toHaveBeenCalledTimes(1)
+      expect(liveKit.created.video).toBe(1)
+
+      permission('granted')
+      answer()
+      await vi.waitFor(() => expect(room.trackPublications.size).toBe(2))
+      expect(publisher.state.value).toBe('connected')
+      expect(publisher.error.value).toBeNull()
+    })
+  })
+
+  it('sends the camera chosen during a reconnect', async () => {
+    const { publisher, room, tracks } = await watched()
+    lose(room)
+    await idle()
+    await publisher.flipCamera()
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+    const fresh = liveKit.FakeRoom.last!
+    await vi.waitFor(() => expect(fresh.state).toBe('connected'))
+    join(fresh)
+    await vi.waitFor(() => expect(fresh.trackPublications.size).toBe(2))
+    expect(publisher.cameraFacing.value).toBe('environment')
+    expect(liveKit.module.createLocalVideoTrack).toHaveBeenLastCalledWith(expect.objectContaining({ facingMode: 'environment' }))
+    expect(room.unpublishedWhile).toEqual([])
+    for (const track of tracks) expect(track.stop).toHaveBeenCalled()
   })
 })
