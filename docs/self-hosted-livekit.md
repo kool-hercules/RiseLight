@@ -6,7 +6,7 @@ LiveKit Cloud's Ship plan. Keep a free LiveKit Cloud project as the spare. The
 cost is that someone has to own the server: monthly updates, and alerts when it
 breaks. Ship two small app changes first (step 1 of the move).
 
-Setup: [infra/livekit](../infra/livekit/README.md). Prices are the providers'
+Setup: [infra/livekit](../infra/livekit/README.md). What the owner clicks, the test copy, the night test and the rehearsal: [the rollout](self-hosted-livekit-rollout.md). Prices are the providers'
 own, read on 2026-12-23. "Tested" means in the [lab](../infra/livekit/lab/README.md):
 the production config, the real web app, server functions and a real Postgres on
 one computer. No cloud server has been rented, so nothing here was measured over the internet.
@@ -78,7 +78,7 @@ Time without sound, on a heavily loaded Mac, so probably pessimistic:
 | Update with `update.sh`'s steps | 2 to 11 s | 2 to 11 s |
 | Server crashes, Docker restarts it: **app as it is** | 2 s to more than 40 s | 17 s to more than 40 s |
 | The same, **with the one-line fix below** | 2 to 6 s | 2 to 6 s |
-| Server hangs, watchdog restarts it | about 40 to 100 s, then as a crash | same |
+| Server hangs, watchdog restarts it | about 40 to 100 s (94 s measured), then as a crash | same |
 | Network gone 22 s | 21 to 22 s | 21 to 22 s |
 | Server gone 86 s | 94 to 114 s | 94 to 114 s |
 
@@ -118,19 +118,14 @@ lost in the reports read. A rented CPU is likely slower than this Mac's core.
 
 Do it in the daytime.
 
-1. **Ship two changes first.** The crash fix above, with a test. And the address
-   change: each page's security policy is fixed when the
-   site is built and only allows the media server known then. A nursery page
-   left open for days would be blocked from the new server. Let
-   `scripts/security-headers.mjs` also allow an extra address
-   (`LIVEKIT_EXTRA_ORIGINS`), deploy with the new server's address, then reload
-   every nursery and parent web page. The iPhone and iPad app doesn't use this policy
-   (read in the code, not tested), but a nursery running *in the app* only gets
-   the crash fix through an app update. The move itself doesn't wait for that.
-2. **Create the server** and follow [the setup](../infra/livekit/README.md).
-   Set up alerts, then stop the server once to see that they arrive.
-3. **Try it for real** from a separate copy of the site with its own throwaway
-   database: home Wi-Fi, cellular and a restrictive network. Leave it on for a night.
+1. **Ship two changes first.** The crash fix above, and the new server's address
+   in `LIVEKIT_EXTRA_ORIGINS`. Each page's security policy is fixed when the page
+   is opened, so a nursery page left open for days would be blocked from the new
+   server. Deploy, then reopen every nursery and parent web page. The iPhone and iPad app
+   doesn't use this policy (read in the code, not tested), but a nursery running
+   *in the app* only gets the crash fix through an app update. The move itself doesn't wait for that.
+2. **Create the server** with `server.sh create`, and prove that its alarm reaches the owner's phone.
+3. **Test it** on a separate copy of the site, overnight, and [rehearse the switch](self-hosted-livekit-rollout.md).
 4. **Switch.** Note the three current values, then in Netlify set `LIVEKIT_URL`,
    `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` to the new server's, and deploy.
 5. **Move whoever is still connected.** Open connections stay on LiveKit Cloud,
@@ -192,4 +187,3 @@ and storage is close to free. Start there.
 - Real internet, real cellular, a rented CPU, and certificates from Let's Encrypt (the lab makes its own).
 - A physical iPhone. The simulator build had two test-only changes: plain `ws://` allowed, and WebRTC allowed to use the Mac's local interface.
 - A whole night. The longest runs were minutes.
-- Pull request 28 was tested at an earlier commit; its later commits don't touch the server functions.
