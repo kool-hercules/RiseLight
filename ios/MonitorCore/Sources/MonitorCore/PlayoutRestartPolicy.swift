@@ -11,6 +11,10 @@ import Foundation
 /// kept running for `stableAfter` seconds, so an engine that starts and dies
 /// right away keeps backing off. The drop alarm (which also needs a running
 /// engine) tells the parent meanwhile.
+///
+/// The same policy decides when to rejoin because a subscribed microphone
+/// delivers nothing: after a long outage WebRTC can come back connected with a
+/// stream that never starts again. "Running" then means that audio arrives.
 public struct PlayoutRestartPolicy: Equatable {
     /// How long the engine must be stopped before a restart (it restarts
     /// itself after most route changes).
