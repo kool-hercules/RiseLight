@@ -20,15 +20,6 @@ export interface RoomTrack {
   detach(element?: HTMLMediaElement): unknown
 }
 
-/** Running totals of the sound received, from before any volume or mute on this device. */
-export interface SoundReceived {
-  /** Bytes of encoded sound. */
-  bytes: number
-  /** Decoded energy and the seconds it covers, where the browser reports them (WebRTC's totalAudioEnergy). */
-  energy?: number
-  seconds?: number
-}
-
 export interface RoomSourceEvents {
   track(track: RoomTrack): void
   /** Also reported after leaving, so whatever is still attached is let go. */
@@ -47,8 +38,8 @@ export interface RoomSource {
   startAudio(): Promise<void>
   /** Whether the picture is wanted (not while the page is hidden). */
   setPictureWanted(wanted: boolean): void
-  /** Null while no sound track is there. */
-  soundReceived(): Promise<SoundReceived | null>
+  /** Bytes of encoded sound received so far; null while no sound track is there. */
+  soundBytes(): Promise<number | null>
 }
 
 export interface LiveKitOptions {
@@ -122,9 +113,6 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
         if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
       }
     },
-    soundReceived: async () => {
-      const stats = await sound?.getReceiverStats()
-      return stats ? { bytes: stats.bytesReceived ?? 0, energy: stats.totalAudioEnergy, seconds: stats.totalSamplesDuration } : null
-    }
+    soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null
   }
 }

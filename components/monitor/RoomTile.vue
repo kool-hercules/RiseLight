@@ -45,11 +45,13 @@ watch(() => props.boost, boost => viewer.setListenBoost(boost))
 
 const name = computed(() => viewer.nurseryName.value ?? props.nursery.displayName)
 const gone = computed(() => viewer.nurseryUnavailable.value)
+// The watch looks once a second; a track or connection that ends counts at once.
+const arriving = computed(() => viewer.state.value === 'connected' && viewer.soundAvailable.value && roomWatch.arriving.value)
 const status = computed(() => roomStatus({
   state: viewer.state.value,
   off: props.off,
   picture: viewer.videoAvailable.value,
-  sound: roomWatch.arriving.value,
+  sound: arriving.value,
   microphoneDead: roomWatch.microphoneDead.value,
   heardBefore: roomWatch.everReceived.value
 }))
@@ -59,7 +61,7 @@ const warning = computed(() => roomWatch.lostSince.value && !gone.value
 
 // Heard means it: chosen, not held back by the browser, and really arriving.
 const blocked = computed(() => props.chosen && viewer.audioBlocked.value)
-const hearing = computed(() => props.chosen && !viewer.audioBlocked.value && roomWatch.arriving.value)
+const hearing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
 const soundLabel = computed(() => {
   if (!props.chosen) return 'Muted'
   if (blocked.value) return 'Tap to hear'
@@ -157,7 +159,7 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 .room-tile__frame { @apply absolute inset-0 flex overflow-hidden; container-type: size; }
 .room-tile--large .room-tile__frame { @apply overflow-auto; scrollbar-width: none; }
 /* The whole picture, as large as fits. */
-.room-tile__video { @apply m-auto shrink-0; --fit: min(100cqw, 100cqh * var(--ratio)); width: var(--fit); aspect-ratio: var(--ratio); }
+.room-tile__video { @apply m-auto shrink-0 max-w-none; --fit: min(100cqw, 100cqh * var(--ratio)); width: var(--fit); aspect-ratio: var(--ratio); }
 /* Enlarged: fills its place, up to twice the size that fits; drag to see the edges. */
 .room-tile--large .room-tile__video { width: min(max(100cqw, 100cqh * var(--ratio)), var(--fit) * 2); }
 .room-tile__video--hidden { visibility: hidden; }

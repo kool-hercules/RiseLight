@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
 }
 /* A phone on its side: everything under the pictures in two short rows. */
 @media (orientation: landscape) and (max-height: 500px) {
-  .two-rooms { @apply gap-1; padding-top: calc(max(.5rem, env(safe-area-inset-top)) + 2.75rem); }
+  .two-rooms { @apply gap-1; padding-top: calc(max(1rem, env(safe-area-inset-top)) + 2.75rem); }
   .two-rooms__controls { @apply grid items-center gap-x-3 gap-y-0.5; grid-template-columns: minmax(0, 1fr) auto; }
   .two-rooms__sound { @apply max-w-none; }
   .two-rooms__actions { @apply flex-nowrap; }

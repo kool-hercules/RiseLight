@@ -5,7 +5,8 @@ import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitor
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, quietListenContext, releaseListenContext } from '../utils/listenContext'
-import { createLiveKitSource, type RoomSource, type RoomTrack, type SoundReceived } from '../utils/roomSource'
+import { createLiveKitSource, type RoomSource, type RoomTrack } from '../utils/roomSource'
+import type { SoundReceived } from '../utils/soundEvidence'
 import {
   createListenGraph,
   nativeBoostGain,
@@ -65,6 +66,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const muted = ref(false)
   const audioBlocked = ref(false)
   const videoAvailable = ref(false)
+  /** There is a sound track; useRoomWatch says whether anything arrives on it. */
+  const soundAvailable = ref(false)
   // iOS: audio plays natively (keeps going locked); this view only shows video.
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
@@ -122,6 +125,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (videoElement) videoTrack.attach(videoElement)
     } else {
       audioTrack = track
+      soundAvailable.value = true
       if (audioElement) {
         audioTrack.attach(audioElement)
         connectListenGraph()
@@ -193,6 +197,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     }
     if (track === audioTrack) {
       audioTrack = null
+      soundAvailable.value = false
       disconnectListenGraph()
     }
   }
@@ -371,6 +376,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     audioTrack?.detach()
     videoTrack = null
     audioTrack = null
+    soundAvailable.value = false
     disconnectListenGraph()
     // No last frame of the old room behind the new one's name.
     if (videoElement) videoElement.srcObject = null
@@ -644,6 +650,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     muted: readonly(muted),
     audioBlocked: readonly(audioBlocked),
     videoAvailable: readonly(videoAvailable),
+    soundAvailable: readonly(soundAvailable),
     nativeAudio,
     nativeStatus: readonly(nativeStatus),
     /** Why native audio failed to start, if it did. */
@@ -673,6 +680,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     setListenBoost,
     enableAudio,
     /** What has arrived of the room's sound, whether or not it is being heard. Null while there is none. */
-    soundReceived: async (): Promise<SoundReceived | null> => await source?.soundReceived() ?? null
+    soundReceived: async (): Promise<SoundReceived | null> => {
+      const bytes = await source?.soundBytes() ?? null
+      if (bytes === null) return null
+      // Measured in our own graph: WebRTC's figures read zero in Chrome while
+      // the element is muted, which it always is next to the graph.
+      return { bytes, peak: listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null }
+    }
   }
 }

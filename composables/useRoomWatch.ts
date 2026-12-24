@@ -1,7 +1,6 @@
 import { onBeforeUnmount, readonly, ref } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
-import type { SoundReceived } from '../utils/roomSource'
-import { createSoundEvidence, WARN_AFTER_MS } from '../utils/soundEvidence'
+import { createSoundEvidence, WARN_AFTER_MS, type SoundReceived } from '../utils/soundEvidence'
 
 const LOOK_EVERY_MS = 1_000
 

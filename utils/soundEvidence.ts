@@ -1,5 +1,3 @@
-import type { SoundReceived } from './roomSource'
-
 // Proof that a room's sound is really reaching this phone, rather than that a
 // connection for it exists. The same rule as the iOS app's drop alarm: neither
 // arriving bytes nor loudness is enough alone, because a connection can stay up
@@ -13,12 +11,19 @@ export const MICROPHONE_WINDOW_MS = 10_000
 /** How long a room may go unheard before the parent is warned. */
 export const WARN_AFTER_MS = 30_000
 /**
- * The level (1 is full scale) a live microphone exceeds even in a silent room.
- * Browsers work it out from the peaks of 16-bit samples, so a dead microphone
- * reads as zero or a single step (1/32767), and anything above that is noise
- * a dead one can't make.
+ * The peak (1 is full scale) a live microphone exceeds even in a silent room.
+ * Sound arrives as 16-bit samples: a dead microphone decodes to exact zeros in
+ * Chromium and WebKit, and noise at -88 dBFS, like an iPad's in a silent room
+ * without automatic gain, peaks at several steps of 1/32767.
  */
-export const MICROPHONE_FLOOR = 1.5 / 32767
+export const MICROPHONE_FLOOR = 0.5 / 32767
+
+export interface SoundReceived {
+  /** Bytes of encoded sound so far. */
+  bytes: number
+  /** The loudest just now, before any volume or mute on this device; null if it can't be measured. */
+  peak: number | null
+}
 
 export interface SoundEvidence {
   /** One look at the sound received so far, at `now` (ms). Null: there is no sound track. */
@@ -45,11 +50,8 @@ export const createSoundEvidence = (): SoundEvidence => {
       }
       // Fewer bytes than before is a new stream, which proves nothing yet.
       if (sample.bytes > (before?.bytes ?? 0)) lastArrival = now
-      const energy = (sample.energy ?? NaN) - (before?.energy ?? 0)
-      const seconds = (sample.seconds ?? NaN) - (before?.seconds ?? 0)
-      // Nothing decoded, or a browser that doesn't say: no judgement on the microphone.
-      if (!(seconds > 0) || !(energy >= 0) || !isArriving(now)) silentSince = null
-      else if (Math.sqrt(energy / seconds) > MICROPHONE_FLOOR) silentSince = null
+      // Not measured: no judgement on the microphone.
+      if (sample.peak === null || sample.peak > MICROPHONE_FLOOR || !isArriving(now)) silentSince = null
       else silentSince ??= now
     },
     isArriving,
