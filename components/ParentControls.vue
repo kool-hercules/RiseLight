@@ -39,6 +39,10 @@ const props = defineProps<{
   brightness: number | null // the current phase's brightness, null while dark
   volume: number
   monitorViewerCount?: number
+  /** The camera may not open by itself: offer to ask for permission now. */
+  needsCapture?: boolean
+  /** What to do when the browser refuses without asking again. */
+  captureHelp?: string | null
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -47,6 +51,7 @@ const emit = defineEmits<{
   'start-nap': [minutes: number]
   'toggle-sound': []
   'open-settings': []
+  'allow-capture': []
   'open-help': []
   'update-brightness': [value: number]
   'update-volume': [value: number]
@@ -119,6 +124,12 @@ onBeforeUnmount(() => {
 
       <div v-if="screenMaySleep" class="screen-warning mb-5" role="alert">
         Keep RiseLight open, on screen and plugged in — this browser may let the screen sleep.
+      </div>
+
+      <div v-if="needsCapture" class="screen-warning mb-5" role="alert" data-testid="allow-capture">
+        <p>The camera and microphone may not start for a parent until you allow them here.</p>
+        <button class="control-button w-full mt-3" @click="emit('allow-capture')">Allow camera and microphone</button>
+        <p v-if="captureHelp" class="mt-3">{{ captureHelp }}</p>
       </div>
 
       <template v-if="!napSheetOpen">

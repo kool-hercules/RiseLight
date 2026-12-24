@@ -4,6 +4,7 @@ import type { Settings } from '../../types'
 import type { MonitorConnectionState } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { DEFAULT_SECTION, SETTINGS_SECTIONS, sectionSummaries, type SettingsSectionId } from '../../utils/settingsSections'
+import type { NurseryStatus } from '../../utils/nurseryStatus'
 import SettingsIcon from './SettingsIcon.vue'
 import bunnyThumb from '../../assets/settings/bunny-thumb.webp'
 
@@ -19,6 +20,7 @@ const props = defineProps<{
   section: SettingsSectionId | null
   settings: Settings
   monitorState?: MonitorConnectionState
+  monitorStatus?: NurseryStatus | null
   saveFailed?: boolean
   newerSettingsStored?: boolean
 }>()
@@ -45,6 +47,7 @@ const summaries = computed(() => sectionSummaries({
   settings: props.settings,
   now: new Date(),
   monitorState: props.monitorState ?? 'disabled',
+  monitorTitle: props.monitorStatus?.title,
   devices: family.devices.value,
   pendingCount: pendingCount.value,
   isParentDevice: isParentDevice.value

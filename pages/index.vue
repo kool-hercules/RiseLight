@@ -10,6 +10,9 @@
       :announcement="announcement"
       :needs-audio-unlock="needsAudioUnlock"
       :screen-may-sleep="screenMaySleep"
+      :nursery-status="nurseryState"
+      :nursery-name="identity.name.value"
+      :identifying="identity.identifying.value"
       @reveal="openParent"
       @lock="updateToggle('childLock', true)"
     >
@@ -46,6 +49,9 @@
       :volume="settings.ambientVolume"
       :monitor-viewer-count="monitorPublisher.viewerCount.value"
       :sound-icon="playingSoundIcon"
+      :needs-capture="needsCapture"
+      :capture-help="captureHelp"
+      @allow-capture="monitorPublisher.allowCapture"
       @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
       @update-volume="ambient.setVolume"
       @toggle-light="handleToggleNightLight"
@@ -69,6 +75,10 @@
       :monitor-viewer-count="monitorPublisher.viewerCount.value"
       :monitor-camera-facing="monitorPublisher.cameraFacing.value"
       :monitor-error="monitorPublisher.error.value"
+      :monitor-status="nurseryState"
+      :needs-capture="needsCapture"
+      :capture-help="captureHelp"
+      @allow-capture="monitorPublisher.allowCapture"
       @close="closeSettings"
       @update-schedule="updateSchedule"
       @update-day="updateDaySchedule"
@@ -102,7 +112,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { refDebounced } from '@vueuse/core'
 import type { LightMode } from '../types'
 import { useSettings } from '../composables/useSettings'
@@ -119,6 +129,11 @@ import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { useMonitorCredential } from '../composables/useMonitorCredential'
+import { useMonitorFamily } from '../composables/useMonitorFamily'
+import { useNurseryIdentity } from '../composables/useNurseryIdentity'
+import { blockedCaptureHelp } from '../utils/capturePermission'
+import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import KidScene from '../components/KidScene.vue'
 import KidSceneLines from '../components/KidSceneLines.vue'
@@ -148,6 +163,29 @@ const lockResetNotice = useLockResetNotice()
 
 const runtime = useNightLight(settings)
 const monitorPublisher = useMonitorPublisher(settings)
+
+// What this device says about itself as a nursery, on the light and in settings.
+const identity = useNurseryIdentity()
+const family = useMonitorFamily()
+const { credential, ready: credentialReady } = useMonitorCredential()
+const nurseryState = computed(() => settings.value.monitorEnabled && credentialReady.value
+  ? nurseryStatus({
+    setUp: credential.value?.role === 'monitor',
+    connection: monitorPublisher.state.value,
+    viewerCount: monitorPublisher.viewerCount.value,
+    publishing: monitorPublisher.publishing.value,
+    capture: monitorPublisher.capture.value,
+    phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
+    error: monitorPublisher.error.value
+  })
+  : null)
+const needsCapture = computed(() =>
+  settings.value.monitorEnabled && credential.value?.role === 'monitor' && monitorPublisher.capture.value !== 'ready')
+const captureHelp = computed(() => monitorPublisher.capture.value === 'blocked' ? blockedCaptureHelp() : null)
+// Whether any phone is linked: asked once per connection, not on a timer.
+watch(() => monitorPublisher.state.value, state => {
+  if (state === 'connected') void family.refresh()
+})
 const {
   currentTime,
   phase,

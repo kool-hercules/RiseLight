@@ -13,6 +13,8 @@ import type { PluginListenerHandle } from '@capacitor/core'
 import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
+import { parseNurseryNews } from '../utils/nurseryNews'
+import { CAPTURE_TOPIC, decodeCapture, type CapturePermission } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
 import {
   createListenContext,
@@ -87,6 +89,9 @@ export const useMonitorViewer = () => {
   // The room was removed from the family. Nothing plays, and nothing else is
   // opened, until the parent picks another room.
   const removedNursery = ref<{ name: string | null } | null>(null)
+  // Why there is no picture, when the nursery device says so. Nurseries from
+  // before this say nothing.
+  const nurseryCapture = ref<CapturePermission | null>(null)
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a stop from native (revocation, teardown) is not undone by the video
@@ -118,6 +123,7 @@ export const useMonitorViewer = () => {
     if (track.kind === Track.Kind.Video) {
       videoTrack = track as RemoteVideoTrack
       videoAvailable.value = true
+      nurseryCapture.value = null
       if (videoElement) videoTrack.attach(videoElement)
     } else if (track.kind === Track.Kind.Audio) {
       audioTrack = track as RemoteAudioTrack
@@ -372,6 +378,7 @@ export const useMonitorViewer = () => {
     // No last frame of the old room behind the new one's name.
     if (videoElement) videoElement.srcObject = null
     videoAvailable.value = false
+    nurseryCapture.value = null
     live.value = null
     closing?.disconnect()
   }
@@ -491,6 +498,7 @@ export const useMonitorViewer = () => {
     const stale = (): boolean => current !== connectAttempt || disposed
     room?.disconnect()
     room = null
+    nurseryCapture.value = null
     state.value = 'connecting'
     connectionError.value = null
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
@@ -522,6 +530,19 @@ export const useMonitorViewer = () => {
         attachTrack(track)
       }))
       nextRoom.on(RoomEvent.TrackUnsubscribed, track => detachTrack(track))
+      nextRoom.on(RoomEvent.DataReceived, own((payload, _participant, _kind, topic) => {
+        // Only a nursery device may send data (media-token.ts).
+        if (topic === CAPTURE_TOPIC && !videoAvailable.value) nurseryCapture.value = decodeCapture(payload)
+      }))
+      // It may be the nursery that left, and what it said with it. One still
+      // here says it again within seconds.
+      nextRoom.on(RoomEvent.ParticipantDisconnected, own(() => { nurseryCapture.value = null }))
+      nextRoom.on(RoomEvent.RoomMetadataChanged, own(metadata => {
+        const news = parseNurseryNews(metadata)
+        if (!news || !live.value || news.displayName === live.value.displayName) return
+        live.value = { ...live.value, displayName: news.displayName }
+        recheckRoom()
+      }))
       nextRoom.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
       nextRoom.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; attempt = 0; recheckRoom() }))
       nextRoom.on(RoomEvent.Disconnected, own(reason => {
@@ -668,6 +689,7 @@ export const useMonitorViewer = () => {
   })
 
   return {
+    nurseryCapture: readonly(nurseryCapture),
     credential: credentials.credential,
     credentialReady: credentials.ready,
     state: readonly(state),

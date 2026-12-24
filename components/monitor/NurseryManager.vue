@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { LAST_NURSERY, NURSERY_NOT_FOUND, type DeviceCredential, type Nursery } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useNurseries } from '../../composables/useNurseries'
 import { groupByPerson } from '../../utils/familyPeople'
-import { MonitorApiError } from '../../utils/monitorApi'
+import { identifyNursery, MonitorApiError } from '../../utils/monitorApi'
+import { presenceLabel } from '../../utils/nurseryStatus'
 import NurseryAdd from './NurseryAdd.vue'
 
 // The owner's and admins' list of nurseries, in the family sheet and in settings.
@@ -39,6 +40,20 @@ const save = async (): Promise<void> => {
     error.value = cause instanceof Error ? cause.message : 'Could not rename this nursery'
   } finally {
     saving.value = false
+  }
+}
+
+// "Which iPad is this?": that device shows its name large for a moment.
+const shown = ref<{ id: string; text: string } | null>(null)
+const identify = async (room: Pick<Nursery, 'id' | 'displayName'>): Promise<void> => {
+  if (!props.credential) return
+  shown.value = { id: room.id, text: 'Asking…' }
+  const answer = await identifyNursery(room.id, props.credential as DeviceCredential).catch(() => null)
+  shown.value = {
+    id: room.id,
+    text: !answer
+      ? 'Could not ask it. Check the connection and try again.'
+      : answer.shown ? `Look for the screen that says “${room.displayName}”.` : `${room.displayName} is off, so it can't show its name.`
   }
 }
 
@@ -102,7 +117,19 @@ const replaceInstead = (): void => {
   if (room) adding.value?.open(room.id)
 }
 
-onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined))
+// On or off has to be true while somebody is looking at it.
+const REFRESH_MS = 20_000
+const refresh = (): void => {
+  if (document.visibilityState === 'visible') void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined)
+}
+let timer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  refresh()
+  timer = setInterval(refresh, REFRESH_MS)
+})
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+})
 </script>
 
 <template>
@@ -115,11 +142,16 @@ onMounted(() => void nurseries.refresh(props.credential as DeviceCredential | nu
           <button type="submit" class="nursery-action text-blue-300" :disabled="saving">Save</button>
           <button type="button" class="nursery-action" :disabled="saving" @click="editing = null; error = null">Cancel</button>
         </form>
-        <div v-else class="flex items-center gap-3">
-          <span class="flex-1 min-w-0 truncate">{{ room.displayName }}</span>
+        <div v-else>
+          <p class="font-medium break-words">{{ room.displayName }}</p>
+          <p class="text-xs" :class="room.online ? 'text-green-300' : 'text-white/55'">{{ presenceLabel(room) }}</p>
+        </div>
+        <div v-if="editing !== room.id" class="flex items-center gap-1 -ml-2">
+          <button class="nursery-action text-blue-300" :aria-label="`Which iPad is ${room.displayName}?`" @click="identify(room)">Which iPad is this?</button>
           <button class="nursery-action text-blue-300" :aria-label="`Rename ${room.displayName}`" @click="edit(room.id, room.displayName)">Rename</button>
           <button class="nursery-action text-red-300" :aria-label="`Remove ${room.displayName}`" :disabled="removing" @click="askToRemove(room)">Remove</button>
         </div>
+        <p v-if="shown?.id === room.id" class="text-sm text-white/70" role="status">{{ shown.text }}</p>
         <div v-if="confirming?.id === room.id" class="nursery-confirm" role="group" :aria-label="`Remove ${confirming.displayName}?`" data-testid="nursery-remove">
           <template v-if="isLast">
             <p>{{ confirming.displayName }} is your family’s only nursery, so it can’t be removed. If you want another device in that room, replace it instead.</p>

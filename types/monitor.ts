@@ -137,8 +137,16 @@ export interface MediaTokenResponse {
 export interface Nursery {
   id: string
   displayName: string
-  /** Its camera device is in the room; null when that couldn't be checked. */
+  /** Its device is on and reachable now; null when that couldn't be checked. */
   online: boolean | null
+  /** When its device last proved it was there. Absent from older servers. */
+  lastSeenAt?: string | null
+}
+
+/** POST /nurseries/:id { identify } */
+export interface IdentifiedNursery {
+  /** False: its device is off, so nothing was shown. */
+  shown: boolean
 }
 
 export interface NurseryList {

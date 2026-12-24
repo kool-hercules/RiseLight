@@ -4,6 +4,7 @@ import type {
   DeviceCredential,
   FamilyDevice,
   FamilyInvitesResponse,
+  IdentifiedNursery,
   InviteProblem,
   MediaTokenResponse,
   MonitorBootstrapResponse,
@@ -186,6 +187,10 @@ export const renameNursery = (
   { method: 'POST', body: JSON.stringify({ displayName }) },
   credential
 )
+
+/** "Which iPad is this?": its device shows its name large for a moment. */
+export const identifyNursery = (id: string, credential: DeviceCredential): Promise<IdentifiedNursery> =>
+  request(`/nurseries/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ identify: true }) }, credential)
 
 /** Its device loses access, and the room disappears for the whole family. */
 export const removeNursery = (id: string, credential: DeviceCredential): Promise<RemovedNursery> =>

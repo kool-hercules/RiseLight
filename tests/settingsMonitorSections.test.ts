@@ -316,7 +316,7 @@ describe('PairingSlot', () => {
     await flushPromises()
     expect(family.decide).toHaveBeenCalledWith('r1', 'approve')
     expect(wrapper.attributes('data-view')).toBe('done')
-    expect(wrapper.text()).toContain('Parent iPhone can watch now')
+    expect(wrapper.text()).toContain('Parent iPhone can now watch Maya')
 
     vi.advanceTimersByTime(DECISION_CONFIRMATION_MS)
     await flushPromises()

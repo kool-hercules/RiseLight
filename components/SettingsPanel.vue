@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AmbientSoundId, DaySchedule, LightMode, PictureChoice, Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
+import type { NurseryStatus } from '../utils/nurseryStatus'
 import type { SettingsSectionId } from '../utils/settingsSections'
 import SettingsShell from './settings/SettingsShell.vue'
 import LightSection from './settings/LightSection.vue'
@@ -24,6 +25,9 @@ interface Props {
   monitorViewerCount?: number
   monitorCameraFacing?: 'user' | 'environment'
   monitorError?: string | null
+  monitorStatus?: NurseryStatus | null
+  needsCapture?: boolean
+  captureHelp?: string | null
 }
 
 const props = defineProps<Props>()
@@ -38,6 +42,7 @@ const emit = defineEmits<{
   'update-toggle': [key: 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabled' | 'monitorEnabled', enabled: boolean]
   'update-picture': [choice: PictureChoice]
   'flip-monitor-camera': []
+  'allow-capture': []
   'preview-monitor-camera': [element: HTMLVideoElement]
   'stop-monitor-camera-preview': []
   'update-brightness': [state: keyof Settings['brightness'], value: number]
@@ -155,6 +160,7 @@ const updatePreviewColor = (event: Event) => {
       v-model:section="section"
       :settings="settings"
       :monitor-state="monitorState"
+      :monitor-status="monitorStatus"
       :save-failed="saveFailed"
       :newer-settings-stored="newerSettingsStored"
       @close="emit('close')"
@@ -193,6 +199,10 @@ const updatePreviewColor = (event: Event) => {
           :viewer-count="monitorViewerCount ?? 0"
           :camera-facing="monitorCameraFacing ?? 'user'"
           :publisher-error="monitorError"
+          :status="monitorStatus"
+          :needs-capture="needsCapture"
+          :capture-help="captureHelp"
+          @allow-capture="emit('allow-capture')"
           @update-enabled="enabled => emit('update-toggle', 'monitorEnabled', enabled)"
           @flip-camera="emit('flip-monitor-camera')"
           @preview-camera="element => emit('preview-monitor-camera', element)"

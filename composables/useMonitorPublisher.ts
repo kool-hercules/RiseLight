@@ -1,20 +1,32 @@
-import { computed, onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
+import { onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
 import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
+import { parseNurseryNews } from '../utils/nurseryNews'
+import { CAPTURE_TOPIC, encodeCapture, type CapturePermission } from '../utils/nurseryStatus'
+import { capturePermission, rememberCapture } from '../utils/capturePermission'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
+import { useNurseryIdentity } from './useNurseryIdentity'
+
+/** How often a waiting phone is told that the camera needs a tap here. */
+export const WAITING_MS = 3_000
 
 export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const credentials = useMonitorCredential()
   const devices = useMonitorDevices()
+  const identity = useNurseryIdentity()
   const state = ref<MonitorConnectionState>('disabled')
   const viewerCount = ref(0)
   const error = ref<string | null>(null)
   const cameraFacing = ref<'user' | 'environment'>('user')
+  // Both the camera and the microphone are being sent.
+  const publishing = ref(false)
+  // Whether they will open when a parent joins, with nobody here to tap Allow.
+  const capture = ref<CapturePermission>('ask')
   let room: Room | null = null
   let videoTrack: LocalVideoTrack | null = null
   let audioTrack: LocalAudioTrack | null = null
@@ -87,6 +99,46 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     return run
   }
 
+  const isRefusal = (cause: unknown): boolean =>
+    ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null | undefined)?.name))
+
+  const captured = (): void => {
+    capture.value = 'ready'
+    rememberCapture(true)
+  }
+  const captureFailed = (cause: unknown): void => {
+    if (!isRefusal(cause)) return
+    capture.value = 'blocked'
+    rememberCapture(false)
+  }
+
+  // Asks the browser, which never prompts. An answer from this page load (the
+  // camera did open, or was refused) is worth more than the browser's.
+  const checkCapture = async (): Promise<void> => {
+    if (videoTrack || audioTrack || previewTrack) return
+    const known = await capturePermission()
+    if (capture.value === 'ask' || known === 'blocked') capture.value = known
+  }
+
+  // A parent waiting for a picture that needs a tap here must hear why. The
+  // phone may still be connecting when the first one goes out, so it repeats
+  // until the camera runs or nobody is waiting. Older phones ignore it.
+  let waitingTimer: ReturnType<typeof setInterval> | null = null
+  const tellWaiting = (): void => {
+    if (publishing.value || !room || viewerCount.value === 0) {
+      if (waitingTimer) clearInterval(waitingTimer)
+      waitingTimer = null
+      return
+    }
+    if (capture.value !== 'ready') {
+      void room.localParticipant.publishData(encodeCapture(capture.value), { reliable: true, topic: CAPTURE_TOPIC }).catch(() => undefined)
+    }
+  }
+  watch([publishing, viewerCount], () => {
+    if (!publishing.value && viewerCount.value > 0) waitingTimer ??= setInterval(tellWaiting, WAITING_MS)
+    else tellWaiting()
+  })
+
   // `releaseSession` is false when a restart (flip, re-preview) is about to
   // capture again, so iOS doesn't flip the audio session back and forth.
   const stopPublishingNow = async (releaseSession = true): Promise<void> => {
@@ -98,6 +150,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     videoTrack = null
     audioTrack = null
     publishedTo = null
+    publishing.value = false
     video?.stop()
     audio?.stop()
     if (from && video) await from.localParticipant.unpublishTrack(video).catch(() => undefined)
@@ -123,6 +176,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     try {
       await publishTo(target)
     } catch (cause) {
+      captureFailed(cause)
       // Never leave a track open that may not have been published: the next
       // sync then captures and publishes afresh instead of skipping it.
       await stopPublishingNow()
@@ -158,6 +212,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone, dtx: false })
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
+    publishing.value = true
+    captured()
     void devices.refresh()
   }
 
@@ -247,6 +303,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       const media = await getMediaToken(credential)
       if (!current()) return abandon()
+      if (media.nursery) identity.heard(media.nursery)
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
       room = opened
@@ -257,6 +314,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       }
       opened.on(RoomEvent.ParticipantConnected, own(updateViewers))
       opened.on(RoomEvent.ParticipantDisconnected, own(updateViewers))
+      opened.on(RoomEvent.RoomMetadataChanged, own((metadata: string) => {
+        const news = parseNurseryNews(metadata)
+        if (news) identity.announced(news)
+      }))
       opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
       opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() }))
       opened.on(RoomEvent.Disconnected, own(reason => {
@@ -323,9 +384,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // Confirm microphone permission during setup as well, then release it.
       const microphoneCheck = await createLocalAudioTrack(audioOptions())
       microphoneCheck.stop()
+      captured()
       await devices.refresh()
       error.value = null
     } catch (cause) {
+      captureFailed(cause)
       await stopCameraPreviewNow()
       error.value = cause instanceof Error ? cause.message : 'Camera or microphone permission was denied'
     }
@@ -338,6 +401,28 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     previewElement = null
     if (releaseSession && !videoTrack && !audioTrack) await setNativeAudioMode('light')
   }
+
+  // Opens both for a moment while someone is here to tap Allow, then closes
+  // them. If a parent is already waiting, it starts the picture instead.
+  const allowCapture = (): Promise<void> => serial(async () => {
+    if (videoTrack && audioTrack) return
+    try {
+      const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
+      if (!videoTrack && !previewTrack) {
+        await setNativeAudioMode('nursery')
+        ;(await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)).stop()
+      }
+      if (!audioTrack) (await createLocalAudioTrack(audioOptions())).stop()
+      captured()
+      error.value = null
+      if (state.value === 'error' && room?.state === 'connected') state.value = 'connected'
+      await devices.refresh()
+    } catch (cause) {
+      captureFailed(cause)
+      error.value = cause instanceof Error ? cause.message : 'Camera or microphone permission was denied'
+    }
+    await syncPublishingNow()
+  }).catch(cause => { error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start' })
 
   const previewCamera = (element: HTMLVideoElement): Promise<void> => serial(() => previewCameraNow(element))
   const stopCameraPreview = (): Promise<void> => serial(stopCameraPreviewNow)
@@ -365,8 +450,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     else void disconnect()
   }, { immediate: true })
 
+  // Permission can be taken away in the browser's settings while this is in
+  // the background, and the camera may not survive the iPad being locked.
+  const onVisible = (): void => {
+    if (document.visibilityState === 'visible' && settings.value.monitorEnabled) void checkCapture()
+  }
+  void checkCapture()
+  document.addEventListener('visibilitychange', onVisible)
+
   onBeforeUnmount(() => {
     disposed = true
+    document.removeEventListener('visibilitychange', onVisible)
+    if (waitingTimer) clearInterval(waitingTimer)
     void stopCameraPreview()
     void disconnect()
   })
@@ -376,7 +471,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     viewerCount: readonly(viewerCount),
     error: readonly(error),
     cameraFacing: readonly(cameraFacing),
-    isPublishing: computed(() => Boolean(videoTrack || audioTrack)),
+    publishing: readonly(publishing),
+    capture: readonly(capture),
+    allowCapture,
     connect,
     disconnect,
     flipCamera,

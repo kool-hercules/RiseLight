@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import type { PairingRequest } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
+import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { DECISION_CONFIRMATION_MS, isInPersonRequest, pairingSlotView } from '../../utils/pairingSlot'
 
 // One fixed-size box for the whole pairing exchange on the nursery device:
@@ -11,6 +12,7 @@ import { DECISION_CONFIRMATION_MS, isInPersonRequest, pairingSlotView } from '..
 // background poll) or a tap on Approve can't push the rest of settings around.
 
 const family = useMonitorFamily()
+const nursery = computed(() => useNurseryIdentity().name.value ?? 'this nursery')
 
 const creating = ref(false)
 const deciding = ref<string | null>(null)
@@ -106,6 +108,7 @@ onBeforeUnmount(() => {
       <div v-else-if="view === 'qr'" class="pairing-slot__qr">
         <img :src="family.inviteQr.value ?? ''" alt="One-time family pairing QR code" class="pairing-slot__qr-image">
         <div class="pairing-slot__qr-text">
+          <p class="pairing-slot__name font-semibold text-gray-900">This is {{ nursery }}</p>
           <p class="pairing-slot__hint pairing-slot__hint--dark">Scan with the parent phone's camera, then open the link.</p>
           <p class="pairing-slot__countdown" role="timer">Expires in {{ family.inviteCountdown.value }}</p>
           <button class="pairing-slot__link" @click="copyInvite">
@@ -124,7 +127,7 @@ onBeforeUnmount(() => {
         <p class="pairing-slot__eyebrow">
           {{ pending.length > 1 ? `1 of ${pending.length} waiting` : 'Waiting for approval' }}
         </p>
-        <p class="pairing-slot__title pairing-slot__name">{{ request.displayName }} wants to watch</p>
+        <p class="pairing-slot__title pairing-slot__name">{{ request.displayName }} wants to watch {{ nursery }}</p>
         <p class="pairing-slot__fingerprint">{{ request.fingerprint }}</p>
         <p class="pairing-slot__hint">Approve only if this code matches the one on their screen.</p>
         <div class="pairing-slot__actions">
@@ -139,7 +142,7 @@ onBeforeUnmount(() => {
           <path v-else d="M7 7l10 10M17 7L7 17" />
         </svg>
         <p class="pairing-slot__title pairing-slot__name">
-          {{ decided.action === 'approve' ? `${decided.name} can watch now` : `${decided.name} was turned down` }}
+          {{ decided.action === 'approve' ? `${decided.name} can now watch ${nursery}` : `${decided.name} was turned down` }}
         </p>
       </div>
     </div>
@@ -193,7 +196,11 @@ onBeforeUnmount(() => {
 }
 
 .pairing-slot__name {
-  @apply w-full truncate;
+  @apply w-full break-words;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .pairing-slot__eyebrow {

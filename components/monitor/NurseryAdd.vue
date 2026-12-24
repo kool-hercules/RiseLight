@@ -5,6 +5,8 @@ import type { DeviceCredential, NurseryClaimStatus } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
 import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
 import { parseNurseryClaim } from '../../utils/monitorSecurity'
+import { nurseryNameIn } from '../../utils/nurseryNames'
+import { presenceLabel } from '../../utils/nurseryStatus'
 
 // An owner's or admin's phone adds the nursery device whose code it scans, as
 // a new room or in place of one whose device was lost or swapped. A nursery
@@ -26,6 +28,8 @@ const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
 const step = ref<'closed' | 'scan' | 'name' | 'waiting' | 'confirm' | 'done'>('closed')
 const code = ref<string | null>(null)
 const name = ref('')
+/** What the scanned device calls itself, on its own screen. */
+const scanned = ref<string | null>(null)
 const replaces = ref(NEW_ROOM)
 const fingerprint = ref('')
 const busy = ref(false)
@@ -84,6 +88,8 @@ const useCode = (payload: string): void => {
   stopScan()
   error.value = null
   code.value = parsed
+  scanned.value = nurseryNameIn(payload)
+  name.value = scanned.value ?? ''
   step.value = 'name'
 }
 
@@ -267,11 +273,12 @@ defineExpose({ open })
       </template>
 
       <form v-else-if="step === 'name'" @submit.prevent="submit">
+        <p v-if="scanned" class="mb-3">You scanned <strong class="break-words">{{ scanned }}</strong>.</p>
         <template v-if="rooms.length">
           <label class="block text-sm mb-1" for="nursery-as">Add it as</label>
           <select id="nursery-as" v-model="replaces" class="add-input mb-3">
             <option :value="NEW_ROOM">A new nursery</option>
-            <option v-for="room in rooms" :key="room.id" :value="room.id">The new device for {{ room.displayName }}</option>
+            <option v-for="room in rooms" :key="room.id" :value="room.id">The new device for {{ room.displayName }} ({{ presenceLabel(room) }})</option>
           </select>
         </template>
         <template v-if="replaces === NEW_ROOM">

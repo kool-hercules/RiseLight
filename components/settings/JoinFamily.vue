@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { DeviceCredential, NurseryClaimState } from '../../types/monitor'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
+import { withNurseryName } from '../../utils/nurseryNames'
 import {
   createNurseryClaim, decideNurseryClaim, getNurseries, getNurseryClaimState, MonitorApiError
 } from '../../utils/monitorApi'
@@ -23,6 +25,7 @@ const CAMERA_TIMEOUT_MS = 30_000
 type View = 'idle' | 'creating' | 'code' | 'expired' | 'ended' | 'request' | 'joining' | 'joined'
 
 const credentials = useMonitorCredential()
+const identity = useNurseryIdentity()
 const view = ref<View>('idle')
 const qr = ref<string | null>(null)
 const secondsLeft = ref(0)
@@ -86,6 +89,7 @@ const adopt = async (householdId: string, nursery: { id: string; displayName: st
     // The next launch still works with what is stored; only this session
     // may need a nudge to change rooms, which checkCamera notices.
   }
+  identity.heard(nursery)
   await checkCamera()
 }
 
@@ -144,7 +148,7 @@ const start = async (): Promise<void> => {
     const created = await createNurseryClaim(credential)
     const receivedAt = Date.now()
     const { default: QRCode } = await import('qrcode')
-    qr.value = await QRCode.toDataURL(created.qrPayload, { width: 320, margin: 2 })
+    qr.value = await QRCode.toDataURL(withNurseryName(created.qrPayload, identity.name.value), { width: 320, margin: 2 })
     // A little early, so a code is never shown alive after it has died.
     deadline = receivedAt + created.expiresInSeconds * 1000 - 5000
   } catch (cause) {
@@ -231,6 +235,8 @@ const cancel = (): void => {
   view.value = 'idle'
 }
 
+defineExpose({ start })
+
 onMounted(async () => {
   if (!current()) return
   await sync().catch(() => undefined)
@@ -247,11 +253,11 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="join" :data-view="view" aria-labelledby="join-family-heading" data-testid="join-family">
-    <h3 id="join-family-heading" class="settings-section__heading mt-8">Another room in the same family</h3>
+    <h3 id="join-family-heading" class="settings-section__heading mt-8">Join your family's other nurseries</h3>
 
     <div aria-live="polite">
       <template v-if="view === 'idle' || view === 'creating'">
-        <p class="join__hint">Already use RiseLight in another nursery? Add this one, and the same phones can switch between them.</p>
+        <p class="join__hint">Already use RiseLight? Add this one as another room, or put it back in the place of a nursery you set up before. The same phones can then watch it.</p>
         <button class="control-button w-full text-sm mt-3" :disabled="view === 'creating'" @click="start">
           {{ view === 'creating' ? 'Making a code…' : 'Add to an existing family' }}
         </button>
@@ -259,6 +265,7 @@ onBeforeUnmount(() => {
 
       <div v-else-if="view === 'code'" class="join__card join__card--code">
         <img :src="qr ?? ''" alt="One-time code for adding this nursery" class="join__qr">
+        <p v-if="identity.name.value" class="font-semibold text-lg break-words max-w-full">This is {{ identity.name.value }}</p>
         <p class="text-sm">On an owner's or admin's phone, open the baby monitor, tap <strong>•••</strong>, then <strong>Add a nursery</strong>, and scan this.</p>
         <p class="text-sm font-medium tabular-nums" role="timer">Expires in {{ countdown }}</p>
         <button class="join__link" @click="cancel">Cancel</button>
