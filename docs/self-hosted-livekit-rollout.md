@@ -105,7 +105,7 @@ monitor stays on and is the one relied on.**
 | Leave home Wi-Fi for cellular while listening | Sound back within 15 s |
 | A network that blocks most traffic (office, hotel, or a guest network allowing only port 443) | Picture within 6 s |
 | Remove a test phone | Cut off within 5 s; everyone else hears again within 15 s |
-| Restart the server's LiveKit, then crash it (`kill -9`) | Sound back within 15 s, without the alarm (needs the reconnect fix) |
+| Restart the server's LiveKit, then crash it (`kill -9`) | Sound back within 15 s, without the alarm (needs [pull request 29](https://github.com/kool-hercules/RiseLight/pull/29)) |
 
 **Overnight, at least 8 hours**
 
@@ -144,7 +144,8 @@ each room deletion, and the way back took under 10 minutes start to finish. Writ
 
 ## 6. Ready to switch the live app
 
-- [ ] The reconnect fix is live, and installed on the nursery iPad if it runs the app
+- [ ] The crash fix, [pull request 29](https://github.com/kool-hercules/RiseLight/pull/29), is merged and deployed to the live site
+- [ ] A new TestFlight build that includes it is installed and open on the nursery iPad, and its build number was checked there. Without it a server crash can leave the nursery silent, so **don't switch**
 - [ ] The live site was deployed with `LIVEKIT_EXTRA_ORIGINS`, and every web page reopened since
 - [ ] Two passing nights, and the rehearsal passed
 - [ ] The alarm reached the owner's phone at night, with their usual sleep settings on

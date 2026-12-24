@@ -57,7 +57,7 @@ checked lists a Mountain region. Confirm where the families are first.
 
 Tested with server v1.14.1, web client 2.26.2, server SDK 2.20.1 and Swift
 client 2.21.0. **No iPhone app update is needed to move**: the app uses the
-address our server hands it with each token. (The crash fix below does need one,
+address our server hands it with each token. (The crash fix below, which has to come first, does need one
 if the nursery iPad runs the app rather than the web page.)
 
 ## Can a removed person stay or return?
@@ -77,7 +77,7 @@ Time without sound, on a heavily loaded Mac, so probably pessimistic:
 |---|---|---|
 | Update with `update.sh`'s steps | 2 to 11 s | 2 to 11 s |
 | Server crashes, Docker restarts it: **app as it is** | 2 s to more than 40 s | 17 s to more than 40 s |
-| The same, **with the one-line fix below** | 2 to 6 s | 2 to 6 s |
+| The same, **with [pull request 29](https://github.com/kool-hercules/RiseLight/pull/29)** | 2 to 7 s | not reported |
 | Server hangs, watchdog restarts it | about 40 to 100 s (94 s measured), then as a crash | same |
 | Network gone 22 s | 21 to 22 s | 21 to 22 s |
 | Server gone 86 s | 94 to 114 s | 94 to 114 s |
@@ -87,10 +87,15 @@ Time without sound, on a heavily loaded Mac, so probably pessimistic:
   sending only some of its sound and picture. In 1 of 2 browser runs and 1 of 3
   iPhone runs it had not settled after 40 s. Cause: on a full reconnect the LiveKit client re-publishes the
   camera and microphone while `useMonitorPublisher.ts` stops those same tracks,
-  because the parents appear to have left. The fix that worked, in 2 runs of 4
-  families: on `RoomEvent.Reconnecting`, open a fresh room
-  (`void connect()`) instead of only showing "reconnecting". It is not in the
-  app yet. LiveKit Cloud probably has the same problem when one of its servers
+  because the parents appear to have left. The fix is
+  [pull request 29](https://github.com/kool-hercules/RiseLight/pull/29)
+  (open, not merged yet). While LiveKit reconnects, it leaves the tracks alone,
+  then publishes or stops for the parents who are really there. In its own 15 lab
+  crashes the longest silence was 7.1 s, and it never looped.
+- An earlier one-line idea, opening a fresh room on every reconnect, was
+  dropped. It needs a new token from our API each time, so when the API was
+  failing during the crash too, the nursery was still silent after 46 s. The pull request's version was back in 3 to 4 s.
+- LiveKit Cloud probably has the same problem when one of its servers
   fails, since the fault is in the nursery's code (not tested there).
 - The iPhone's "sound stopped" alarm goes off after about 30 s. In 2 of 3 crash tests without the fix it did, just before sound returned.
 - The server is one machine. If it or its data center fails, monitoring stays down until it returns or the owner switches to the spare.
@@ -118,12 +123,13 @@ lost in the reports read. A rented CPU is likely slower than this Mac's core.
 
 Do it in the daytime.
 
-1. **Ship two changes first.** The crash fix above, and the new server's address
-   in `LIVEKIT_EXTRA_ORIGINS`. Each page's security policy is fixed when the page
-   is opened, so a nursery page left open for days would be blocked from the new
-   server. Deploy, then reopen every nursery and parent web page. The iPhone and iPad app
-   doesn't use this policy (read in the code, not tested), but a nursery running
-   *in the app* only gets the crash fix through an app update. The move itself doesn't wait for that.
+1. **Ship two changes first.**
+   - **The crash fix**, [pull request 29](https://github.com/kool-hercules/RiseLight/pull/29): merged, deployed, and installed on the nursery iPad
+     through a new TestFlight build. **The switch waits for this.** Parents' phones don't need the build.
+   - **The new server's address** in `LIVEKIT_EXTRA_ORIGINS`. Each page's security policy is
+     fixed when the page is opened, so a nursery page left open for days would be blocked
+     from the new server. Deploy, then reopen every nursery and parent web page. The iPhone
+     and iPad app doesn't use this policy (read in the code, not tested).
 2. **Create the server** with `server.sh create`, and prove that its alarm reaches the owner's phone.
 3. **Test it** on a separate copy of the site, overnight, and [rehearse the switch](self-hosted-livekit-rollout.md).
 4. **Switch.** Note the three current values, then in Netlify set `LIVEKIT_URL`,
