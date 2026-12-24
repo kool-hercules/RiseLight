@@ -40,11 +40,10 @@ const scenarios = {
     return { cutAfterMs: await closed(nursery, at, 'access removed'), phoneToldAfterMs: stopped && stopped.at - at, otherPhoneStillDirect: await stays.evaluate(() => window.demo.chooser.active === 'direct' && window.demo.paths.direct.evidence.steadyFor(performance.now()) > 5000) }
   },
   sitterEndsWhileOffline: async kit => {
-    const accessEndsAt = Date.now() + 20_000
-    await kit.device('sitter-ipad', 'nursery', 'sitter')
-    const [ipad, phone] = [await kit.device('sitter-ipad', 'nursery', 'sitter'), await kit.device('sitter-phone', 'parent', 'sitter', { accessEndsAt })]
-    const nursery = await kit.open(await kit.browser(), 'nursery', ipad, {})
+    const nursery = await kit.open(await kit.browser(), 'nursery', await kit.device('sitter-ipad', 'nursery', 'sitter'), {})
     await nursery.waitForFunction(() => window.demo.inLiveKit())
+    const accessEndsAt = Date.now() + 30_000
+    const phone = await kit.device('sitter-phone', 'parent', 'sitter', { accessEndsAt })
     const parent = await kit.open(await kit.browser(), 'parent', phone, {})
     await playing(parent, 'direct')
     kit.liveKit.kill(); kit.server.close()
@@ -59,7 +58,8 @@ const scenarios = {
     // The server knows; the iPad can't be told.
     await kit.post('/admin/revoke', { id: 'offline-phone', tellNursery: false })
     kit.liveKit.kill()
-    await wait(8000)
+    // How soon depends on when LiveKit's client notices that its server is gone.
+    await nursery.waitForFunction(() => window.demo.events.some(e => e.name === 'direct-closed'), null, { timeout: 40_000 }).catch(() => undefined)
     const reasons = (await eventsOf(nursery)).filter(e => e.at >= at)
     return { note: 'LiveKit gone, API still reachable', cutAfterMs: await closed(nursery, at, 'access removed'), events: reasons.map(e => e.name).slice(0, 4) }
   }

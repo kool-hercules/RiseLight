@@ -69,7 +69,7 @@ try {
       console.log('background, 19 s', JSON.stringify(await measure(from, to)))
     }
 
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < Number(process.env.ROUNDS ?? 3); round++) {
       const { session } = last('direct-offer')
       const cutAt = Date.now()
       await kit.post('/admin/relay', { session, cut: true })
@@ -84,6 +84,22 @@ try {
       await wait(2000)
       const up = await measure(back.at - 500, back.at + 800)
       console.log('cut', JSON.stringify({ switchedAfterMs: left.at - cutAt, missedMs, silenceMs, buffersWithoutPackets, returnMissedMs: up.missedMs, returnSilenceMs: up.silenceMs }))
+    }
+
+    if (process.env.OUTAGE) {
+      await wait(2000)
+      const downAt = Date.now()
+      kit.liveKit.kill()
+      await wait(12_000)
+      console.log('LiveKit gone, 10 s', JSON.stringify(await measure(downAt, downAt + 10_000)))
+      const { session } = last('direct-offer')
+      const cutAt = Date.now()
+      await kit.post('/admin/relay', { session, cut: true })
+      const alarm = await until(() => events.find(e => e.name === 'alarm' && e.at > cutAt), 'the alarm', 45_000)
+      const backAt = Date.now()
+      await kit.liveKit.start()
+      const cleared = await until(() => events.find(e => e.name === 'cleared' && e.at > backAt), 'sound again', 45_000)
+      console.log('both gone', JSON.stringify({ alarmAfterMs: alarm.at - cutAt, clearedAfterReturnMs: cleared.at - backAt }))
     }
   } catch (error) { console.log('FAILED', error.message, JSON.stringify(events.filter(e => e.name !== 'heard').slice(-25))) }
   simctl('io', iphone, 'screenshot', join(tmpdir(), 'direct-wifi-iphone.png'))
