@@ -23,6 +23,7 @@ export interface RoomStatus {
 export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.state === 'error') return { label: 'Not monitoring', tone: 'bad' }
   if (facts.state === 'offline') return { label: 'This phone is offline', tone: 'bad' }
+  if (facts.state === 'switching') return { label: 'Switching', tone: 'waiting' }
   if (facts.state === 'reconnecting') return { label: 'Reconnecting', tone: 'bad' }
   if (facts.state !== 'connected') return { label: 'Connecting', tone: 'waiting' }
   if (facts.microphone === 'dead') return { label: 'Microphone is silent', tone: 'bad' }

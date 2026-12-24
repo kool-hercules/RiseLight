@@ -16,6 +16,7 @@ import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composabl
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
+import SoundLostNotice from '../components/monitor/SoundLostNotice.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
@@ -407,6 +408,8 @@ onBeforeUnmount(() => {
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
         <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
+
+      <SoundLostNotice v-if="viewer.homeStreaming.value && !viewer.nurseryUnavailable.value" :viewer="viewer" />
 
       <NurserySwitcher
         :credential="viewer.credential.value"

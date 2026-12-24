@@ -36,6 +36,7 @@ const currentStatus = computed(() => {
   if (props.state === 'connected' && props.picture === 'unchecked') return 'Picture not checked'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
+  if (props.state === 'switching') return 'Switching'
   return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'
 })
 const statusOf = (room: Nursery): string | null =>

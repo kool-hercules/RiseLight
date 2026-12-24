@@ -1,34 +1,13 @@
 import { createDirectLink, LINK_LIMIT_MS, type DirectLink } from './phone'
 import type { Identity } from './grant'
 import type { NurseryMessage, PhoneMessage, Signal } from './messages'
+import type { RoomSource, RoomSourceEvents, RoomTrack } from '../roomSource'
 import { createArrival, type Trust } from './soundPath'
 
 // One room's picture and sound, from the iPad directly while that works and
 // through LiveKit while it doesn't. LiveKit is joined only when direct fails,
 // and left again once direct has proved itself. Whoever watches sees one
 // source, and is told when the sound has to move.
-
-/** What the viewer gets a room's picture and sound from (utils/roomSource.ts). */
-export interface RoomTrack {
-  readonly kind: 'audio' | 'video'
-  readonly mediaStreamTrack: MediaStreamTrack
-  attach(element: HTMLMediaElement): unknown
-  detach(element?: HTMLMediaElement): unknown
-}
-export interface RoomSourceEvents {
-  track(track: RoomTrack): void
-  trackGone(track: RoomTrack): void
-  reconnecting(): void
-  reconnected(): void
-  lost(): void
-}
-export interface RoomSource {
-  join(): Promise<void>
-  leave(): void
-  startAudio(): Promise<void>
-  setPictureWanted(wanted: boolean): void
-  soundBytes(): Promise<number | null>
-}
 
 export interface HomeSourceEvents extends RoomSourceEvents {
   /** The sound has stopped and is being moved to the other path; `reconnected` once it is back. */
@@ -58,6 +37,10 @@ export interface HomeSourceOptions {
   pictureWanted: () => boolean
   /** Asks for a token and makes a source from it, not yet joined. */
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
+  /** Join LiveKit at once instead of giving direct a moment first. */
+  liveKitNow: boolean
+  /** This source is done, whoever ended it. */
+  closed: () => void
 }
 
 const refusalStatus = (cause: unknown): boolean => [401, 403, 404, 410].includes((cause as { status?: number } | null)?.status ?? 0)
@@ -326,6 +309,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     settle = null
     closeLink()
     closeLiveKit()
+    options.closed()
   }
 
   return {
@@ -333,6 +317,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       settle = { resolve, reject }
       startedAt = now()
       openLink()
+      if (options.liveKitNow) needLiveKit()
       void run()
     }),
     leave,
