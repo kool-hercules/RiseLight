@@ -162,13 +162,4 @@ The iPhone was measured from decoded sound with its volume at zero, so nothing h
 
 ## Build plan
 
-Each PR leaves the app working on LiveKit.
-
-1. **Sound the alarm when audio stops arriving, not only when the connection does.** The rule in section 4 on LiveKit alone, for iOS and web, with the iPad's microphone report. Worth shipping even if direct never does.
-2. **Give the camera and microphone one owner on the iPad.** LiveKit gets clones. No visible change.
-3. **Server side:** signed grants, the "who may still watch" check, version check and off switch, data permission for phones. Both certificates travel in signed grants, so no migration.
-4. **Direct for the web view and browsers,** switched off by default: the iPad answers, video and web sound use it.
-5. **Direct sound on the iPhone,** still off: native connection, permission prompt, path choice per room.
-6. **Turn it on for one family** after the device test, with counts of switches and gaps, then for everyone. Hot standby.
-7. **Presence service and cold standby.** This is the one that saves money.
-8. **Starting with the internet down,** only if wanted.
+See [PLAN.md](PLAN.md). The connection service it needs is specified in [CONNECTION-SERVICE.md](CONNECTION-SERVICE.md).
