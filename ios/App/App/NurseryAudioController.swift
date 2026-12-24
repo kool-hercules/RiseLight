@@ -562,6 +562,13 @@ final class NurseryAudioController: NSObject {
             total + (publication.track?.statistics?.inboundRtpStream.first?.bytesReceived ?? 0)
         }
         evidence.record(received: received, level: level, now: ProcessInfo.processInfo.systemUptime)
+        // The level comes only through the meter, so a track that somehow lost it
+        // must not read as a dead microphone. Adding it twice does nothing.
+        if level == nil {
+            for publication in nursery.audioTracks {
+                (publication.track as? RemoteAudioTrack)?.add(audioRenderer: boostMeter)
+            }
+        }
     }
 
     /// Healthy means the nursery's sound is arriving from a live microphone and
