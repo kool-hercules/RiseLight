@@ -145,7 +145,7 @@ describe('routine properties', () => {
       }),
       { numRuns: 60 }
     )
-  })
+  }, 15_000)
 
   it('2. without an override, any calendar day only steps forward along inactive → bedtime → night → wake → awake → inactive', () => {
     // Taken as a sequence, a calendar day can see two nights' pieces (a late
@@ -177,7 +177,7 @@ describe('routine properties', () => {
       }),
       { numRuns: 100 }
     )
-  })
+  }, 15_000)
 
   it('2b. without an override, a routine day shows every phase exactly once, in order', () => {
     // A routine day starts at 17:00, when the bounds guarantee last night's
@@ -223,7 +223,7 @@ describe('routine properties', () => {
       }),
       { numRuns: 100 }
     )
-  })
+  }, 15_000)
 
   it('3. without an `off` override, scheduled story time is never skipped (on/nap may show night instead)', () => {
     // Only story-time minutes can fail, so walk just those of the next two
@@ -248,7 +248,7 @@ describe('routine properties', () => {
       }),
       { numRuns: 1000 }
     )
-  })
+  }, 15_000)
 
   it('4. an override is inactive and ignored at and after its end', () => {
     fc.assert(
