@@ -50,6 +50,7 @@ const tokenFor = (room, identity, role) => {
 const statuses = []
 const commands = []
 let removed = null
+let joins = 0
 const server = createServer(async (request, response) => {
   response.setHeader('access-control-allow-origin', '*')
   let body = ''
@@ -62,6 +63,7 @@ const server = createServer(async (request, response) => {
     case '/status': statuses.push({ at: Date.now(), ...JSON.parse(body) }); return json({})
     case '/commands': return json(commands.splice(0))
     case '/media-token': {
+      joins++
       const id = JSON.parse(body || '{}').nurseryId ?? ROOMS.first
       if (id === removed) return json({ reason: 'nursery_removed', nurseryName: 'Second room' }, 410)
       const name = id === ROOMS.first ? 'First room' : 'Second room'
@@ -113,6 +115,8 @@ execFileSync('xcrun', ['--sdk', 'iphonesimulator', 'clang', '-target', `${proces
 const dropFlag = join(shim, '../drop')
 /** Loses the audio packets on their way into the phone; everything stays connected. */
 const losePackets = lose => lose ? writeFileSync(dropFlag, '') : rmSync(dropFlag, { force: true })
+/** Loses everything the phone receives over UDP, like a network outage that spares signaling. */
+const cutNetwork = cut => cut ? writeFileSync(`${dropFlag}-udp`, '') : rmSync(`${dropFlag}-udp`, { force: true })
 const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag } })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
@@ -171,7 +175,12 @@ const CHECKS = {
     await hearing()
     await wait(10_000)
     await nursery.call('setSending', false)
+    const joined = joins
     await alarms('the nursery sends no packets', Date.now(), 28, 38)
+    await wait(90_000)
+    expect('alarm goes on, without a rejoin loop', latest().alerting && joins - joined <= 3, `(${joins - joined} rejoins in 2 minutes)`)
+    await nursery.call('setSending', true)
+    await clears('the nursery sends again', Date.now())
   },
   async 'dead-microphone'() {
     const nursery = await openNursery(ROOMS.first, { dtx: Boolean(process.env.DTX) })
@@ -231,6 +240,8 @@ const CHECKS = {
       await wait(8000)
       expect(`${pause} s without packets: no alarm, heard again`, latest().nurseryPresent && !statuses.slice(from).some(status => status.alerting))
     }
+    // Many gaps in a row are a broken connection, which `broken-sound` checks.
+    await wait(60_000)
     for (const pause of [3, 8, 15]) {
       liveKit.kill('SIGSTOP')
       log(`network frozen for ${pause} s`)
@@ -241,6 +252,59 @@ const CHECKS = {
       expect(`${pause} s frozen network: no alarm, heard again`, back !== null && !statuses.slice(from).some(status => status.alerting))
       await wait(5000)
     }
+    await wait(60_000)
+    // Rejoining after 10 s must not make a gap that would have passed worse.
+    for (const pause of [12, 20]) {
+      cutNetwork(true)
+      log(`no network for ${pause} s`)
+      const from = statuses.length
+      await wait(pause * 1000)
+      cutNetwork(false)
+      const back = await until(status => status.nurseryPresent, 25_000)
+      await wait(8000)
+      expect(`${pause} s without network: no alarm, heard again`, back !== null && latest().nurseryPresent && !statuses.slice(from).some(status => status.alerting))
+      await wait(40_000)
+    }
+  },
+  // The network goes away and comes back. WebRTC then often reports a healthy
+  // connection on which nothing arrives, so the app has to rejoin. DTX=1 too.
+  async outage() {
+    await openNursery(ROOMS.first, { dtx: Boolean(process.env.DTX), level: LIVE })
+    start()
+    await hearing()
+    for (const cut of [45, 45, 150]) {
+      await wait(15_000)
+      const from = Date.now()
+      const joined = joins
+      cutNetwork(true)
+      log(`no network for ${cut} s`)
+      await alarms(`${cut} s outage`, from, 28, 38)
+      await wait(cut * 1000 - (Date.now() - from))
+      expect(`${cut} s outage: alarm on until the end`, latest().alerting)
+      cutNetwork(false)
+      const back = Date.now()
+      const at = await until(status => status.nurseryPresent && !status.alerting, 90_000)
+      expect(`${cut} s outage: sound returns by itself`, at !== null, at === null ? JSON.stringify(latest()) : `after ${seconds(at - back)}, ${joins - joined} rejoins`)
+      if (at === null) return
+    }
+  },
+  async 'broken-sound'() {
+    await openNursery(ROOMS.first)
+    start()
+    await hearing()
+    await wait(10_000)
+    const from = Date.now()
+    let first = null
+    while (Date.now() - from < 180_000) {
+      losePackets(true)
+      await wait(27_000)
+      losePackets(false)
+      await wait(1500)
+      first ??= statuses.find(status => status.at > from && status.alerting)?.at ?? null
+    }
+    expect('27 s lost, 1.5 s heard, for 3 minutes: alarm within 90 s', first !== null && first - from <= 90_000, first === null ? 'none' : `after ${seconds(first - from)}`)
+    expect('moments of sound do not stop it', !statuses.some(status => status.at > first && !status.alerting))
+    await clears('steady sound', Date.now())
   },
   async rules() {
     command('setBackgroundAudio', { enabled: true })
@@ -263,7 +327,9 @@ const CHECKS = {
     await until(status => !status.alerting, 10_000)
     await hearing('hears the second room again, alarm off')
     await second.call('setMuted', true)
+    const joined = joins
     await alarms('microphone switched off in the nursery', Date.now(), 28, 38)
+    expect('no rejoin for a nursery that is muted', joins === joined)
     await second.call('setMuted', false)
     await clears('microphone on again', Date.now())
     command('setBackgroundAudio', { enabled: false })

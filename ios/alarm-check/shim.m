@@ -7,20 +7,26 @@
 
 // 1. While the file named by ALARM_CHECK_DROP exists, incoming media packets
 // vanish. ICE, DTLS, RTCP and signaling still get through, so everything stays
-// connected and subscribed.
-static BOOL dropped(const uint8_t *packet, ssize_t length) {
-    static const char *flag;
-    if (!flag) flag = getenv("ALARM_CHECK_DROP") ?: "";
+// connected and subscribed. While the same name with "-udp" exists, everything
+// over UDP vanishes: a network that lets nothing but signaling through. TCP is
+// read with recv(), which this leaves alone.
+static const char *dropFlag, *udpFlag;
+
+static BOOL dropped(int fd, const uint8_t *packet, ssize_t length) {
+    int type = 0;
+    socklen_t size = sizeof type;
+    if (!dropFlag || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_DGRAM) return NO;
+    if (access(udpFlag, F_OK) == 0) return YES;
     // RTP version 2 and not RTCP (RFC 5761).
     if (length < 12 || packet[0] >> 6 != 2 || (packet[1] >= 192 && packet[1] <= 223)) return NO;
-    return access(flag, F_OK) == 0;
+    return access(dropFlag, F_OK) == 0;
 }
 
-static ssize_t checked_recvfrom(int fd, void *buffer, size_t size, int flags, struct sockaddr *from, socklen_t *fromLength) {
-    for (;;) {
-        ssize_t length = recvfrom(fd, buffer, size, flags, from, fromLength);
-        if (length < 0 || !dropped(buffer, length)) return length;
-    }
+__attribute__((constructor)) static void readFlags(void) {
+    const char *flag = getenv("ALARM_CHECK_DROP");
+    if (!flag) return;
+    asprintf((char **)&udpFlag, "%s-udp", flag);
+    dropFlag = strdup(flag);
 }
 
 static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
@@ -30,14 +36,13 @@ static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
         message->msg_namelen = nameLength;
         message->msg_controllen = controlLength;
         ssize_t length = recvmsg(fd, message, flags);
-        if (length < 0 || message->msg_iovlen < 1 || !dropped(message->msg_iov[0].iov_base, length)) return length;
+        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length)) return length;
     }
 }
 
 #define INTERPOSE(replacement, original) \
     __attribute__((used)) static struct { const void *new; const void *old; } interpose_##original \
     __attribute__((section("__DATA,__interpose"))) = { (const void *)replacement, (const void *)original };
-INTERPOSE(checked_recvfrom, recvfrom)
 INTERPOSE(checked_recvmsg, recvmsg)
 
 // 2. With a VPN on the Mac,
