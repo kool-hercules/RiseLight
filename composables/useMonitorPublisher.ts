@@ -147,7 +147,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         clearTimeout(limit)
         if (!late) return reject(cause)
         unanswered.delete(opening)
-        void retryCapture(cause)
+        // A later request may have worked meanwhile.
+        if (!(videoTrack && audioTrack)) attemptFailed(cause)
       })
     })
 
@@ -178,6 +179,25 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       captureTimer = null
       tryCapture()
     }, Math.min(30_000, 1_000 * 2 ** captureFailures++))
+  }
+
+  // Every failed attempt to send the camera and microphone ends here, one that
+  // fails after its time limit included.
+  const attemptFailed = (cause: unknown, target = room): void => {
+    // Switched off (or the room replaced) mid-step: closing the room makes
+    // the publish in flight fail, which is not an error worth showing.
+    if (!target || !stillWantsPublishing(target)) return
+    error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
+    state.value = 'error'
+    void retryCapture(cause)
+  }
+  // Every attempt that leaves both of them sending ends here.
+  const attemptSucceeded = (): void => {
+    if (state.value === 'error') {
+      state.value = 'connected'
+      error.value = null
+    }
+    captureFailures = 0
   }
 
   // Publishing is wanted only for the current room of a monitor that is still
@@ -213,12 +233,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // Never leave a track open that may not have been published: the next
       // sync then captures and publishes afresh instead of skipping it.
       await stopPublishingNow()
-      // Switched off (or the room replaced) mid-step: closing the room makes
-      // the publish in flight fail, which is not an error worth showing.
-      if (!stillWantsPublishing(target)) return
-      error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
-      state.value = 'error'
-      void retryCapture(cause)
+      attemptFailed(cause, target)
     }
   }
 
@@ -251,13 +266,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone, dtx: false })
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
+    attemptSucceeded()
     void devices.refresh()
-    // Working again after a failure.
-    if (state.value === 'error') {
-      state.value = 'connected'
-      error.value = null
-    }
-    captureFailures = 0
   }
 
   // The system ended a live capture (an iOS media-services reset, the camera

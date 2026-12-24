@@ -867,6 +867,24 @@ describe('a full LiveKit reconnect', () => {
       expect(publisher.state.value).toBe('connected')
       expect(publisher.error.value).toBeNull()
     })
+
+    it('says why when a prompt that waited too long is refused, and does not ask again', async () => {
+      permission('prompt')
+      const { publisher, room } = await mountNursery()
+      let refuse!: (cause: Error) => void
+      openMicrophone.mockClear().mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+      vi.useFakeTimers()
+      join(room)
+      await vi.waitFor(() => expect(room.trackPublications.size).toBe(1))
+      await pass(11_000)
+      expect(publisher.error.value).toBe('The camera or microphone did not open')
+
+      refuse(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))
+      await pass(300_000)
+      expect(publisher.state.value).toBe('error')
+      expect(publisher.error.value).toBe('Permission denied')
+      expect(openMicrophone).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('sends the camera chosen during a reconnect', async () => {
