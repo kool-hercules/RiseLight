@@ -1,0 +1,118 @@
+import {
+  DisconnectReason,
+  RemoteAudioTrack,
+  RemoteTrack,
+  RemoteTrackPublication,
+  Room,
+  RoomEvent,
+  Track
+} from 'livekit-client'
+
+// Where one nursery's picture and sound come from. A viewer knows nothing else
+// about how they arrive, so another way of carrying them only has to provide
+// this. Each source is for one room and is used once: a reconnect opens a new one.
+
+/** A picture or sound that has started arriving. */
+export interface RoomTrack {
+  readonly kind: 'audio' | 'video'
+  readonly mediaStreamTrack: MediaStreamTrack
+  attach(element: HTMLMediaElement): unknown
+  detach(element?: HTMLMediaElement): unknown
+}
+
+export interface RoomSourceEvents {
+  track(track: RoomTrack): void
+  /** Also reported after leaving, so whatever is still attached is let go. */
+  trackGone(track: RoomTrack): void
+  reconnecting(): void
+  reconnected(): void
+  /** Ended for good, and not by leave(). */
+  lost(): void
+}
+
+export interface RoomSource {
+  join(): Promise<void>
+  /** Nothing but trackGone is reported afterwards. */
+  leave(): void
+  /** Starts playback the browser held back; call it from a tap. */
+  startAudio(): Promise<void>
+  /** Whether the picture is wanted (not while the page is hidden). */
+  setPictureWanted(wanted: boolean): void
+  /** Bytes of encoded sound received so far; null while no sound track is there. */
+  soundBytes(): Promise<number | null>
+}
+
+export interface LiveKitOptions {
+  wsUrl: string
+  token: string
+  /** Something else plays the sound (native audio on iOS): never receive it here. */
+  pictureOnly: boolean
+  pictureWanted: () => boolean
+  /**
+   * Picture pixels asked for per CSS pixel of the video element. LiveKit's own
+   * choice (undefined) is 2 on phones, which is the full 720p even at half size.
+   */
+  pixelDensity?: number
+}
+
+export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceEvents): RoomSource => {
+  const { pictureOnly, pixelDensity } = options
+  // Adaptive: the server sends no larger a picture than the element shows.
+  const room = new Room({ adaptiveStream: pixelDensity ? { pixelDensity } : true })
+  let left = false
+  let sound: RemoteAudioTrack | null = null
+  // Late events from a room that has been left are ignored, or a track still
+  // arriving from it would play over the room switched to.
+  const own = <A extends unknown[]>(handler: (...args: A) => void) => (...args: A): void => {
+    if (!left) handler(...args)
+  }
+  const publications = (): RemoteTrackPublication[] =>
+    Array.from(room.remoteParticipants.values()).flatMap(participant =>
+      Array.from(participant.trackPublications.values()) as RemoteTrackPublication[])
+
+  // Picture only: joined without auto-subscribe, so the nursery's microphone
+  // is never played twice (or echoed) by the web view.
+  const subscribeToPicture = (publication: RemoteTrackPublication): void => {
+    if (publication.kind === Track.Kind.Video && options.pictureWanted()) void publication.setSubscribed(true)
+  }
+
+  if (pictureOnly) room.on(RoomEvent.TrackPublished, own(publication => subscribeToPicture(publication)))
+  room.on(RoomEvent.TrackSubscribed, own((track: RemoteTrack, publication: RemoteTrackPublication) => {
+    if (track.kind === Track.Kind.Audio) {
+      if (pictureOnly) {
+        void publication.setSubscribed(false)
+        return
+      }
+      sound = track as RemoteAudioTrack
+    }
+    events.track(track as unknown as RoomTrack)
+  }))
+  room.on(RoomEvent.TrackUnsubscribed, track => {
+    if (track === sound) sound = null
+    events.trackGone(track as unknown as RoomTrack)
+  })
+  room.on(RoomEvent.Reconnecting, own(events.reconnecting))
+  room.on(RoomEvent.Reconnected, own(events.reconnected))
+  room.on(RoomEvent.Disconnected, own(reason => {
+    if (reason !== DisconnectReason.CLIENT_INITIATED) events.lost()
+  }))
+
+  return {
+    join: async () => {
+      await room.connect(options.wsUrl, options.token, { autoSubscribe: !pictureOnly })
+      if (pictureOnly && !left) publications().forEach(subscribeToPicture)
+    },
+    leave: () => {
+      left = true
+      sound = null
+      void room.disconnect()
+    },
+    startAudio: () => room.startAudio(),
+    setPictureWanted: wanted => {
+      for (const publication of publications()) {
+        if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
+      }
+    },
+    soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null
+  }
+}

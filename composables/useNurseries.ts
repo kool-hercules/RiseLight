@@ -1,6 +1,6 @@
-import { readonly, ref } from 'vue'
+import { readonly, ref, shallowRef } from 'vue'
 import type { DeviceCredential, Nursery, NurseryList, RemovedNursery } from '../types/monitor'
-import { getNurseries, removeNursery, renameNursery } from '../utils/monitorApi'
+import { getNurseries, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
 import { getBrowserStorage } from '../utils/safeStorage'
 
 // The family's nurseries, and which one this phone last chose. Which room is
@@ -12,6 +12,8 @@ export type NurseryChoice = Pick<Nursery, 'id' | 'displayName'>
 export const NURSERY_CHOICE_STORAGE_KEY = 'riselight-monitor-nursery-v1'
 
 const list = ref<NurseryList | null>(null)
+/** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
+const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
 
 /** The room this device chose, or null for its home nursery. A choice made under an earlier pairing doesn't count. */
@@ -59,12 +61,37 @@ export const readRemovedNursery = (deviceId: string): { name: string | null } | 
   }
 }
 
-const refresh = async (credential: DeviceCredential | null): Promise<void> => {
-  if (!credential) return
+/** How long after a refusal to ask once more: a single one may be a passing fault. */
+export const CONFIRM_REFUSAL_MS = 5_000
+let confirming: ReturnType<typeof setTimeout> | null = null
+
+// Only the server's own refusal: no network, or a server in trouble, says nothing about access.
+const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
+
+const ask = async (credential: DeviceCredential): Promise<void> => {
   const current = ++latestRefresh
   const next = await getNurseries(credential)
   // A server from before nurseries answers with something else entirely.
   if (current === latestRefresh && Array.isArray(next.nurseries)) list.value = next
+}
+
+const confirmRefusal = (credential: DeviceCredential): void => {
+  confirming ??= setTimeout(() => {
+    confirming = null
+    ask(credential).catch((cause: unknown) => {
+      if (isRefusal(cause)) refusal.value = { deviceId: credential.deviceId }
+    })
+  }, CONFIRM_REFUSAL_MS)
+}
+
+const refresh = async (credential: DeviceCredential | null): Promise<void> => {
+  if (!credential) return
+  try {
+    await ask(credential)
+  } catch (cause) {
+    if (isRefusal(cause)) confirmRefusal(credential)
+    throw cause
+  }
 }
 
 const rename = async (id: string, displayName: string, credential: DeviceCredential): Promise<void> => {
@@ -83,6 +110,9 @@ const remove = async (id: string, credential: DeviceCredential): Promise<Removed
 const forget = (): void => {
   latestRefresh++
   list.value = null
+  refusal.value = null
+  if (confirming) clearTimeout(confirming)
+  confirming = null
   try {
     getBrowserStorage()?.removeItem(NURSERY_CHOICE_STORAGE_KEY)
   } catch {
@@ -90,4 +120,4 @@ const forget = (): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), refresh, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), refusal: readonly(refusal), refresh, rename, remove, forget })
