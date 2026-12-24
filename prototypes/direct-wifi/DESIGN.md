@@ -142,7 +142,14 @@ Cold standby's figure is flattering: the token came from a server on the same Ma
 
 The third direct phone was held to a smaller picture. This Mac encoded in software, an iPad uses hardware, so only the trend carries over.
 
-SIMULATOR
+| iPad simulator (the web page) to iPhone simulator (native) | Result |
+|---|---|
+| Direct cut, 3 times, hot standby | 0.36 s missed (worst 0.44), switched after 0.53 s |
+| iPhone app in the background for 19 s | nothing missed |
+| LiveKit gone for 10 s | direct carried on, nothing missed |
+| Both paths lost | alarm after 30.4 s, cleared 9 s after LiveKit returned |
+
+The iPhone was measured from decoded sound with its volume at zero, so nothing here shows sound coming out of a speaker, or a locked screen. The simulators' first sound took 9 to 21 seconds on the overloaded Mac, which says nothing about a phone. Chromium and Safari's engine also streamed sound and video directly in every combination tried.
 
 ## What only real devices can prove
 
