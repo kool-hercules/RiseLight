@@ -2,6 +2,7 @@ import { AccessToken } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
+import { wakeNursery } from './_lib/connection'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
@@ -55,8 +56,16 @@ export default endpoint(async (request, context) => {
     canSubscribe: device.kind === 'member'
   })
 
+  // An iPad nobody was watching may have left LiveKit: call it back. This holds
+  // the token up for two seconds at worst, and not at all where the connection
+  // service is off.
+  const [token] = await Promise.all([
+    access.toJwt(),
+    device.kind === 'member' ? wakeNursery(device.household_id, nursery.id) : undefined
+  ])
+
   return json({
-    token: await access.toJwt(),
+    token,
     wsUrl: config.url,
     roomName: nursery.room_name,
     role: device.role,

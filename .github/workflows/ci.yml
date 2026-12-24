@@ -97,6 +97,45 @@ jobs:
             test-results/
           retention-days: 7
 
+  # The connection service is its own package: Wrangler needs a newer Node than
+  # the site. Runs in Cloudflare's local runtime; no account, nothing deployed.
+  connection-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/connection
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: services/connection/.nvmrc
+          cache: npm
+          cache-dependency-path: services/connection/package-lock.json
+
+      # Same npm as the test job (see there).
+      - name: Install npm 11
+        run: npm install -g npm@11
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Service tests
+        run: npm test
+
+      - name: Killed and restarted
+        run: npm run test:live
+
+      - name: Bundles without an account
+        run: npx wrangler deploy --dry-run
+
   # Pure Swift logic behind the iOS parent's native audio (drop alarm timer,
   # reconnect backoff, media-token handling). The runner image ships Swift.
   native-logic:

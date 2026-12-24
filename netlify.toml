@@ -54,6 +54,16 @@
   status = 200
 
 [[redirects]]
+  from = "/connection-ticket"
+  to = "/.netlify/functions/connection-ticket"
+  status = 200
+
+[[redirects]]
+  from = "/connection-check"
+  to = "/.netlify/functions/connection-check"
+  status = 200
+
+[[redirects]]
   from = "/nurseries"
   to = "/.netlify/functions/nurseries"
   status = 200
