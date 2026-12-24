@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
 import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
+import { Capacitor } from '@capacitor/core'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
@@ -7,6 +8,10 @@ import { uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
+
+// How long the camera or microphone may take to open, for us or for LiveKit
+// sending them again after a reconnect.
+const OPEN_LIMIT_MS = 10_000
 
 export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const credentials = useMonitorCredential()
@@ -100,9 +105,97 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     publishedTo = null
     video?.stop()
     audio?.stop()
-    if (from && video) await from.localParticipant.unpublishTrack(video).catch(() => undefined)
-    if (from && audio) await from.localParticipant.unpublishTrack(audio).catch(() => undefined)
+    for (const track of [video, audio]) {
+      if (!from || !track) continue
+      if (from.state === 'reconnecting') {
+        // LiveKit is about to publish this track again. Unpublishing it now
+        // would wait 15 s on the connection being closed, then make LiveKit
+        // drop the new one and start over. Leave for a fresh room instead.
+        if (from === room) void connect()
+        break
+      }
+      await from.localParticipant.unpublishTrack(track).catch(() => undefined)
+    }
     if (releaseSession && !previewTrack) await setNativeAudioMode('light')
+  }
+
+  // LiveKit reopens the camera and microphone to publish them again after a full
+  // reconnect. One that was stopped here meanwhile must not come back on.
+  const keepStopped = (track: LocalVideoTrack | LocalAudioTrack): void => {
+    if (track !== videoTrack && track !== audioTrack) track.stop()
+  }
+
+  // Requests for the camera or microphone that got no answer in time: a prompt
+  // nobody has tapped, or a device that hangs.
+  const unanswered = new Set<Promise<unknown>>()
+  const openInTime = <T extends LocalVideoTrack | LocalAudioTrack>(opening: Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      let late = false
+      const limit = setTimeout(() => {
+        late = true
+        unanswered.add(opening)
+        reject(new Error('The camera or microphone did not open'))
+      }, OPEN_LIMIT_MS)
+      opening.then(track => {
+        clearTimeout(limit)
+        if (!late) return resolve(track)
+        // Nobody is waiting for this one any more, but it does open now.
+        track.stop()
+        unanswered.delete(opening)
+        tryCapture()
+      }, cause => {
+        clearTimeout(limit)
+        if (!late) return reject(cause)
+        unanswered.delete(opening)
+        // A later request may have worked meanwhile.
+        if (!(videoTrack && audioTrack)) attemptFailed(cause)
+      })
+    })
+
+  // Asking again can't put a prompt on the screen. The apps ask the system,
+  // which prompts once.
+  const canAskQuietly = async (): Promise<boolean> => {
+    if (Capacitor.isNativePlatform()) return true
+    try {
+      const answers = await Promise.all(['camera', 'microphone'].map(name =>
+        navigator.permissions.query({ name: name as PermissionName })))
+      return answers.every(answer => answer.state === 'granted')
+    } catch {
+      return false
+    }
+  }
+
+  // Nobody is there at night to try a busy camera or microphone again. After a
+  // refusal, or while a prompt waits, only a parent joining asks again.
+  const tryCapture = (): void => {
+    if (viewerCount.value > 0 && !(videoTrack && audioTrack)) updateViewers()
+  }
+  let captureFailures = 0
+  let captureTimer: ReturnType<typeof setTimeout> | null = null
+  const retryCapture = async (cause: unknown): Promise<void> => {
+    const refused = ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null | undefined)?.name))
+    if ((refused || unanswered.size > 0) && !await canAskQuietly()) return
+    captureTimer ??= setTimeout(() => {
+      captureTimer = null
+      tryCapture()
+    }, Math.min(30_000, 1_000 * 2 ** captureFailures++))
+  }
+
+  // Every failed attempt to send the camera and microphone ends here, one that
+  // fails after its time limit included.
+  const attemptFailed = (cause: unknown, target = room): void => {
+    // Switched off (or the room replaced) mid-step: closing the room makes
+    // the publish in flight fail, which is not an error worth showing.
+    if (!target || !stillWantsPublishing(target)) return
+    error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
+    state.value = 'error'
+    void retryCapture(cause)
+  }
+  // Every attempt that leaves both of them sending ends here.
+  const attemptSucceeded = (): void => {
+    if (state.value === 'error') state.value = 'connected'
+    error.value = null
+    captureFailures = 0
   }
 
   // Publishing is wanted only for the current room of a monitor that is still
@@ -116,6 +209,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   const syncPublishingNow = async (): Promise<void> => {
     const target = room
+    // On a full reconnect LiveKit reports every parent gone, then publishes the
+    // tracks again itself. Leave them to it: `Reconnected` brings us back here
+    // with the parents who are really there.
+    if (target?.state === 'reconnecting') return
+    if (target?.state === 'connected') {
+      const published = [...target.localParticipant.trackPublications.values()].map(({ track }) => track)
+      // LiveKit could not publish one of them again: start over in a fresh room.
+      if ([videoTrack, audioTrack].some(track => track && !published.includes(track))) {
+        void connect()
+        return
+      }
+    }
     if (!target || !wantsPublishing(target)) {
       await stopPublishingNow()
       return
@@ -126,21 +231,21 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // Never leave a track open that may not have been published: the next
       // sync then captures and publishes afresh instead of skipping it.
       await stopPublishingNow()
-      // Switched off (or the room replaced) mid-step: closing the room makes
-      // the publish in flight fail, which is not an error worth showing.
-      if (stillWantsPublishing(target)) throw cause
+      attemptFailed(cause, target)
     }
   }
 
   const publishTo = async (target: Room): Promise<void> => {
     const { createLocalAudioTrack, createLocalVideoTrack, Track, TrackEvent, VideoPresets } = await liveKit()
     if (!stillWantsPublishing(target)) return stopPublishingNow()
+    if (unanswered.size > 0 && !await canAskQuietly()) throw new Error('The camera or microphone is waiting for permission')
     // iOS: microphone capture needs the record-capable audio session.
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (!videoTrack) {
-      const created = await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
+      const created = await openInTime(withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
       created.on(TrackEvent.Ended, () => restartEnded(created))
+      created.on(TrackEvent.Restarted, () => keepStopped(created))
       videoTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
@@ -148,8 +253,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     if (!audioTrack) {
-      const created = await createLocalAudioTrack(audioOptions())
+      const created = await openInTime(createLocalAudioTrack(audioOptions()))
       created.on(TrackEvent.Ended, () => restartEnded(created))
+      created.on(TrackEvent.Restarted, () => keepStopped(created))
       audioTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
@@ -158,6 +264,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await target.localParticipant.publishTrack(created, { source: Track.Source.Microphone, dtx: false })
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
+    attemptSucceeded()
     void devices.refresh()
   }
 
@@ -258,6 +365,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       opened.on(RoomEvent.ParticipantConnected, own(updateViewers))
       opened.on(RoomEvent.ParticipantDisconnected, own(updateViewers))
       opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
+      // From the moment LiveKit starts sending the tracks again it waits for the
+      // camera and microphone without a limit, and says nothing meanwhile.
+      let resending: ReturnType<typeof setTimeout> | undefined
+      opened.on(RoomEvent.LocalTrackUnpublished, own(() => {
+        if (opened.state !== 'reconnecting') return
+        resending ??= setTimeout(own(() => { void connect() }), OPEN_LIMIT_MS)
+      }))
+      opened.on(RoomEvent.ConnectionStateChanged, connection => {
+        if (connection === 'reconnecting') return
+        clearTimeout(resending)
+        resending = undefined
+      })
       opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() }))
       opened.on(RoomEvent.Disconnected, own(reason => {
         room = null
@@ -265,7 +384,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         void stopPublishing()
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
       }))
-      await opened.connect(media.wsUrl, media.token, { autoSubscribe: false })
+      // LiveKit prepares a peer connection before it reaches the server, and
+      // leaves it open if it never does. Each retry would add one.
+      const { engine } = opened
+      await opened.connect(media.wsUrl, media.token, { autoSubscribe: false }).catch(cause => {
+        void engine?.pcManager?.close().catch(() => undefined)
+        throw cause
+      })
       if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
@@ -304,7 +429,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     devices.selectCamera(null)
     await serial(async () => {
       if (previewElement) await previewCameraNow(previewElement)
-      if (viewerCount.value > 0) {
+      // While LiveKit reconnects no parent is listed, but it would send the old camera.
+      if (viewerCount.value > 0 || videoTrack) {
         await stopPublishingNow(false)
         await syncPublishingNow()
       }
