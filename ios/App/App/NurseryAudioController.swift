@@ -3,6 +3,7 @@ import Foundation
 import LiveKit
 import MonitorCore
 import Network
+import os
 import UIKit
 @preconcurrency import UserNotifications
 
@@ -104,6 +105,12 @@ final class NurseryAudioController: NSObject {
     private var tick: Timer?
     /// Rejoins (which restart a stopped playout engine) with their own backoff.
     private var playoutRestarts = PlayoutRestartPolicy()
+    /// Whether the nursery's sound really arrives on the current connection.
+    private var evidence = SoundEvidence()
+    /// Rejoins because a subscribed microphone delivers nothing. With
+    /// `SoundEvidence.arrivalWindow`, the first is 10s after sound stopped.
+    private var arrivalRestarts = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
+    private let log = Logger(subsystem: "com.riselight.app", category: "monitor")
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
     private var interruption = InterruptionTracker()
@@ -178,6 +185,7 @@ final class NurseryAudioController: NSObject {
         backoff.reset()
         absence.reset()
         playoutRestarts.reset()
+        arrivalRestarts.reset()
         // A loud sound from the last session must not hold this one's gain down.
         boostMeter.reset()
         // A warning from an earlier run (the app was killed, or this device was
@@ -320,6 +328,7 @@ final class NurseryAudioController: NSObject {
         drop.restart()
         backoff.reset()
         playoutRestarts.reset()
+        arrivalRestarts.reset()
         boostMeter.reset()
         activatePlaybackSession()
         startSilence()
@@ -341,6 +350,8 @@ final class NurseryAudioController: NSObject {
             room = nil
             Task { await old.disconnect() }
         }
+        evidence.reset()
+        _ = boostMeter.takeLevel()
         status.state = [.stopped, .connecting, .paused].contains(status.state) ? .connecting : (networkAvailable ? .reconnecting : .offline)
         evaluate()
 
@@ -376,7 +387,7 @@ final class NurseryAudioController: NSObject {
                         url: wsUrl,
                         token: token,
                         connectOptions: ConnectOptions(autoSubscribe: false),
-                        roomOptions: RoomOptions(adaptiveStream: false, dynacast: false)
+                        roomOptions: RoomOptions(adaptiveStream: false, dynacast: false, reportRemoteTrackStatistics: true)
                     )
                     guard attempt == generation else {
                         await next.disconnect()
@@ -547,22 +558,45 @@ final class NurseryAudioController: NSObject {
         }
     }
 
-    /// Healthy means connected, with the nursery's microphone subscribed and
-    /// not muted: something we can actually hear. A publication alone is not
-    /// enough (its subscription can fail or the nursery can mute it).
+    /// Looks at what has arrived since the last tick. LiveKit refreshes a
+    /// track's statistics once a second.
+    private func recordSound() {
+        let level = boostMeter.takeLevel()
+        guard status.state == .connected, let room, let nursery = nursery(in: room) else { return }
+        var received: [String: UInt64] = [:]
+        for publication in nursery.audioTracks {
+            received[publication.sid.stringValue] = publication.track?.statistics?.inboundRtpStream.first?.bytesReceived
+        }
+        evidence.record(received: received, level: level, now: ProcessInfo.processInfo.systemUptime)
+        // The level comes only through the meter, so a track that somehow lost it
+        // must not read as a dead microphone. Adding it twice does nothing.
+        if level == nil {
+            for publication in nursery.audioTracks {
+                (publication.track as? RemoteAudioTrack)?.add(audioRenderer: boostMeter)
+            }
+        }
+    }
+
+    /// Healthy means the nursery's sound is arriving from a live microphone and
+    /// being played (`ListeningSnapshot`). A publication or a subscription alone
+    /// is not enough: either can be there while nothing is heard.
     private func evaluate() {
-        var present = false
+        let now = ProcessInfo.processInfo.systemUptime
+        var snapshot: ListeningSnapshot?
         if let room, status.state == .connected, let nursery = nursery(in: room) {
             let microphone = nursery.audioTracks.first { $0.track != nil } ?? nursery.audioTracks.first
-            present = ListeningSnapshot(
+            snapshot = ListeningSnapshot(
                 connected: true,
                 microphonePublished: microphone != nil,
                 microphoneSubscribed: microphone?.track != nil,
                 microphoneMuted: microphone?.isMuted ?? false,
+                soundArriving: evidence.isArriving(now: now),
+                microphoneAlive: evidence.isMicrophoneAlive(now: now),
                 playoutRunning: playout.isRunning,
                 interrupted: interruption.isInterrupted
-            ).isHearingNursery
+            )
         }
+        let present = snapshot?.isHearingNursery ?? false
         status.nurseryPresent = present
         // During a call nothing is heard, so it doesn't count as having been.
         if present, !interruption.isInterrupted {
@@ -570,8 +604,11 @@ final class NurseryAudioController: NSObject {
             if let nurseryId = status.nurseryId { remember(nurseryId) }
         }
         guard isRunning else { return }
-        switch drop.update(healthy: present, now: ProcessInfo.processInfo.systemUptime) {
+        if snapshot?.expectsSound == true { drop.arm() }
+        switch drop.update(healthy: present, now: now) {
         case .alarmStarted:
+            // Says which part failed, for a parent reporting a false alarm.
+            log.notice("Drop alarm: \(snapshot.map { String(describing: $0) } ?? "not connected to the nursery", privacy: .public)")
             status.alerting = true
             startAlarm()
         case .alarmCleared:
@@ -589,6 +626,7 @@ final class NurseryAudioController: NSObject {
 
     private func onTick() {
         retryFailedSubscriptions()
+        recordSound()
         evaluate()
         ensureAudioRunning()
         rearmWatchdog()
@@ -634,6 +672,7 @@ final class NurseryAudioController: NSObject {
             // The engine is meant to be stopped meanwhile: once the call ends,
             // WebRTC gets the full grace to restart it before we rejoin.
             _ = playoutRestarts.update(expected: false, running: false, now: ProcessInfo.processInfo.systemUptime)
+            _ = arrivalRestarts.update(expected: false, running: false, now: ProcessInfo.processInfo.systemUptime)
             guard interruption.shouldProbe(now: ProcessInfo.processInfo.systemUptime),
                   (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
             resumeAfterInterruption()
@@ -641,14 +680,27 @@ final class NurseryAudioController: NSObject {
         }
         if silencePlayer?.isPlaying == false { silencePlayer?.play() }
         if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
+        let now = ProcessInfo.processInfo.systemUptime
         var subscribed = false
+        var sending = false
         if status.state == .connected, let room, let nursery = nursery(in: room) {
             subscribed = nursery.audioTracks.contains { $0.track != nil }
+            // `.lost` is the server saying that it gets nothing from the nursery
+            // either, which rejoining from here can't change. It doesn't always
+            // know (a republished microphone looks fine); the backoff bounds that.
+            sending = nursery.audioTracks.contains { $0.track != nil && !$0.isMuted } && nursery.connectionQuality != .lost
         }
         // Backs off on its own: rejoining cannot fix an engine that can't run,
         // and the drop alarm already tells the parent.
-        if playoutRestarts.update(expected: subscribed, running: playout.isRunning, now: ProcessInfo.processInfo.systemUptime) {
+        if playoutRestarts.update(expected: subscribed, running: playout.isRunning, now: now) {
             activatePlaybackSession()
+            connect()
+            return
+        }
+        // Connected and subscribed, but nothing arrives. A fresh connection
+        // brings the sound back; the alarm goes on until it does.
+        if arrivalRestarts.update(expected: sending, running: evidence.isArriving(now: now), now: now) {
+            log.notice("Rejoining: subscribed, but no audio arrives")
             connect()
         }
     }
@@ -985,6 +1037,9 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     private var boost: Double = 1
     private var applied: Double = 1
     private var lastBuffer: TimeInterval?
+    /// Sum of squares and count of the samples since `takeLevel`.
+    private var energy: Double = 0
+    private var samples = 0
     /// An onChange is on its way to the main actor; later changes ride on it.
     private var changeQueued = false
 
@@ -997,9 +1052,23 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         return applied
     }
 
+    /// RMS of the audio decoded since the last call (1 is full scale), nil if
+    /// there was none.
+    func takeLevel() -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard samples > 0 else { return nil }
+        let level = (energy / Double(samples)).squareRoot()
+        energy = 0
+        samples = 0
+        return level
+    }
+
     /// A new session: forget the last one's peaks and timing.
     func reset() {
         lock.lock()
+        energy = 0
+        samples = 0
         guardrail.reset()
         applied = boost
         lastBuffer = nil
@@ -1015,11 +1084,13 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     }
 
     func render(pcmBuffer: AVAudioPCMBuffer) {
-        let peak = Self.peak(of: pcmBuffer)
+        let (peak, bufferEnergy, bufferSamples) = Self.measure(pcmBuffer)
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         let elapsed = lastBuffer.map { now - $0 } ?? 0
         lastBuffer = now
+        energy += bufferEnergy
+        samples += bufferSamples
         let next = guardrail.gain(boost: boost, bufferPeak: peak, elapsed: elapsed)
         let changed = BoostGuard.shouldApply(current: applied, next: next, boost: boost)
         if changed { applied = next }
@@ -1029,24 +1100,35 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         if notify { onChange?() }
     }
 
-    private static func peak(of buffer: AVAudioPCMBuffer) -> Double {
+    /// The loudest sample, the sum of squares and the number of samples.
+    private static func measure(_ buffer: AVAudioPCMBuffer) -> (peak: Double, energy: Double, samples: Int) {
         let frames = Int(buffer.frameLength)
         let channels = Int(buffer.format.channelCount)
-        var peak: Float = 0
+        var energy: Double = 0
         if let data = buffer.floatChannelData {
+            var peak: Float = 0
             for channel in 0 ..< channels {
-                for frame in 0 ..< frames { peak = max(peak, abs(data[channel][frame])) }
+                for frame in 0 ..< frames {
+                    let sample = data[channel][frame]
+                    peak = max(peak, abs(sample))
+                    energy += Double(sample * sample)
+                }
             }
-            return Double(peak)
+            return (Double(peak), energy, frames * channels)
         }
         if let data = buffer.int16ChannelData {
-            var maxSample: Int32 = 0
+            let scale = Double(Int16.max)
+            var peak: Int32 = 0
             for channel in 0 ..< channels {
-                for frame in 0 ..< frames { maxSample = max(maxSample, abs(Int32(data[channel][frame]))) }
+                for frame in 0 ..< frames {
+                    let sample = Int32(data[channel][frame])
+                    peak = max(peak, abs(sample))
+                    energy += Double(sample * sample)
+                }
             }
-            return Double(maxSample) / Double(Int16.max)
+            return (Double(peak) / scale, energy / (scale * scale), frames * channels)
         }
-        return 0
+        return (0, 0, 0)
     }
 }
 

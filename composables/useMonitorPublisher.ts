@@ -6,6 +6,7 @@ import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
+import { borrowForLiveKit, createNurseryCapture, type CaptureKind } from '../utils/nurseryCapture'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 
@@ -35,6 +36,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // The room the live tracks were published to, so they are unpublished from
   // that room even after `room` has moved on.
   let publishedTo: Room | null = null
+
+  // Direct streaming on the home Wi-Fi is on for this family. LiveKit then sends
+  // copies of the camera and microphone; otherwise it opens and owns them.
+  let direct = false
+  const capture = createNurseryCapture()
 
   const liveKit = () => import('livekit-client')
 
@@ -116,13 +122,20 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       }
       await from.localParticipant.unpublishTrack(track).catch(() => undefined)
     }
-    if (releaseSession && !previewTrack) await setNativeAudioMode('light')
+    if (releaseSession && !previewTrack && !capture.inUse()) await setNativeAudioMode('light')
   }
 
   // LiveKit reopens the camera and microphone to publish them again after a full
   // reconnect. One that was stopped here meanwhile must not come back on.
   const keepStopped = (track: LocalVideoTrack | LocalAudioTrack): void => {
     if (track !== videoTrack && track !== audioTrack) track.stop()
+  }
+
+  // The camera or microphone for LiveKit to send.
+  const openForLiveKit = async <T extends LocalVideoTrack | LocalAudioTrack>(kind: CaptureKind, open: () => Promise<T>): Promise<T> => {
+    if (!direct) return open()
+    const created: T = await borrowForLiveKit(capture, kind, open, () => restartEnded(created))
+    return created
   }
 
   // Requests for the camera or microphone that got no answer in time: a prompt
@@ -243,7 +256,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (!videoTrack) {
-      const created = await openInTime(withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
+      const created = await openInTime(openForLiveKit('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)))
       created.on(TrackEvent.Ended, () => restartEnded(created))
       created.on(TrackEvent.Restarted, () => keepStopped(created))
       videoTrack = created
@@ -253,7 +266,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     if (!audioTrack) {
-      const created = await openInTime(createLocalAudioTrack(audioOptions()))
+      const created = await openInTime(openForLiveKit('audio', () => createLocalAudioTrack(audioOptions())))
       created.on(TrackEvent.Ended, () => restartEnded(created))
       created.on(TrackEvent.Restarted, () => keepStopped(created))
       audioTrack = created
@@ -354,6 +367,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       const media = await getMediaToken(credential)
       if (!current()) return abandon()
+      direct = media.direct === true
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
       room = opened
@@ -429,6 +443,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     devices.selectCamera(null)
     await serial(async () => {
       if (previewElement) await previewCameraNow(previewElement)
+      // Direct phones are sent the new one too.
+      capture.renew('video')
       // While LiveKit reconnects no parent is listed, but it would send the old camera.
       if (viewerCount.value > 0 || videoTrack) {
         await stopPublishingNow(false)
@@ -462,7 +478,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     previewTrack?.stop()
     previewTrack = null
     previewElement = null
-    if (releaseSession && !videoTrack && !audioTrack) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack && !capture.inUse()) await setNativeAudioMode('light')
   }
 
   const previewCamera = (element: HTMLVideoElement): Promise<void> => serial(() => previewCameraNow(element))
@@ -470,18 +486,21 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   // Switch the live (and preview) tracks in place when a different camera or
   // microphone is chosen, or a virtual default is replaced by a real camera.
+  // A shared one is closed for everyone, and each sender opens the new one.
   watch(devices.cameraId, async () => {
+    if (direct) capture.renew('video')
     const { VideoPresets } = await liveKit()
     const resolution = VideoPresets.h720.resolution
     const live = videoTrack
     const preview = previewTrack
     await Promise.all([
-      live && withFrameRateFallback(resolution, options => live.restartTrack(options)),
+      live && !direct && withFrameRateFallback(resolution, options => live.restartTrack(options)),
       preview && withFrameRateFallback(resolution, options => preview.restartTrack(options))
     ])
       .catch(cause => { error.value = cause instanceof Error ? cause.message : 'Could not switch camera' })
   })
   watch(devices.microphoneId, async () => {
+    if (direct) return capture.renew('audio')
     await audioTrack?.restartTrack(audioOptions())
       .catch(cause => { error.value = cause instanceof Error ? cause.message : 'Could not switch microphone' })
   })
