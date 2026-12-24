@@ -110,7 +110,7 @@ export const softClipCurve = (samples = 2049): Float32Array => {
 }
 
 type ChainContext = Pick<BaseAudioContext, 'createGain' | 'createDynamicsCompressor' | 'createWaveShaper' | 'currentTime'>
-type GraphContext = ChainContext & Pick<AudioContext, 'createMediaStreamSource' | 'destination'>
+type GraphContext = ChainContext & Pick<AudioContext, 'createMediaStreamSource' | 'createAnalyser' | 'destination'>
 
 export interface BoostChain {
   /** Boost gain: the first node; connect the source to it. */
@@ -123,6 +123,8 @@ export interface BoostChain {
 export interface ListenGraph {
   setBoost(boost: ListenBoost): void
   setMuted(muted: boolean): void
+  /** The loudest of the last half second as it arrived, before boost and mute (1 is full scale). */
+  peak(): number
   disconnect(): void
 }
 
@@ -189,11 +191,23 @@ export const createListenGraph = (
     chain.output.connect(context.destination)
     return { source, chain }
   })
+  let analyser: AnalyserNode | null = null
   return {
+    peak: () => {
+      if (!analyser) {
+        analyser = context.createAnalyser()
+        analyser.fftSize = 32768
+        source.connect(analyser)
+      }
+      const samples = new Float32Array(analyser.fftSize)
+      analyser.getFloatTimeDomainData(samples)
+      return samples.reduce((loudest, sample) => Math.max(loudest, Math.abs(sample)), 0)
+    },
     setBoost: next => setParam(chain.input.gain, dbToGain(LISTEN_BOOST_DB[next]), context),
     setMuted: next => setParam(chain.output.gain, next ? 0 : 1, context),
     disconnect: () => {
       for (const node of [source, ...chain.nodes]) node.disconnect()
+      analyser?.disconnect()
     }
   }
 }

@@ -51,7 +51,8 @@ export interface NurseryStatusInput {
 }
 
 export interface NurseryStatus {
-  tone: 'ready' | 'live' | 'attention'
+  /** 'unsure': nothing is known to be wrong, but it can't promise either. */
+  tone: 'ready' | 'live' | 'unsure' | 'attention'
   title: string
   detail: string
 }
@@ -81,10 +82,18 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (input.phones === 0) return attention('No phone linked', 'Nobody can watch. Tap, then open Settings > People & invites.')
   if (input.capture === 'ask') return attention('Camera not allowed yet', 'Tap, then tap Allow camera and microphone.')
   if (viewerCount > 0) return attention('Starting camera…', 'A parent is waiting for the picture.')
-  if (input.capture === 'unsure') return attention('Camera may not start', 'This browser may first ask somebody here to tap Allow. Tap to see how to fix it.')
-  if (input.phones === null) return attention('Checking…', 'Not sure yet that a phone is linked.')
+  if (input.capture === 'unsure') {
+    return { tone: 'unsure', title: 'Camera not confirmed yet', detail: 'It may well start by itself, or this browser may first ask somebody here to tap Allow. Tap to see how to be sure.' }
+  }
+  if (input.phones === null) return { tone: 'unsure', title: 'Checking…', detail: 'Not sure yet that a phone is linked.' }
   return { tone: 'ready', title: 'Ready', detail: 'Camera and microphone are off. They start when a parent opens the live view.' }
 }
+
+/** Beside the button that asks for the camera and microphone. */
+export const captureNotice = (failed: boolean, unsure: boolean): string =>
+  failed ? 'The camera or microphone did not work the last time. Another app may be using it.'
+    : unsure ? "RiseLight isn't sure yet that the camera and microphone will start by themselves. They may well, but this browser may first ask somebody here to tap Allow."
+      : 'Somebody here has to allow the camera and microphone before a parent can watch.'
 
 /** "5 min ago", for a device that is off. */
 export const timeAgo = (iso: string, now = Date.now()): string => {
@@ -99,7 +108,7 @@ export const timeAgo = (iso: string, now = Date.now()): string => {
 }
 
 const ON_BUT: Record<Exclude<CaptureReport, 'ready'>, string> = {
-  unsure: 'On · camera may not start',
+  unsure: 'On · camera not confirmed yet',
   ask: 'On · needs camera permission',
   blocked: 'On · needs camera permission',
   failed: 'On · camera or microphone failed'
@@ -115,5 +124,8 @@ export const presenceLabel = (nursery: Pick<Nursery, 'online' | 'lastSeenAt' | '
   if (nursery.online) return !nursery.capture ? 'On' : nursery.capture === 'ready' ? 'Ready' : ON_BUT[nursery.capture]
   return nursery.lastSeenAt ? `Off · last seen ${timeAgo(nursery.lastSeenAt, now)}` : 'Off'
 }
+/** Nothing is known to be wrong, but it can't promise either. */
+export const isUnsure = (nursery: Pick<Nursery, 'online' | 'capture'>, stale = false): boolean =>
+  !stale && nursery.online === true && nursery.capture === 'unsure'
 export const isReady = (nursery: Pick<Nursery, 'online' | 'capture'>, stale = false): boolean =>
   !stale && nursery.online === true && nursery.capture === 'ready'

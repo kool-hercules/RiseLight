@@ -5,7 +5,7 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useNurseries } from '../../composables/useNurseries'
 import { groupByPerson } from '../../utils/familyPeople'
 import { identifyNursery, MonitorApiError } from '../../utils/monitorApi'
-import { isReady, presenceLabel } from '../../utils/nurseryStatus'
+import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
 import NurseryAdd from './NurseryAdd.vue'
 
 // The owner's and admins' list of nurseries, in the family sheet and in settings.
@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
         </form>
         <div v-else>
           <p class="font-medium break-words">{{ room.displayName }}</p>
-          <p class="text-xs" :class="isReady(room, nurseries.stale.value) ? 'text-green-300' : room.online && room.capture && !nurseries.stale.value ? 'text-amber-300' : 'text-white/55'">{{ presenceLabel(room, nurseries.stale.value) }}</p>
+          <p class="text-xs" :class="isReady(room, nurseries.stale.value) ? 'text-green-300' : room.online && room.capture && !nurseries.stale.value && !isUnsure(room) ? 'text-amber-300' : 'text-white/55'">{{ presenceLabel(room, nurseries.stale.value) }}</p>
         </div>
         <div v-if="editing !== room.id" class="flex items-center gap-1 -ml-2">
           <button class="nursery-action text-blue-300" :aria-label="`Which iPad is ${room.displayName}?`" @click="identify(room)">Which iPad is this?</button>

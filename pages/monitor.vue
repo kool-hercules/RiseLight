@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
-import { useNurseries } from '../composables/useNurseries'
 import { nurseryNameIn } from '../utils/nurseryNames'
-import { timeAgo } from '../utils/nurseryStatus'
+import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { usePendingJoin } from '../composables/usePendingJoin'
 import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
@@ -18,6 +18,11 @@ import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composabl
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
+import TwoRooms from '../components/monitor/TwoRooms.vue'
+import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
+import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
+import { useKeepAwake } from '../composables/useKeepAwake'
+import { useWakeLock } from '../composables/useWakeLock'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
@@ -34,6 +39,36 @@ const scanning = ref(false)
 const pairing = ref(false)
 const pairingError = ref<string | null>(null)
 const inviteText = ref('')
+// Two rooms at once. Each then has a connection of its own, and `viewer`, which
+// watches one room, has none.
+const nurseries = useNurseries()
+const twoRooms = useTwoRooms()
+const roomCount = computed(() => nurseries.list.value?.nurseries.length ?? 0)
+const canSeeTwo = computed(() => twoRoomsAvailable() && roomCount.value > 1)
+const seeTwo = (): void => {
+  const credential = viewer.credential.value
+  const list = nurseries.list.value?.nurseries
+  // Let go of this room first: a phone can be in each room only once.
+  if (credential && list && twoRooms.start(credential.deviceId, viewer.nurseryId.value, list)) viewer.disconnect()
+}
+const seeOne = async (nursery: NurseryChoice): Promise<void> => {
+  const credential = viewer.credential.value
+  if (!credential) return
+  twoRooms.stop(credential.deviceId)
+  // Straight from the tap, so sound stays on. The two rooms are gone from the
+  // page, and their connections closed, before this one gets its token.
+  await viewer.switchNursery(nursery)
+}
+const replaceRoom = (id: string, next: NurseryChoice): void => {
+  if (viewer.credential.value) twoRooms.replace(viewer.credential.value.deviceId, id, next)
+}
+// The family removed this phone: the single view explains it and offers another family.
+const twoRoomsRefused = async (): Promise<void> => {
+  twoRooms.forget()
+  await nextTick()
+  await viewer.connect()
+}
+
 const defaultDeviceName = (): string => {
   const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent
   if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return 'Parent iPad'
@@ -74,47 +109,44 @@ const cancelPairing = (): void => {
 const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only works by scanning. If the device is in front of you, open this on an owner's or admin's phone, tap •••, then Add a nursery. If someone sent you the link, ignore it."
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
+
+// A browser stops the picture and sound when the screen turns off, so keep it
+// on. Not in the iPhone app: its sound and alarm go on with the phone locked.
+const keepScreenOn = computed(() => Boolean(viewer.credential.value) && credentialRole.value !== 'monitor' &&
+  !viewer.nativeAudio && viewer.error.value !== viewer.accessRemovedMessage)
+const wakeLock = useWakeLock(keepScreenOn)
+// The Android app's own way, as on the night light page.
+const keepAwake = Capacitor.getPlatform() === 'android' ? useKeepAwake(keepScreenOn) : null
+// Not at once: being granted takes a moment, also on coming back to the page.
+const screenMaySleep = ref(false)
+let sleepTimer: ReturnType<typeof setTimeout> | null = null
+watch(() => keepScreenOn.value && !keepAwake?.supported && !wakeLock.held.value, unheld => {
+  if (sleepTimer) clearTimeout(sleepTimer)
+  sleepTimer = null
+  if (unheld) sleepTimer = setTimeout(() => { screenMaySleep.value = true }, 2_000)
+  else screenMaySleep.value = false
+}, { immediate: true })
+onBeforeUnmount(() => { if (sleepTimer) clearTimeout(sleepTimer) })
+// Refused before (Low Power Mode, say), but perhaps not now.
+const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
+
+// What is on screen is old, or never came although the camera is connected.
+const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
 const statusLabel = computed(() => {
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
+  if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
+  if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
+  if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
 
-// Why there is no picture, by the nursery's name, and what to do about it.
-const SLOW_CAMERA_MS = 10_000
-const nurseries = useNurseries()
-const waitingForCamera = computed(() =>
-  viewer.state.value === 'connected' && !viewer.videoAvailable.value && !viewer.nurseryUnavailable.value)
-const slowCamera = ref(false)
-let slowTimer: ReturnType<typeof setTimeout> | null = null
-watch([waitingForCamera, () => viewer.nurseryId.value], ([waiting]) => {
-  if (slowTimer) clearTimeout(slowTimer)
-  slowCamera.value = false
-  slowTimer = waiting ? setTimeout(() => { slowCamera.value = true }, SLOW_CAMERA_MS) : null
-}, { immediate: true })
-const waitingReason = computed<{ title: string; detail: string } | null>(() => {
-  if (!waitingForCamera.value) return null
-  const name = viewer.nurseryName.value ?? 'The nursery'
-  if (viewer.nurseryCapture.value === 'ask' || viewer.nurseryCapture.value === 'blocked') {
-    return { title: `${name} needs camera permission`, detail: 'There is no picture or sound. On that device, tap the screen, then tap Allow camera and microphone.' }
-  }
-  if (viewer.nurseryCapture.value === 'failed') {
-    return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
-  }
-  const nursery = nurseries.list.value?.nurseries.find(item => item.id === viewer.nurseryId.value)
-  if (nursery?.online === false) {
-    return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on that device.` }
-  }
-  if (slowCamera.value) {
-    return { title: `${name} hasn't started its camera`, detail: 'Look at that device: it may be asking to use the camera and microphone.' }
-  }
-  return null
-})
+const waitingReason = useNoPictureReason(viewer)
 // A picture without sound looks fine at a glance, so it is said out loud. The
 // microphone opens just after the camera: give it a moment first.
 const NO_SOUND_MS = 5000
 const silent = computed(() => viewer.state.value === 'connected' && viewer.videoAvailable.value &&
-  (Boolean(viewer.nurseryCapture.value) || (!viewer.nativeAudio && !viewer.audioAvailable.value)))
+  (Boolean(viewer.nurseryCapture.value) || (!viewer.nativeAudio && !viewer.soundAvailable.value)))
 const noSound = ref(false)
 let silentTimer: ReturnType<typeof setTimeout> | null = null
 watch([silent, () => viewer.nurseryId.value], ([isSilent]) => {
@@ -127,7 +159,7 @@ const soundNotice = computed(() => {
   const name = viewer.nurseryName.value ?? 'the nursery'
   // The nursery says one of them has stopped, but not which: a frozen picture
   // and a silent track both still arrive here.
-  return viewer.nativeAudio || viewer.audioAvailable.value ? `${name}: camera or microphone stopped. You may hear nothing.` : `No sound from ${name}`
+  return viewer.nativeAudio || viewer.soundAvailable.value ? `${name}: camera or microphone stopped. You may hear nothing.` : `No sound from ${name}`
 })
 // iOS plays nursery audio natively; surface its state next to the video's.
 const nativeAudioNotice = computed(() => {
@@ -275,6 +307,7 @@ const leaveFamily = async (): Promise<void> => {
     leaveError.value = 'Could not leave this family. Try again.'
     return
   }
+  twoRooms.forget()
   family.forget()
   familyInvites.forget()
   confirmingLeave.value = false
@@ -315,19 +348,19 @@ onMounted(async () => {
     await navigateTo('/join/', { replace: true })
     return
   }
-  if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
+  if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
+  if (!twoRooms.restore(viewer.credential.value.deviceId)) await viewer.connect()
 })
 onBeforeUnmount(() => {
   stopScan()
   cancelPairing()
-  if (slowTimer) clearTimeout(slowTimer)
   if (silentTimer) clearTimeout(silentTimer)
   if (linkedTimer) clearTimeout(linkedTimer)
 })
 </script>
 
 <template>
-  <main class="monitor-page">
+  <main class="monitor-page" @click="retryScreen">
     <template v-if="!viewer.credentialReady.value">
       <div class="monitor-card">Loading secure access…</div>
     </template>
@@ -396,7 +429,22 @@ onBeforeUnmount(() => {
           </feComponentTransfer>
         </filter>
       </svg>
-      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
+      <TwoRooms
+        v-if="twoRooms.rooms.value"
+        :credential="viewer.credential.value"
+        :rooms="twoRooms.rooms.value"
+        :boost="viewer.listenBoost.value"
+        :picture-filter="nightView.filter.value"
+        :screen-may-sleep="screenMaySleep"
+        @replace="replaceRoom"
+        @single="seeOne"
+        @refused="twoRoomsRefused"
+      >
+        <button @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
+        <button :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
+      </TwoRooms>
+      <template v-else>
+      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :class="{ 'monitor-video--stuck': pictureStuck }" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
@@ -417,22 +465,27 @@ onBeforeUnmount(() => {
         :current-id="viewer.nurseryId.value"
         :state="viewer.state.value"
         :video-available="viewer.videoAvailable.value"
+        :picture="viewer.picture.value"
         :unavailable="viewer.nurseryUnavailable.value"
         @switch="viewer.switchNursery"
       />
+      </template>
 
       <p v-if="pairingError === CLAIM_BY_SCANNING" class="monitor-claim-notice" role="alert">
         {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
       </p>
 
+      <!-- About the one room; each of two says its own. -->
+      <template v-if="!twoRooms.rooms.value">
       <p v-if="justLinked && viewer.nurseryName.value" class="monitor-room monitor-room--linked" role="status">Linked to {{ viewer.nurseryName.value }}</p>
       <p v-else-if="!viewer.severalNurseries.value && viewer.videoAvailable.value && viewer.nurseryName.value" class="monitor-room" data-testid="room-name">{{ viewer.nurseryName.value }}</p>
 
       <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value || viewer.nurseryName.value }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
+      </template>
 
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
-        <span class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
+        <span v-if="!twoRooms.rooms.value" class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
         <span class="flex items-center gap-2">
           <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="confirmingLeave = true">Leave this family</button>
           <button class="monitor-icon-button relative" aria-label="Family access" @click="toggleFamily">
@@ -451,7 +504,7 @@ onBeforeUnmount(() => {
         <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
-      <footer class="monitor-toolbar monitor-toolbar--bottom">
+      <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
@@ -467,7 +520,10 @@ onBeforeUnmount(() => {
         >
           Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
         </button>
+        <p v-if="screenMaySleep" class="monitor-hint monitor-hint--warning" role="status">This phone may turn its screen off by itself. The room is watched only while this page is open on your screen.</p>
+        <button v-if="pictureStuck" class="monitor-round-button monitor-round-button--primary" @click="viewer.resumePicture">Restart picture</button>
         <button v-if="viewer.audioBlocked.value || viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
+        <button v-if="canSeeTwo" class="monitor-round-button" @click="seeTwo">{{ roomCount > 2 ? 'See two rooms' : 'See both rooms' }}</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
 
@@ -493,6 +549,7 @@ onBeforeUnmount(() => {
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
 .night-view-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 .monitor-video { @apply absolute inset-0 w-full h-full object-contain bg-black; }
+.monitor-video--stuck { opacity: .45; }
 .monitor-empty { @apply absolute inset-0 flex flex-col items-center justify-center text-white/75; }
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
 .monitor-toolbar { @apply absolute left-0 right-0 z-10 flex items-center justify-between px-4; }

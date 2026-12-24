@@ -61,6 +61,7 @@ defineProps<{
 .nameplate__detail { font-size: clamp(0.875rem, 2.2vmin, 1.25rem); margin-top: 0.25rem; }
 .nameplate__detail--attention { font-size: clamp(1.125rem, 3.2vmin, 1.875rem); }
 .nameplate__dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; margin-right: 0.4em; border: 2px solid currentColor; }
+.nameplate__dot--unsure { border-style: dotted; }
 .nameplate__dot--live { background: #f87171; border-color: #f87171; }
 .nameplate__dot--attention { background: currentColor; }
 

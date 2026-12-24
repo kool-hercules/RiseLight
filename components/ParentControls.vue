@@ -7,6 +7,7 @@ import type { SoundIconName } from '../utils/ambient'
 import { useSoundLevels } from '../composables/useSoundLevels'
 import ModeIcon from './ModeIcon.vue'
 import SoundIcon from './SoundIcon.vue'
+import { captureNotice } from '../utils/nurseryStatus'
 import { parentIdleMs } from '../utils/parentLayer'
 
 // Everything a parent needs, kept off the kid screen: start/stop, nap, sound,
@@ -43,6 +44,8 @@ const props = defineProps<{
   needsCapture?: boolean
   /** They didn't open the last time, for another reason than permission. */
   captureFailed?: boolean
+  /** Nothing is known to be wrong, but they may still need somebody to tap Allow. */
+  captureUnsure?: boolean
   /** What to do when the browser refuses without asking again. */
   captureHelp?: string | null
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
@@ -128,8 +131,8 @@ onBeforeUnmount(() => {
         Keep RiseLight open, on screen and plugged in — this browser may let the screen sleep.
       </div>
 
-      <div v-if="needsCapture" class="screen-warning mb-5" role="alert" data-testid="allow-capture">
-        <p>{{ captureFailed ? 'The camera or microphone did not work the last time. Another app may be using it.' : 'The camera and microphone may not start for a parent by themselves.' }}</p>
+      <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureUnsure }" :role="captureUnsure ? 'status' : 'alert'" data-testid="allow-capture">
+        <p>{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>
         <button class="control-button w-full mt-3" @click="emit('allow-capture')">{{ captureFailed ? 'Try' : 'Allow' }} camera and microphone</button>
         <p v-if="captureHelp && !captureFailed" class="mt-3">{{ captureHelp }}</p>
       </div>
@@ -303,6 +306,7 @@ onBeforeUnmount(() => {
   gap: 0.75rem;
 }
 
+.screen-warning--unsure { color: #e5e7eb !important; background: rgba(31, 41, 55, 0.7) !important; border-color: rgba(75, 85, 99, 0.7) !important; }
 .screen-warning {
   font-size: 0.8rem;
   color: #fcd34d;

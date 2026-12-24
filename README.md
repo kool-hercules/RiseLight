@@ -141,7 +141,7 @@ iPad, best first:
   later turned off in iOS Settings, the light says so.
 - **Safari** asks again soon after the camera closes, unless Camera and
   Microphone are set to **Allow** in Website Settings (the page button beside
-  the address). The light says "Camera may not start" until the permission has
+  the address). The light says "Camera not confirmed yet" until the permission has
   outlasted Safari's short memory, about 11 minutes with RiseLight
   open and on screen throughout. Safari can
   also erase the setup after
@@ -174,6 +174,23 @@ A family can have several nurseries, each with its own device:
   Owners and admins rename nurseries under **•••**, which also shows which are
   on or when they were last seen. **Which iPad is this?** makes that device show
   its name large for ten seconds.
+- **See two at once.** In a browser, **See both rooms** (or **See two rooms**,
+  with a choice of which) shows two pictures together: stacked in portrait, side
+  by side in landscape. Tap one to enlarge it, and drag it to see the edges. You
+  hear both unless you pick one, and the page says which rooms are really being
+  heard. Each room has its own connection and is checked every second, heard or
+  not; after 30 seconds without sound it is outlined in red with its name. That
+  warning is only on the screen, and only while the page is open. The iPhone and
+  Android apps don't offer this yet, because the iPhone app's native sound and
+  alarm follow one room (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
+- **What "Live" means.** New frames are arriving. After 5 seconds without one,
+  the monitor says **Picture frozen**. With two rooms it also means that the
+  microphone was really heard; where a browser can't measure that (before the
+  first tap, or without Web Audio), it says **Microphone not checked**. A
+  browser that doesn't count frames gets **Picture not checked**.
+- **The screen stays on** while a browser or the Android app has the monitor
+  open. If the browser
+  refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
   **•••** or in Settings > Nurseries on their phone, and confirms. Its device
   loses access, its camera and microphone stop, and it offers **Set up this

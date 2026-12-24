@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parsePairingPayload } from '../utils/monitorSecurity'
 import { isUnnamedNursery, nurseryNameIn, suggestNurseryName, withNurseryName } from '../utils/nurseryNames'
 import { parseNurseryNews } from '../utils/nurseryNews'
-import { decodeCapture, encodeCapture, isReady, nurseryStatus, phonesWatching, presenceLabel, type NurseryStatusInput } from '../utils/nurseryStatus'
+import { captureNotice, decodeCapture, encodeCapture, isReady, isUnsure, nurseryStatus, phonesWatching, presenceLabel, type NurseryStatusInput } from '../utils/nurseryStatus'
 
 const idle: NurseryStatusInput = {
   setUp: true, connection: 'connected', viewerCount: 0, publishing: false, capture: 'ready', phones: 1, error: null
@@ -14,12 +14,20 @@ describe('what a nursery says about itself', () => {
     expect(say({})).toMatchObject({ tone: 'ready', title: 'Ready' })
     expect(say({}).detail).toContain('off')
     for (const broken of [
-      { setUp: false }, { capture: 'ask' }, { capture: 'unsure' }, { capture: 'blocked' }, { phones: 0 }, { phones: null },
+      { setUp: false }, { capture: 'ask' }, { capture: 'blocked' }, { phones: 0 },
       // The setup check failed, or the microphone was taken, and nobody is watching.
       { failed: true }, { failed: true, viewerCount: 1 }, { asking: true }, { connection: 'offline' }, { connection: 'connecting' }, { connection: 'reconnecting' }, { connection: 'error' }
     ] as Partial<NurseryStatusInput>[]) {
       expect(say(broken).tone, JSON.stringify(broken)).toBe('attention')
     }
+  })
+
+  it('says "not sure yet", not that something is wrong, while it cannot promise', () => {
+    for (const unknown of [{ capture: 'unsure' }, { phones: null }] as Partial<NurseryStatusInput>[]) expect(say(unknown).tone).toBe('unsure')
+    expect(say({ capture: 'unsure' }).title).toBe('Camera not confirmed yet')
+    for (const text of [say({ capture: 'unsure' }).detail, captureNotice(false, true)]) expect(text).toMatch(/may well/)
+    expect(isUnsure({ online: true, capture: 'unsure' })).toBe(true)
+    expect(isUnsure({ online: true, capture: 'failed' })).toBe(false)
   })
 
   it('says streaming only while the camera and microphone are being sent', () => {

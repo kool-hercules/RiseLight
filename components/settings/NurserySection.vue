@@ -7,7 +7,7 @@ import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { shouldUseHomeScreen } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
-import type { NurseryStatus } from '../../utils/nurseryStatus'
+import { captureNotice, type NurseryStatus } from '../../utils/nurseryStatus'
 import NurseryNameForm from '../monitor/NurseryNameForm.vue'
 import NurseryManager from '../monitor/NurseryManager.vue'
 import JoinFamily from './JoinFamily.vue'
@@ -25,6 +25,7 @@ const props = defineProps<{
   /** The camera and microphone may not open by themselves. */
   needsCapture?: boolean
   captureFailed?: boolean
+  captureUnsure?: boolean
   captureHelp?: string | null
 }>()
 
@@ -220,10 +221,10 @@ onBeforeUnmount(() => {
       <p class="text-xs text-gray-400 mt-1">It starts with no phones. You link one next.</p>
     </div>
 
-    <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl bg-amber-900/30 border border-amber-700/50 p-4 mt-4" data-testid="allow-capture">
-      <p class="text-sm text-amber-200">{{ captureFailed ? 'The camera or microphone did not work the last time. Another app may be using it.' : 'The camera and microphone may not start for a parent by themselves.' }}</p>
+    <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureUnsure ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
+      <p class="text-sm">{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>
       <button class="control-button w-full text-sm mt-3" @click="emit('allow-capture')">{{ captureFailed ? 'Try' : 'Allow' }} camera and microphone</button>
-      <p v-if="captureHelp && !captureFailed" class="text-xs text-amber-200 mt-2">{{ captureHelp }}</p>
+      <p v-if="captureHelp && !captureFailed" class="text-xs mt-2">{{ captureHelp }}</p>
     </div>
 
     <div v-if="removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-again">

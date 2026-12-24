@@ -127,6 +127,13 @@ export const capturePermission = async (now = Date.now()): Promise<CapturePermis
   return recall().refused ? 'blocked' : answer
 }
 
+/**
+ * Whether trying again by itself can't put a question on the screen. An
+ * earlier refusal doesn't matter here: where the permission really lasts, it
+ * was a passing one.
+ */
+export const canOpenQuietly = async (): Promise<boolean> => await askBrowser(Date.now()) === 'ready'
+
 const isStandalone = (): boolean =>
   (navigator as { standalone?: boolean }).standalone === true || window.matchMedia?.('(display-mode: standalone)').matches === true
 const isAppleTouch = (): boolean =>

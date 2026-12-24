@@ -1,0 +1,49 @@
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { MonitorConnectionState } from '../types/monitor'
+import { timeAgo, type CaptureReport } from '../utils/nurseryStatus'
+import { useNurseries } from './useNurseries'
+
+const SLOW_CAMERA_MS = 10_000
+
+/**
+ * Why one room shows no picture, by its name, and what to do about it. Null
+ * while there is a picture or nothing is known. One per room on screen.
+ */
+export const useNoPictureReason = (room: {
+  state: Readonly<{ value: MonitorConnectionState }>
+  videoAvailable: Readonly<{ value: boolean }>
+  nurseryUnavailable: Readonly<{ value: boolean }>
+  nurseryId: Readonly<{ value: string | null }>
+  nurseryName: Readonly<{ value: string | null }>
+  nurseryCapture: Readonly<{ value: CaptureReport | null }>
+}) => {
+  const nurseries = useNurseries()
+  const waiting = computed(() => room.state.value === 'connected' && !room.videoAvailable.value && !room.nurseryUnavailable.value)
+  const slow = ref(false)
+  let timer: ReturnType<typeof setTimeout> | null = null
+  watch([waiting, () => room.nurseryId.value], ([isWaiting]) => {
+    if (timer) clearTimeout(timer)
+    slow.value = false
+    timer = isWaiting ? setTimeout(() => { slow.value = true }, SLOW_CAMERA_MS) : null
+  }, { immediate: true })
+  onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
+
+  return computed<{ title: string; detail: string } | null>(() => {
+    if (!waiting.value) return null
+    const name = room.nurseryName.value ?? 'The nursery'
+    if (room.nurseryCapture.value === 'ask' || room.nurseryCapture.value === 'blocked') {
+      return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
+    }
+    if (room.nurseryCapture.value === 'failed') {
+      return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
+    }
+    const nursery = nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value)
+    if (nursery?.online === false) {
+      return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on that device.` }
+    }
+    if (slow.value) {
+      return { title: `${name} hasn't started its camera`, detail: 'Look at that device: it may be asking to use the camera and microphone.' }
+    }
+    return null
+  })
+}
