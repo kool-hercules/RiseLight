@@ -106,6 +106,21 @@ describe('iOS invitation links', () => {
   })
 })
 
+describe('iOS drop alarm for a room the parent chose', () => {
+  const controller = read('ios/App/App/NurseryAudioController.swift')
+  const start = controller.slice(controller.indexOf('func start(apiBase'), controller.indexOf('func stop()'))
+
+  it('is armed by the room itself, not by what was playing before it', () => {
+    expect(start).toMatch(/if knownRooms\?\.armsFromStart\(nurseryId\) == true \{[^}]*drop\.arm\(\)/)
+    // After the last disarm, or it would be undone.
+    expect(start.lastIndexOf('drop.arm()')).toBeGreaterThan(start.lastIndexOf('drop.reset()'))
+  })
+
+  it('is armed without a break in sound when the home nursery playing is the one chosen', () => {
+    expect(start).toMatch(/nurseryId == status\.nurseryId,[^{]*\{\s*remember\(nurseryId\)\s*drop\.arm\(\)/)
+  })
+})
+
 describe('iOS native media token request', () => {
   it('sends the same client tag as the web API client, so it is not counted as a legacy client', async () => {
     const { CLIENT_API_LEVEL } = await import('../utils/monitorApi')

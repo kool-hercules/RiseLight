@@ -1,7 +1,7 @@
 // The monitor API routes (netlify.toml redirects) and the functions behind
 // them. public/sw.js never caches these; keep the two patterns in step
 // (tests/serviceWorker.test.ts checks both against netlify.toml).
-const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|family-invites|media-token)(?:\/|$))/
+const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|family-invites|media-token|nurseries|nursery-claims)(?:\/|$))/
 
 export const isMonitorApiPath = (pathname: string): boolean => MONITOR_API.test(pathname)
 

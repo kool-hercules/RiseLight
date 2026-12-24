@@ -8,14 +8,13 @@ import { can, legacyRole, type Actor, type DeviceKind, type FamilyAction, type M
 export interface DeviceRecord {
   id: string
   household_id: string
-  /** The device's home nursery. A member device can watch others in F4. */
+  /** The device's home nursery, perhaps a removed one. A member device can choose another: see nurseries.ts. */
   monitor_id: string
   member_id: string | null
   display_name: string
   kind: DeviceKind
   /** The legacy role older clients understand (see legacyRole). */
   role: MonitorDeviceRole
-  room_name: string
 }
 
 export interface MemberRecord {
@@ -92,8 +91,11 @@ export const validName = (name: unknown): string => {
 /**
  * Validates the device credential and returns who is acting. Refuses a revoked
  * device, a removed member, a member whose access has expired, a removed
- * nursery and a deleted family, all in the same statement that records
+ * nursery's device and a deleted family, all in the same statement that records
  * last-seen and the client version. With an action, also checks permission.
+ *
+ * A phone whose home nursery was removed is let in: it may still watch others.
+ * nurseries.ts decides which room it gets, and never the removed one.
  *
  * An expired sitter is refused here the moment the window ends; the scheduled
  * expire-sitters.ts then revokes their devices and ends open connections.
@@ -110,7 +112,6 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
     member_id: string | null
     display_name: string
     kind: DeviceKind
-    room_name: string
     household_display_name: string
     member_display_name: string | null
     access_role: MemberRole | null
@@ -130,19 +131,14 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
               select 1 from members m
                where m.id = d.member_id and m.removed_at is null
                  and (m.access_expires_at is null or m.access_expires_at > now())
-            ) and exists (
-              -- Until F4 re-homes member devices when a nursery is removed,
-              -- a device whose home nursery is gone must not get its room.
-              select 1 from monitors n where n.id = d.monitor_id and n.removed_at is null
             ))
           )
        returning d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind
      )
      select t.id, t.household_id, t.monitor_id, t.member_id, t.display_name, t.kind::text as kind,
-            n.room_name, h.display_name as household_display_name,
+            h.display_name as household_display_name,
             m.display_name as member_display_name, m.access_role::text as access_role, m.access_expires_at
        from touched t
-       join monitors n on n.id = t.monitor_id
        join households h on h.id = t.household_id
        left join members m on m.id = t.member_id`,
     [match[1], credentialHash(match[2]), clientVersion(request)]
@@ -170,8 +166,7 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
       member_id: row.member_id,
       display_name: row.display_name,
       kind: row.kind,
-      role: legacyRole(row.kind, member?.access_role ?? null),
-      room_name: row.room_name
+      role: legacyRole(row.kind, member?.access_role ?? null)
     },
     member,
     household: { id: row.household_id, display_name: row.household_display_name },

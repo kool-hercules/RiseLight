@@ -29,6 +29,8 @@ export interface FamilyDevice {
   accessRole?: MemberRole
   /** When a babysitter's access ends. */
   accessExpiresAt?: string | null
+  /** The nurseries they may watch, when limited to some; empty once those were removed. Null means all. */
+  nurseryNames?: readonly string[] | null
 }
 
 export type MemberRole = 'owner' | 'admin' | 'caregiver' | 'sitter'
@@ -54,7 +56,7 @@ export interface PairingRequest {
   /** For another phone: the person it would be added to. */
   memberName?: string | null
   accessExpiresAt?: string | null
-  /** The nurseries they would see; null means all of them. */
+  /** The nurseries they would see; null means all of them, empty none. */
   nurseryNames?: readonly string[] | null
   canDecide?: boolean
 }
@@ -126,12 +128,102 @@ export interface MediaTokenResponse {
   roomName: string
   role: MonitorDeviceRole
   purpose: 'audio' | 'video'
+  /** The room this token opens. Absent from servers before multiple nurseries. */
+  nursery?: { id: string; displayName: string }
+  /** How many nurseries this device can watch. */
+  nurseryCount?: number
+}
+
+export interface Nursery {
+  id: string
+  displayName: string
+  /** Its camera device is in the room; null when that couldn't be checked. */
+  online: boolean | null
+}
+
+export interface NurseryList {
+  familyName: string
+  /** The room a request that names none gets. Null when that one was removed or isn't theirs to watch. */
+  homeNurseryId: string | null
+  canManage: boolean
+  nurseries: Nursery[]
 }
 
 export interface MonitorBootstrapResponse {
   credential: DeviceCredential
   monitor: { id: string; displayName: string }
 }
+
+/** The API's 404 message for a nursery that is gone, or that this device may not watch. */
+export const NURSERY_NOT_FOUND = 'That nursery is not available to this device'
+/** How the API's 410 for a nursery that was removed begins; its `reason` is 'nursery_removed'. */
+export const NURSERY_REMOVED = 'This nursery was removed'
+export const LAST_NURSERY = 'This is your family’s only nursery, so it can’t be removed. Replace its device instead.'
+
+/** DELETE /nurseries/:id */
+export interface RemovedNursery {
+  removed: Pick<Nursery, 'id' | 'displayName'>
+  /** False: its room could not be closed yet, so a phone may still be showing it. */
+  disconnected: boolean
+}
+export const NURSERY_NAME_TAKEN = 'Another nursery already has that name'
+
+export interface NurseryClaimInvite {
+  claim: string
+  qrPayload: string
+  expiresAt: string
+  expiresInSeconds: number
+}
+
+/** What a nursery device sees: where it belongs now, and who wants to add it. */
+export interface NurseryClaimState {
+  householdId: string
+  familyName: string
+  nursery: Pick<Nursery, 'id' | 'displayName'>
+  pending: {
+    id: string
+    nurseryName: string
+    fingerprint: string
+    /** It takes over an existing nursery of that name. */
+    replaces: boolean
+    familyName: string
+    requestedBy: string
+    /** Approved on this device, and waiting for that phone to confirm. */
+    approvedHere: boolean
+  } | null
+}
+
+/** What the phone that scanned a code gets back, to carry on where it left off. */
+export interface NurseryClaimResume {
+  request: {
+    id: string
+    nurseryName: string
+    fingerprint: string
+    replaces: boolean
+    status: 'pending' | 'confirm'
+  } | null
+}
+
+export type NurseryClaimDecision =
+  | {
+      status: 'approved'
+      nursery: Pick<Nursery, 'id' | 'displayName'>
+      /** False: an old room could not be closed, so a phone may still be showing the device from before. */
+      disconnected: boolean
+    }
+  | { status: 'confirm' | 'rejected' }
+
+export interface NurseryClaimStatus {
+  /** 'confirm': the nursery approved, and this phone has the last word. */
+  status: 'pending' | 'confirm' | 'approved' | 'rejected' | 'expired'
+}
+
+export const CLAIM_HAS_PHONES =
+  'Phones are already paired with this nursery device. Remove them here first, in Settings > People & invites, then try again.'
+/** The same refusal, on the phone that is confirming. */
+export const CLAIM_HAS_PHONES_THERE =
+  'A phone has been paired with the new nursery device. On that device, open Settings > People & invites and remove it, then confirm here again.'
+export const CLAIM_HAS_NURSERIES = 'This nursery device is already part of a family with other nurseries'
 
 /** The API's 404 message when a revoke target is already revoked or not in the household. */
 export const DEVICE_NOT_FOUND = 'Viewer device not found'

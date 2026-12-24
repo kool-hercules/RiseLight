@@ -49,14 +49,34 @@ native apps are an additional target that reuses 100% of it.
   has been heard, if its microphone or our
   connection is gone for 30s it loops an alarm through the playback session
   (audible on silent) and posts a notification, clearing when the nursery
-  returns. A nursery that was never on shows "Waiting for the nursery" and
-  never alarms. The parent uses a mixable `.playback` session
+  returns. A nursery this phone has never heard shows "Waiting for the
+  nursery" and doesn't alarm. Once heard, or chosen by the parent, it
+  is remembered on the phone (`KnownRooms`), and later launches arm the alarm
+  from the start: opening the monitor while that nursery is off alarms after
+  30s, for families with one nursery too.
+  **Switching nurseries** is `start` with another `nurseryId`: the old room is
+  silenced and left at once, a token for any other room is refused, and the
+  drop alarm is armed from the start, so a room that never sends sound alarms
+  after 30s. A 404 (not this person's room) keeps retrying, so the alarm still
+  covers a locked phone. A 410 (the family removed the room) stops for good
+  instead: a "... was removed" notification, no drop alarm, no move to another
+  room, and the room is forgotten in `KnownRooms`. The app asks again as soon
+  as the room closes, when the web view sees the room leave the list
+  (`recheck`), and once after 10s alone in a room (`AbsentNurseryCheck`), in
+  case LiveKit never closed it. Builds that don't know the 410 treat it as a
+  failed connection: they keep retrying and raise the drop alarm. With more than one nursery, alerts name the room
+  (`MonitorAlertText`). The parent uses a mixable `.playback` session
   (`AudioSessionMode.parent`, `.mixWithOthers`), so a video or music in
   another app plays alongside the nursery and no longer interrupts it. A call
   or Siri still does: if one holds the audio for more than 15s, a "Nursery
   audio paused" notification posts, and it resumes by itself when the call
   ends (if it never hands the audio back, iOS suspends the app and the parent
-  has to reopen RiseLight). When monitoring stops (suspended or not), the
+  has to reopen RiseLight). iOS doesn't announce a call that was already on when
+  monitoring starts, switches rooms or is reopened, so a session that a call
+  keeps from activating counts as interrupted too (`InterruptionTracker`): the
+  nursery isn't blamed for this phone's silence, and the session is retried
+  every 5s, so a room still silent after the call alarms about 30s later. A
+  nursery that is itself gone still alarms during a call. When monitoring stops (suspended or not), the
   session is given back once the room has left, so other apps' audio is not
   interrupted, and left in the `.light` category for the next light sound.
 - **Background sound** (a toggle in the parent's bottom toolbar, native iOS
@@ -65,10 +85,11 @@ native apps are an additional target that reuses 100% of it.
   the app in the background or the phone locked, alongside other apps, and
   the drop alarm stays armed. Off: when the app enters the background it
   suspends completely (leaves the room, stops the players and keep-alive,
-  disarms the drop alarm and cancels its notifications, and deactivates the
+  silences the drop alarm and cancels its notifications, and deactivates the
   session so other apps get the audio back), keeping the credential, reports
   `paused`, posts a "Nursery monitor paused" notification so a parent locking
-  the phone knows it isn't listening, and resumes by itself on return. Starting while already in the background
+  the phone knows it isn't listening, and resumes by itself on return, with the
+  alarm still armed: a nursery that went off meanwhile alarms after 30s. Starting while already in the background
   (Listen tapped just before locking) suspends at once. A stop or "access
   removed" is never undone by a resume. The suspend/resume decision is
   `BackgroundPolicy` in `ios/MonitorCore`. It uses LiveKit's Swift SDK through
@@ -217,10 +238,30 @@ about 90s; light sounds with the
 monitor off are unchanged. Playing a YouTube video in another app while
 monitoring keeps both audible. With Background sound Off, audio stops when you
 leave the app and resumes on return (a "Nursery monitor paused" notification
-posts on leaving, and no drop alarm fires while away); with it On, audio
+posts on leaving, and no drop alarm fires while away); turn the nursery off
+while away, and the alarm sounds about 30s after returning. Force-quit and
+reopen the app with a nursery off that it played before, and the alarm sounds
+after about 30s. During a call, open the
+app or switch rooms: no "check the device" alert while that camera is on, sound
+returns after the call, and a room turned off meanwhile alarms. With Background
+sound On, audio
 continues locked and in other apps. Volume at Louder makes a quiet room's
 stirring audible on the speaker, and a shout or clap next to the nursery comes
 through loud but undistorted.
+
+With two nurseries: switch rooms, lock the phone, and hear only the new room;
+switch back and forth quickly and never hear the room you left; switch to a
+nursery that is off, lock the phone, and the alarm sounds after about 30s and
+names that room; repeat a switch with Background sound off, during a call, and
+on AirPods. Scan a nursery's code from the family sheet while its sound plays,
+and the sound carries on. Remove a room while a locked phone plays it: the
+sound stops, a "... was removed" notification comes within seconds, no alarm
+follows, and reopening the app shows that nothing is being monitored and offers
+the other rooms. Pick one whose camera is off and that this phone has never
+played, lock the phone, and the alarm sounds after about 30s. With one nursery, alerts are worded exactly as before.
+
+The simulator can check most of the switching against a local LiveKit server,
+but it plays through the Mac, so locked audio and calls need a real phone.
 
 CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, so a
 native break shows up before release. It runs on every push to main, and on PRs

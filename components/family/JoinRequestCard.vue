@@ -22,7 +22,8 @@ const grants = computed(() => {
   if (isPhone.value) return props.request.memberName ? `Another phone for ${props.request.memberName}` : 'Another phone for someone already in your family'
   const parts = [role.value ? `Joins as ${role.value.toLowerCase()}` : 'Asked with the nursery’s code']
   if (props.request.accessExpiresAt) parts.push(`until ${describeMoment(props.request.accessExpiresAt, new Date())}`)
-  if (props.request.nurseryNames?.length) parts.push(`sees ${props.request.nurseryNames.join(', ')}`)
+  const rooms = props.request.nurseryNames
+  if (rooms) parts.push(rooms.length ? `sees ${rooms.join(', ')}` : 'but the nursery they were invited to was removed')
   return parts.join(', ')
 })
 const origin = computed(() => {

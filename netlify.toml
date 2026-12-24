@@ -54,6 +54,26 @@
   status = 200
 
 [[redirects]]
+  from = "/nurseries"
+  to = "/.netlify/functions/nurseries"
+  status = 200
+
+[[redirects]]
+  from = "/nurseries/:id"
+  to = "/.netlify/functions/nurseries?id=:id"
+  status = 200
+
+[[redirects]]
+  from = "/nursery-claims"
+  to = "/.netlify/functions/nursery-claims"
+  status = 200
+
+[[redirects]]
+  from = "/nursery-claims/:id"
+  to = "/.netlify/functions/nursery-claims?id=:id"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

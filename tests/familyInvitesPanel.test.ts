@@ -131,6 +131,12 @@ describe('inviting someone', () => {
 })
 
 describe('waiting requests and sent invitations', () => {
+  it('never shows someone limited to a removed nursery as if they would see them all', async () => {
+    const wrapper = await open({ pending: [request({ nurseryNames: [] })] })
+    expect(wrapper.find('[data-testid="join-request"]').text()).toContain('the nursery they were invited to was removed')
+    wrapper.unmount()
+  })
+
   it('shows who is asking, for what, and approves them', async () => {
     const wrapper = await open({ pending: [request()] })
     const card = wrapper.find('[data-testid="join-request"]')

@@ -18,6 +18,11 @@ vi.mock('../composables/useMonitorViewer', () => ({
   useMonitorViewer: () => ({
     credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
     credentialReady: ref(true),
+    nurseryId: ref('m'),
+    nurseryName: ref('Nursery'),
+    severalNurseries: ref(false),
+    nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
+    switchNursery: vi.fn(),
     state: ref(viewer.state),
     error: ref(null),
     muted: ref(false),
@@ -39,6 +44,11 @@ vi.mock('../composables/useMonitorViewer', () => ({
     setListenBoost: vi.fn(),
     enableAudio: vi.fn()
   })
+}))
+
+vi.mock('../utils/monitorApi', async original => ({
+  ...await original<typeof import('../utils/monitorApi')>(),
+  getNurseries: vi.fn(async () => ({}))
 }))
 
 import Monitor from '../pages/monitor.vue'

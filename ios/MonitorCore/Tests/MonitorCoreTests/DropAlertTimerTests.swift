@@ -31,6 +31,37 @@ final class DropAlertTimerTests: XCTestCase {
         XCTAssertNil(timer.update(healthy: false, now: 500))
     }
 
+    /// Background sound off: the nursery was playing, the app was left, and the
+    /// nursery was gone by the time it was opened again.
+    func testStaysArmedAcrossSuspendAndResume() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.update(healthy: true, now: 0)
+        timer.restart() // suspend
+        timer.restart() // resume
+        XCTAssertTrue(timer.isArmed)
+        XCTAssertNil(timer.update(healthy: false, now: 3600), "a full 30s to reconnect first")
+        XCTAssertNil(timer.update(healthy: false, now: 3629))
+        XCTAssertEqual(timer.update(healthy: false, now: 3630), .alarmStarted)
+    }
+
+    func testRestartingDoesNotArmForANurseryThatWasNeverOn() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.restart()
+        XCTAssertNil(timer.update(healthy: false, now: 0))
+        XCTAssertNil(timer.update(healthy: false, now: 600))
+    }
+
+    func testRestartingWhileAlarmingCountsAgain() {
+        let timer = DropAlertTimer(threshold: 30)
+        timer.arm()
+        timer.update(healthy: false, now: 0)
+        XCTAssertEqual(timer.update(healthy: false, now: 30), .alarmStarted)
+        timer.restart()
+        XCTAssertFalse(timer.isAlerting)
+        XCTAssertNil(timer.update(healthy: false, now: 40))
+        XCTAssertEqual(timer.update(healthy: false, now: 70), .alarmStarted)
+    }
+
     func testABriefRecoveryRestartsTheCountdown() {
         let timer = DropAlertTimer(threshold: 30)
         timer.update(healthy: true, now: 0)
@@ -85,7 +116,7 @@ final class ReconnectBackoffTests: XCTestCase {
 final class MediaTokenResultTests: XCTestCase {
     func testReadsTheTokenAndServerURL() {
         let body = Data(#"{"token":"jwt","wsUrl":"wss://example.livekit.cloud","roomName":"r","role":"owner","purpose":"audio"}"#.utf8)
-        XCTAssertEqual(MediaTokenResult(status: 200, body: body), .token(token: "jwt", wsUrl: "wss://example.livekit.cloud"))
+        XCTAssertEqual(MediaTokenResult(status: 200, body: body), .token(token: "jwt", wsUrl: "wss://example.livekit.cloud", nursery: nil))
     }
 
     func testStopsForGoodOnlyWhenAccessIsRefused() {
@@ -106,8 +137,8 @@ final class MediaTokenResultTests: XCTestCase {
 }
 
 final class ListeningHealthTests: XCTestCase {
-    private func snapshot(subscribed: Bool = true, muted: Bool = false, playout: Bool = true, interrupted: Bool = false, connected: Bool = true) -> ListeningSnapshot {
-        ListeningSnapshot(connected: connected, microphoneSubscribed: subscribed, microphoneMuted: muted, playoutRunning: playout, interrupted: interrupted)
+    private func snapshot(subscribed: Bool = true, muted: Bool = false, playout: Bool = true, interrupted: Bool = false, connected: Bool = true, published: Bool = true) -> ListeningSnapshot {
+        ListeningSnapshot(connected: connected, microphonePublished: published, microphoneSubscribed: subscribed, microphoneMuted: muted, playoutRunning: playout, interrupted: interrupted)
     }
 
     func testHealthyOnlyWhenSoundCanReachTheParent() {
@@ -117,6 +148,36 @@ final class ListeningHealthTests: XCTestCase {
         XCTAssertFalse(snapshot(muted: true).isHearingNursery)
         XCTAssertFalse(snapshot(playout: false).isHearingNursery)
         XCTAssertTrue(snapshot(playout: false, interrupted: true).isHearingNursery, "a call is reported as paused, not as a drop")
+    }
+
+    /// Opening the app or switching rooms during a call: this phone can't play
+    /// or subscribe, which says nothing about the nursery.
+    func testDoesNotBlameTheNurseryDuringACall() {
+        XCTAssertTrue(snapshot(subscribed: false, playout: false, interrupted: true).isHearingNursery)
+        // What the nursery itself does is still a drop.
+        XCTAssertFalse(snapshot(playout: false, interrupted: true, published: false).isHearingNursery)
+        XCTAssertFalse(snapshot(muted: true, playout: false, interrupted: true).isHearingNursery)
+        XCTAssertFalse(snapshot(playout: false, interrupted: true, connected: false).isHearingNursery)
+    }
+
+    /// The whole path: switch rooms ten seconds into a call, which nothing
+    /// announces, and the room stays silent after it ends.
+    func testARoomStillSilentAfterTheCallAlarmsSoonAfterIt() {
+        let timer = DropAlertTimer(threshold: 30)
+        var interruption = InterruptionTracker()
+        timer.arm()
+        interruption.foundHeld(now: 10)
+        let callEnds = 300.0
+        var alarmedAt: TimeInterval?
+        for second in 10 ... 400 {
+            let now = TimeInterval(second)
+            if interruption.shouldProbe(now: now), now >= callEnds { interruption.ended() }
+            let health = snapshot(subscribed: false, playout: false, interrupted: interruption.isInterrupted).isHearingNursery
+            if timer.update(healthy: health, now: now) == .alarmStarted { alarmedAt = now }
+        }
+        XCTAssertNotNil(alarmedAt)
+        XCTAssertGreaterThan(alarmedAt ?? 0, callEnds)
+        XCTAssertLessThanOrEqual(alarmedAt ?? .infinity, callEnds + 36)
     }
 
     /// Review scenario: the nursery was heard, then the audio engine stops for

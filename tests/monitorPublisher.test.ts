@@ -69,11 +69,14 @@ const liveKit = vi.hoisted(() => {
 })
 vi.mock('livekit-client', () => liveKit.module)
 
+const nursery = { deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }
+// The latest mount's own; publishers from earlier tests stay mounted.
+let credential = ref(nursery)
 vi.mock('../composables/useMonitorCredential', () => ({
-  useMonitorCredential: () => ({
-    credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }),
-    load: async () => undefined
-  })
+  useMonitorCredential: () => {
+    credential = ref(nursery)
+    return { credential, load: async () => undefined }
+  }
 }))
 vi.mock('../composables/useMonitorDevices', () => ({
   useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
@@ -84,7 +87,7 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
-import { getMediaToken } from '../utils/monitorApi'
+import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
 const settle = () => vi.waitFor(() => expect(liveKit.created.video + liveKit.created.audio).toBeGreaterThan(0))
@@ -509,5 +512,44 @@ describe('switching the nursery monitor off mid-connect', () => {
     expect(second.localParticipant.unpublishTrack).not.toHaveBeenCalled()
     expect(publisher().state.value).toBe('connected')
     expect(publisher().viewerCount.value).toBe(1)
+  })
+
+  it('moves to its new room by itself when it joins another family', async () => {
+    const { publisher, room } = await mountNursery()
+    credential.value = { ...nursery, householdId: 'other-family' }
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+    await vi.waitFor(() => expect(publisher.state.value).toBe('connected'))
+    expect(room.disconnect).toHaveBeenCalled()
+    expect(getMediaToken).toHaveBeenCalledTimes(2)
+    // The server closing the old room late must not disturb the new one.
+    room.emit('disconnected', 5)
+    await idle()
+    expect(publisher.state.value).toBe('connected')
+    publisher.disconnect()
+  })
+
+  it('stops its camera and microphone, and stops asking, once its nursery is removed', async () => {
+    const { publisher, room } = await mountNursery()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+    const tracks = (room.localParticipant.publishTrack.mock.calls as unknown as [{ stop: () => void }][]).map(([published]) => published)
+    vi.mocked(getMediaToken).mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    room.emit('disconnected', 5)
+    await vi.waitFor(() => { for (const track of tracks) expect(track.stop).toHaveBeenCalled() })
+    await vi.waitFor(() => expect(publisher.state.value).toBe('error'), { timeout: 3000 })
+    expect(publisher.error.value).toBe('This device no longer has access to the monitor')
+    const asked = vi.mocked(getMediaToken).mock.calls.length
+    await new Promise(resolve => setTimeout(resolve, 2500))
+    expect(getMediaToken).toHaveBeenCalledTimes(asked)
+    expect(publisher.viewerCount.value).toBe(0)
+  })
+
+  it('stays put when its credential is saved again unchanged', async () => {
+    const { publisher, room } = await mountNursery()
+    credential.value = { ...nursery, displayName: 'Renamed' }
+    await idle()
+    expect(liveKit.FakeRoom.last).toBe(room)
+    publisher.disconnect()
   })
 })

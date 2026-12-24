@@ -29,6 +29,18 @@ Keep this in step with the App Privacy answers in App Store Connect.
 				<string>35F9.1</string>
 			</array>
 		</dict>
+		<!--
+		UserDefaults holds which nurseries this phone has heard, so the drop
+		alarm is armed again after a relaunch (KnownRooms). Read only by this app.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
 	</array>
 	<!--
 	Stored by the monitor backend for live monitor families only (the night

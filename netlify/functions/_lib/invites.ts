@@ -97,8 +97,11 @@ const waitingRows = (householdId: string, requestId: string | null): Promise<Pen
   `select r.id, r.display_name, r.fingerprint, r.status::text as status, r.created_at,
           r.purpose::text as purpose, i.label, i.grant_role::text as grant_role, i.grant_access_expires_at,
           i.target_member_id, t.access_role::text as target_role, t.display_name as target_name, c.display_name as invited_by,
-          (select array_agg(n.display_name order by n.sort_order, n.created_at) from monitors n
-            where n.id = any(i.grant_nursery_ids) and n.household_id = r.household_id and n.removed_at is null) as nursery_names
+          case when cardinality(i.grant_nursery_ids) > 0 then array(
+            select n.display_name from monitors n
+             where n.id = any(i.grant_nursery_ids) and n.household_id = r.household_id and n.removed_at is null
+             order by n.sort_order, n.created_at
+          ) end as nursery_names
      from pairing_requests r
      join pairing_invites i on i.id = r.invite_id
      left join members c on c.id = i.created_by_member_id
