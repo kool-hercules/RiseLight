@@ -107,6 +107,9 @@ final class NurseryAudioController: NSObject {
     private var playoutRestarts = PlayoutRestartPolicy()
     /// Whether the nursery's sound really arrives on the current connection.
     private var evidence = SoundEvidence()
+    /// Rejoins because a subscribed microphone delivers nothing. With
+    /// `SoundEvidence.arrivalWindow`, the first is 10s after sound stopped.
+    private var arrivalRestarts = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
     private let log = Logger(subsystem: "com.riselight.app", category: "monitor")
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
@@ -182,6 +185,7 @@ final class NurseryAudioController: NSObject {
         backoff.reset()
         absence.reset()
         playoutRestarts.reset()
+        arrivalRestarts.reset()
         // A loud sound from the last session must not hold this one's gain down.
         boostMeter.reset()
         // A warning from an earlier run (the app was killed, or this device was
@@ -324,6 +328,7 @@ final class NurseryAudioController: NSObject {
         drop.restart()
         backoff.reset()
         playoutRestarts.reset()
+        arrivalRestarts.reset()
         boostMeter.reset()
         activatePlaybackSession()
         startSilence()
@@ -558,8 +563,9 @@ final class NurseryAudioController: NSObject {
     private func recordSound() {
         let level = boostMeter.takeLevel()
         guard status.state == .connected, let room, let nursery = nursery(in: room) else { return }
-        let received = nursery.audioTracks.reduce(UInt64(0)) { total, publication in
-            total + (publication.track?.statistics?.inboundRtpStream.first?.bytesReceived ?? 0)
+        var received: [String: UInt64] = [:]
+        for publication in nursery.audioTracks {
+            received[publication.sid.stringValue] = publication.track?.statistics?.inboundRtpStream.first?.bytesReceived
         }
         evidence.record(received: received, level: level, now: ProcessInfo.processInfo.systemUptime)
         // The level comes only through the meter, so a track that somehow lost it
@@ -666,6 +672,7 @@ final class NurseryAudioController: NSObject {
             // The engine is meant to be stopped meanwhile: once the call ends,
             // WebRTC gets the full grace to restart it before we rejoin.
             _ = playoutRestarts.update(expected: false, running: false, now: ProcessInfo.processInfo.systemUptime)
+            _ = arrivalRestarts.update(expected: false, running: false, now: ProcessInfo.processInfo.systemUptime)
             guard interruption.shouldProbe(now: ProcessInfo.processInfo.systemUptime),
                   (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
             resumeAfterInterruption()
@@ -673,14 +680,26 @@ final class NurseryAudioController: NSObject {
         }
         if silencePlayer?.isPlaying == false { silencePlayer?.play() }
         if status.alerting, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
+        let now = ProcessInfo.processInfo.systemUptime
         var subscribed = false
+        var sending = false
         if status.state == .connected, let room, let nursery = nursery(in: room) {
             subscribed = nursery.audioTracks.contains { $0.track != nil }
+            // `.lost` is the server saying that it gets nothing from the nursery
+            // either, which rejoining from here can't change.
+            sending = nursery.audioTracks.contains { $0.track != nil && !$0.isMuted } && nursery.connectionQuality != .lost
         }
         // Backs off on its own: rejoining cannot fix an engine that can't run,
         // and the drop alarm already tells the parent.
-        if playoutRestarts.update(expected: subscribed, running: playout.isRunning, now: ProcessInfo.processInfo.systemUptime) {
+        if playoutRestarts.update(expected: subscribed, running: playout.isRunning, now: now) {
             activatePlaybackSession()
+            connect()
+            return
+        }
+        // Connected and subscribed, but nothing arrives. A fresh connection
+        // brings the sound back; the alarm goes on until it does.
+        if arrivalRestarts.update(expected: sending, running: evidence.isArriving(now: now), now: now) {
+            log.notice("Rejoining: subscribed, but no audio arrives")
             connect()
         }
     }

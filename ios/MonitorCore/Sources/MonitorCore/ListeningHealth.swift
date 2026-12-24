@@ -40,8 +40,8 @@ public struct ListeningSnapshot: Equatable {
     }
 
     /// The nursery is in the room and says it is sending sound, so not hearing
-    /// any must alarm, even if this phone has never heard it.
+    /// any must alarm, even if this phone has never heard it or can't subscribe.
     public var expectsSound: Bool {
-        connected && microphoneSubscribed && !microphoneMuted && !interrupted
+        connected && microphonePublished && !microphoneMuted && !interrupted
     }
 }

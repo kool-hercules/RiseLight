@@ -66,10 +66,64 @@ final class DropAlertTimerTests: XCTestCase {
         let timer = DropAlertTimer(threshold: 30)
         timer.update(healthy: true, now: 0)
         timer.update(healthy: false, now: 0)
-        timer.update(healthy: true, now: 25)
-        XCTAssertNil(timer.update(healthy: false, now: 26))
-        XCTAssertNil(timer.update(healthy: false, now: 55))
+        timer.update(healthy: true, now: 10)
+        XCTAssertNil(timer.update(healthy: false, now: 11))
+        XCTAssertNil(timer.update(healthy: false, now: 40))
+        XCTAssertEqual(timer.update(healthy: false, now: 41), .alarmStarted)
+    }
+
+    /// Runs `lost` seconds without and `heard` seconds with sound, over and over.
+    private func alternate(lost: Int, heard: Int, for seconds: Int) -> [(at: Int, event: DropAlertTimer.Event)] {
+        let timer = DropAlertTimer()
+        timer.update(healthy: true, now: 0)
+        return (1 ... seconds).compactMap { second in
+            timer.update(healthy: (second - 1) % (lost + heard) >= lost, now: TimeInterval(second)).map { (second, $0) }
+        }
+    }
+
+    func testSoundThatIsMostlyLostAlarmsAndGoesOnThroughMomentsOfIt() {
+        for (lost, heard) in [(27, 2), (25, 5), (10, 5), (5, 3)] {
+            let events = alternate(lost: lost, heard: heard, for: 600)
+            XCTAssertEqual(events.map(\.event), [.alarmStarted], "\(lost) s lost, \(heard) s heard")
+            XCTAssertLessThanOrEqual(events.first?.at ?? .max, 91, "\(lost) s lost, \(heard) s heard")
+        }
+    }
+
+    func testOrdinaryGapsNeverAddUpToAnAlarm() {
+        for (lost, heard) in [(20, 40), (10, 12), (2, 3), (1, 1)] {
+            XCTAssertTrue(alternate(lost: lost, heard: heard, for: 3600).isEmpty, "\(lost) s lost, \(heard) s heard")
+        }
+    }
+
+    func testAnAlarmForBrokenSoundClearsOnceItIsSteady() {
+        let timer = DropAlertTimer()
+        timer.update(healthy: true, now: 0)
+        for start in [0.0, 28] {
+            timer.update(healthy: false, now: start)
+            timer.update(healthy: true, now: start + 27)
+        }
         XCTAssertEqual(timer.update(healthy: false, now: 56), .alarmStarted)
+        XCTAssertNil(timer.update(healthy: true, now: 60))
+        XCTAssertNil(timer.update(healthy: true, now: 69))
+        XCTAssertEqual(timer.update(healthy: true, now: 70), .alarmCleared)
+        // Over and done with: the next hiccup doesn't count the old ones.
+        XCTAssertNil(timer.update(healthy: false, now: 71))
+        XCTAssertNil(timer.update(healthy: false, now: 90))
+    }
+
+    /// Sound after a long outage ends the alarm at once. If it breaks off again
+    /// right away the outage isn't over; once steady, a hiccup is a hiccup.
+    func testAfterALongOutage() {
+        for (hiccupAt, expected) in [(103.0, DropAlertTimer.Event?.some(.alarmStarted)), (111, nil)] {
+            let timer = DropAlertTimer()
+            timer.update(healthy: true, now: 0)
+            timer.update(healthy: false, now: 0)
+            XCTAssertEqual(timer.update(healthy: false, now: 30), .alarmStarted)
+            for second in stride(from: 100.0, to: hiccupAt, by: 1) {
+                XCTAssertEqual(timer.update(healthy: true, now: second), second == 100 ? .alarmCleared : nil)
+            }
+            XCTAssertEqual(timer.update(healthy: false, now: hiccupAt), expected)
+        }
     }
 
     func testClearsWhenTheNurseryReturnsAndReArmsForTheNextDrop() {
@@ -167,7 +221,8 @@ final class ListeningHealthTests: XCTestCase {
     func testExpectsSoundOnlyFromANurseryThatSaysItIsSending() {
         XCTAssertTrue(snapshot(playout: false, arriving: false, alive: false).expectsSound)
         XCTAssertFalse(snapshot(connected: false).expectsSound)
-        XCTAssertFalse(snapshot(subscribed: false).expectsSound)
+        XCTAssertTrue(snapshot(subscribed: false, arriving: false, alive: false).expectsSound, "subscribing keeps failing")
+        XCTAssertFalse(snapshot(subscribed: false, published: false).expectsSound)
         XCTAssertFalse(snapshot(muted: true).expectsSound)
         XCTAssertFalse(snapshot(interrupted: true).expectsSound)
     }

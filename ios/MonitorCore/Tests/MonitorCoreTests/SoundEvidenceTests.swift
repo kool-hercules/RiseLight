@@ -24,7 +24,7 @@ final class SoundEvidenceTests: XCTestCase {
             for _ in 0 ..< seconds {
                 now += 1
                 received += bytes
-                evidence.record(received: received, level: dBFS.map { pow(10, $0 / 20) }, now: now)
+                evidence.record(received: ["mic": received], level: dBFS.map { pow(10, $0 / 20) }, now: now)
                 switch timer.update(healthy: healthy, now: now) {
                 case .alarmStarted: alarms.append(now)
                 case .alarmCleared: clears.append(now)
@@ -64,6 +64,8 @@ final class SoundEvidenceTests: XCTestCase {
     func testAQuietRoomNeverAlarms() {
         for (level, bytes) in [(quietRoom, UInt64(5000)), (quietRoomWithDTX, 260)] {
             var night = Night()
+            night.run(1, bytes: bytes, dBFS: level)
+            XCTAssertTrue(night.healthy, "heard, so the alarm is armed")
             night.run(12 * 3600, bytes: bytes, dBFS: level)
             XCTAssertEqual(night.alarms, [])
         }
@@ -73,6 +75,8 @@ final class SoundEvidenceTests: XCTestCase {
     /// quiet room below the floor.
     func testAQuietRoomMayDipBelowTheFloor() {
         var night = Night()
+        night.run(1, bytes: 260, dBFS: quietRoomWithDTX)
+        XCTAssertTrue(night.healthy, "heard, so the alarm is armed")
         for _ in 0 ..< 500 {
             night.run(9, bytes: 260, dBFS: deadMicrophone)
             night.run(1, bytes: 260, dBFS: quietRoomWithDTX)
@@ -82,11 +86,25 @@ final class SoundEvidenceTests: XCTestCase {
 
     func testBriefHiccupsDoNotAlarm() {
         var night = Night()
+        night.run(1, bytes: 5000, dBFS: quietRoom)
+        XCTAssertTrue(night.healthy)
         for _ in 0 ..< 100 {
             night.run(25, bytes: 0, dBFS: nil)
-            night.run(5, bytes: 5000, dBFS: quietRoom)
+            night.run(35, bytes: 5000, dBFS: quietRoom)
         }
         XCTAssertEqual(night.alarms, [])
+    }
+
+    func testMomentsOfSoundInALongLossDoNotHoldTheAlarmOff() {
+        var night = Night()
+        night.run(10, bytes: 5000, dBFS: quietRoom)
+        for _ in 0 ..< 10 {
+            night.run(27, bytes: 0, dBFS: nil)
+            night.run(2, bytes: 5000, dBFS: quietRoom)
+        }
+        XCTAssertEqual(night.alarms.count, 1)
+        XCTAssertLessThanOrEqual(night.alarms.first ?? .infinity, 10 + 90)
+        XCTAssertEqual(night.clears, [])
     }
 
     func testClearsOnceSoundReturns() {
@@ -102,12 +120,24 @@ final class SoundEvidenceTests: XCTestCase {
     /// The smaller number is not an arrival; what it grows by next is.
     func testANewStreamMustGrowBeforeItCounts() {
         var evidence = SoundEvidence()
-        evidence.record(received: 90000, level: 0.1, now: 0)
+        evidence.record(received: ["mic": 90000], level: 0.1, now: 0)
         XCTAssertTrue(evidence.isArriving(now: 3))
-        evidence.record(received: 500, level: 0.1, now: 10)
+        evidence.record(received: ["mic": 500], level: 0.1, now: 10)
         XCTAssertFalse(evidence.isArriving(now: 10))
-        evidence.record(received: 501, level: 0.1, now: 11)
+        evidence.record(received: ["mic": 501], level: 0.1, now: 11)
         XCTAssertTrue(evidence.isArriving(now: 11))
+    }
+
+    /// A stale track that drops out and returns with the count it left with
+    /// delivers nothing, however the total moves.
+    func testAReturningTrackIsNotNewSound() {
+        var evidence = SoundEvidence()
+        evidence.record(received: ["old": 9000, "new": 100], level: 0.1, now: 0)
+        evidence.record(received: ["new": 100], level: 0.1, now: 10)
+        evidence.record(received: ["old": 9000, "new": 100], level: 0.1, now: 20)
+        XCTAssertFalse(evidence.isArriving(now: 20))
+        evidence.record(received: ["old": 9000, "new": 101], level: 0.1, now: 21)
+        XCTAssertTrue(evidence.isArriving(now: 21))
     }
 
     /// Another room, or the same one rejoined, can't live off the old proof.
@@ -116,7 +146,7 @@ final class SoundEvidenceTests: XCTestCase {
         night.run(10, bytes: 5000, dBFS: quietRoom)
         night.evidence.reset()
         XCTAssertFalse(night.healthy)
-        night.evidence.record(received: 5000, level: pow(10, deadMicrophone / 20), now: night.now)
+        night.evidence.record(received: ["mic": 5000], level: pow(10, deadMicrophone / 20), now: night.now)
         XCTAssertTrue(night.evidence.isArriving(now: night.now))
         XCTAssertFalse(night.evidence.isMicrophoneAlive(now: night.now))
     }
