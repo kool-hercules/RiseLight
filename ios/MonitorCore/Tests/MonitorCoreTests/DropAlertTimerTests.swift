@@ -137,8 +137,8 @@ final class MediaTokenResultTests: XCTestCase {
 }
 
 final class ListeningHealthTests: XCTestCase {
-    private func snapshot(subscribed: Bool = true, muted: Bool = false, playout: Bool = true, interrupted: Bool = false, connected: Bool = true, published: Bool = true) -> ListeningSnapshot {
-        ListeningSnapshot(connected: connected, microphonePublished: published, microphoneSubscribed: subscribed, microphoneMuted: muted, playoutRunning: playout, interrupted: interrupted)
+    private func snapshot(subscribed: Bool = true, muted: Bool = false, playout: Bool = true, interrupted: Bool = false, connected: Bool = true, published: Bool = true, arriving: Bool = true, alive: Bool = true) -> ListeningSnapshot {
+        ListeningSnapshot(connected: connected, microphonePublished: published, microphoneSubscribed: subscribed, microphoneMuted: muted, soundArriving: arriving, microphoneAlive: alive, playoutRunning: playout, interrupted: interrupted)
     }
 
     func testHealthyOnlyWhenSoundCanReachTheParent() {
@@ -147,17 +147,29 @@ final class ListeningHealthTests: XCTestCase {
         XCTAssertFalse(snapshot(subscribed: false).isHearingNursery)
         XCTAssertFalse(snapshot(muted: true).isHearingNursery)
         XCTAssertFalse(snapshot(playout: false).isHearingNursery)
+        XCTAssertFalse(snapshot(arriving: false).isHearingNursery, "connected, but nothing arrives")
+        XCTAssertFalse(snapshot(alive: false).isHearingNursery, "only a dead microphone's silence arrives")
         XCTAssertTrue(snapshot(playout: false, interrupted: true).isHearingNursery, "a call is reported as paused, not as a drop")
     }
 
     /// Opening the app or switching rooms during a call: this phone can't play
     /// or subscribe, which says nothing about the nursery.
     func testDoesNotBlameTheNurseryDuringACall() {
-        XCTAssertTrue(snapshot(subscribed: false, playout: false, interrupted: true).isHearingNursery)
+        XCTAssertTrue(snapshot(subscribed: false, playout: false, interrupted: true, arriving: false, alive: false).isHearingNursery)
         // What the nursery itself does is still a drop.
         XCTAssertFalse(snapshot(playout: false, interrupted: true, published: false).isHearingNursery)
         XCTAssertFalse(snapshot(muted: true, playout: false, interrupted: true).isHearingNursery)
         XCTAssertFalse(snapshot(playout: false, interrupted: true, connected: false).isHearingNursery)
+    }
+
+    /// A nursery that says it is sending must be heard, even on a first start;
+    /// one that isn't there yet, or a call in the way, is waited for.
+    func testExpectsSoundOnlyFromANurseryThatSaysItIsSending() {
+        XCTAssertTrue(snapshot(playout: false, arriving: false, alive: false).expectsSound)
+        XCTAssertFalse(snapshot(connected: false).expectsSound)
+        XCTAssertFalse(snapshot(subscribed: false).expectsSound)
+        XCTAssertFalse(snapshot(muted: true).expectsSound)
+        XCTAssertFalse(snapshot(interrupted: true).expectsSound)
     }
 
     /// The whole path: switch rooms ten seconds into a call, which nothing

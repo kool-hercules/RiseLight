@@ -9,6 +9,10 @@ public struct ListeningSnapshot: Equatable {
     public var microphoneSubscribed: Bool
     /// The nursery muted its microphone.
     public var microphoneMuted: Bool
+    /// Audio is arriving from the nursery (`SoundEvidence`).
+    public var soundArriving: Bool
+    /// What arrives comes from a live microphone, not a dead one.
+    public var microphoneAlive: Bool
     /// The audio engine that plays the nursery is actually running.
     public var playoutRunning: Bool
     /// Something else holds the audio session (a call). Playback, and with it
@@ -17,18 +21,27 @@ public struct ListeningSnapshot: Equatable {
     /// is itself gone, or has muted its microphone, is still a drop.
     public var interrupted: Bool
 
-    public init(connected: Bool, microphonePublished: Bool, microphoneSubscribed: Bool, microphoneMuted: Bool, playoutRunning: Bool, interrupted: Bool) {
+    public init(connected: Bool, microphonePublished: Bool, microphoneSubscribed: Bool, microphoneMuted: Bool, soundArriving: Bool, microphoneAlive: Bool, playoutRunning: Bool, interrupted: Bool) {
         self.connected = connected
         self.microphonePublished = microphonePublished
         self.microphoneSubscribed = microphoneSubscribed
         self.microphoneMuted = microphoneMuted
+        self.soundArriving = soundArriving
+        self.microphoneAlive = microphoneAlive
         self.playoutRunning = playoutRunning
         self.interrupted = interrupted
     }
 
-    /// Healthy only when sound can actually reach the parent: a subscription
-    /// without a running engine is silence, however often it is restored.
+    /// Healthy only when the nursery's sound actually reaches the parent: being
+    /// connected and subscribed is not proof, and neither is a running engine.
     public var isHearingNursery: Bool {
-        connected && microphonePublished && !microphoneMuted && (interrupted || (microphoneSubscribed && playoutRunning))
+        connected && microphonePublished && !microphoneMuted
+            && (interrupted || (microphoneSubscribed && soundArriving && microphoneAlive && playoutRunning))
+    }
+
+    /// The nursery is in the room and says it is sending sound, so not hearing
+    /// any must alarm, even if this phone has never heard it.
+    public var expectsSound: Bool {
+        connected && microphoneSubscribed && !microphoneMuted && !interrupted
     }
 }
