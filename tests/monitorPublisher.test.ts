@@ -23,7 +23,9 @@ const liveKit = vi.hoisted(() => {
       detach: vi.fn(),
       restartTrack: vi.fn(async () => undefined),
       on: vi.fn((event: string, listener: () => void) => { listeners.set(event, listener) }),
-      end: () => listeners.get('ended')?.()
+      end: () => listeners.get('ended')?.(),
+      // LiveKit reopened the device, whoever stopped it before.
+      reopened: () => listeners.get('restarted')?.()
     }
   }
   // Opening a camera or microphone takes a while (permission, hardware). Tests
@@ -40,7 +42,16 @@ const liveKit = vi.hoisted(() => {
     state = 'disconnected'
     handlers = new Map<string, ((...args: unknown[]) => void)[]>()
     remoteParticipants = new Map<string, object>()
-    localParticipant = { publishTrack: vi.fn(async () => undefined), unpublishTrack: vi.fn(async () => undefined) }
+    trackPublications = new Map<object, { track: object }>()
+    unpublishedWhile: string[] = []
+    localParticipant = {
+      trackPublications: this.trackPublications,
+      publishTrack: vi.fn(async (published: object) => { this.trackPublications.set(published, { track: published }) }),
+      unpublishTrack: vi.fn(async (published: object) => {
+        this.unpublishedWhile.push(this.state)
+        this.trackPublications.delete(published)
+      })
+    }
     connect = vi.fn(async () => { await roomGate.open; this.state = 'connected' })
     disconnect = vi.fn()
     constructor() { FakeRoom.last = this }
@@ -60,7 +71,7 @@ const liveKit = vi.hoisted(() => {
       RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected' },
       DisconnectReason: { CLIENT_INITIATED: 1 },
       Track: { Source: { Camera: 'camera', Microphone: 'microphone' } },
-      TrackEvent: { Ended: 'ended' },
+      TrackEvent: { Ended: 'ended', Restarted: 'restarted' },
       VideoPresets: { h720: { resolution: {} } },
       createLocalVideoTrack: vi.fn(() => { created.video++; return later(track('video')) }),
       createLocalAudioTrack: vi.fn(() => { created.audio++; return later(track('audio')) })
@@ -551,5 +562,162 @@ describe('switching the nursery monitor off mid-connect', () => {
     await idle()
     expect(liveKit.FakeRoom.last).toBe(room)
     publisher.disconnect()
+  })
+})
+
+// What livekit-client 2.26 does when it can't resume (a server restart or
+// crash): it reports every parent gone, closes the connection, opens a new one,
+// reopens and publishes the same tracks itself, and only then says Reconnected.
+// An unpublish in between waits 15 s on the closed connection and then makes
+// LiveKit start the whole reconnect over.
+describe('a full LiveKit reconnect', () => {
+  type FakeRoom = InstanceType<typeof liveKit.FakeRoom>
+  type FakeTrack = { stop: ReturnType<typeof vi.fn>; end: () => void; reopened: () => void }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    liveKit.created.video = 0
+    liveKit.created.audio = 0
+    liveKit.FakeRoom.last = null
+    liveKit.gate.open = Promise.resolve()
+    liveKit.roomGate.open = Promise.resolve()
+    modes.length = 0
+  })
+
+  const join = (room: FakeRoom) => {
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+  }
+  const lose = (room: FakeRoom) => {
+    room.remoteParticipants.clear()
+    room.emit('leave')
+    room.state = 'reconnecting'
+    room.emit('reconnecting')
+  }
+  const recover = (room: FakeRoom, parents = true) => {
+    for (const track of room.trackPublications.keys()) (track as FakeTrack).reopened()
+    if (parents) room.remoteParticipants.set(`${phone}:video`, {})
+    room.state = 'connected'
+    room.emit('reconnected')
+  }
+  const watched = async () => {
+    const settings = ref({ monitorEnabled: true })
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    const wrapper = mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
+    await vi.waitFor(() => expect(publisher.state.value).toBe('connected'))
+    const room = liveKit.FakeRoom.last!
+    join(room)
+    await vi.waitFor(() => expect(room.trackPublications.size).toBe(2))
+    await idle()
+    return { settings, wrapper, publisher, room, tracks: [...room.trackPublications.keys()] as FakeTrack[] }
+  }
+
+  it('leaves the camera and microphone to LiveKit, through several in a row', async () => {
+    const { publisher, room, tracks } = await watched()
+    for (let restart = 0; restart < 3; restart++) {
+      lose(room)
+      await idle()
+      recover(room)
+      await idle()
+    }
+    expect(room.unpublishedWhile).toEqual([])
+    for (const track of tracks) expect(track.stop).not.toHaveBeenCalled()
+    expect(liveKit.created).toEqual({ video: 1, audio: 1 })
+    expect(liveKit.FakeRoom.last).toBe(room)
+    expect(publisher.state.value).toBe('connected')
+    expect(publisher.viewerCount.value).toBe(1)
+  })
+
+  it('turns both off once reconnected if the last parent left meanwhile, and on again for the next', async () => {
+    const { room, tracks } = await watched()
+    lose(room)
+    await idle()
+    recover(room, false)
+    await vi.waitFor(() => expect(room.trackPublications.size).toBe(0))
+    for (const track of tracks) expect(track.stop).toHaveBeenCalled()
+    expect(room.unpublishedWhile).toEqual(['connected', 'connected'])
+    await vi.waitFor(() => expect(modes.at(-1)).toBe('light'))
+
+    join(room)
+    await vi.waitFor(() => expect(room.trackPublications.size).toBe(2))
+    expect(liveKit.created).toEqual({ video: 2, audio: 2 })
+  })
+
+  it('turns both off, for good, when LiveKit gives up', async () => {
+    const { publisher, room, tracks } = await watched()
+    lose(room)
+    vi.mocked(getMediaToken).mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    room.emit('disconnected', 5)
+    await idle()
+    for (const track of tracks) {
+      expect(track.stop).toHaveBeenCalledTimes(1)
+      // LiveKit was in the middle of reopening it.
+      track.reopened()
+      expect(track.stop).toHaveBeenCalledTimes(2)
+    }
+    await vi.waitFor(() => expect(publisher.state.value).toBe('error'), { timeout: 3000 })
+    expect(liveKit.created).toEqual({ video: 1, audio: 1 })
+  })
+
+  it.each(['switched off', 'closed'])('turns both off at once, for good, when the monitor is %s meanwhile', async how => {
+    const { settings, wrapper, room, tracks } = await watched()
+    lose(room)
+    await idle()
+    if (how === 'closed') wrapper.unmount()
+    else settings.value = { monitorEnabled: false }
+    await idle()
+    expect(room.disconnect).toHaveBeenCalled()
+    for (const track of tracks) {
+      expect(track.stop).toHaveBeenCalledTimes(1)
+      track.reopened()
+      expect(track.stop).toHaveBeenCalledTimes(2)
+    }
+    expect(liveKit.created).toEqual({ video: 1, audio: 1 })
+    expect(liveKit.FakeRoom.last).toBe(room)
+  })
+
+  it('opens a fresh room when LiveKit could not publish the microphone again', async () => {
+    const { room, tracks } = await watched()
+    lose(room)
+    await idle()
+    room.trackPublications.delete(tracks[1])
+    recover(room)
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+    const fresh = liveKit.FakeRoom.last!
+    await vi.waitFor(() => expect(fresh.state).toBe('connected'))
+    join(fresh)
+    await vi.waitFor(() => expect(fresh.trackPublications.size).toBe(2))
+    expect(room.disconnect).toHaveBeenCalled()
+    for (const track of tracks) expect(track.stop).toHaveBeenCalled()
+    expect(liveKit.created).toEqual({ video: 2, audio: 2 })
+  })
+
+  it('opens a fresh room when the system ends the microphone meanwhile', async () => {
+    const { room, tracks } = await watched()
+    lose(room)
+    await idle()
+    tracks[1].end()
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+    await idle()
+    expect(room.unpublishedWhile).not.toContain('reconnecting')
+    expect(room.disconnect).toHaveBeenCalled()
+    for (const track of tracks) expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('recovers when it starts while the camera is still opening for a parent who just joined', async () => {
+    const { publisher, room } = await mountNursery()
+    liveKit.gate.open = new Promise(resolve => { liveKit.gate.release = () => resolve() })
+    join(room)
+    await settle()
+    lose(room)
+    liveKit.gate.release()
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last).not.toBe(room))
+    const fresh = liveKit.FakeRoom.last!
+    await vi.waitFor(() => expect(fresh.state).toBe('connected'))
+    join(fresh)
+    await vi.waitFor(() => expect(fresh.trackPublications.size).toBe(2))
+    expect(room.unpublishedWhile).toEqual([])
+    expect(room.trackPublications.size).toBe(0)
+    expect(publisher.error.value).toBeNull()
   })
 })

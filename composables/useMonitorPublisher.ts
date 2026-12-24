@@ -100,9 +100,24 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     publishedTo = null
     video?.stop()
     audio?.stop()
-    if (from && video) await from.localParticipant.unpublishTrack(video).catch(() => undefined)
-    if (from && audio) await from.localParticipant.unpublishTrack(audio).catch(() => undefined)
+    for (const track of [video, audio]) {
+      if (!from || !track) continue
+      if (from.state === 'reconnecting') {
+        // LiveKit is about to publish this track again. Unpublishing it now
+        // would wait 15 s on the connection being closed, then make LiveKit
+        // drop the new one and start over. Leave for a fresh room instead.
+        if (from === room) void connect()
+        break
+      }
+      await from.localParticipant.unpublishTrack(track).catch(() => undefined)
+    }
     if (releaseSession && !previewTrack) await setNativeAudioMode('light')
+  }
+
+  // LiveKit reopens the camera and microphone to publish them again after a full
+  // reconnect. One that was stopped here meanwhile must not come back on.
+  const keepStopped = (track: LocalVideoTrack | LocalAudioTrack): void => {
+    if (track !== videoTrack && track !== audioTrack) track.stop()
   }
 
   // Publishing is wanted only for the current room of a monitor that is still
@@ -116,6 +131,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   const syncPublishingNow = async (): Promise<void> => {
     const target = room
+    // On a full reconnect LiveKit reports every parent gone, then publishes the
+    // tracks again itself. Leave them to it: `Reconnected` brings us back here
+    // with the parents who are really there.
+    if (target?.state === 'reconnecting') return
+    if (target?.state === 'connected') {
+      const published = [...target.localParticipant.trackPublications.values()].map(({ track }) => track)
+      // LiveKit could not publish one of them again: start over in a fresh room.
+      if ([videoTrack, audioTrack].some(track => track && !published.includes(track))) {
+        void connect()
+        return
+      }
+    }
     if (!target || !wantsPublishing(target)) {
       await stopPublishingNow()
       return
@@ -141,6 +168,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!videoTrack) {
       const created = await withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
       created.on(TrackEvent.Ended, () => restartEnded(created))
+      created.on(TrackEvent.Restarted, () => keepStopped(created))
       videoTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
@@ -150,6 +178,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!audioTrack) {
       const created = await createLocalAudioTrack(audioOptions())
       created.on(TrackEvent.Ended, () => restartEnded(created))
+      created.on(TrackEvent.Restarted, () => keepStopped(created))
       audioTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
