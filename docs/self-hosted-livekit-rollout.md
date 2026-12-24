@@ -66,7 +66,8 @@ Netlify's (100 GB, 300 build minutes and 125,000 function calls a month) is **sh
 site in the account**, so:
 
 - The test site isn't connected to GitHub, and is built on the Mac. It deploys only when someone runs the command, and uses no build minutes.
-- Look at **Usage & billing** before and after each session. Stop if any allowance passes 25%.
+- Look at **Usage & billing** before and after each session. Stop if testing has added more than 25% of any monthly allowance, or if total use of any allowance, live site included, reaches 75%.
+- That page doesn't show function calls. Find where they are counted before publishing the test site; until then use draft deploys only (`netlify deploy` without `--prod`).
 - Between sessions, stop the five-minute sweep (about 9,000 calls a month) by taking the published site down.
 
 Setup, in an empty folder with its own clone, so the live site's link is never in reach:
@@ -123,7 +124,10 @@ security update in between.
 On the test copy only. LiveKit's free allowance is shared by all of a person's free
 projects, so a LiveKit Cloud test project could use up the live app's. The "old" side
 is instead a second LiveKit on the same server, under its own name, keys and
-ports. That tests every step except LiveKit Cloud itself, which the app uses today.
+ports.
+
+**Not rehearsed: the step off LiveKit Cloud itself.** Deleting the rooms there, how
+fast people leave it, and going back to it are first done for real on the day of the switch.
 
 1. Start on the old side: `LIVEKIT_URL` and keys of the second LiveKit, and both
    addresses in `LIVEKIT_EXTRA_ORIGINS`. Deploy. Open the nursery and two phones, on web and in the app.
@@ -144,4 +148,5 @@ each room deletion, and the way back took under 10 minutes start to finish. Writ
 - [ ] The live site was deployed with `LIVEKIT_EXTRA_ORIGINS`, and every web page reopened since
 - [ ] Two passing nights, and the rehearsal passed
 - [ ] The alarm reached the owner's phone at night, with their usual sleep settings on
+- [ ] The owner knows that leaving LiveKit Cloud itself was not rehearsed
 - [ ] The owner said yes to switching
