@@ -59,6 +59,7 @@ const identify = async (auth: AuthContext, nurseryId: string): Promise<Identifie
   if (!presence || presence.online === null) return { shown: false, reason: 'unknown' }
   if (!presence.online) return { shown: false, reason: 'off' }
   // Every page that can show its name also says how its camera is.
+  if (presence.arriving) return { shown: false, reason: 'unknown' }
   if (!presence.capture) return { shown: false, reason: 'old' }
   return await tellNursery(nursery.room_name, { displayName: nursery.display_name, identify: crypto.randomUUID() })
     ? { shown: true }

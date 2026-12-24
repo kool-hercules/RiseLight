@@ -80,8 +80,9 @@ vi.mock('../composables/useMonitorCredential', () => ({
     return { credential, load: async () => undefined }
   }
 }))
+let devices: Record<'cameraId' | 'microphoneId', { value: string | null }>
 vi.mock('../composables/useMonitorDevices', () => ({
-  useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
+  useMonitorDevices: () => (devices = { cameraId: ref(null), microphoneId: ref(null) }) && ({ ...devices, refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
 }))
 vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),
@@ -91,6 +92,7 @@ vi.mock('../utils/monitorApi', async original => ({
 import { useMonitorPublisher, WAITING_MS } from '../composables/useMonitorPublisher'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
+import { nurseryStatus } from '../utils/nurseryStatus'
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
 const settle = () => vi.waitFor(() => expect(liveKit.created.video + liveKit.created.audio).toBeGreaterThan(0))
@@ -108,15 +110,128 @@ const mountNursery = async () => {
   return { publisher, room: liveKit.FakeRoom.last! }
 }
 
+/** What the light says. */
+const light = (publisher: ReturnType<typeof useMonitorPublisher>): string => nurseryStatus({
+  setUp: true, phones: 1, connection: publisher.state.value, viewerCount: publisher.viewerCount.value, publishing: publisher.publishing.value,
+  capture: publisher.capture.value, asking: publisher.asking?.value, failed: publisher.failed?.value, error: publisher.error.value
+}).title
+
 describe('camera permission on the nursery', () => {
   const refusal = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })
   const told = (room: InstanceType<typeof liveKit.FakeRoom>) =>
     room.localParticipant.publishData.mock.calls.map(([data]) => JSON.parse(new TextDecoder().decode(data)).capture)
+  const busy = Object.assign(new Error('In use'), { name: 'NotReadableError' })
+  const says = (state: string) => vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state } as PermissionStatus)
+  const browser = (safari: boolean) => vi.spyOn(navigator, 'userAgent', 'get')
+    .mockReturnValue(`AppleWebKit/605.1.15 (KHTML, like Gecko) ${safari ? 'Version/26.0' : 'Chrome/143.0.0.0'} Safari/604.1`)
   beforeEach(() => {
     vi.clearAllMocks()
+    says('prompt')
+    browser(true)
+    localStorage.clear()
+    forgetCaptureMemoryForTests()
     liveKit.FakeRoom.last = null
     liveKit.gate.open = Promise.resolve()
     liveKit.roomGate.open = Promise.resolve()
+  })
+
+  it('keeps a refusal while the browser still says granted, until the camera has opened', async () => {
+    browser(false)
+    says('granted')
+    const { publisher } = await mountNursery()
+    await vi.waitFor(() => expect(light(publisher)).toBe('Ready'))
+    liveKit.module.createLocalVideoTrack.mockRejectedValueOnce(refusal)
+    await publisher.allowCapture()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await idle()
+    expect(light(publisher)).toBe('Camera or microphone blocked')
+    await publisher.allowCapture()
+    await vi.waitFor(() => expect(light(publisher)).toBe('Ready'))
+  })
+
+  it.each(['a parent', 'the setup check', 'the preview'])('makes Safari wait after a capture where only the camera opened, for %s', async who => {
+    browser(true)
+    says('prompt')
+    const { publisher, room } = await mountNursery()
+    // Allowed now, and from here on Safari says so whether or not it will last.
+    says('granted')
+    liveKit.module.createLocalAudioTrack.mockRejectedValueOnce(busy)
+    if (who === 'a parent') {
+      room.remoteParticipants.set(phone, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+      room.remoteParticipants.clear()
+      room.emit('leave')
+    } else if (who === 'the setup check') {
+      await publisher.allowCapture()
+    } else {
+      await publisher.previewCamera(document.createElement('video'))
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+    await idle()
+    expect(publisher.capture.value).toBe('unsure')
+    await publisher.allowCapture()
+    await idle()
+    expect(light(publisher)).toBe('Camera may not start')
+  })
+
+  it.each([
+    ['camera', 'cameraId', 'createLocalVideoTrack'],
+    ['microphone', 'microphoneId', 'createLocalAudioTrack']
+  ] as const)('stops saying Streaming when changing the %s fails, and recovers with another', async (_kind, choice, create) => {
+    const { publisher, room } = await mountNursery()
+    const make = liveKit.module[create].getMockImplementation()!
+    let track!: { restartTrack: ReturnType<typeof vi.fn> }
+    liveKit.module[create].mockImplementationOnce(async () => (track = await make() as never) as never)
+    room.remoteParticipants.set(phone, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(light(publisher)).toBe('Streaming'))
+    track.restartTrack.mockRejectedValueOnce(busy)
+    devices[choice].value = 'broken'
+    await vi.waitFor(() => expect(light(publisher)).toBe('Camera or microphone failed'))
+    expect(publisher.publishing.value).toBe(false)
+    expect(room.localParticipant.unpublishTrack).toHaveBeenCalledExactlyOnceWith(track)
+    await vi.waitFor(() => expect(told(room)).toContain('failed'), { timeout: WAITING_MS + 1000 })
+    devices[choice].value = 'working'
+    await vi.waitFor(() => expect(light(publisher)).toBe('Streaming'))
+    expect(publisher.error.value).toBeNull()
+  })
+
+  it('says Streaming again after changing the camera works, and not before', async () => {
+    const { publisher, room } = await mountNursery()
+    const make = liveKit.module.createLocalVideoTrack.getMockImplementation()!
+    let track!: { restartTrack: ReturnType<typeof vi.fn> }
+    liveKit.module.createLocalVideoTrack.mockImplementationOnce(async () => (track = await make() as never) as never)
+    room.remoteParticipants.set(phone, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(light(publisher)).toBe('Streaming'))
+    let finish!: () => void
+    track.restartTrack.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    devices.cameraId.value = 'other'
+    await vi.waitFor(() => expect(track.restartTrack).toHaveBeenCalled())
+    expect(light(publisher)).not.toBe('Streaming')
+    finish()
+    await vi.waitFor(() => expect(light(publisher)).toBe('Streaming'))
+    expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not say Tap Allow while a camera that is allowed is only slow', async () => {
+    browser(false)
+    says('granted')
+    const { publisher, room } = await mountNursery()
+    liveKit.gate.open = new Promise(resolve => { liveKit.gate.release = () => resolve() })
+    vi.useFakeTimers()
+    try {
+      room.remoteParticipants.set(phone, {})
+      room.emit('join')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(light(publisher)).toBe('Starting camera…')
+      liveKit.gate.release()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(light(publisher)).toBe('Streaming')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('tells a waiting phone that the camera was refused, and starts it once allowed', async () => {
@@ -171,6 +286,8 @@ describe('camera permission on the nursery', () => {
   })
 
   it('is not ready after the microphone was taken and the parent left', async () => {
+    browser(false)
+    says('granted')
     const { publisher, room } = await mountNursery()
     const microphone = vi.fn(liveKit.module.createLocalAudioTrack.getMockImplementation())
     let track!: { end: () => void }
@@ -180,12 +297,13 @@ describe('camera permission on the nursery', () => {
     await vi.waitFor(() => expect(publisher.publishing.value).toBe(true))
     liveKit.module.createLocalAudioTrack.mockRejectedValueOnce(Object.assign(new Error('In use'), { name: 'NotReadableError' }))
     track.end()
-    await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+    await vi.waitFor(() => expect(publisher.publishing.value).toBe(false))
+    await idle()
     room.remoteParticipants.clear()
     room.emit('leave')
     await idle()
     expect(publisher.viewerCount.value).toBe(0)
-    expect(publisher.failed.value).toBe(true)
+    expect(light(publisher)).toBe('Camera or microphone failed')
   })
 
   it('reports a track the system silenced, but not a brief mute', async () => {
@@ -220,6 +338,7 @@ describe('camera permission on the nursery', () => {
   })
 
   it('stops saying Ready when the permission lapses while nobody watches', async () => {
+    browser(false)
     const query = vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'granted' } as PermissionStatus)
     localStorage.clear()
     forgetCaptureMemoryForTests()

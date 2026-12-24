@@ -1,7 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import type { DeviceCredential } from '../types/monitor'
 import { NURSERY_NAME_TAKEN } from '../types/monitor'
-import { getNurseries, MonitorApiError, nameNursery, renameNursery } from '../utils/monitorApi'
+import { getNurseries, getNurseryClaimState, MonitorApiError, nameNursery, renameNursery } from '../utils/monitorApi'
 import { isUnnamedNursery, suggestNurseryName } from '../utils/nurseryNames'
 import type { NurseryNews } from '../utils/nurseryNews'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
@@ -79,10 +79,36 @@ const nameItself = async (credential: DeviceCredential): Promise<void> => {
   }
 }
 
+// The phone confirmed while no page here was looking (a reload in between), so
+// the server has this device in another family than what is stored. With the
+// join on screen, JoinFamily.vue does this and says so.
+let joinOnScreen = false
+let following = false
+const setJoinOnScreen = (value: boolean): void => { joinOnScreen = value }
+const follow = async (credential: DeviceCredential): Promise<void> => {
+  if (joinOnScreen || following) return
+  following = true
+  try {
+    const { householdId, nursery } = await getNurseryClaimState(credential)
+    if (joinOnScreen || own()?.deviceId !== credential.deviceId) return
+    if (nursery.id === credential.monitorId && householdId === credential.householdId) return
+    await useMonitorCredential().save({ ...credential, householdId, monitorId: nursery.id })
+    setUnfinished(false)
+    heard(nursery, true)
+  } catch {
+    // The next connection tries again.
+  } finally {
+    following = false
+  }
+}
+
 /** The server said what this nursery is called. `moved`: this device has just joined a room that has its name already. */
 const heard = (nursery: { id: string; displayName: string }, moved = false): void => {
   const credential = own()
-  if (!credential || credential.monitorId !== nursery.id) return
+  if (!credential) return
+  // Joining can keep the room and change only its family, which this can't show.
+  if (credential.monitorId !== nursery.id || unfinished.value) void follow(credential)
+  if (credential.monitorId !== nursery.id) return
   const known = read()
   const named = moved || (known?.monitorId === nursery.id && known.named) || !isUnnamedNursery(nursery.displayName)
   remember(nursery.id, nursery.displayName, named)
@@ -132,4 +158,4 @@ const refresh = async (): Promise<void> => {
   if (nursery) heard(nursery)
 }
 
-export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished })
+export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, setJoinOnScreen })

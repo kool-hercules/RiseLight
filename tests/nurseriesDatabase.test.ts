@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const liveKit = vi.hoisted(() => ({
   deleteRoom: vi.fn(async () => undefined),
-  listParticipants: vi.fn(async (_room: string) => [] as { identity: string; attributes?: Record<string, string> }[]),
+  listParticipants: vi.fn(async (_room: string) => [] as { identity: string; joinedAt?: bigint; attributes?: Record<string, string> }[]),
   updateRoomMetadata: vi.fn(async (_room: string, _metadata: string) => undefined)
 }))
 
@@ -417,6 +417,9 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect(await (await identify(owner, home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'unknown' })
       liveKit.listParticipants.mockResolvedValueOnce([{ identity: home.rooms[0].camera.deviceId }])
       expect(await (await identify(owner, home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'old' })
+      // One that has just connected may not have said yet.
+      liveKit.listParticipants.mockResolvedValueOnce([{ identity: home.rooms[0].camera.deviceId, joinedAt: BigInt(Math.floor(Date.now() / 1000)) }])
+      expect(await (await identify(owner, home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'unknown' })
     })
   })
 

@@ -18,7 +18,9 @@ const STORAGE_KEY = 'riselight-capture-v1'
 interface Memory {
   /** It has opened here before. */
   allowed: boolean
-  /** When a camera or microphone was last closed; null if never. */
+  /** They were refused, and haven't both opened since. Outlives what the browser says. */
+  refused: boolean
+  /** When a camera or microphone was last closed, or the wait started over; null if never. */
   closedAt: number | null
   /** One is open now, or was when the page went away. */
   open: boolean
@@ -31,12 +33,13 @@ const read = (): Memory => {
     const value = JSON.parse(safeGetItem(getBrowserStorage(), STORAGE_KEY) ?? '{}') as Partial<Memory>
     return {
       allowed: value.allowed === true,
+      refused: value.refused === true,
       closedAt: typeof value.closedAt === 'number' ? value.closedAt : null,
       open: value.open === true,
       lasting: value.lasting === true
     }
   } catch {
-    return { allowed: false, closedAt: null, open: false, lasting: false }
+    return { allowed: false, refused: false, closedAt: null, open: false, lasting: false }
   }
 }
 let memory: Memory | null = null
@@ -64,16 +67,21 @@ let checkedAt: number | null = null
 const lapsed = (now: number): boolean => {
   const { open, closedAt } = recall()
   if (open) return false
-  if (closedAt === null) return true
   const awake = checkedAt !== null && now - checkedAt < AWAKE_GAP_MS
-  if (!awake && now > closedAt) remember({ closedAt: now })
+  // Granted, but no capture on record: there may have been one all the same.
+  if (closedAt === null || (!awake && now > closedAt)) remember({ closedAt: now })
   checkedAt = now
-  return awake && now - closedAt >= PERMISSION_LAPSES_MS
+  return awake && closedAt !== null && now - closedAt >= PERMISSION_LAPSES_MS
 }
+/** The page was hidden or shown again, however briefly. */
+export const captureWaitInterrupted = (): void => { checkedAt = null }
 
+/** One of them opened. */
 export const captureOpened = (): void => remember({ allowed: true, open: true })
+/** Both opened, which is all that undoes a refusal. */
+export const captureWorked = (): void => remember({ refused: false })
 export const captureClosed = (): void => { if (recall().open) remember({ open: false, closedAt: Date.now() }) }
-export const captureRefused = (): void => remember({ allowed: false, lasting: false })
+export const captureRefused = (): void => remember({ allowed: false, refused: true, lasting: false })
 
 /** Safari, Home Screen apps and every other browser on iOS. Not Chrome or Edge elsewhere. */
 const isWebKit = (): boolean => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent)
@@ -89,8 +97,7 @@ const nativePermission = async (): Promise<CapturePermission> => {
   return recall().allowed ? 'unsure' : 'ask'
 }
 
-/** Never prompts. 'ready' is a promise, so anything less certain is not that. */
-export const capturePermission = async (now = Date.now()): Promise<CapturePermission> => {
+const askBrowser = async (now: number): Promise<CapturePermission> => {
   try {
     if (Capacitor.isNativePlatform()) return await nativePermission()
     const states = await Promise.all(['camera', 'microphone'].map(async name =>
@@ -112,6 +119,12 @@ export const capturePermission = async (now = Date.now()): Promise<CapturePermis
     // A browser that can't say.
     return recall().allowed ? 'unsure' : 'ask'
   }
+}
+
+/** Never prompts. 'ready' is a promise, so anything less certain is not that. */
+export const capturePermission = async (now = Date.now()): Promise<CapturePermission> => {
+  const answer = await askBrowser(now)
+  return recall().refused ? 'blocked' : answer
 }
 
 const isStandalone = (): boolean =>

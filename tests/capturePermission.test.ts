@@ -12,7 +12,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
-  captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS
+  captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS
 } from '../utils/capturePermission'
 
 const SAFARI = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
@@ -51,7 +51,7 @@ describe('Safari and Home Screen apps', () => {
 
   it('stops being ready when the permission is gone', async () => {
     says('granted')
-    expect(await capturePermission()).toBe('ready')
+    expect(await awake(Date.now(), 12)).toBe('ready')
     says('prompt')
     expect(await capturePermission()).toBe('ask')
     captureOpened()
@@ -76,6 +76,23 @@ describe('Safari and Home Screen apps', () => {
     expect(await capturePermission(Date.now() + PERMISSION_LAPSES_MS)).toBe('unsure')
   })
 
+  it('does not believe "granted" with no capture on record either', async () => {
+    says('granted')
+    expect(await capturePermission()).toBe('unsure')
+    expect(await awake(Date.now(), 10)).toBe('unsure')
+  })
+
+  it('starts the wait over when the page was hidden, however briefly', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    expect(await awake(closed, 10)).toBe('unsure')
+    captureWaitInterrupted()
+    expect(await awake(closed + 10.1 * MINUTE, 10)).toBe('unsure')
+    expect(await awake(closed + 20.1 * MINUTE, 2)).toBe('ready')
+  })
+
   it('says how to make it last', () => {
     expect(captureHelp('unsure')).toContain('Website Settings')
     expect(captureHelp('ready')).toBeNull()
@@ -90,13 +107,30 @@ it('takes other browsers at their word', async () => {
   expect(await capturePermission()).toBe('ready')
 })
 
+it.each(['web', 'ios'])('remembers a refusal until both have opened, whatever the system says (%s)', async platform => {
+  native.platform = platform
+  native.answer = { camera: 'granted', microphone: 'granted' }
+  browser(CHROME)
+  says('granted')
+  captureRefused()
+  expect(await capturePermission()).toBe('blocked')
+  forgetCaptureMemoryForTests()
+  expect(await capturePermission()).toBe('blocked')
+  // The camera alone is not enough.
+  captureOpened()
+  captureClosed()
+  expect(await capturePermission()).toBe('blocked')
+  captureWorked()
+  expect(await capturePermission()).toBe('ready')
+})
+
 it('knows only what it saw when the browser cannot say', async () => {
   vi.spyOn(navigator.permissions, 'query').mockRejectedValue(new TypeError('camera'))
   expect(await capturePermission()).toBe('ask')
   captureOpened()
   expect(await capturePermission()).toBe('unsure')
   captureRefused()
-  expect(await capturePermission()).toBe('ask')
+  expect(await capturePermission()).toBe('blocked')
 })
 
 it('asks iOS itself in the app, whatever worked before', async () => {

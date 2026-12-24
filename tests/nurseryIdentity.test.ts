@@ -3,8 +3,9 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
 const credential = ref<unknown>({ role: 'monitor', monitorId: 'room', deviceId: 'd' })
-vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential }) }))
-const api = vi.hoisted(() => ({ renameNursery: vi.fn(), nameNursery: vi.fn() }))
+const save = vi.fn(async (value: unknown) => { credential.value = value })
+vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, save }) }))
+const api = vi.hoisted(() => ({ getNurseryClaimState: vi.fn(), renameNursery: vi.fn(), nameNursery: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
 import { NURSERY_NAME_TAKEN } from '../types/monitor'
@@ -16,6 +17,9 @@ const fresh = async () => {
 }
 beforeEach(() => {
   localStorage.clear()
+  save.mockClear()
+  credential.value = { role: 'monitor', monitorId: 'room', deviceId: 'd' }
+  api.getNurseryClaimState.mockReset().mockResolvedValue({ householdId: 'family', familyName: 'F', nursery: { id: 'new-room', displayName: 'Nursery' }, pending: null })
   api.nameNursery.mockReset().mockImplementation(async (_id, displayName) => ({ nursery: { id: 'room', displayName } }))
   api.renameNursery.mockReset().mockImplementation(async (_id, displayName) => ({ nursery: { id: 'room', displayName } }))
 })
@@ -64,6 +68,41 @@ it('remembers across reloads that it is not set up while a reconnect is unfinish
   expect(reloaded.unfinished.value).toBe(true)
   reloaded.setUnfinished(false)
   expect((await fresh()).unfinished.value).toBe(false)
+})
+
+it.each([['another room', 'new-room'], ['the same room', 'room']])('is set up once the phone has confirmed, even if this page was reloaded in between (%s)', async (_which, room) => {
+  api.getNurseryClaimState.mockResolvedValue({ householdId: 'family', familyName: 'F', nursery: { id: room, displayName: 'Nursery' }, pending: null })
+  const before = await fresh()
+  before.setUnfinished(true)
+  const reloaded = await fresh()
+  expect(reloaded.unfinished.value).toBe(true)
+  // The next connection is to the family's room.
+  reloaded.heard({ id: room, displayName: 'Leo' })
+  await vi.waitFor(() => expect(reloaded.unfinished.value).toBe(false))
+  expect(reloaded.name.value).toBe('Nursery')
+  expect(credential.value).toEqual({ role: 'monitor', monitorId: room, householdId: 'family', deviceId: 'd' })
+  expect(reloaded.unfinished.value).toBe(false)
+  expect(api.nameNursery).not.toHaveBeenCalled()
+})
+
+it('is still not set up while the phone has not confirmed', async () => {
+  credential.value = { role: 'monitor', monitorId: 'room', householdId: 'own', deviceId: 'd' }
+  api.getNurseryClaimState.mockResolvedValue({ householdId: 'own', familyName: 'F', nursery: { id: 'room', displayName: 'Leo' }, pending: null })
+  const identity = await fresh()
+  identity.setUnfinished(true)
+  identity.heard({ id: 'room', displayName: 'Leo' })
+  await new Promise(resolve => setTimeout(resolve))
+  expect(api.getNurseryClaimState).toHaveBeenCalled()
+  expect(identity.unfinished.value).toBe(true)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('leaves moving to the join on screen, which says so itself', async () => {
+  const identity = await fresh()
+  identity.setJoinOnScreen(true)
+  identity.heard({ id: 'new-room', displayName: 'Leo' })
+  await new Promise(resolve => setTimeout(resolve))
+  expect(save).not.toHaveBeenCalled()
 })
 
 it('tries another name when the family already has the first', async () => {

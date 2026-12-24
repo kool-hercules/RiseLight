@@ -242,6 +242,7 @@ const busy = computed(() => ['creating', 'code', 'request', 'joining'].includes(
 defineExpose({ start, busy })
 
 onMounted(async () => {
+  identity.setJoinOnScreen(true)
   if (!current()) return
   await sync().catch(() => undefined)
   if (view.value === 'request') startPolling()
@@ -251,6 +252,7 @@ onBeforeUnmount(() => {
   // request is over, so the camera moves to its new room right away.
   if (view.value === 'request' && pending.value?.approvedHere) return
   disposed = true
+  identity.setJoinOnScreen(false)
   stopTimers()
 })
 </script>

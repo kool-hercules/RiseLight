@@ -142,7 +142,8 @@ iPad, best first:
 - **Safari** asks again soon after the camera closes, unless Camera and
   Microphone are set to **Allow** in Website Settings (the page button beside
   the address). The light says "Camera may not start" until the permission has
-  outlasted Safari's short memory, about 11 minutes with RiseLight open. Safari can
+  outlasted Safari's short memory, about 11 minutes with RiseLight
+  open and on screen throughout. Safari can
   also erase the setup after
   [seven days without a tap](https://webkit.org/tracking-prevention/).
 - **The Home Screen version** is safe from that erasure, but some iOS versions

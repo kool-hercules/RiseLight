@@ -11,7 +11,12 @@ export interface NurseryPresence {
   lastSeenAt: string | null
   /** What it says about its camera and microphone. Null when off, or its page is from before it said. */
   capture: CaptureReport | null
+  /** It has only just connected, and may not have said yet. */
+  arriving?: boolean
 }
+
+/** A nursery says how its camera is as soon as it connects. */
+const ARRIVING_MS = 15_000
 
 /**
  * Whether each nursery's own device is on and reachable now. The only place
@@ -36,7 +41,9 @@ export const nurseryPresence = async (
       const participants = await before(deadline, roomService().listParticipants(nursery.room_name))
       const device = participants.find(participant => deviceIdFromIdentity(participant.identity) === camera?.id)
       if (!device) return [nursery.id, { online: false, lastSeenAt: seen, capture: null }]
-      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture: captureReport(device.attributes?.[CAPTURE_ATTRIBUTE]) }]
+      const capture = captureReport(device.attributes?.[CAPTURE_ATTRIBUTE])
+      const arriving = !capture && Date.now() - Number(device.joinedAt ?? 0) * 1000 < ARRIVING_MS
+      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture, ...(arriving ? { arriving } : {}) }]
     } catch {
       return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
     }
