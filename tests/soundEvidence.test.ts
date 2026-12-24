@@ -31,6 +31,16 @@ describe('proof that a room can be heard', () => {
     expect(evidence.isArriving(1_000)).toBe(false)
   })
 
+  it('never takes bytes counted before a gap for new ones', () => {
+    const evidence = createSoundEvidence()
+    evidence.record({ bytes: 9_000, peak: QUIET }, 0)
+    evidence.record(null, 20_000)
+    evidence.record({ bytes: 9_000, peak: QUIET }, 21_000)
+    expect(evidence.isArriving(21_000)).toBe(false)
+    evidence.record({ bytes: 9_100, peak: QUIET }, 22_000)
+    expect(evidence.isArriving(22_000)).toBe(true)
+  })
+
   const run = (peak: number | null, seconds: number) => {
     const evidence = createSoundEvidence()
     for (let s = 0; s <= seconds; s++) evidence.record({ bytes: 100 * (s + 1), peak }, s * 1_000)

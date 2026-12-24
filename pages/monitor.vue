@@ -50,7 +50,8 @@ const seeOne = async (nursery: NurseryChoice): Promise<void> => {
   const credential = viewer.credential.value
   if (!credential) return
   twoRooms.stop(credential.deviceId)
-  await nextTick()
+  // Straight from the tap, so sound stays on. The two rooms are gone from the
+  // page, and their connections closed, before this one gets its token.
   await viewer.switchNursery(nursery)
 }
 const replaceRoom = (id: string, next: NurseryChoice): void => {

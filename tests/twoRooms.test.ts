@@ -177,6 +177,15 @@ describe('two rooms on one screen', () => {
     expect(wrapper.emitted('single')).toEqual([[maya]])
   })
 
+  it('goes on with the room that is left, whichever one was enlarged or chosen', async () => {
+    const wrapper = await open()
+    await choose(wrapper, 'Maya')
+    viewer('maya').nurseryUnavailable.value = true
+    await nextTick()
+    await wrapper.findAll('button').find(button => button.text() === 'One room')!.trigger('click')
+    expect(wrapper.emitted('single')).toEqual([[leo]])
+  })
+
   it('enlarges a tapped room and goes back on the next tap', async () => {
     const wrapper = await open()
     await tile(wrapper, 'Leo').get('.room-tile__picture').trigger('click')

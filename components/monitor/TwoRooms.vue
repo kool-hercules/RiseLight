@@ -34,7 +34,7 @@ const sizeOf = (room: NurseryChoice) => !large.value ? 'half' : large.value === 
 
 // Not kept across reloads: a room silenced yesterday must not look quiet today.
 const sound = ref<SoundChoice>('both')
-const heard = reactive<Record<string, { hearing: boolean; blocked: boolean }>>({})
+const heard = reactive<Record<string, { hearing: boolean; blocked: boolean; gone: boolean }>>({})
 const report = computed(() => props.rooms.map(room => ({
   name: nameOf(room),
   chosen: isChosen(sound.value, room.id),
@@ -61,7 +61,9 @@ watch(() => props.rooms.map(room => room.id), ids => {
 
 const single = (): void => {
   const wanted = large.value ?? (sound.value === 'both' ? null : sound.value)
-  const room = props.rooms.find(item => item.id === wanted) ?? props.rooms[0]
+  // Never a room that is gone while the other is still there to watch.
+  const there = props.rooms.filter(item => !heard[item.id]?.gone)
+  const room = there.find(item => item.id === wanted) ?? there[0] ?? props.rooms[0]
   emit('single', { id: room.id, displayName: nameOf(room) })
 }
 const dismiss = (gone: NurseryChoice): void => {
@@ -103,7 +105,7 @@ onBeforeUnmount(() => {
         @replace="next => emit('replace', room.id, next)"
         @dismiss="dismiss(room)"
         @refused="emit('refused')"
-        @sound="value => { heard[room.id] = value }"
+        @report="value => { heard[room.id] = value }"
       />
     </div>
     <div class="two-rooms__controls">

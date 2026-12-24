@@ -33,7 +33,7 @@ export interface SoundEvidence {
 }
 
 export const createSoundEvidence = (): SoundEvidence => {
-  let previous: SoundReceived | null = null
+  let previousBytes = 0
   let lastArrival: number | null = null
   let silentSince: number | null = null
 
@@ -41,15 +41,16 @@ export const createSoundEvidence = (): SoundEvidence => {
 
   return {
     record(sample, now) {
-      const before = previous
-      previous = sample
       if (!sample) {
         lastArrival = null
         silentSince = null
         return
       }
-      // Fewer bytes than before is a new stream, which proves nothing yet.
-      if (sample.bytes > (before?.bytes ?? 0)) lastArrival = now
+      // Compared with the last count even after a gap in the looks, so bytes
+      // counted long ago never pass for new ones. Fewer than before is a new
+      // stream, which proves nothing yet.
+      if (sample.bytes > previousBytes) lastArrival = now
+      previousBytes = sample.bytes
       // Not measured: no judgement on the microphone.
       if (sample.peak === null || sample.peak > MICROPHONE_FLOOR || !isArriving(now)) silentSince = null
       else silentSince ??= now

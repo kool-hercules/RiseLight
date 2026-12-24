@@ -31,7 +31,7 @@ const emit = defineEmits<{
   dismiss: []
   /** This device lost access to the family. */
   refused: []
-  sound: [value: { hearing: boolean; blocked: boolean }]
+  report: [value: { hearing: boolean; blocked: boolean; gone: boolean }]
 }>()
 
 // 1: a picture this size needs no more than one pixel per CSS pixel to be
@@ -67,7 +67,7 @@ const soundLabel = computed(() => {
   if (blocked.value) return 'Tap to hear'
   return hearing.value ? 'Sound on' : 'No sound'
 })
-watch([hearing, blocked], () => emit('sound', { hearing: hearing.value, blocked: blocked.value }), { immediate: true })
+watch([hearing, blocked, gone], () => emit('report', { hearing: hearing.value, blocked: blocked.value, gone: gone.value }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
 

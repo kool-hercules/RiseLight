@@ -150,6 +150,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     applyElementOutput()
   }
 
+  // Without the graph the element is what plays, and a call or the browser can
+  // pause it: show Listen until it plays again.
+  const onElementPlayState = (event: Event): void => {
+    if (!listenGraph && audioTrack) audioBlocked.value = event.type === 'pause'
+  }
+
   const syncListenContextState = (): void => {
     if (!listenContext || !listenGraph) return
     // iOS suspends or interrupts the context (a call, Siri, autoplay rules):
@@ -218,6 +224,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     source = null
     videoAvailable.value = false
     stopNativeAudio()
+    // Losing the family outweighs an earlier word about one of its rooms.
+    removedNursery.value = null
+    nurseryUnavailable.value = false
     connectionError.value = ACCESS_REMOVED
     state.value = 'error'
   }
@@ -391,6 +400,18 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     stopNativeAudio()
   }
 
+  // Choosing a room is a tap, and Safari starts sound only during one. The
+  // room's track arrives too late for that, so the context is readied now.
+  const unlockSound = (): void => {
+    if (nativeAudio) return
+    try {
+      listenContext = holdListenContext(listenHolder, syncListenContextState)
+      void listenContext?.resume().catch(() => undefined)
+    } catch {
+      // The <audio> element plays instead, as in connectListenGraph.
+    }
+  }
+
   /**
    * Moves video and audio (native too, locked phone included) to another room.
    * The old room goes silent immediately and is never a fallback: if the new
@@ -409,6 +430,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       return
     }
     closeRoom()
+    unlockSound()
     target.value = { id: next.id, displayName: next.displayName }
     nurseryUnavailable.value = false
     removedNursery.value = null
@@ -561,12 +583,20 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (videoElement && videoTrack) videoTrack.attach(videoElement)
   }
 
+  const stopFollowingElement = (): void => {
+    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
+    audioElement?.removeEventListener('pause', onElementPlayState)
+    audioElement?.removeEventListener('playing', onElementPlayState)
+  }
+
   const setAudioElement = (element: HTMLAudioElement | null): void => {
     if (element === audioElement) return
     if (audioElement && audioTrack) audioTrack.detach(audioElement)
-    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
+    stopFollowingElement()
     audioElement = element
     audioElement?.addEventListener('volumechange', onElementVolumeChange)
+    audioElement?.addEventListener('pause', onElementPlayState)
+    audioElement?.addEventListener('playing', onElementPlayState)
     // No element, no sound: detaching it must silence the graph too (Safari
     // keeps feeding it from the stream). A new element rebuilds it below.
     if (!audioElement) disconnectListenGraph()
@@ -638,7 +668,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     disconnect()
     listenContext = null
     if (!nativeAudio) releaseListenContext(listenHolder)
-    audioElement?.removeEventListener('volumechange', onElementVolumeChange)
+    stopFollowingElement()
     void nativeListener?.then(handle => handle.remove()).catch(() => undefined)
   })
 
