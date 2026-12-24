@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest'
+import { hearingSummary, isChosen, roomStatus, type RoomFacts } from '../utils/roomStatus'
+
+const facts = (extra: Partial<RoomFacts> = {}): RoomFacts =>
+  ({ state: 'connected', off: false, picture: 'moving', sound: true, microphone: 'live', heardBefore: true, ...extra })
+
+describe('what a room says about itself', () => {
+  it.each<[string, Partial<RoomFacts>]>([
+    ['Live', {}],
+    ['Sound only, no picture', { picture: 'none' }],
+    ['Sound only, no picture', { picture: 'missing' }],
+    ['Waiting for picture', { picture: 'waiting' }],
+    ['Picture frozen', { picture: 'frozen' }],
+    ['Picture not checked', { picture: 'unchecked' }],
+    ['Picture and microphone not checked', { picture: 'unchecked', microphone: 'unknown' }],
+    ['Microphone not checked', { microphone: 'unknown' }],
+    ['No sound arriving', { sound: false }],
+    ['Waiting for sound', { sound: false, heardBefore: false }],
+    ['Waiting for the iPad', { sound: false, picture: 'none', heardBefore: false }],
+    ['Microphone is silent', { sound: false, microphone: 'dead' }],
+    ['Off', { off: true, sound: false, picture: 'none' }],
+    ['Reconnecting', { state: 'reconnecting' }],
+    ['This phone is offline', { state: 'offline' }],
+    ['Connecting', { state: 'connecting' }],
+    ['Not monitoring', { state: 'error' }]
+  ])('%s', (label, extra) => expect(roomStatus(facts(extra)).label).toBe(label))
+
+  it('is only ever good when the picture moves and a working microphone is heard', () => {
+    for (const state of ['connected', 'connecting', 'reconnecting', 'offline', 'error', 'disabled'] as const) {
+      for (const picture of ['none', 'waiting', 'missing', 'frozen', 'unchecked', 'moving'] as const) for (const sound of [true, false]) for (const microphone of ['live', 'dead', 'unknown'] as const) {
+        const good = roomStatus(facts({ state, picture, sound, microphone })).tone === 'good'
+        expect(good).toBe(state === 'connected' && picture === 'moving' && sound && microphone === 'live')
+      }
+    }
+  })
+
+  it('believes arriving sound over a list that is half a minute old', () => {
+    expect(roomStatus(facts({ off: true })).label).toBe('Live')
+  })
+})
+
+describe('what is being heard', () => {
+  const room = (name: string, extra = {}) => ({ name, chosen: true, playing: true, checked: true, blocked: false, ...extra })
+  const silent = { playing: false }
+  const unchosen = { chosen: false, playing: false }
+
+  it('names exactly the rooms that are heard', () => {
+    expect(hearingSummary([room('Maya'), room('Leo')])).toBe('Hearing Maya and Leo')
+    expect(hearingSummary([room('Maya'), room('Leo', unchosen)])).toBe('Hearing Maya only')
+    expect(hearingSummary([room('Maya'), room('Leo', silent)])).toBe('No sound from Leo. Hearing Maya')
+    expect(hearingSummary([room('Maya', silent), room('Leo', unchosen)])).toBe('No sound from Maya right now')
+    expect(hearingSummary([room('Maya', silent), room('Leo', silent)])).toBe('No sound from Maya or Leo right now')
+  })
+
+  it('never says hearing where the microphone can\'t be checked', () => {
+    const unchecked = { checked: false }
+    expect(hearingSummary([room('Maya', unchecked), room('Leo', unchecked)])).toBe("Playing Maya and Leo, but this phone can't check the microphones")
+    expect(hearingSummary([room('Maya', unchecked), room('Leo', unchosen)])).toBe("Playing Maya only, but this phone can't check the microphone")
+    expect(hearingSummary([room('Maya', silent), room('Leo', unchecked)])).toBe("No sound from Maya. Playing Leo, but this phone can't check the microphone")
+  })
+
+  it('claims nothing while the browser holds sound back', () => {
+    expect(hearingSummary([room('Maya'), room('Leo', { playing: false, blocked: true })])).toBe('Sound is off until you tap')
+  })
+
+  it('defaults cover both rooms', () => {
+    expect([isChosen('both', 'a'), isChosen('a', 'a'), isChosen('a', 'b')]).toEqual([true, true, false])
+  })
+})
