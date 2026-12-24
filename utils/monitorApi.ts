@@ -7,13 +7,27 @@ import type {
   InviteProblem,
   MediaTokenResponse,
   MonitorBootstrapResponse,
+  Nursery,
+  NurseryClaimDecision,
+  NurseryClaimInvite,
+  NurseryClaimResume,
+  NurseryClaimState,
+  NurseryClaimStatus,
+  NurseryList,
   PairingInvite,
-  PairingRequest
+  PairingRequest,
+  RemovedNursery
 } from '../types/monitor'
 import { Capacitor } from '@capacitor/core'
 
 export class MonitorApiError extends Error {
-  constructor(public status: number, message: string, public reason?: InviteProblem | 'use_link') {
+  constructor(
+    public status: number,
+    message: string,
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed',
+    /** With 'nursery_removed': the name it had. */
+    public nurseryName?: string
+  ) {
     super(message)
   }
 }
@@ -53,8 +67,8 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: InviteProblem | 'use_link' }
-  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason)
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string }
+  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason, payload.nurseryName)
   return payload as T
 }
 
@@ -154,7 +168,53 @@ export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Pr
 
 export const getMediaToken = (
   credential: DeviceCredential,
-  purpose: MediaTokenResponse['purpose'] = 'video'
+  purpose: MediaTokenResponse['purpose'] = 'video',
+  /** Which room to open; omitted means the device's home nursery. */
+  nurseryId?: string
 ): Promise<MediaTokenResponse> => request('/media-token', {
-  method: 'POST', body: JSON.stringify({ purpose })
+  method: 'POST', body: JSON.stringify({ purpose, nurseryId })
 }, credential)
+
+export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
+
+export const renameNursery = (
+  id: string,
+  displayName: string,
+  credential: DeviceCredential
+): Promise<{ nursery: Pick<Nursery, 'id' | 'displayName'> }> => request(
+  `/nurseries/${encodeURIComponent(id)}`,
+  { method: 'POST', body: JSON.stringify({ displayName }) },
+  credential
+)
+
+/** Its device loses access, and the room disappears for the whole family. */
+export const removeNursery = (id: string, credential: DeviceCredential): Promise<RemovedNursery> =>
+  request(`/nurseries/${encodeURIComponent(id)}`, { method: 'DELETE' }, credential)
+
+export const createNurseryClaim = (credential: DeviceCredential): Promise<NurseryClaimInvite> =>
+  request('/nursery-claims', { method: 'POST', body: '{}' }, credential)
+
+export const getNurseryClaimState = (credential: DeviceCredential): Promise<NurseryClaimState> =>
+  request('/nursery-claims', {}, credential)
+
+/** This phone's own unfinished request to add a nursery, if it has one. */
+export const getUnfinishedNurseryClaim = (credential: DeviceCredential): Promise<NurseryClaimResume> =>
+  request('/nursery-claims', {}, credential)
+
+export const decideNurseryClaim = (
+  id: string,
+  action: 'approve' | 'reject',
+  credential: DeviceCredential
+): Promise<NurseryClaimDecision> => request(
+  `/nursery-claims/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) }, credential)
+
+/** Asks to add the nursery showing this code, under a new name or in place of an existing nursery. */
+export const redeemNurseryClaim = (
+  claim: string,
+  as: { displayName: string } | { replaceNurseryId: string },
+  credential: DeviceCredential
+): Promise<{ requestId: string; fingerprint: string; status: 'pending' }> => request(
+  '/nursery-claims/redeem', { method: 'POST', body: JSON.stringify({ claim, ...as }) }, credential)
+
+export const getNurseryClaimStatus = (id: string, credential: DeviceCredential): Promise<NurseryClaimStatus> =>
+  request(`/nursery-claims/${encodeURIComponent(id)}`, {}, credential)

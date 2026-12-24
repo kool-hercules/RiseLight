@@ -2,9 +2,21 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+const api = vi.hoisted(() => ({
+  getNurseryClaimState: vi.fn(),
+  getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })),
+  getNurseries: vi.fn(async () => ({ familyName: '', homeNurseryId: 'room', canManage: true, nurseries: [{ id: 'room', displayName: 'Maya', online: true }] }))
+}))
+const credentials = { clear: vi.fn(async () => undefined) }
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
+vi.mock('../composables/useMonitorCredential', () => ({
+  useMonitorCredential: () => ({ credential: family.credential, clear: credentials.clear, save: vi.fn() })
+}))
+
 import NurserySection from '../components/settings/NurserySection.vue'
 import PeopleSection from '../components/settings/PeopleSection.vue'
 import PairingSlot from '../components/settings/PairingSlot.vue'
+import { MonitorApiError } from '../utils/monitorApi'
 import { DECISION_CONFIRMATION_MS } from '../utils/pairingSlot'
 
 const family = {
@@ -26,7 +38,8 @@ const family = {
   decide: vi.fn(async (_id: string, _action: string, _code?: string): Promise<boolean | void> => undefined),
   isDeciding: vi.fn((_id: string) => false),
   revoke: vi.fn(async () => undefined),
-  removePerson: vi.fn(async () => undefined)
+  removePerson: vi.fn(async () => undefined),
+  forget: vi.fn()
 }
 
 vi.mock('../components/family/FamilyInvites.vue', () => ({ default: { template: '<div data-testid="family-invites" />' } }))
@@ -39,6 +52,7 @@ const buttonNamed = (wrapper: ReturnType<typeof mount>, name: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  api.getNurseryClaimState.mockResolvedValue({ householdId: 'home', familyName: null, nursery: { id: 'room', displayName: 'Nursery' }, pending: null })
   family.devices.value = []
   family.pending.value = []
   family.invite.value = null
@@ -74,6 +88,77 @@ describe('NurserySection', () => {
     expect(wrapper.find('.monitor-status').text()).toBe('Camera blocked')
     expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('lets an owner or admin rename and remove nurseries from their phone, and nobody else', async () => {
+    const nursery = family.credential.value
+    for (const [role, shown] of [['owner', true], ['viewer', false], ['monitor', false]] as const) {
+      family.credential.value = { ...nursery as object, role }
+      const wrapper = mount(NurserySection, {
+        props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+      })
+      await flushPromises()
+      expect(wrapper.find('button[aria-label="Remove Maya"]').exists(), role).toBe(shown)
+      wrapper.unmount()
+    }
+    family.credential.value = nursery
+  })
+
+  describe('after this iPad was replaced or its nursery removed', () => {
+    const refused = new MonitorApiError(401, 'Device authorization failed')
+    const show = async (cause: unknown) => {
+      api.getNurseryClaimState.mockRejectedValue(cause)
+      const wrapper = mount(NurserySection, {
+        props: { enabled: true, state: 'connected', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+      })
+      await flushPromises()
+      return wrapper
+    }
+
+    it('offers to set it up again, and clears nothing until asked', async () => {
+      const wrapper = await show(refused)
+      expect(wrapper.text()).toContain('This device was removed from its family, or another one took its place')
+      expect(buttonNamed(wrapper, 'Add to an existing family')).toBeUndefined()
+      expect(credentials.clear).not.toHaveBeenCalled()
+      await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')
+      await flushPromises()
+      expect(credentials.clear).toHaveBeenCalledTimes(1)
+      expect(family.forget).toHaveBeenCalledTimes(1)
+      expect(wrapper.emitted('update-enabled')).toEqual([[false]])
+      expect(buttonNamed(wrapper, 'Add to an existing family')).toBeTruthy()
+      wrapper.unmount()
+    })
+
+    it.each([
+      ['no connection', new TypeError('Failed to fetch')],
+      ['a server error', new MonitorApiError(503, 'Service unavailable')],
+      ['a refusal of something else', new MonitorApiError(403, 'No')]
+    ])('never offers it for %s', async (_what, cause) => {
+      const wrapper = await show(cause)
+      expect(buttonNamed(wrapper, 'Set up this device again')).toBeUndefined()
+      expect(credentials.clear).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('notices while settings are open, when the camera loses access', async () => {
+      const wrapper = await show(new TypeError('Failed to fetch'))
+      api.getNurseryClaimState.mockRejectedValue(refused)
+      await wrapper.setProps({ publisherError: 'This device no longer has access to the monitor' })
+      await flushPromises()
+      expect(buttonNamed(wrapper, 'Set up this device again')).toBeTruthy()
+      wrapper.unmount()
+    })
+
+    it('asks the server again on the tap, and keeps everything without a fresh refusal', async () => {
+      const wrapper = await show(refused)
+      api.getNurseryClaimState.mockRejectedValue(new TypeError('Failed to fetch'))
+      await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Could not check with the server')
+      expect(credentials.clear).not.toHaveBeenCalled()
+      expect(wrapper.emitted('update-enabled')).toBeUndefined()
+      wrapper.unmount()
+    })
   })
 })
 

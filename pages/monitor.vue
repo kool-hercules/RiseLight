@@ -13,6 +13,8 @@ import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
+import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import NurseryManager from '../components/monitor/NurseryManager.vue'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
@@ -44,6 +46,7 @@ const approving = ref(false)
 const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
+// Set when it was opened from the code a new nursery device shows.
 const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
 let scannerControls: IScannerControls | null = null
@@ -58,8 +61,12 @@ const cancelPairing = (): void => {
   pairingPoll = null
 }
 
+// A link never starts adding a nursery: whoever sent it may not be in the room.
+const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only works by scanning. If the device is in front of you, open this on an owner's or admin's phone, tap •••, then Add a nursery. If someone sent you the link, ignore it."
+
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 const statusLabel = computed(() => {
+  if (viewer.nurseryUnavailable.value) return 'Not monitoring'
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
@@ -67,7 +74,10 @@ const statusLabel = computed(() => {
 const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value
   if (!viewer.nativeAudio || !status || viewer.state.value === 'error') return null
-  if (status.alerting) return 'Nursery audio lost'
+  const room = viewer.severalNurseries.value ? viewer.nurseryName.value : null
+  // Should never last: the sound and the picture are from different rooms.
+  if (room && status.nurseryId && status.nurseryId !== viewer.nurseryId.value) return `Audio is from ${status.nurseryName ?? 'another room'}`
+  if (status.alerting) return room ? `${room}: audio lost` : 'Nursery audio lost'
   if (viewer.nativeError.value) return 'Audio unavailable'
   if (status.state === 'stopped') return 'Audio stopped'
   if (status.state === 'paused') return 'Audio paused: Background sound is off'
@@ -221,6 +231,11 @@ onMounted(async () => {
     linkInvite.value = parsePairingPayload(invited)
     if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
   }
+  if (url.searchParams.has('claim')) {
+    pairingError.value = CLAIM_BY_SCANNING
+    url.searchParams.delete('claim')
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+  }
   await viewer.loadCredential()
   // Waiting to be approved into a family: back to that screen.
   if (!viewer.credential.value && !invited && await usePendingJoin().load()) {
@@ -306,14 +321,28 @@ onBeforeUnmount(() => {
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
-        <div class="pulse-ring" />
+        <div v-if="!viewer.nurseryUnavailable.value" class="pulse-ring" />
+        <p v-if="viewer.severalNurseries.value && !viewer.nurseryRemoved.value" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
         <p class="mt-5 capitalize">{{ statusLabel }}</p>
-        <p v-if="viewer.error.value" class="text-sm text-red-300 mt-2">{{ viewer.error.value }}</p>
+        <p v-if="viewer.error.value" class="max-w-sm px-6 text-center text-sm text-red-300 mt-2" role="alert">{{ viewer.error.value }}</p>
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
         <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
-      <p v-if="nativeAudioNotice" class="monitor-audio-notice" role="status">{{ nativeAudioNotice }}</p>
+      <NurserySwitcher
+        :credential="viewer.credential.value"
+        :current-id="viewer.nurseryId.value"
+        :state="viewer.state.value"
+        :video-available="viewer.videoAvailable.value"
+        :unavailable="viewer.nurseryUnavailable.value"
+        @switch="viewer.switchNursery"
+      />
+
+      <p v-if="pairingError === CLAIM_BY_SCANNING" class="monitor-claim-notice" role="alert">
+        {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
+      </p>
+
+      <p v-if="nativeAudioNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value }" role="status">{{ nativeAudioNotice }}</p>
 
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
@@ -365,6 +394,7 @@ onBeforeUnmount(() => {
         <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
         <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
         <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
+        <NurseryManager v-if="credentialRole === 'owner'" :credential="viewer.credential.value" />
       </aside>
     </template>
   </main>
@@ -385,6 +415,8 @@ onBeforeUnmount(() => {
 .monitor-hint { @apply order-first basis-full max-w-sm mx-auto rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white/80; }
 .monitor-hint--warning { @apply bg-amber-600/85 text-white; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
+.monitor-audio-notice--below-rooms { top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
+.monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
 .monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
 .monitor-badge { @apply absolute -top-1 -right-1 min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-600 text-xs font-semibold flex items-center justify-center; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }

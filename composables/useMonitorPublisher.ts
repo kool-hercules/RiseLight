@@ -285,6 +285,20 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     }
   }
 
+  // Joining another family (JoinFamily.vue) keeps this device's ID but gives
+  // it another room. Move there now rather than trusting the server to close
+  // the old one, or parents would pick a room its camera never entered.
+  watch(() => {
+    const { deviceId, householdId, monitorId } = credentials.credential.value ?? {}
+    return { deviceId, place: `${householdId}/${monitorId}` }
+  }, (next, previous) => {
+    if (!next.deviceId || next.deviceId !== previous.deviceId || next.place === previous.place) return
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    reconnectAttempt = 0
+    if (settings.value.monitorEnabled) void connect()
+  })
+
   const flipCamera = async (): Promise<void> => {
     cameraFacing.value = cameraFacing.value === 'user' ? 'environment' : 'user'
     devices.selectCamera(null)

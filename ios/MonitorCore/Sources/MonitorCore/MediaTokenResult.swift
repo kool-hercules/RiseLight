@@ -2,27 +2,75 @@ import Foundation
 
 /// What the parent should do with a /media-token response.
 public enum MediaTokenResult: Equatable {
-    case token(token: String, wsUrl: String)
+    /// `nursery` is the room the token opens; nil from servers before nurseries
+    /// could be chosen.
+    case token(token: String, wsUrl: String, nursery: TokenNursery?)
     /// 401/403: the device was revoked or is unknown. Never retry.
     case accessRemoved
-    /// Anything else (5xx, 429, garbage): retry with backoff.
+    /// 410: the nursery was removed from the family, on purpose, while this
+    /// device is still in it. Stop without an alarm, and never open another
+    /// room instead. `name` is what it was called.
+    case nurseryRemoved(name: String?)
+    /// Anything else (5xx, 429, garbage, a nursery that is no longer available,
+    /// or a token for another room than the one asked for): retry with backoff.
+    /// The drop alarm tells the parent if it doesn't recover.
     case retry
 
-    public init(status: Int, body: Data) {
+    /// `expecting` is the nursery the request named, if it named one.
+    public init(status: Int, body: Data, expecting nurseryId: String? = nil) {
         switch status {
         case 200:
-            struct Payload: Decodable { let token: String; let wsUrl: String }
-            if let payload = try? JSONDecoder().decode(Payload.self, from: body), !payload.token.isEmpty {
-                self = .token(token: payload.token, wsUrl: payload.wsUrl)
+            struct Payload: Decodable {
+                struct Nursery: Decodable { let id: String; let displayName: String }
+                let token: String
+                let wsUrl: String
+                let nursery: Nursery?
+                let nurseryCount: Int?
+            }
+            if let payload = try? JSONDecoder().decode(Payload.self, from: body), !payload.token.isEmpty,
+               // Never play another room under the chosen one's name.
+               nurseryId == nil || payload.nursery?.id == nurseryId {
+                self = .token(token: payload.token, wsUrl: payload.wsUrl, nursery: payload.nursery.map {
+                    TokenNursery(id: $0.id, name: $0.displayName, isOnlyOne: (payload.nurseryCount ?? 1) <= 1)
+                })
             } else {
                 self = .retry
             }
         case 401, 403:
             self = .accessRemoved
+        case 410:
+            struct Refusal: Decodable {
+                let reason: String?
+                let nurseryName: String?
+            }
+            let refusal = try? JSONDecoder().decode(Refusal.self, from: body)
+            self = refusal?.reason == "nursery_removed" ? .nurseryRemoved(name: refusal?.nurseryName) : .retry
         default:
             self = .retry
         }
     }
+}
+
+/// The room a media token opens.
+public struct TokenNursery: Equatable {
+    public let id: String
+    public let name: String
+    /// The parent can watch no other nursery, so alerts don't name this one.
+    public let isOnlyOne: Bool
+
+    public init(id: String, name: String, isOnlyOne: Bool) {
+        self.id = id
+        self.name = name
+        self.isOnlyOne = isOnlyOne
+    }
+}
+
+/// The /media-token request body. Without a nursery the server uses the
+/// device's home one.
+public func mediaTokenRequestBody(nurseryId: String?) -> Data {
+    var body = ["purpose": "audio"]
+    body["nurseryId"] = nurseryId
+    return (try? JSONSerialization.data(withJSONObject: body, options: .sortedKeys)) ?? Data(#"{"purpose":"audio"}"#.utf8)
 }
 
 /// Whether a LiveKit participant's metadata marks it as the nursery device.

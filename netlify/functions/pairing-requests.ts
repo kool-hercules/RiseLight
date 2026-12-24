@@ -42,15 +42,19 @@ const checkTypedCode = async (request: Request, requestId: string, { device, act
   try {
     await decideRequest(requestId, device.id, 'reject')
   } catch (error) {
-    // Somebody else answered it at the same moment.
     if (!(error instanceof Error && error.message.includes('not pending'))) throw error
+    // Somebody else answered it at the same moment, perhaps with a yes.
+    const [answered] = await query<{ status: string }>('select status::text as status from pairing_requests where id = $1', [requestId])
+    if (answered?.status === 'approved') throw new HttpError(409, 'Someone else has just approved this request.')
   }
   throw new HttpError(410, 'Too many wrong codes, so this request was turned down. Make a new invitation to try again.')
 }
 
 export default endpoint(async request => {
-  const requestId = routeId(request, 'pairing-requests')
-  if (!isUuid(requestId)) throw new HttpError(400, 'Pairing request ID required')
+  const givenId = routeId(request, 'pairing-requests')
+  if (!isUuid(givenId)) throw new HttpError(400, 'Pairing request ID required')
+  // Postgres ignores an ID's capitals, but the counters keyed by it would not.
+  const requestId = givenId.toLowerCase()
 
   if (request.method === 'GET') {
     const deviceSecret = request.headers.get('x-pairing-device-secret') ?? ''

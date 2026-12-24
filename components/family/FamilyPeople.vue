@@ -23,6 +23,7 @@ const roleLabel = (device: FamilyDevice): string => {
   const role = device.accessRole ? ROLE_LABEL[device.accessRole] : device.role === 'owner' ? 'Owner' : 'Can watch'
   return device.accessExpiresAt ? `${role} until ${describeMoment(device.accessExpiresAt, new Date())}` : role
 }
+const hasNoNursery = (person: Person): boolean => person.devices[0].nurseryNames?.length === 0
 const detailOf = (person: Person): string => {
   const [first] = person.devices
   if (person.devices.length > 1) return `${roleLabel(first)}, ${person.devices.length} phones`
@@ -59,6 +60,7 @@ const remove = async (id: string): Promise<void> => {
         <span class="flex-1 min-w-0">
           <span class="block text-sm truncate">{{ person.name }}</span>
           <span class="block text-xs text-gray-400 truncate">{{ detailOf(person) }}</span>
+          <span v-if="hasNoNursery(person)" class="block text-xs text-amber-200">No nursery to watch: theirs was removed. Invite them again to give them another.</span>
         </span>
         <button
           v-if="person.canRemove"

@@ -426,11 +426,11 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
       [[deleted.householdId, removed.householdId]])).rows[0].count).toBe(0)
   })
 
-  it('refuses a member device whose home nursery was removed', async () => {
+  it('gives a member device whose home nursery was removed no other room', async () => {
     const monitor = await newMonitor()
     const owner = await pair(monitor, 'Parent iPhone')
     expect((await token(owner)).status).toBe(200)
     await pool.query('update monitors set removed_at = now() where id = $1', [monitor.monitorId])
-    expect((await token(owner)).status).toBe(401)
+    expect((await token(owner)).status).toBe(410)
   })
 })

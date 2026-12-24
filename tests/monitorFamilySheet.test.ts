@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
@@ -33,6 +33,12 @@ vi.mock('../composables/useMonitorViewer', () => ({
   useMonitorViewer: () => ({
     credential: ref({ deviceId: 'o', secret: 's', role: family.role, monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
     credentialReady: ref(true),
+    nurseryId: ref('m'),
+    nurseryName: ref('Nursery'),
+    severalNurseries: ref(false),
+    nurseryUnavailable: ref(false),
+    nurseryRemoved: ref(false),
+    switchNursery: vi.fn(),
     state: ref('connected'),
     error: ref(null),
     muted: ref(false),
@@ -55,6 +61,12 @@ vi.mock('../composables/useMonitorViewer', () => ({
   })
 }))
 
+vi.mock('../utils/monitorApi', async original => ({
+  ...await original<typeof import('../utils/monitorApi')>(),
+  getNurseries: vi.fn(async () => ({})),
+  getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null }))
+}))
+
 import Monitor from '../pages/monitor.vue'
 
 const openSheet = async () => {
@@ -65,7 +77,32 @@ const openSheet = async () => {
 const button = (wrapper: Awaited<ReturnType<typeof openSheet>>, label: string) =>
   wrapper.findAll('button').find(candidate => candidate.text() === label)!
 
+describe('a link that adds a nursery', () => {
+  it('opens nothing, even for an owner, and leaves the address bar', async () => {
+    window.history.replaceState(null, '', `/monitor/?claim=${'c'.repeat(43)}`)
+    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await flushPromises()
+    expect(window.location.search).toBe('')
+    expect(wrapper.find('.monitor-claim-notice').text()).toContain('If someone sent you the link, ignore it')
+    expect(wrapper.find('.family-sheet').exists()).toBe(false)
+    expect(wrapper.find('#nursery-name').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
 describe('family sheet', () => {
+  it('shows the list of nurseries to owners and admins only', async () => {
+    for (const [role, shown] of [['owner', true], ['viewer', false]] as const) {
+      family.role = role
+      const wrapper = await openSheet()
+      expect(wrapper.find('.family-sheet').exists()).toBe(true)
+      expect(wrapper.find('#nurseries-heading').exists()).toBe(shown)
+      expect(wrapper.find('[data-testid="nursery-add"]').exists()).toBe(shown)
+      wrapper.unmount()
+    }
+    family.role = 'owner'
+  })
+
   it.each(['owner', 'viewer'])('opens invitations for a %s phone', async role => {
     family.role = role
     const wrapper = await openSheet()

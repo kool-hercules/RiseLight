@@ -20,6 +20,8 @@ export interface NativeMonitorAudioStatus {
   alerting: boolean
   /** The server refused this device (401/403); the plugin stopped for good. */
   accessRemoved: boolean
+  /** `nurseryId` was removed from the family; the plugin stopped, without an alarm. */
+  nurseryRemoved?: boolean
   /**
    * False when RiseLight's notifications are turned off in iOS Settings (or
    * kept off the Lock Screen, or out of Time Sensitive), so the monitor's
@@ -27,12 +29,27 @@ export interface NativeMonitorAudioStatus {
    * phone. Re-read on start and whenever the app becomes active while running. Absent from builds before it was added: treat that as allowed.
    */
   notificationsAllowed?: boolean
+  /** The room native audio is on, once the server confirmed it. */
+  nurseryId?: string
+  nurseryName?: string
 }
 
 export interface MonitorAudioPlugin {
   /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */
-  start(options: { apiBase: string; deviceId: string; secret: string }): Promise<NativeMonitorAudioStatus>
+  /**
+   * `nurseryId` picks the room (omitted: the device's home nursery). Pass it
+   * only for a room the parent chose: it arms the drop alarm from the start, so
+   * a room that never sends sound alarms after 30s. Starting with a different
+   * one while running switches to it, and the old room goes silent at once. `nurseryName` goes into alerts; pass it only
+   * when the family has more than one nursery. `muted` replaces the current
+   * mute state (omitted: kept).
+   */
+  start(options: { apiBase: string; deviceId: string; secret: string; nurseryId?: string; nurseryName?: string; muted?: boolean }): Promise<NativeMonitorAudioStatus>
+  /** Renames the room in alerts, if `nurseryId` is the one playing. null goes back to the unnamed wording. */
+  setNurseryName(options: { nurseryId: string; name: string | null }): Promise<void>
   stop(): Promise<void>
+  /** Leaves the room and asks the server for it again, for when it may have been removed. */
+  recheck(): Promise<void>
   setMuted(options: { muted: boolean }): Promise<void>
   /**
    * Background sound. On: audio keeps playing when the app is in the background

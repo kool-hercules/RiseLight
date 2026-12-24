@@ -127,6 +127,43 @@ parent becomes the family owner and can approve or revoke other devices. A
 parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
 for the displayed fingerprint to be approved.
 
+A family can have several nurseries, each with its own device:
+
+- **Add one.** On the new nursery device, Settings > Nurseries > **Add to an
+  existing family** shows a five-minute code. On an owner's or admin's phone,
+  open the monitor, tap **•••** > **Add a nursery**, scan it and name the room.
+  Approve on the nursery device if both show the same number, then confirm on
+  the phone. Only that confirmation lets the device in, because a nursery
+  device can add and remove people. It then moves to the family by itself and
+  says whether its camera connected. Codes work only by scanning, not as links.
+- **Replace a lost or swapped device.** The same steps, choosing "The new
+  device for ..." instead of a new name. The room keeps its name and viewers,
+  and the old device is signed out. To use the old one again, open its
+  Settings > Nurseries and tap **Set up this device again**. If the phone warns
+  that the old device could not be disconnected yet, turn its monitor off and
+  reopen RiseLight on each phone; the server keeps trying for you.
+- A nursery device that already has phones paired can't be added until those
+  phones are removed on it (Settings > People & invites).
+- **Switch.** With more than one nursery, the monitor shows a button for each,
+  and the picture, sound and alerts all follow the one chosen. Everyone in the
+  family sees a new nursery, except members limited to certain nurseries.
+  Owners and admins rename nurseries under **•••**.
+- **Remove one.** An owner or admin taps **Remove** next to the room, under
+  **•••** or in Settings > Nurseries on their phone, and confirms. Its device
+  loses access, its camera and microphone stop, and it offers **Set up this
+  device again**. The room disappears for everyone, and its name can be used
+  again. Anyone watching or listening is told it was removed and picks another
+  room themselves; the app never picks one for them. Someone who could only
+  see that room has no nursery until they are invited again, and unused
+  invitations limited to it stop working. A family's last nursery can't be
+  removed, only given a new device.
+
+Phones on a build from before nurseries could be switched only know the room
+they were paired in. If that room is removed, the server refuses them and they
+stop monitoring until RiseLight is updated; they are never moved to another room.
+
+A family with one nursery sees no buttons and no room names in alerts.
+
 ### Inviting someone from your phone
 
 An owner or admin can invite another adult without touching the nursery device:
@@ -171,7 +208,9 @@ join page removes it from the address bar at once. When a babysitter's time is
 up they can't reconnect, and `expire-sitters` (a Netlify scheduled function,
 every five minutes) closes a view that is still open. It closes only rooms with
 someone in them who has lost access, or that a nursery has moved on from, and
-tries again on the next run if that fails.
+tries again on the next run if that fails. With several nurseries it ends the
+view in whichever room they are in and leaves the others alone, and it also ends
+a view of a nursery that is not on that person's list.
 
 **Add another phone of mine** does the same for your own second device, with a
 15-minute invitation.
@@ -183,7 +222,8 @@ monitoring should use the native iOS app.
 On the iOS app the parent's nursery audio plays natively, so it keeps going
 with the phone locked and mixes with other apps (a YouTube video or music no
 longer interrupts it), and an alarm sounds (even on silent) with a notification
-if the nursery or the connection is gone for 30 seconds. The monitor has a
+if the nursery or the connection is gone for 30 seconds. That includes opening
+the app while a nursery it has played before is off. The monitor has a
 **Background sound** toggle (default on): on keeps playing when you leave the
 app or lock your phone; off plays only while RiseLight is open and resumes when
 you return. Mute is in the app; there are no lock-screen controls. A phone call

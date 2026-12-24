@@ -1,7 +1,8 @@
 import type { Context } from '@netlify/functions'
 
 export class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  /** `details` are sent beside the message, for clients that go by more than its text. */
+  constructor(public status: number, message: string, public details: Record<string, unknown> = {}) {
     super(message)
   }
 }
@@ -98,7 +99,7 @@ export const endpoint = (
   try {
     return withCors(request, await handler(request, context))
   } catch (error) {
-    if (error instanceof HttpError) return withCors(request, json({ error: error.message }, error.status))
+    if (error instanceof HttpError) return withCors(request, json({ ...error.details, error: error.message }, error.status))
     console.error('Monitor API request failed', error instanceof Error ? error.message : 'Unknown error')
     return withCors(request, json({ error: 'Service unavailable' }, 503))
   }
