@@ -15,6 +15,9 @@ import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composabl
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
+import TwoRooms from '../components/monitor/TwoRooms.vue'
+import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
+import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
@@ -31,6 +34,35 @@ const scanning = ref(false)
 const pairing = ref(false)
 const pairingError = ref<string | null>(null)
 const inviteText = ref('')
+// Two rooms at once. Each then has a connection of its own, and `viewer`, which
+// watches one room, has none.
+const nurseries = useNurseries()
+const twoRooms = useTwoRooms()
+const roomCount = computed(() => nurseries.list.value?.nurseries.length ?? 0)
+const canSeeTwo = computed(() => twoRoomsAvailable() && roomCount.value > 1)
+const seeTwo = (): void => {
+  const credential = viewer.credential.value
+  const list = nurseries.list.value?.nurseries
+  // Let go of this room first: a phone can be in each room only once.
+  if (credential && list && twoRooms.start(credential.deviceId, viewer.nurseryId.value, list)) viewer.disconnect()
+}
+const seeOne = async (nursery: NurseryChoice): Promise<void> => {
+  const credential = viewer.credential.value
+  if (!credential) return
+  twoRooms.stop(credential.deviceId)
+  await nextTick()
+  await viewer.switchNursery(nursery)
+}
+const replaceRoom = (id: string, next: NurseryChoice): void => {
+  if (viewer.credential.value) twoRooms.replace(viewer.credential.value.deviceId, id, next)
+}
+// The family removed this phone: the single view explains it and offers another family.
+const twoRoomsRefused = async (): Promise<void> => {
+  twoRooms.forget()
+  await nextTick()
+  await viewer.connect()
+}
+
 const defaultDeviceName = (): string => {
   const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent
   if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return 'Parent iPad'
@@ -205,6 +237,7 @@ const leaveFamily = async (): Promise<void> => {
     leaveError.value = 'Could not leave this family. Try again.'
     return
   }
+  twoRooms.forget()
   family.forget()
   familyInvites.forget()
   confirmingLeave.value = false
@@ -242,7 +275,8 @@ onMounted(async () => {
     await navigateTo('/join/', { replace: true })
     return
   }
-  if (viewer.credential.value && viewer.credential.value.role !== 'monitor') await viewer.connect()
+  if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
+  if (!twoRooms.restore(viewer.credential.value.deviceId)) await viewer.connect()
 })
 onBeforeUnmount(() => {
   stopScan()
@@ -317,6 +351,20 @@ onBeforeUnmount(() => {
           </feComponentTransfer>
         </filter>
       </svg>
+      <TwoRooms
+        v-if="twoRooms.rooms.value"
+        :credential="viewer.credential.value"
+        :rooms="twoRooms.rooms.value"
+        :boost="viewer.listenBoost.value"
+        :picture-filter="nightView.filter.value"
+        @replace="replaceRoom"
+        @single="seeOne"
+        @refused="twoRoomsRefused"
+      >
+        <button @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
+        <button :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
+      </TwoRooms>
+      <template v-else>
       <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
       <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
 
@@ -337,6 +385,7 @@ onBeforeUnmount(() => {
         :unavailable="viewer.nurseryUnavailable.value"
         @switch="viewer.switchNursery"
       />
+      </template>
 
       <p v-if="pairingError === CLAIM_BY_SCANNING" class="monitor-claim-notice" role="alert">
         {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
@@ -346,7 +395,7 @@ onBeforeUnmount(() => {
 
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
-        <span class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
+        <span v-if="!twoRooms.rooms.value" class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
         <span class="flex items-center gap-2">
           <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="confirmingLeave = true">Leave this family</button>
           <button class="monitor-icon-button relative" aria-label="Family access" @click="toggleFamily">
@@ -365,7 +414,7 @@ onBeforeUnmount(() => {
         <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
-      <footer class="monitor-toolbar monitor-toolbar--bottom">
+      <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
@@ -382,6 +431,7 @@ onBeforeUnmount(() => {
           Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
         </button>
         <button v-if="viewer.audioBlocked.value || viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
+        <button v-if="canSeeTwo" class="monitor-round-button" @click="seeTwo">{{ roomCount > 2 ? 'See two rooms' : 'See both rooms' }}</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
 
