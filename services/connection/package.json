@@ -4,14 +4,15 @@
   "version": "1.0.0",
   "type": "module",
   "engines": {
-    "node": ">=22.19.0"
+    "node": "^22.19.0 || >=24.0.0"
   },
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "keys": "node scripts/keys.mjs",
+    "send-keys": "node scripts/send-keys.mjs",
     "test": "vitest run",
-    "test:live": "node --test test/live.mjs",
+    "test:live": "node --test test/live.mjs test/keys.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

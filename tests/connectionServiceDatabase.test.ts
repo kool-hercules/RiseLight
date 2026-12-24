@@ -113,6 +113,32 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     await expectOff()
   })
 
+  it('changes nothing about a media token while it is off: same answer, same queries, no call', async () => {
+    const nursery = await newNursery()
+    const phone = await newPhone(nursery)
+    const { rows: [{ room_name: roomName }] } = await pool.query('select room_name from monitors where id = $1', [nursery.nursery])
+    const ask = async (device: Device) => {
+      queries.mockClear()
+      const response = await call(mediaToken, '/media-token', {}, device)
+      expect(response.status).toBe(200)
+      return { body: await response.json(), queries: queries.mock.calls.length }
+    }
+    const expected = (role: string) => ({
+      // Signed in, the rate limit, the nurseries.
+      queries: 3,
+      body: {
+        token: expect.any(String), wsUrl: 'wss://riselight-test.livekit.cloud', roomName, role, purpose: 'video',
+        nursery: { id: nursery.nursery, displayName: expect.any(String) }, nurseryCount: 1
+      }
+    })
+    // Set up for no one, as after hosting it, and not set up at all, as today.
+    expect(await ask(phone)).toEqual(expected('owner'))
+    for (const name of ['CONNECTION_SERVICE_URL', 'CONNECTION_SIGNING_KEY', 'CONNECTION_HOUSEHOLDS']) vi.stubEnv(name, undefined)
+    expect(await ask(phone)).toEqual(expected('owner'))
+    expect(await ask(nursery)).toEqual(expected('monitor'))
+    expect(service).not.toHaveBeenCalled()
+  })
+
   it("gives an iPad a two-minute ticket for its own nursery, dated before its access was checked", async () => {
     const other = await newNursery()
     const nursery = await newNursery()

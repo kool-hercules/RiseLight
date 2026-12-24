@@ -24,16 +24,17 @@ service can reach it.** On any doubt it joins LiveKit by itself.
 
 ## Working on it
 
-Needs Node 22.19 or later (the site stays on 20) and npm 11. No Cloudflare
+Needs Node 22.19 or later, or 24, but not 23, where Wrangler fails to start (the
+site stays on 20), and npm 11. No Cloudflare
 account: everything runs in Cloudflare's runtime on your machine.
 
 ```
 npm ci
 npm run typecheck
 npm test             # every rule
-npm run test:live    # real sockets; kills the service and starts it again
+npm run test:live    # real sockets; kills the service and starts it again; key delivery
 ```
 
 `npm run keys` prints a new key pair. The public half belongs to this service
 (`CONNECTION_PUBLIC_KEY`), the private half only to Netlify
-(`CONNECTION_SIGNING_KEY`).
+(`CONNECTION_SIGNING_KEY`). Putting it online: [HOSTING.md](HOSTING.md).
