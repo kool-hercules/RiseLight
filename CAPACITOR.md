@@ -45,12 +45,24 @@ native apps are an additional target that reuses 100% of it.
   restart backoff; a route change may skip it once per steady run.
   With RiseLight's notifications turned off, kept off the Lock Screen or out
   of Time Sensitive, the monitor page says so while monitoring runs. Mute is in the app only: there are no lock-screen
-  controls, because iOS shows none for a mixable session. Once the nursery
-  has been heard, if its microphone or our
-  connection is gone for 30s it loops an alarm through the playback session
-  (audible on silent) and posts a notification, clearing when the nursery
-  returns. A nursery this phone has never heard shows "Waiting for the
-  nursery" and doesn't alarm. Once heard, or chosen by the parent, it
+  controls, because iOS shows none for a mixable session.
+  **The drop alarm goes by sound that arrives, not by being connected.** The
+  nursery counts as heard only while its microphone is subscribed and unmuted,
+  encoded audio arrived in the last 3s, some of it in the last 10s was louder
+  than digital silence, and the playout engine runs (`ListeningSnapshot`,
+  `SoundEvidence`). After 30s without all of that it loops an alarm through the
+  playback session (audible on silent) and posts a notification, clearing when
+  sound returns: about 33s after audio stops arriving, about 41s after a
+  microphone goes dead. A silent room doesn't alarm, because a live microphone
+  always has some noise (floor: -102 dBFS RMS as decoded; a dead one is at -106
+  or below, noise like the quietest iPad measured at about -91). Decoded audio alone proves
+  nothing: WebRTC makes it up when no packets come. The nursery sends nothing
+  extra for this, so any version works; those before 2026-12-22 use Opus DTX,
+  which still sends about 4 packets a second in silence. A call excuses missing
+  sound until it ends. Each alarm logs which part failed (Console app,
+  subsystem `com.riselight.app`). A nursery that isn't in the room and that this
+  phone has never heard doesn't alarm; one that is there and says it is sending
+  does, heard before or not. Once heard, or chosen by the parent, it
   is remembered on the phone (`KnownRooms`), and later launches arm the alarm
   from the start: opening the monitor while that nursery is off alarms after
   30s, for families with one nursery too.
@@ -249,6 +261,22 @@ continues locked and in other apps. Volume at Louder makes a quiet room's
 stirring audible on the speaker, and a shout or clap next to the nursery comes
 through loud but undistorted.
 
+For the alarm on missing sound, which the simulator can't settle (real
+microphone, real radio, locked phone, calls):
+
+- A real iPad in the quietest, darkest room you have, door shut, phone locked
+  for 8 hours: no alarm. Repeat for an hour with a nursery still on a build from
+  before 2026-12-22, and with any external or Bluetooth microphone the family
+  uses (one that gates to pure silence would alarm).
+- Start a call on the nursery iPad, or have another app there take its
+  microphone, so it sends silence: the locked phone alarms within about 45s, and
+  stops when the microphone is back.
+- Walk the locked phone out of Wi-Fi range and back, and between Wi-Fi and
+  mobile data: gaps under about 25s don't alarm.
+- Take a 2-minute call while the nursery is fine: no drop alarm during it or in
+  the minute after. Kill the nursery's microphone during a call: the alarm comes
+  within about 45s of hanging up.
+
 With two nurseries: switch rooms, lock the phone, and hear only the new room;
 switch back and forth quickly and never hear the room you left; switch to a
 nursery that is off, lock the phone, and the alarm sounds after about 30s and
@@ -262,6 +290,30 @@ played, lock the phone, and the alarm sounds after about 30s. With one nursery, 
 
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
+
+### Checking the alarm
+
+`ios/alarm-check` runs the real app in a simulator of its own against a local
+LiveKit server and a made-up nursery (`brew install livekit`, and `npx
+playwright install chromium`; a VPN on the Mac is fine). The alarm plays on the
+Mac's speakers for a second.
+
+```bash
+node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
+```
+
+| Check | What it does |
+|---|---|
+| `no-packets` | Audio packets stop reaching the phone; everything stays connected |
+| `nursery-stops` | The nursery stops sending but stays in the room |
+| `dead-microphone`, `dead-from-start` | The nursery sends digital silence |
+| `quiet 36` | A silent room for 36 minutes, half of it with the app in the background, then `no-packets` |
+| `hiccups` | Gaps of 2 to 20s and frozen networks of 3 to 15s |
+| `rules` | Mute, switching, naming, nursery mute, Background sound off, removal |
+
+`DTX=1` makes the nursery send like a build from before 2026-12-22. Run
+several at once with a different `PORT` and `SIMULATOR` (name) for each. Run
+them after changing the alarm, or after updating LiveKit.
 
 CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, so a
 native break shows up before release. It runs on every push to main, and on PRs

@@ -222,7 +222,8 @@ monitoring should use the native iOS app.
 On the iOS app the parent's nursery audio plays natively, so it keeps going
 with the phone locked and mixes with other apps (a YouTube video or music no
 longer interrupts it), and an alarm sounds (even on silent) with a notification
-if the nursery or the connection is gone for 30 seconds. That includes opening
+if the nursery, the connection or just the sound is gone for 30 seconds (about
+40 if the nursery's microphone goes dead). A quiet room doesn't set it off. That includes opening
 the app while a nursery it has played before is off. The monitor has a
 **Background sound** toggle (default on): on keeps playing when you leave the
 app or lock your phone; off plays only while RiseLight is open and resumes when

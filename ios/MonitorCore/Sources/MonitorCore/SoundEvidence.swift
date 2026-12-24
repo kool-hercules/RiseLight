@@ -18,9 +18,9 @@ public struct SoundEvidence: Equatable {
     public static let microphoneWindow: TimeInterval = 10
     /// The RMS level (1 is full scale) that a live microphone exceeds even in a
     /// silent room, -102 dBFS. A dead one sends zeros, which Opus decodes to
-    /// between -118 and -106 dBFS rather than to exact zeros. The quietest
-    /// nursery measured (an iPad without automatic gain, peaking at -76 dBFS)
-    /// decodes to about -91, or -95 with DTX.
+    /// -106 dBFS or less, not always exact zeros. Noise like that of the
+    /// quietest nursery measured (an iPad without automatic gain, peaking near
+    /// -76 dBFS) decodes to about -91, or -95 with DTX.
     public static let microphoneFloor = 7.9e-6
 
     private var received: UInt64 = 0
