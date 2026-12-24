@@ -95,6 +95,33 @@ final class DropAlertTimerTests: XCTestCase {
         }
     }
 
+    /// Leaving the app (Background sound off) and coming back starts afresh.
+    func testRestartingForgetsOldGaps() {
+        let timer = DropAlertTimer()
+        timer.update(healthy: true, now: 0)
+        for (start, end) in [(0.0, 25.0), (26, 46)] {
+            XCTAssertNil(timer.update(healthy: false, now: start))
+            XCTAssertNil(timer.update(healthy: true, now: end))
+        }
+        timer.restart()
+        XCTAssertNil(timer.update(healthy: false, now: 47))
+        XCTAssertNil(timer.update(healthy: false, now: 76))
+        XCTAssertEqual(timer.update(healthy: false, now: 77), .alarmStarted)
+    }
+
+    /// A gap from long ago neither adds to the count nor takes from it.
+    func testGapsOutsideTheWindowDoNotCount() {
+        let timer = DropAlertTimer()
+        timer.update(healthy: true, now: 0)
+        for (start, end) in [(0.0, 20.0), (500, 525)] {
+            XCTAssertNil(timer.update(healthy: false, now: start))
+            XCTAssertNil(timer.update(healthy: true, now: end))
+        }
+        XCTAssertNil(timer.update(healthy: false, now: 530))
+        XCTAssertNil(timer.update(healthy: false, now: 550))
+        XCTAssertEqual(timer.update(healthy: false, now: 551), .alarmStarted, "25 s and 21 s lost")
+    }
+
     func testAnAlarmForBrokenSoundClearsOnceItIsSteady() {
         let timer = DropAlertTimer()
         timer.update(healthy: true, now: 0)
