@@ -80,6 +80,22 @@ export const liveKitOrigins = liveKitUrl => {
 }
 
 /**
+ * Media servers to allow as well as LIVEKIT_URL's, from LIVEKIT_EXTRA_ORIGINS:
+ * full addresses such as wss://live.example.com, separated by commas. A page
+ * keeps the policy it was opened with, so before LIVEKIT_URL moves to another
+ * server, pages must already have been opened with that server allowed.
+ */
+export const extraLiveKitOrigins = list => {
+  const urls = (list ?? '').split(',').map(value => value.trim()).filter(Boolean)
+  return urls.flatMap(value => {
+    if (!/^wss:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(value)) {
+      throw new Error(`LIVEKIT_EXTRA_ORIGINS needs addresses like wss://live.example.com, not: ${value}`)
+    }
+    return liveKitOrigins(value).slice(LIVEKIT_CLOUD_ORIGINS.length)
+  })
+}
+
+/**
  * The monitor API's origin when a web build points it somewhere else with
  * NUXT_PUBLIC_MONITOR_API_BASE (utils/monitorApi.ts); [] when it is unset,
  * which means this site's own functions.
@@ -178,7 +194,8 @@ const htmlFiles = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry
 
 /**
  * Reads the build in `publicDir` and writes its `_headers`. `env` is the build
- * environment: LIVEKIT_URL and NUXT_PUBLIC_MONITOR_API_BASE widen connect-src,
+ * environment: LIVEKIT_URL, LIVEKIT_EXTRA_ORIGINS and
+ * NUXT_PUBLIC_MONITOR_API_BASE widen connect-src,
  * and Netlify's CONTEXT lets previews frame the review Drawer.
  */
 export const writeSecurityHeaders = (publicDir, env = process.env) => {
@@ -193,7 +210,7 @@ export const writeSecurityHeaders = (publicDir, env = process.env) => {
   const files = htmlFiles(publicDir)
   if (files.length === 0) throw new Error(`No HTML found in ${publicDir}; run \`nuxt generate\` first.`)
   const scriptHashes = [...new Set(files.flatMap(file => inlineScripts(readFileSync(file, 'utf8')).map(scriptHash)))].sort()
-  const connectOrigins = [...new Set([...liveKitOrigins(env.LIVEKIT_URL), ...apiOrigins(env.NUXT_PUBLIC_MONITOR_API_BASE)])]
+  const connectOrigins = [...new Set([...liveKitOrigins(env.LIVEKIT_URL), ...extraLiveKitOrigins(env.LIVEKIT_EXTRA_ORIGINS), ...apiOrigins(env.NUXT_PUBLIC_MONITOR_API_BASE)])]
   const frameOrigins = REVIEW_CONTEXTS.has(env.CONTEXT) ? [NETLIFY_DRAWER_ORIGIN] : []
   const headers = securityHeaders({ scriptHashes, connectOrigins, frameOrigins })
   writeFileSync(join(publicDir, '_headers'), headersFile(headers))

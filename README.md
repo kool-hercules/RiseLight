@@ -105,7 +105,10 @@ count against Netlify's limits.
 3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
    `LIVEKIT_API_SECRET` in Netlify. `LIVEKIT_URL` needs the Builds scope as
    well as Functions: the build writes its origin into the CSP (and fails
-   without it), so redeploy after changing it.
+   without it), so redeploy after changing it. Before moving to another media server, first deploy with
+   its address in `LIVEKIT_EXTRA_ORIGINS` (`wss://live.example.com`, Builds
+   scope) and reopen every web page: a page only reaches the servers that were
+   allowed when it was opened.
 4. Set `CREDENTIAL_PEPPER` in Netlify (`openssl rand -base64 48`) and keep a
    copy somewhere safe. Changing it signs out every paired device.
 5. Run `netlify dev` when testing API calls locally. `npm run dev` still works
@@ -318,7 +321,8 @@ re-running a single spec; with no build at all the server refuses to start.
   `.output/public/_headers` by `scripts/security-headers.mjs` as part of
   `npm run generate`, not in `netlify.toml`: the CSP allows Nuxt's one inline
   config script by its SHA-256 hash, which changes every build. `connect-src`
-  also gets the `LIVEKIT_URL` origin (when it is not LiveKit Cloud) and the
+  also gets the `LIVEKIT_URL` origin (when it is not LiveKit Cloud), any in
+  `LIVEKIT_EXTRA_ORIGINS`, and the
   `NUXT_PUBLIC_MONITOR_API_BASE` origin (when set), and deploy previews may
   frame Netlify's review Drawer. A new third-party origin (an API, font or
   analytics host) needs adding there, or the browser will block it.

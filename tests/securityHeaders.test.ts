@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { apiOrigins, inlineScripts, liveKitOrigins, scriptHash, writeSecurityHeaders } from '../scripts/security-headers.mjs'
+import { apiOrigins, extraLiveKitOrigins, inlineScripts, liveKitOrigins, scriptHash, writeSecurityHeaders } from '../scripts/security-headers.mjs'
 
 const sha256 = (source: string) => `'sha256-${createHash('sha256').update(source).digest('base64')}'`
 
@@ -40,6 +40,25 @@ describe('inlineScripts', () => {
 describe('scriptHash', () => {
   it('is the CSP sha256 source of the exact script text', () => {
     expect(scriptHash('window.__NUXT__={}')).toBe(sha256('window.__NUXT__={}'))
+  })
+})
+
+describe('extraLiveKitOrigins', () => {
+  it('adds nothing when unset or empty', () => {
+    expect(extraLiveKitOrigins(undefined)).toEqual([])
+    expect(extraLiveKitOrigins(' , ')).toEqual([])
+  })
+
+  it('allows each listed server over https and wss', () => {
+    expect(extraLiveKitOrigins('wss://live.example.com, wss://spare.example.com:7443/')).toEqual([
+      'https://live.example.com', 'wss://live.example.com', 'https://spare.example.com:7443', 'wss://spare.example.com:7443'
+    ])
+  })
+
+  it('refuses anything that could write a broken or wider policy', () => {
+    for (const value of ['live.example.com', 'ws://live.example.com', 'wss://*.example.com', "wss://live.example.com; script-src *", 'wss://live.example.com/path']) {
+      expect(() => extraLiveKitOrigins(value), value).toThrow('LIVEKIT_EXTRA_ORIGINS')
+    }
   })
 })
 
@@ -145,6 +164,14 @@ describe('writeSecurityHeaders', () => {
     expect(readHeaders(dir).directives['connect-src']).toEqual([
       "'self'", 'https://*.livekit.cloud', 'wss://*.livekit.cloud', 'https://media.example.com', 'wss://media.example.com', 'https://api.example.com'
     ])
+  }))
+
+  it('allows the next media server before LIVEKIT_URL moves to it, and the old one after', () => withBuild(dir => {
+    const both = ["'self'", 'https://*.livekit.cloud', 'wss://*.livekit.cloud', 'https://live.example.com', 'wss://live.example.com']
+    writeSecurityHeaders(dir, { LIVEKIT_URL: 'wss://p.livekit.cloud', LIVEKIT_EXTRA_ORIGINS: 'wss://live.example.com' })
+    expect(readHeaders(dir).directives['connect-src']).toEqual(both)
+    writeSecurityHeaders(dir, { LIVEKIT_URL: 'wss://live.example.com', LIVEKIT_EXTRA_ORIGINS: 'wss://live.example.com' })
+    expect(readHeaders(dir).directives['connect-src']).toEqual(both)
   }))
 
   it('fails a Netlify build that cannot see LIVEKIT_URL instead of writing a policy that may block it', () => withBuild(dir => {
