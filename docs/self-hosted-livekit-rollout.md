@@ -1,5 +1,19 @@
 # Setting up and testing the media server
 
+> **Paused on 24 December 2026.** No server was created and nothing here costs money. The live app still uses LiveKit Cloud.
+>
+> **Done:** the server setup (`server.sh`, `bootstrap.sh`), tested on a local Ubuntu machine but never on DigitalOcean;
+> the `LIVEKIT_EXTRA_ORIGINS` change, on this branch only; and the test copy, with an empty
+> migrated database and an unpublished draft of the site that has a placeholder media server address.
+>
+> **Left:** a DigitalOcean payment method, the server, the UptimeRobot phone app, a domain, finding Netlify's
+> function-call count, the night test, the rehearsal, and
+> [pull request 29](https://github.com/kool-hercules/RiseLight/pull/29) on the nursery iPad.
+>
+> **First step on resuming:** bring in `main`, run the tests, and check that the prices and the pinned versions in
+> `infra/livekit/compose.yaml` are still current. Then add the payment method, and with the owner at the Mac run
+> `infra/livekit/server.sh login`, then `create` (part 2).
+
 What to do before the app moves to its own server. Costs, measurements and the
 reasons are in [self-hosted-livekit.md](self-hosted-livekit.md).
 **Nothing here touches the live app.** Switching it needs its own yes from the owner.
