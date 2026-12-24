@@ -50,7 +50,7 @@ native apps are an additional target that reuses 100% of it.
   connection is gone for 30s it loops an alarm through the playback session
   (audible on silent) and posts a notification, clearing when the nursery
   returns. A nursery this phone has never heard shows "Waiting for the
-  nursery" and doesn't alarm. Once heard, or switched to from another room, it
+  nursery" and doesn't alarm. Once heard, or chosen by the parent, it
   is remembered on the phone (`KnownRooms`), and later launches arm the alarm
   from the start: opening the monitor while that nursery is off alarms after
   30s, for families with one nursery too.
@@ -257,7 +257,8 @@ on AirPods. Scan a nursery's code from the family sheet while its sound plays,
 and the sound carries on. Remove a room while a locked phone plays it: the
 sound stops, a "... was removed" notification comes within seconds, no alarm
 follows, and reopening the app shows that nothing is being monitored and offers
-the other rooms. With one nursery, alerts are worded exactly as before.
+the other rooms. Pick one whose camera is off and that this phone has never
+played, lock the phone, and the alarm sounds after about 30s. With one nursery, alerts are worded exactly as before.
 
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
