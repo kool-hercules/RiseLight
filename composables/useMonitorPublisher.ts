@@ -4,9 +4,11 @@ import { Capacitor } from '@capacitor/core'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
-import { uniqueDeviceCount } from '../utils/monitorIdentity'
+import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
-import { borrowForLiveKit, createNurseryCapture, type CaptureKind } from '../utils/nurseryCapture'
+import { borrowForLiveKit, borrowOpened, createNurseryCapture, type CaptureKind } from '../utils/nurseryCapture'
+import type { DirectMedia } from '../utils/direct/nursery'
+import { useDirectStreams } from './useDirectStreams'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 
@@ -141,7 +143,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // Requests for the camera or microphone that got no answer in time: a prompt
   // nobody has tapped, or a device that hangs.
   const unanswered = new Set<Promise<unknown>>()
-  const openInTime = <T extends LocalVideoTrack | LocalAudioTrack>(opening: Promise<T>): Promise<T> =>
+  const openInTime = <T extends { stop(): void }>(opening: Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       let late = false
       const limit = setTimeout(() => {
@@ -293,6 +295,40 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     })
   }
 
+  // The same camera and microphone for a phone on the home Wi-Fi, through the
+  // same queue, limits and permission rules. If they won't open, that phone goes
+  // to LiveKit, and publishTo above says why and tries again.
+  const wantsDirect = (): boolean => !disposed && settings.value.monitorEnabled
+  const openForDirect = (gone: () => void): Promise<DirectMedia> => serial(async () => {
+    const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
+    if (!wantsDirect()) throw new Error('Monitoring is off')
+    if (unanswered.size > 0 && !await canAskQuietly()) throw new Error('The camera or microphone is waiting for permission')
+    await setNativeAudioMode('nursery')
+    const copies: { track: MediaStreamTrack; stop(): void }[] = []
+    const giveBack = (): void => {
+      for (const copy of copies) copy.stop()
+      void serial(async () => {
+        if (!capture.inUse() && !videoTrack && !audioTrack && !previewTrack) await setNativeAudioMode('light')
+      })
+    }
+    const open = async (kind: CaptureKind, opening: () => Promise<LocalVideoTrack | LocalAudioTrack>): Promise<MediaStreamTrack> => {
+      if (!wantsDirect()) throw new Error('Monitoring is off')
+      const copy = await openInTime(borrowOpened(capture, kind, opening, gone).then(({ track, giveBack }) => ({ track, stop: giveBack })))
+      copies.push(copy)
+      return copy.track
+    }
+    try {
+      const video = await open('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
+      const audio = await open('audio', () => createLocalAudioTrack(audioOptions()))
+      if (!wantsDirect()) throw new Error('Monitoring is off')
+      return { video, audio, giveBack }
+    } catch (cause) {
+      giveBack()
+      throw cause
+    }
+  })
+  const streams = useDirectStreams({ wanted: wantsDirect, openMedia: openForDirect })
+
   const stopPublishing = (): Promise<void> => serial(stopPublishingNow)
   const syncPublishing = (): Promise<void> => serial(syncPublishingNow)
 
@@ -327,6 +363,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     viewerCount.value = 0
     state.value = 'disabled'
     closing?.disconnect()
+    streams.stop()
     // Stopping the tracks waits its turn behind any publish in progress (a
     // camera prompt, say); that publish sees it is no longer wanted and stops
     // what it opened.
@@ -368,6 +405,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const media = await getMediaToken(credential)
       if (!current()) return abandon()
       direct = media.direct === true
+      if (direct && media.nursery) streams.start(credential, media.nursery.id)
+      else streams.stop()
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
       room = opened
@@ -378,7 +417,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       }
       opened.on(RoomEvent.ParticipantConnected, own(updateViewers))
       opened.on(RoomEvent.ParticipantDisconnected, own(updateViewers))
-      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting' }))
+      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; streams.recheck() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
       // camera and microphone without a limit, and says nothing meanwhile.
       let resending: ReturnType<typeof setTimeout> | undefined
@@ -396,6 +435,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         room = null
         viewerCount.value = 0
         void stopPublishing()
+        streams.recheck()
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
       }))
       // LiveKit prepares a peer connection before it reaches the server, and
@@ -416,6 +456,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       error.value = cause instanceof Error ? cause.message : 'Monitor could not connect'
       // A revoked or unknown device will never succeed; stop retrying.
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
+        streams.stop()
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'
         return
@@ -516,12 +557,20 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     void disconnect()
   })
 
+  // Everyone watching, once each: a phone changing paths is briefly on both.
+  const watching = computed(() => {
+    const direct = streams.phones.value
+    if (!direct.length) return viewerCount.value
+    const inRoom = new Set(viewerCount.value && room ? Array.from(room.remoteParticipants.keys(), deviceIdFromIdentity) : [])
+    return viewerCount.value + direct.filter(device => !inRoom.has(device)).length
+  })
+
   return {
     state: readonly(state),
-    viewerCount: readonly(viewerCount),
+    viewerCount: watching,
     error: readonly(error),
     cameraFacing: readonly(cameraFacing),
-    isPublishing: computed(() => Boolean(videoTrack || audioTrack)),
+    isPublishing: computed(() => Boolean(videoTrack || audioTrack) || streams.phones.value.length > 0),
     connect,
     disconnect,
     flipCamera,

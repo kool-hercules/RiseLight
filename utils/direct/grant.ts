@@ -1,0 +1,137 @@
+// A grant is our server's signed word about one device and one certificate:
+// this phone may watch this nursery, or this iPad is this nursery, until a set
+// time. Each side checks the other's by itself, so whoever carries the messages
+// can't put themselves in the middle, and an end time holds without internet.
+//
+// `<payload>.<signature>`, both base64url: JSON signed with ECDSA P-256, the
+// form every statement of ours has (utils/connectionProtocol.ts).
+
+export interface Grant {
+  aud: 'stream'
+  kind: 'member' | 'nursery'
+  nursery: string
+  device: string
+  /** SHA-256 of the certificate the device connects with. */
+  fingerprint: string
+  /** Our server's clock when it was signed, and when it ends. */
+  at: number
+  exp: number
+}
+
+export const GRANT_LIFETIME_MS = 12 * 60 * 60_000
+
+const ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' } as const
+const SIGNATURE = { name: 'ECDSA', hash: 'SHA-256' } as const
+
+const decode = (text: string): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0))
+
+/** The certificate a description is for. Two different ones could hide one nobody approved. */
+export const fingerprintOf = (sdp: string): string | null => {
+  const all = sdp.split(/\r?\n/).filter(line => /^a=fingerprint:/i.test(line))
+  const found = new Set(all.map(line => /^a=fingerprint:sha-256 ([0-9A-F]{2}(?::[0-9A-F]{2}){31})$/i.exec(line)?.[1]?.toUpperCase()))
+  const [only] = found
+  return found.size === 1 && only ? only : null
+}
+
+/**
+ * Our server's time, whatever this device's clock says. Whichever clock has
+ * moved more counts, so neither setting the clock back nor a timer that pauses
+ * in sleep makes a grant last longer.
+ */
+export const serverClock = (at: number): (() => number) => {
+  const [wall, steady] = [Date.now(), performance.now()]
+  return () => at + Math.max(Date.now() - wall, performance.now() - steady)
+}
+
+export interface GrantCheck {
+  /** Our server's public key: the raw point, base64url. */
+  publicKey: string
+  kind: Grant['kind']
+  nursery: string
+  now: number
+  /** The sender, where the connection service named them. */
+  device?: string
+  /** The description it came with; left out for a renewal, which must match `fingerprint`. */
+  sdp?: string
+  fingerprint?: string
+}
+
+/** The grant, if everything about it holds; otherwise null. */
+export const checkGrant = async (text: unknown, check: GrantCheck): Promise<Grant | null> => {
+  if (typeof text !== 'string') return null
+  const [payload, signature, ...rest] = text.split('.')
+  if (!payload || !signature || rest.length) return null
+  try {
+    const key = await crypto.subtle.importKey('raw', decode(check.publicKey), ALGORITHM, false, ['verify'])
+    if (!await crypto.subtle.verify(SIGNATURE, key, decode(signature), new TextEncoder().encode(payload))) return null
+    const grant = JSON.parse(new TextDecoder().decode(decode(payload))) as Grant
+    const fingerprint = check.sdp === undefined ? check.fingerprint : fingerprintOf(check.sdp)
+    const holds = grant.aud === 'stream' && grant.kind === check.kind && grant.nursery === check.nursery &&
+      (check.device === undefined || grant.device === check.device) &&
+      Boolean(fingerprint) && grant.fingerprint === fingerprint &&
+      Number.isFinite(grant.at) && grant.exp > check.now && grant.exp - check.now <= GRANT_LIFETIME_MS
+    return holds ? grant : null
+  } catch {
+    return null
+  }
+}
+
+/** This page's certificate and what our server said about it. */
+export interface Identity {
+  certificate: RTCCertificate
+  fingerprint: string
+  grant: string
+  publicKey: string
+  /** Our server's time now. */
+  now: () => number
+}
+
+export type AskForGrant = (fingerprint: string) => Promise<{ grant: string; publicKey: string; at: number }>
+
+/**
+ * One certificate for as long as the page is open. Its grant is asked for
+ * again once it is `freshFor` old; if that fails, one that still holds is used.
+ */
+export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
+  let certificate: Promise<{ certificate: RTCCertificate; fingerprint: string }> | null = null
+  let known: (Identity & { at: number; until: number }) | null = null
+  let asking: Promise<Identity> | null = null
+
+  const create = async () => {
+    const made = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' } as EcKeyGenParams)
+    // Not every browser has getFingerprints(); every description has it.
+    const probe = new RTCPeerConnection({ certificates: [made] })
+    try {
+      probe.createDataChannel('probe')
+      const fingerprint = fingerprintOf((await probe.createOffer()).sdp ?? '')
+      if (!fingerprint) throw new Error('This browser gave no certificate fingerprint')
+      return { certificate: made, fingerprint }
+    } finally {
+      probe.close()
+    }
+  }
+
+  const renew = async (): Promise<Identity> => {
+    certificate ??= create()
+    certificate.catch(() => { certificate = null })
+    const own = await certificate
+    const { grant, publicKey, at } = await ask(own.fingerprint)
+    const { exp } = JSON.parse(new TextDecoder().decode(decode(grant.split('.')[0] ?? ''))) as Grant
+    known = { ...own, grant, publicKey, now: serverClock(at), at, until: exp }
+    return known
+  }
+
+  return {
+    get: async (): Promise<Identity> => {
+      const now = known?.now() ?? 0
+      if (known && now - known.at < freshFor && now < known.until) return known
+      asking ??= renew().finally(() => { asking = null })
+      return asking.catch(cause => {
+        const refused = [401, 403, 404, 410].includes((cause as { status?: number }).status ?? 0)
+        if (known && !refused && known.now() < known.until) return known
+        throw cause
+      })
+    }
+  }
+}

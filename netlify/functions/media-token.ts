@@ -2,6 +2,7 @@ import { AccessToken } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
+import { directSigningKey } from './_lib/direct'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
@@ -64,6 +65,7 @@ export default endpoint(async (request, context) => {
     // Says which room this really is, so clients label what is live from the
     // server's answer rather than from what was asked for.
     nursery: { id: nursery.id, displayName: nursery.display_name },
-    nurseryCount: nursery.nursery_count
+    nurseryCount: nursery.nursery_count,
+    ...(directSigningKey(device.household_id) ? { direct: true } : {})
   })
 })

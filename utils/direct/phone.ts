@@ -1,0 +1,148 @@
+import { checkGrant, type Identity } from './grant'
+import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
+import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
+import { gathered } from './nursery'
+import { arrivedOn, type Arrived } from './soundPath'
+
+// The phone's side of one direct connection to one nursery. Used once: a new
+// attempt is a new link.
+
+/** From asking until connected; then it is given up. */
+export const LINK_LIMIT_MS = 8_000
+const REPEAT_OFFER_MS = 500
+const HERE_MS = 1_000
+const RENEW_GRANT_MS = 30 * 60_000
+
+export type LinkEnd = Refusal | 'unreachable' | 'ended' | 'untrusted'
+
+export interface DirectLinkOptions {
+  nurseryId: string
+  signal: Signal<PhoneMessage, NurseryMessage>
+  identity: () => Promise<Identity>
+  pictureWanted: () => boolean
+  track: (track: MediaStreamTrack) => void
+  /** At most once, and not after close(). */
+  ended: (why: LinkEnd, cause?: unknown) => void
+}
+
+export interface DirectLink {
+  arrived(): Promise<Arrived | null>
+  soundBytes(): Promise<number | null>
+  pictureChanged(): void
+  close(): void
+}
+
+export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
+  const { nurseryId, signal } = options
+  const session = crypto.randomUUID()
+  let peer: RTCPeerConnection | null = null
+  let link: RTCDataChannel | null = null
+  let sound: RTCRtpReceiver | null = null
+  let over = false
+  let answered = false
+  const timers: { limit?: ReturnType<typeof setTimeout>; offer?: ReturnType<typeof setInterval>; here?: ReturnType<typeof setInterval>; grant?: ReturnType<typeof setInterval> } = {}
+  // Browsers decode sound that nothing plays only if an element takes it, and
+  // decoded sound is the proof that this path works. Always muted.
+  const probe = new Audio()
+  probe.muted = true
+
+  const say = (message: LinkMessage): void => {
+    try {
+      if (link?.readyState === 'open') link.send(JSON.stringify(message))
+    } catch {
+      // Closing; whoever watches the sound will notice.
+    }
+  }
+  const sayHere = (): void => say({ type: 'here', picture: options.pictureWanted() })
+
+  const close = (tell = true): void => {
+    if (over) return
+    over = true
+    clearTimeout(timers.limit)
+    for (const timer of [timers.offer, timers.here, timers.grant]) clearInterval(timer)
+    stopListening()
+    if (tell) {
+      say({ type: 'bye' })
+      signal.send({ type: 'bye', session })
+    }
+    probe.srcObject = null
+    peer?.close()
+  }
+  const end = (why: LinkEnd, cause?: unknown): void => {
+    if (over) return
+    close(why !== 'ended')
+    options.ended(why, cause)
+  }
+
+  const accept = async (message: Extract<NurseryMessage, { type: 'answer' }>): Promise<void> => {
+    if (answered || !peer) return
+    answered = true
+    clearInterval(timers.offer)
+    const { publicKey, now } = await options.identity()
+    // Whoever carried this could have answered in the iPad's place.
+    const grant = await checkGrant(message.grant, { publicKey, kind: 'nursery', nursery: nurseryId, sdp: message.sdp, now: now() })
+    if (over) return
+    if (!grant) return end('untrusted')
+    await peer.setRemoteDescription({ type: 'answer', sdp: onlyHomeAddresses(message.sdp) })
+  }
+
+  const stopListening = signal.listen(message => {
+    if (!('session' in message) || message.session !== session) return
+    if (message.type === 'answer') void accept(message).catch(cause => end('unreachable', cause))
+    if (message.type === 'refused') end(message.reason)
+    if (message.type === 'bye') end('ended')
+  })
+
+  const start = async (): Promise<void> => {
+    const own = await options.identity()
+    if (over) return
+    const opened = peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', certificates: [own.certificate] })
+    link = opened.createDataChannel(LINK_CHANNEL)
+    link.onopen = () => {
+      sayHere()
+      timers.here = setInterval(sayHere, HERE_MS)
+      timers.grant = setInterval(() => {
+        void options.identity().then(({ grant }) => say({ type: 'grant', grant })).catch(() => undefined)
+      }, RENEW_GRANT_MS)
+    }
+    link.onmessage = ({ data }) => { if (parseMessage<LinkMessage>(data)?.type === 'bye') end('ended') }
+    sound = opened.addTransceiver('audio', { direction: 'recvonly' }).receiver
+    opened.addTransceiver('video', { direction: 'recvonly' })
+    opened.ontrack = ({ track }) => {
+      if (over) return
+      if (track.kind === 'audio') {
+        probe.srcObject = new MediaStream([track])
+        void probe.play().catch(() => undefined)
+      }
+      options.track(track)
+    }
+    opened.onconnectionstatechange = () => {
+      if (opened.connectionState === 'failed') return end('unreachable')
+      if (opened.connectionState !== 'connected') return
+      clearTimeout(timers.limit)
+      void routeOf(opened).then(({ local, remote, relayed }) => {
+        if (relayed || !staysHome(local, remote)) end('unreachable')
+      }).catch(() => undefined)
+    }
+    await opened.setLocalDescription()
+    const sdp = onlyHomeAddresses(await gathered(opened))
+    if (over) return
+    if (!hasAddress(sdp)) return end('unreachable')
+    const offer = (): void => { signal.send({ type: 'offer', session, sdp, grant: own.grant }) }
+    offer()
+    timers.offer = setInterval(offer, REPEAT_OFFER_MS)
+  }
+  timers.limit = setTimeout(() => end('unreachable'), LINK_LIMIT_MS)
+  void start().catch(cause => end('unreachable', cause))
+
+  return {
+    arrived: () => arrivedOn(sound),
+    soundBytes: async () => {
+      if (!sound || over) return null
+      for (const stat of (await sound.getStats()).values()) if (stat.type === 'inbound-rtp') return stat.bytesReceived ?? 0
+      return null
+    },
+    pictureChanged: sayHere,
+    close: () => close()
+  }
+}
