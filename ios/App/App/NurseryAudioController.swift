@@ -686,7 +686,8 @@ final class NurseryAudioController: NSObject {
         if status.state == .connected, let room, let nursery = nursery(in: room) {
             subscribed = nursery.audioTracks.contains { $0.track != nil }
             // `.lost` is the server saying that it gets nothing from the nursery
-            // either, which rejoining from here can't change.
+            // either, which rejoining from here can't change. It doesn't always
+            // know (a republished microphone looks fine); the backoff bounds that.
             sending = nursery.audioTracks.contains { $0.track != nil && !$0.isMuted } && nursery.connectionQuality != .lost
         }
         // Backs off on its own: rejoining cannot fix an engine that can't run,

@@ -58,11 +58,18 @@ native apps are an additional target that reuses 100% of it.
   or below, noise like the quietest iPad measured at about -91). Decoded audio alone proves
   nothing: WebRTC makes it up when no packets come. The nursery sends nothing
   extra for this, so any version works; those before 2026-12-22 use Opus DTX,
-  which still sends about 4 packets a second in silence. A call excuses missing
-  sound until it ends. Each alarm logs which part failed (Console app,
+  which still sends about 4 packets a second in silence. Sound that comes and
+  goes alarms too, once more than 45s of the last 90 were lost, and that alarm
+  stops only after 10s of steady sound. After a long outage WebRTC can come back
+  connected with a stream that never starts again, so a microphone that is
+  subscribed and unmuted but delivers nothing for 10s makes the app rejoin, with
+  growing pauses of up to 2 minutes. It doesn't while the server reports the
+  nursery's own connection lost, during a call or with the nursery muted.
+  Rejoining never stops the alarm; sound does. A call excuses missing sound until
+  it ends. Each alarm logs which part failed (Console app,
   subsystem `com.riselight.app`). A nursery that isn't in the room and that this
   phone has never heard doesn't alarm; one that is there and says it is sending
-  does, heard before or not. Once heard, or chosen by the parent, it
+  does, heard before or not, even if subscribing to it fails. Once heard, or chosen by the parent, it
   is remembered on the phone (`KnownRooms`), and later launches arm the alarm
   from the start: opening the monitor while that nursery is off alarms after
   30s, for families with one nursery too.
@@ -271,6 +278,8 @@ microphone, real radio, locked phone, calls):
 - Start a call on the nursery iPad, or have another app there take its
   microphone, so it sends silence: the locked phone alarms within about 45s, and
   stops when the microphone is back.
+- Airplane mode on the locked phone for 45 seconds, then for 3 minutes: the
+  alarm sounds, and the sound comes back by itself within about 30s.
 - Walk the locked phone out of Wi-Fi range and back, and between Wi-Fi and
   mobile data: gaps under about 25s don't alarm.
 - Take a 2-minute call while the nursery is fine: no drop alarm during it or in
@@ -308,7 +317,9 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `nursery-stops` | The nursery stops sending but stays in the room |
 | `dead-microphone`, `dead-from-start` | The nursery sends digital silence |
 | `quiet 36` | A silent room for 36 minutes, half of it with the app in the background, then `no-packets` |
-| `hiccups` | Gaps of 2 to 20s and frozen networks of 3 to 15s |
+| `outage` | No network for 45s, twice, and for 150s: alarms, and the sound comes back by itself |
+| `broken-sound` | 27s lost, 1.5s heard, over and over: alarms, and moments of sound don't stop it |
+| `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
 | `rules` | Mute, switching, naming, nursery mute, Background sound off, removal |
 
 `DTX=1` makes the nursery send like a build from before 2026-12-22. Run

@@ -128,6 +128,8 @@ const until = async (test, timeout) => {
   return null
 }
 const results = []
+// Leave no LiveKit server behind on the port when interrupted.
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { for (const undo of cleanup.reverse()) await undo(); process.exit(1) })
 const expect = (what, ok, detail = '') => { results.push(ok); log(ok ? 'PASS' : 'FAIL', what, detail) }
 const hearing = async (what = 'hears the nursery') => {
   const at = await until(status => status.nurseryPresent && !status.alerting, 120_000)
@@ -178,6 +180,7 @@ const CHECKS = {
     const joined = joins
     await alarms('the nursery sends no packets', Date.now(), 28, 38)
     await wait(90_000)
+    // The phone can't tell this from a stream that got stuck, so it does try.
     expect('alarm goes on, without a rejoin loop', latest().alerting && joins - joined <= 3, `(${joins - joined} rejoins in 2 minutes)`)
     await nursery.call('setSending', true)
     await clears('the nursery sends again', Date.now())
