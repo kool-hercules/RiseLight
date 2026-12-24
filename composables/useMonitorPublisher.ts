@@ -193,10 +193,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
   // Every attempt that leaves both of them sending ends here.
   const attemptSucceeded = (): void => {
-    if (state.value === 'error') {
-      state.value = 'connected'
-      error.value = null
-    }
+    if (state.value === 'error') state.value = 'connected'
+    error.value = null
     captureFailures = 0
   }
 

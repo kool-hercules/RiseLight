@@ -873,7 +873,11 @@ describe('a full LiveKit reconnect', () => {
       const { publisher, room } = await mountNursery()
       let answer!: () => void
       const asked = new Promise<void>(resolve => { answer = resolve })
-      openMicrophone.mockClear().mockImplementationOnce(() => asked.then(openedMicrophone as () => Promise<FakeTrack>))
+      let late: FakeTrack | undefined
+      openMicrophone.mockClear().mockImplementationOnce(() => asked.then(async () => {
+        late = await openedMicrophone() as unknown as FakeTrack
+        return late as never
+      }))
       vi.useFakeTimers()
       join(room)
       await vi.waitFor(() => expect(room.trackPublications.size).toBe(1))
@@ -891,6 +895,23 @@ describe('a full LiveKit reconnect', () => {
       answer()
       await vi.waitFor(() => expect(room.trackPublications.size).toBe(2))
       expect(publisher.state.value).toBe('connected')
+      expect(publisher.error.value).toBeNull()
+      // The microphone that answered too late is off; a new one is sent.
+      expect(late?.stop).toHaveBeenCalled()
+      expect(room.trackPublications.has(late!)).toBe(false)
+    })
+
+    it('clears an old error once both are sent, even if a reconnect came in between', async () => {
+      permission('granted')
+      const { publisher, room } = await mountNursery()
+      openMicrophone.mockClear().mockImplementationOnce(() => Promise.reject(new Error('Microphone is busy')))
+      vi.useFakeTimers()
+      join(room)
+      await vi.waitFor(() => expect(publisher.error.value).toBe('Microphone is busy'))
+      room.emit('reconnected')
+      expect(publisher.state.value).toBe('connected')
+      await vi.waitFor(() => expect(room.trackPublications.size).toBe(2))
+      await pass(100)
       expect(publisher.error.value).toBeNull()
     })
 
