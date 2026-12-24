@@ -121,11 +121,23 @@ everyone else reconnects within a few seconds and the revoked device cannot
 rejoin. If the room can't be closed at that moment, the app says so and
 `expire-sitters` closes it within 15 minutes.
 
-The nursery device enables **Baby monitor** in Settings > Nurseries, then
-invites and approves parents in Settings > People & invites. The first approved
+The nursery device enables **Baby monitor** in Settings > Nurseries, says
+whether it is a new nursery or one the family already has, allows the camera and
+microphone, then invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
 parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
 for the displayed fingerprint to be approved.
+
+A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
+name and state on the light: ready, streaming, or what needs attention. The
+camera and microphone stay off until a parent opens the live view. If they can't
+start, both the light and the waiting phone say so.
+
+On an iPad, add RiseLight to the Home Screen before setting it up. Safari can
+erase what a website saved, this setup included, after
+[seven days without a tap](https://webkit.org/tracking-prevention/). An iPad may
+ask for the camera again after RiseLight is reopened, so check the light says
+**Ready**.
 
 A family can have several nurseries, each with its own device:
 
@@ -147,7 +159,9 @@ A family can have several nurseries, each with its own device:
 - **Switch.** With more than one nursery, the monitor shows a button for each,
   and the picture, sound and alerts all follow the one chosen. Everyone in the
   family sees a new nursery, except members limited to certain nurseries.
-  Owners and admins rename nurseries under **•••**.
+  Owners and admins rename nurseries under **•••**, which also shows which are
+  on or when they were last seen. **Which iPad is this?** makes that device show
+  its name large for ten seconds.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
   **•••** or in Settings > Nurseries on their phone, and confirms. Its device
   loses access, its camera and microphone stop, and it offers **Set up this
@@ -162,7 +176,7 @@ Phones on a build from before nurseries could be switched only know the room
 they were paired in. If that room is removed, the server refuses them and they
 stop monitoring until RiseLight is updated; they are never moved to another room.
 
-A family with one nursery sees no buttons and no room names in alerts.
+A family with one nursery sees no buttons to switch and no room names in alerts.
 
 ### Inviting someone from your phone
 

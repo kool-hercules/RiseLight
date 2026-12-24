@@ -105,7 +105,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
 
       const approve = page.getByRole('button', { name: 'Approve' })
       await approve.click()
-      await expect(slot).toContainText(`${PARENT} can watch now`)
+      await expect(slot).toContainText(`${PARENT} can now watch`)
       await expect(page.getByRole('listitem').filter({ hasText: PARENT })).toBeVisible()
       expect(await layout()).toEqual(before)
 

@@ -153,13 +153,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* The box keeps one size for every view. The QR view is the tallest; the
-   others centre inside the same space. min-height (not height) so very large
+   others centre inside the same space, which holds a name of two lines. min-height (not height) so very large
    text sizes can still grow it rather than clip. */
 .pairing-slot {
   @apply rounded-2xl bg-gray-800/70 border border-gray-700/60;
   display: grid;
   grid-template-rows: 1fr auto;
-  min-height: 22rem;
+  min-height: 25rem;
   padding: 1rem 1rem 0.25rem;
 }
 
@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
 .pairing-slot__name {
   @apply w-full break-words;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }

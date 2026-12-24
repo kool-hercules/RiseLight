@@ -120,7 +120,10 @@ const finish = (status: NurseryClaimStatus['status']): void => {
   offline.value = false
   if (status === 'approved') {
     step.value = 'done'
-    void nurseries.refresh(props.credential as DeviceCredential).catch(() => undefined)
+    const refresh = (): void => { void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined) }
+    refresh()
+    // Its camera takes a few seconds to come up in the new room.
+    setTimeout(refresh, 6000)
     return
   }
   code.value = null

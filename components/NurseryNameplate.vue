@@ -21,7 +21,7 @@ defineProps<{
     <p class="nameplate__title" :class="{ 'nameplate__title--attention': status.tone === 'attention' }">
       <span class="nameplate__dot" :class="`nameplate__dot--${status.tone}`" aria-hidden="true" />{{ status.title }}
     </p>
-    <p class="nameplate__detail">{{ status.detail }}</p>
+    <p class="nameplate__detail" :class="{ 'nameplate__detail--attention': status.tone === 'attention' }">{{ status.detail }}</p>
   </div>
   <div v-if="identifying" class="identify" :style="{ color }" role="alert" data-testid="identify">
     <p class="identify__lead">This is</p>
@@ -54,6 +54,7 @@ defineProps<{
 .nameplate__title { font-size: clamp(1.125rem, 3.4vmin, 2rem); font-weight: 500; margin-top: 0.35rem; }
 .nameplate__title--attention { color: #fbbf24; font-size: clamp(1.5rem, 4.6vmin, 2.75rem); }
 .nameplate__detail { font-size: clamp(0.875rem, 2.2vmin, 1.25rem); margin-top: 0.25rem; }
+.nameplate__detail--attention { font-size: clamp(1.125rem, 3.2vmin, 1.875rem); }
 .nameplate__dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; margin-right: 0.4em; border: 2px solid currentColor; }
 .nameplate__dot--live { background: #f87171; border-color: #f87171; }
 .nameplate__dot--attention { background: currentColor; }
@@ -74,7 +75,7 @@ defineProps<{
   pointer-events: none;
 }
 .identify__lead { font-size: clamp(1.25rem, 4vmin, 2.5rem); opacity: 0.6; }
-.identify__name { font-size: clamp(3rem, 15vmin, 10rem); font-weight: 700; line-height: 1.05; opacity: 0.8; overflow-wrap: anywhere; }
+.identify__name { font-size: clamp(3rem, 15vmin, 10rem); font-weight: 700; line-height: 1.05; opacity: 0.55; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   .nameplate { transition: none; }

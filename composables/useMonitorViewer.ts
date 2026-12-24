@@ -14,7 +14,7 @@ import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import { parseNurseryNews } from '../utils/nurseryNews'
-import { CAPTURE_TOPIC, decodeCapture, type CapturePermission } from '../utils/nurseryStatus'
+import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
 import {
   createListenContext,
@@ -59,6 +59,9 @@ const refusedDeviceIds = new Set<string>()
 /** Tests start each case with no refused devices through this seam. */
 export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 
+/** Three of the nursery's repeats (WAITING_MS). */
+const CAPTURE_REPORT_LASTS_MS = 10_000
+
 export const useMonitorViewer = () => {
   const credentials = useMonitorCredential()
   const nurseries = useNurseries()
@@ -89,9 +92,18 @@ export const useMonitorViewer = () => {
   // The room was removed from the family. Nothing plays, and nothing else is
   // opened, until the parent picks another room.
   const removedNursery = ref<{ name: string | null } | null>(null)
-  // Why there is no picture, when the nursery device says so. Nurseries from
+  // Why there is no picture or sound, when the nursery device says so. It
+  // repeats this while it lasts, so silence means it is over. Nurseries from
   // before this say nothing.
-  const nurseryCapture = ref<CapturePermission | null>(null)
+  const nurseryCapture = ref<CaptureReport | null>(null)
+  let captureTimer: ReturnType<typeof setTimeout> | null = null
+  const heardCapture = (report: CaptureReport | null): void => {
+    if (captureTimer) clearTimeout(captureTimer)
+    nurseryCapture.value = report === 'ready' ? null : report
+    captureTimer = nurseryCapture.value ? setTimeout(() => heardCapture(null), CAPTURE_REPORT_LASTS_MS) : null
+  }
+  /** The browser is getting sound from the nursery. On iOS the app plays it instead. */
+  const audioAvailable = ref(false)
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a stop from native (revocation, teardown) is not undone by the video
@@ -123,10 +135,10 @@ export const useMonitorViewer = () => {
     if (track.kind === Track.Kind.Video) {
       videoTrack = track as RemoteVideoTrack
       videoAvailable.value = true
-      nurseryCapture.value = null
       if (videoElement) videoTrack.attach(videoElement)
     } else if (track.kind === Track.Kind.Audio) {
       audioTrack = track as RemoteAudioTrack
+      audioAvailable.value = true
       if (audioElement) {
         audioTrack.attach(audioElement)
         connectListenGraph()
@@ -195,6 +207,7 @@ export const useMonitorViewer = () => {
       videoAvailable.value = false
     }
     if (track === audioTrack) {
+      audioAvailable.value = false
       audioTrack = null
       disconnectListenGraph()
     }
@@ -215,6 +228,7 @@ export const useMonitorViewer = () => {
     room?.disconnect()
     room = null
     videoAvailable.value = false
+    audioAvailable.value = false
     stopNativeAudio()
     connectionError.value = ACCESS_REMOVED
     state.value = 'error'
@@ -378,7 +392,8 @@ export const useMonitorViewer = () => {
     // No last frame of the old room behind the new one's name.
     if (videoElement) videoElement.srcObject = null
     videoAvailable.value = false
-    nurseryCapture.value = null
+    audioAvailable.value = false
+    heardCapture(null)
     live.value = null
     closing?.disconnect()
   }
@@ -447,6 +462,7 @@ export const useMonitorViewer = () => {
     state.value = 'disabled'
     connectionError.value = null
     videoAvailable.value = false
+    audioAvailable.value = false
     audioBlocked.value = false
     muted.value = false
     nativeStatus.value = null
@@ -498,7 +514,7 @@ export const useMonitorViewer = () => {
     const stale = (): boolean => current !== connectAttempt || disposed
     room?.disconnect()
     room = null
-    nurseryCapture.value = null
+    heardCapture(null)
     state.value = 'connecting'
     connectionError.value = null
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
@@ -532,11 +548,11 @@ export const useMonitorViewer = () => {
       nextRoom.on(RoomEvent.TrackUnsubscribed, track => detachTrack(track))
       nextRoom.on(RoomEvent.DataReceived, own((payload, _participant, _kind, topic) => {
         // Only a nursery device may send data (media-token.ts).
-        if (topic === CAPTURE_TOPIC && !videoAvailable.value) nurseryCapture.value = decodeCapture(payload)
+        if (topic === CAPTURE_TOPIC) heardCapture(decodeCapture(payload))
       }))
       // It may be the nursery that left, and what it said with it. One still
       // here says it again within seconds.
-      nextRoom.on(RoomEvent.ParticipantDisconnected, own(() => { nurseryCapture.value = null }))
+      nextRoom.on(RoomEvent.ParticipantDisconnected, own(() => heardCapture(null)))
       nextRoom.on(RoomEvent.RoomMetadataChanged, own(metadata => {
         const news = parseNurseryNews(metadata)
         if (!news || !live.value || news.displayName === live.value.displayName) return
@@ -547,6 +563,7 @@ export const useMonitorViewer = () => {
       nextRoom.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; attempt = 0; recheckRoom() }))
       nextRoom.on(RoomEvent.Disconnected, own(reason => {
         videoAvailable.value = false
+        audioAvailable.value = false
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleRetry()
       }))
       await nextRoom.connect(media.wsUrl, media.token, { autoSubscribe: !nativeAudio })
@@ -690,6 +707,7 @@ export const useMonitorViewer = () => {
 
   return {
     nurseryCapture: readonly(nurseryCapture),
+    audioAvailable: readonly(audioAvailable),
     credential: credentials.credential,
     credentialReady: credentials.ready,
     state: readonly(state),

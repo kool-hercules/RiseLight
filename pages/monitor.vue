@@ -8,7 +8,7 @@ import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseries } from '../composables/useNurseries'
 import { nurseryNameIn } from '../utils/nurseryNames'
-import { presenceLabel } from '../utils/nurseryStatus'
+import { timeAgo } from '../utils/nurseryStatus'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { usePendingJoin } from '../composables/usePendingJoin'
 import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
@@ -96,17 +96,33 @@ const waitingReason = computed<{ title: string; detail: string } | null>(() => {
   if (!waitingForCamera.value) return null
   const name = viewer.nurseryName.value ?? 'The nursery'
   if (viewer.nurseryCapture.value === 'ask' || viewer.nurseryCapture.value === 'blocked') {
-    return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
+    return { title: `${name} needs camera permission`, detail: 'There is no picture or sound. On that device, tap the screen, then tap Allow camera and microphone.' }
+  }
+  if (viewer.nurseryCapture.value === 'failed') {
+    return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
   }
   const nursery = nurseries.list.value?.nurseries.find(item => item.id === viewer.nurseryId.value)
   if (nursery?.online === false) {
-    return { title: `${name} is off`, detail: `${presenceLabel(nursery)}. Open RiseLight on that device.` }
+    return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on that device.` }
   }
   if (slowCamera.value) {
     return { title: `${name} hasn't started its camera`, detail: 'Look at that device: it may be asking to use the camera and microphone.' }
   }
   return null
 })
+// A picture without sound looks fine at a glance, so it is said out loud. The
+// microphone opens just after the camera: give it a moment first.
+const NO_SOUND_MS = 5000
+const silent = computed(() => viewer.state.value === 'connected' && viewer.videoAvailable.value &&
+  (Boolean(viewer.nurseryCapture.value) || (!viewer.nativeAudio && !viewer.audioAvailable.value)))
+const noSound = ref(false)
+let silentTimer: ReturnType<typeof setTimeout> | null = null
+watch([silent, () => viewer.nurseryId.value], ([isSilent]) => {
+  if (silentTimer) clearTimeout(silentTimer)
+  noSound.value = false
+  silentTimer = isSilent ? setTimeout(() => { noSound.value = true }, NO_SOUND_MS) : null
+}, { immediate: true })
+const soundNotice = computed(() => noSound.value ? `No sound from ${viewer.nurseryName.value ?? 'the nursery'}` : nativeAudioNotice.value)
 // iOS plays nursery audio natively; surface its state next to the video's.
 const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value
@@ -299,6 +315,7 @@ onBeforeUnmount(() => {
   stopScan()
   cancelPairing()
   if (slowTimer) clearTimeout(slowTimer)
+  if (silentTimer) clearTimeout(silentTimer)
   if (linkedTimer) clearTimeout(linkedTimer)
 })
 </script>
@@ -378,7 +395,7 @@ onBeforeUnmount(() => {
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
         <div v-if="!viewer.nurseryUnavailable.value" class="pulse-ring" />
-        <p v-if="viewer.nurseryName.value && !viewer.nurseryRemoved.value" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
+        <p v-if="viewer.nurseryName.value && !viewer.nurseryRemoved.value && !waitingReason" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
         <template v-if="waitingReason">
           <p class="mt-5 max-w-sm px-6 text-center text-xl font-semibold text-amber-300 break-words" role="alert">{{ waitingReason.title }}</p>
           <p class="mt-2 max-w-sm px-6 text-center">{{ waitingReason.detail }}</p>
@@ -405,7 +422,7 @@ onBeforeUnmount(() => {
       <p v-if="justLinked && viewer.nurseryName.value" class="monitor-room monitor-room--linked" role="status">Linked to {{ viewer.nurseryName.value }}</p>
       <p v-else-if="!viewer.severalNurseries.value && viewer.videoAvailable.value && viewer.nurseryName.value" class="monitor-room" data-testid="room-name">{{ viewer.nurseryName.value }}</p>
 
-      <p v-if="nativeAudioNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value || viewer.nurseryName.value }" role="status">{{ nativeAudioNotice }}</p>
+      <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value || viewer.nurseryName.value }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
 
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>

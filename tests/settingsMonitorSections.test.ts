@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 const api = vi.hoisted(() => ({
   getNurseryClaimState: vi.fn(),
+  createNurseryClaim: vi.fn(async () => { throw new Error('offline') }),
   getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })),
   getNurseries: vi.fn(async () => ({ familyName: '', homeNurseryId: 'room', canManage: true, nurseries: [{ id: 'room', displayName: 'Maya', online: true }] }))
 }))
@@ -88,6 +89,44 @@ describe('NurserySection', () => {
     expect(wrapper.find('.monitor-status').text()).toBe('Camera blocked')
     expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  // The iPad's browser can lose its saved setup. Turning the monitor on used to
+  // start a separate nursery at once, which no phone in the family can see.
+  describe('with no saved setup', () => {
+    const show = () => mount(NurserySection, {
+      props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+    })
+    const nursery = family.credential.value
+    beforeEach(() => { family.credential.value = null })
+    afterEach(() => { family.credential.value = nursery })
+
+    it('asks before setting up a new nursery', async () => {
+      const wrapper = show()
+      await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
+      await flushPromises()
+      expect(family.initialize).not.toHaveBeenCalled()
+      expect(wrapper.emitted('update-enabled')).toBeUndefined()
+      expect(wrapper.find('[data-testid="set-up-choice"]').text()).toContain('Has this nursery been set up before?')
+
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await flushPromises()
+      expect(family.initialize).toHaveBeenCalledTimes(1)
+      expect(wrapper.emitted('update-enabled')).toEqual([[true]])
+      // While somebody is there to tap Allow.
+      expect(wrapper.emitted('allow-capture')).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('goes to the family code when it was set up before', async () => {
+      const wrapper = show()
+      await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
+      await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(false))
+      expect(api.createNurseryClaim).toHaveBeenCalled()
+      wrapper.unmount()
+    })
   })
 
   it('lets an owner or admin rename and remove nurseries from their phone, and nobody else', async () => {

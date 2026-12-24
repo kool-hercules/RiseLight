@@ -6,7 +6,7 @@ import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { parseNurseryNews } from '../utils/nurseryNews'
-import { CAPTURE_TOPIC, encodeCapture, type CapturePermission } from '../utils/nurseryStatus'
+import { CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { capturePermission, rememberCapture } from '../utils/capturePermission'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
@@ -27,6 +27,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const publishing = ref(false)
   // Whether they will open when a parent joins, with nobody here to tap Allow.
   const capture = ref<CapturePermission>('ask')
+  // A parent is waiting, and they would not open for another reason.
+  const failed = ref(false)
   let room: Room | null = null
   let videoTrack: LocalVideoTrack | null = null
   let audioTrack: LocalAudioTrack | null = null
@@ -104,9 +106,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   const captured = (): void => {
     capture.value = 'ready'
+    failed.value = false
     rememberCapture(true)
   }
   const captureFailed = (cause: unknown): void => {
+    failed.value = !isRefusal(cause) && viewerCount.value > 0
     if (!isRefusal(cause)) return
     capture.value = 'blocked'
     rememberCapture(false)
@@ -124,15 +128,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // phone may still be connecting when the first one goes out, so it repeats
   // until the camera runs or nobody is waiting. Older phones ignore it.
   let waitingTimer: ReturnType<typeof setInterval> | null = null
+  const report = (value: CaptureReport): void => {
+    void room?.localParticipant.publishData(encodeCapture(value), { reliable: true, topic: CAPTURE_TOPIC }).catch(() => undefined)
+  }
   const tellWaiting = (): void => {
     if (publishing.value || !room || viewerCount.value === 0) {
       if (waitingTimer) clearInterval(waitingTimer)
       waitingTimer = null
+      if (publishing.value && viewerCount.value > 0) report('ready')
       return
     }
-    if (capture.value !== 'ready') {
-      void room.localParticipant.publishData(encodeCapture(capture.value), { reliable: true, topic: CAPTURE_TOPIC }).catch(() => undefined)
-    }
+    if (failed.value) report('failed')
+    else if (capture.value !== 'ready') report(capture.value)
   }
   watch([publishing, viewerCount], () => {
     if (!publishing.value && viewerCount.value > 0) waitingTimer ??= setInterval(tellWaiting, WAITING_MS)
@@ -473,6 +480,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     cameraFacing: readonly(cameraFacing),
     publishing: readonly(publishing),
     capture: readonly(capture),
+    failed: readonly(failed),
     allowCapture,
     connect,
     disconnect,

@@ -23,6 +23,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
     muted: ref(false),
     audioBlocked: ref(false),
     videoAvailable: ref(true),
+    audioAvailable: ref(true),
+    nurseryCapture: ref(null),
     nativeAudio: viewer.native,
     nativeStatus: ref(null),
     nativeError: ref(null),

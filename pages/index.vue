@@ -175,6 +175,7 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     viewerCount: monitorPublisher.viewerCount.value,
     publishing: monitorPublisher.publishing.value,
     capture: monitorPublisher.capture.value,
+    failed: monitorPublisher.failed.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
     error: monitorPublisher.error.value
   })

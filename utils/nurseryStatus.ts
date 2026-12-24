@@ -5,16 +5,18 @@ import type { FamilyDevice, MonitorConnectionState, Nursery } from '../types/mon
  * will, 'ask' someone may have to tap Allow first, 'blocked' they were refused.
  */
 export type CapturePermission = 'ready' | 'ask' | 'blocked'
+/** What a waiting phone is told: also 'failed', for one that is busy, broken or being retried. */
+export type CaptureReport = CapturePermission | 'failed'
 
 // The nursery tells a waiting phone why there is no picture, as a data message
 // in the live room. Phones from before this ignore it.
 export const CAPTURE_TOPIC = 'riselight-capture'
-export const encodeCapture = (capture: CapturePermission): Uint8Array<ArrayBuffer> =>
+export const encodeCapture = (capture: CaptureReport): Uint8Array<ArrayBuffer> =>
   new Uint8Array(new TextEncoder().encode(JSON.stringify({ capture })))
-export const decodeCapture = (payload: Uint8Array): CapturePermission | null => {
+export const decodeCapture = (payload: Uint8Array): CaptureReport | null => {
   try {
     const { capture } = JSON.parse(new TextDecoder().decode(payload)) as { capture?: unknown }
-    return capture === 'ready' || capture === 'ask' || capture === 'blocked' ? capture : null
+    return capture === 'ready' || capture === 'ask' || capture === 'blocked' || capture === 'failed' ? capture : null
   } catch {
     return null
   }
@@ -33,6 +35,8 @@ export interface NurseryStatusInput {
   /** Camera and microphone are both being sent. */
   publishing: boolean
   capture: CapturePermission
+  /** The camera or microphone would not open or stopped, for another reason. */
+  failed?: boolean
   /** Phones that can watch it; null until known. */
   phones: number | null
   /** What went wrong, from the publisher. */
@@ -55,6 +59,9 @@ const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'at
 export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
   if (input.connection === 'offline') return attention('No internet', 'Nobody can watch until it is back.')
+  if (input.failed && input.viewerCount > 0 && input.capture !== 'blocked') {
+    return attention('Camera or microphone failed', 'A parent has no picture or sound. Turn Monitor off and on in Settings > Nurseries.')
+  }
   if (input.connection === 'error' && input.capture !== 'blocked') return attention('Not working', input.error ?? 'Nobody can watch. Open Settings > Nurseries.')
   if (input.publishing && input.viewerCount > 0) {
     return { tone: 'live', title: 'Streaming', detail: `Camera and microphone on · ${input.viewerCount} watching` }

@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest'
+import { parsePairingPayload } from '../utils/monitorSecurity'
+import { isUnnamedNursery, nurseryNameIn, suggestNurseryName, withNurseryName } from '../utils/nurseryNames'
+import { parseNurseryNews } from '../utils/nurseryNews'
+import { decodeCapture, encodeCapture, nurseryStatus, phonesWatching, presenceLabel, type NurseryStatusInput } from '../utils/nurseryStatus'
+
+const idle: NurseryStatusInput = {
+  setUp: true, connection: 'connected', viewerCount: 0, publishing: false, capture: 'ready', phones: 1, error: null
+}
+const say = (change: Partial<NurseryStatusInput>) => nurseryStatus({ ...idle, ...change })
+
+describe('what a nursery says about itself', () => {
+  it('is ready only when a parent opening the live view would get a picture', () => {
+    expect(say({})).toMatchObject({ tone: 'ready', title: 'Ready' })
+    expect(say({}).detail).toContain('off')
+    for (const broken of [
+      { setUp: false }, { capture: 'ask' }, { capture: 'blocked' }, { phones: 0 },
+      { failed: true, viewerCount: 1 }, { connection: 'offline' }, { connection: 'connecting' }, { connection: 'reconnecting' }, { connection: 'error' }
+    ] as Partial<NurseryStatusInput>[]) {
+      expect(say(broken).tone, JSON.stringify(broken)).toBe('attention')
+    }
+  })
+
+  it('says streaming only while the camera and microphone are being sent', () => {
+    expect(say({ viewerCount: 2, publishing: true })).toMatchObject({ tone: 'live', title: 'Streaming' })
+    expect(say({ viewerCount: 1 }).tone).toBe('attention')
+  })
+
+  it('names the permission, not the error it caused', () => {
+    expect(say({ connection: 'error', capture: 'blocked', viewerCount: 1, error: 'NotAllowedError' }).title).toBe('Camera or microphone blocked')
+  })
+
+  it('counts phones that can watch this nursery, not removed ones or other devices', () => {
+    const device = (change: object) => ({ role: 'owner', revokedAt: null, ...change }) as never
+    expect(phonesWatching([device({}), device({ revokedAt: '2026-12-01T00:00:00Z' }), device({ role: 'monitor' }), device({ nurseryNames: ['Leo'] })], 'Maya')).toBe(1)
+  })
+})
+
+describe('on or off, on the phone', () => {
+  const now = Date.parse('2026-12-24T12:00:00Z')
+  it('never makes a device that is off, or unknown, look ready', () => {
+    expect(presenceLabel({ online: true }, now)).toBe('On')
+    expect(presenceLabel({ online: false, lastSeenAt: '2026-12-24T11:55:00Z' }, now)).toBe('Off · last seen 5 min ago')
+    expect(presenceLabel({ online: false, lastSeenAt: null }, now)).toBe('Off')
+    expect(presenceLabel({ online: null, lastSeenAt: null }, now)).toBe('Can’t check right now')
+  })
+})
+
+describe('the nursery name in a pairing code', () => {
+  const link = `https://riselight.test/monitor/?invite=${'a'.repeat(43)}`
+  it('survives odd names, stays out of what is sent to the server, and older apps still read the code', () => {
+    for (const name of ["Leo's room", 'Zoë & Max #2', '双子の部屋']) {
+      const named = withNurseryName(link, name)
+      expect(nurseryNameIn(named)).toBe(name)
+      expect(new URL(named).search).toBe(new URL(link).search)
+      expect(parsePairingPayload(named)).toBe(parsePairingPayload(link))
+    }
+    expect(nurseryNameIn(link)).toBeNull()
+    expect(nurseryNameIn('not a link')).toBeNull()
+  })
+  it('suggests names that differ from the old shared one', () => {
+    expect(isUnnamedNursery(suggestNurseryName(() => 0.999))).toBe(false)
+    expect(isUnnamedNursery('Nursery')).toBe(true)
+  })
+})
+
+it('ignores messages it does not understand', () => {
+  expect(decodeCapture(encodeCapture('blocked'))).toBe('blocked')
+  expect(decodeCapture(new TextEncoder().encode('{"capture":"maybe"}'))).toBeNull()
+  expect(decodeCapture(new Uint8Array([255]))).toBeNull()
+  expect(parseNurseryNews('')).toBeNull()
+})
