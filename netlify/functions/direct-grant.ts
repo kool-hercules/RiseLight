@@ -16,7 +16,7 @@ export default endpoint(async (request, context) => {
   if (typeof fingerprint !== 'string' || !FINGERPRINT.test(fingerprint)) throw new HttpError(400, 'A certificate fingerprint is required')
   if (nurseryId !== undefined && !isUuid(nurseryId)) throw new HttpError(400, 'nurseryId must be a nursery ID')
   const signingKey = directSigningKey(auth.device.household_id)
-  if (!signingKey) throw new HttpError(409, 'Direct streaming is off')
+  if (!signingKey) return json({ enabled: false })
   await enforceRateLimit(`direct:${auth.device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth, nurseryId)
   const signed = signGrant(signingKey, {
@@ -27,6 +27,5 @@ export default endpoint(async (request, context) => {
     at,
     accessEndsAt: auth.member?.access_expires_at ?? null
   })
-  // Our clock, so neither end depends on its own.
-  return json({ ...signed, at: Date.now() })
+  return json({ enabled: true, ...signed })
 })

@@ -85,6 +85,19 @@ const liveKit = vi.hoisted(() => {
   }
 })
 vi.mock('livekit-client', () => liveKit.module)
+// A phone streaming directly, which never gives its copies back by itself.
+const directPhone = vi.hoisted(() => ({
+  openMedia: null as unknown as (gone: () => void) => Promise<{ audio: MediaStreamTrack; video: MediaStreamTrack; giveBack(): void }>,
+  stop: vi.fn(), works: vi.fn()
+}))
+vi.mock('../composables/useDirectStreams', () => ({
+  useDirectStreams: (options: { openMedia: typeof directPhone.openMedia }) => {
+    directPhone.openMedia = options.openMedia
+    return { phones: ref([]), start: vi.fn(), stop: directPhone.stop, recheck: vi.fn(), captureWorks: directPhone.works }
+  }
+}))
+const silent = vi.hoisted(() => ({ now: false }))
+vi.mock('../utils/silentSound', () => ({ isSilent: async () => silent.now }))
 vi.mock('../utils/nativeMonitorAudio', () => ({ setNativeAudioMode: vi.fn(async () => undefined) }))
 vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => ({
@@ -107,24 +120,37 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
-import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS } from '../utils/nurseryCapture'
+import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
+import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS, type CaptureKind } from '../utils/nurseryCapture'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   hardware.opened.length = 0
   media.direct = true
+  silent.now = false
+  vi.mocked(setNativeAudioMode).mockClear()
 })
 afterEach(() => { vi.useRealTimers() })
 
-const open = (kind: 'audio' | 'video') => vi.fn(async () => hardware.open(kind) as unknown as MediaStreamTrack)
+type Opening = (kind: CaptureKind) => Promise<never>
+const opened = (kind: CaptureKind) => (kind === 'video' ? liveKit.module.createLocalVideoTrack({}) : liveKit.module.createLocalAudioTrack({})) as Promise<never>
+const owner = (open: Opening = opened) => {
+  const [opening, allOff] = [vi.fn(async () => undefined), vi.fn()]
+  const asked = vi.fn(open)
+  return { capture: createNurseryCapture({ open: asked, opening, allOff }), asked, opening, allOff }
+}
+/** Opens that wait to be let through, one by one. */
+const slowly = () => {
+  const waiting: (() => void)[] = []
+  return { waiting, open: async (kind: CaptureKind) => { await new Promise<void>(resolve => { waiting.push(resolve) }); return opened(kind) } }
+}
 
 describe('one owner for the camera and microphone', () => {
   it('opens a device once for several senders, and turns it off with the last', async () => {
-    const capture = createNurseryCapture()
-    const opening = open('video')
-    const first = await capture.borrow('video', opening, vi.fn())
-    const second = await capture.borrow('video', opening, vi.fn())
-    expect(opening).toHaveBeenCalledTimes(1)
+    const { capture, asked } = owner()
+    const first = await capture.borrow('video', vi.fn())
+    const second = await capture.borrow('video', vi.fn())
+    expect(asked).toHaveBeenCalledTimes(1)
     expect(second.track).not.toBe(first.track)
     first.giveBack()
     first.giveBack()
@@ -135,68 +161,164 @@ describe('one owner for the camera and microphone', () => {
     expect(capture.inUse()).toBe(false)
   })
 
-  it('keeps one device when two slow requests overlap', async () => {
-    const capture = createNurseryCapture()
-    const [first, second] = await Promise.all([capture.borrow('audio', open('audio'), vi.fn()), capture.borrow('audio', open('audio'), vi.fn())])
-    expect(hardware.on()).toEqual(['audio'])
-    first.giveBack()
-    second.giveBack()
+  it('opens it once for several senders asking together, at the start and after it ended', async () => {
+    const { capture, asked } = owner()
+    const again: Promise<unknown>[] = []
+    const ask = () => capture.borrow('audio', () => { again.push(capture.borrow('audio', vi.fn())) })
+    await Promise.all([ask(), ask(), ask()])
+    expect(asked).toHaveBeenCalledTimes(1)
+    hardware.FakeTrack.fail(hardware.opened[0])
+    expect(again).toHaveLength(3)
+    await Promise.all(again)
+    expect(asked).toHaveBeenCalledTimes(2)
+    capture.renew('audio')
     expect(hardware.on()).toEqual([])
   })
 
   it('tells every sender once when the system ends the device, and opens it afresh', async () => {
-    const capture = createNurseryCapture()
+    const { capture } = owner()
     const gone = [vi.fn(), vi.fn()]
-    const copies = [await capture.borrow('audio', open('audio'), gone[0]), await capture.borrow('audio', open('audio'), gone[1])]
+    const copies = [await capture.borrow('audio', gone[0]), await capture.borrow('audio', gone[1])]
     hardware.FakeTrack.fail(hardware.opened[0])
     for (const told of gone) expect(told).toHaveBeenCalledTimes(1)
-    const again = await capture.borrow('audio', open('audio'), vi.fn())
+    const again = await capture.borrow('audio', vi.fn())
     expect(again.track.readyState).toBe('live')
     // Copies of the old device given back late don't end the new one.
     for (const copy of copies) copy.giveBack()
     expect(hardware.on()).toEqual(['audio'])
   })
 
+  it('tells only the sender whose own copy ended', async () => {
+    const { capture, asked } = owner()
+    const gone = [vi.fn(), vi.fn()]
+    const [first] = [await capture.borrow('audio', gone[0]), await capture.borrow('audio', gone[1])]
+    first.track.stop()
+    first.track.dispatchEvent(new Event('ended'))
+    expect(gone.map(told => told.mock.calls.length)).toEqual([1, 0])
+    await capture.borrow('audio', vi.fn())
+    expect(asked).toHaveBeenCalledTimes(1)
+  })
+
   it('turns the device off for everyone, before telling anyone, when it is renewed', async () => {
-    const capture = createNurseryCapture()
+    const { capture } = owner()
     let onWhenTold: string[] | null = null
-    await capture.borrow('video', open('video'), () => { onWhenTold = hardware.on() })
-    await capture.borrow('video', open('video'), vi.fn())
+    await capture.borrow('video', () => { onWhenTold = hardware.on() })
+    await capture.borrow('video', vi.fn())
     capture.renew('video')
     expect(onWhenTold).toEqual([])
     expect(capture.inUse()).toBe(false)
   })
 
-  it('lets a failed open be tried again', async () => {
-    const capture = createNurseryCapture()
-    await expect(capture.borrow('video', async () => { throw new Error('busy') }, vi.fn())).rejects.toThrow('busy')
-    expect(capture.inUse()).toBe(false)
-    expect((await capture.borrow('video', open('video'), vi.fn())).track.readyState).toBe('live')
+  it('throws away a camera that was still opening when another was chosen', async () => {
+    const { waiting, open } = slowly()
+    const { capture, asked } = owner(open)
+    const borrowed = [capture.borrow('video', vi.fn()), capture.borrow('video', vi.fn())]
+    await vi.waitFor(() => expect(waiting).toHaveLength(1))
+    capture.renew('video')
+    waiting[0]()
+    await vi.waitFor(() => expect(waiting).toHaveLength(2))
+    // Off before the next is asked for: Safari won't have two.
+    expect(hardware.on()).toEqual([])
+    waiting[1]()
+    await Promise.all(borrowed)
+    expect(asked).toHaveBeenCalledTimes(2)
+    expect([...hardware.opened[0].tracks]).toEqual([])
+    expect(hardware.on()).toEqual(['video'])
   })
 
-  it('opens a device again that stays silenced after the page was away', async () => {
-    vi.useFakeTimers()
-    const capture = createNurseryCapture()
+  it('closes everything at once, whoever has a copy, and tells nobody', async () => {
+    const { capture } = owner()
     const gone = vi.fn()
-    await capture.borrow('audio', open('audio'), gone)
-    const [source] = [...hardware.opened[0].tracks] as { muted: boolean }[]
+    const copy = await capture.borrow('video', gone)
+    await capture.borrow('audio', gone)
+    capture.closeAll()
+    expect(hardware.on()).toEqual([])
+    expect(copy.track.readyState).toBe('ended')
+    expect(gone).not.toHaveBeenCalled()
+  })
+
+  it('refuses what was still opening when everything closed, and leaves it off', async () => {
+    const { waiting, open } = slowly()
+    const { capture } = owner(open)
+    const refused = expect(capture.borrow('video', vi.fn())).rejects.toThrow('Monitoring is off')
+    await vi.waitFor(() => expect(waiting).toHaveLength(1))
+    capture.closeAll()
+    await refused
+    // Switched on again before the old request is answered.
+    const next = capture.borrow('video', vi.fn())
+    await vi.waitFor(() => expect(waiting).toHaveLength(2))
+    waiting[0]()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(hardware.on()).toEqual([])
+    waiting[1]()
+    expect((await next).track.readyState).toBe('live')
+    capture.closeAll()
+    expect(hardware.on()).toEqual([])
+  })
+
+  it('lets a failed open be tried again', async () => {
+    let busy = true
+    const { capture } = owner(async kind => { if (busy) throw new Error('busy'); return opened(kind) })
+    await expect(capture.borrow('video', vi.fn())).rejects.toThrow('busy')
+    expect(capture.inUse()).toBe(false)
+    busy = false
+    expect((await capture.borrow('video', vi.fn())).track.readyState).toBe('live')
+  })
+
+  it('says when it starts opening and when all is off, but not while a device is replaced', async () => {
+    vi.useFakeTimers()
+    const { capture, opening, allOff } = owner()
+    let copy = await capture.borrow('video', vi.fn())
+    expect(opening).toHaveBeenCalledTimes(1)
+    capture.renew('video')
+    await vi.advanceTimersByTimeAsync(100)
+    copy = await capture.borrow('video', vi.fn())
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(allOff).not.toHaveBeenCalled()
+    copy.giveBack()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(allOff).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['mute', 'unmute', 'visibilitychange'])('looks after a %s, and opens again what stays silenced', async event => {
+    vi.useFakeTimers()
+    const { capture } = owner()
+    const gone = vi.fn()
+    await capture.borrow('audio', gone)
+    const [source] = [...hardware.opened[0].tracks] as (EventTarget & { muted: boolean })[]
+    const tell = () => (event === 'visibilitychange' ? document : source).dispatchEvent(new Event(event))
     source.muted = true
-    document.dispatchEvent(new Event('visibilitychange'))
+    tell()
     source.muted = false
-    vi.advanceTimersByTime(UNMUTE_LIMIT_MS)
+    await vi.advanceTimersByTimeAsync(UNMUTE_LIMIT_MS)
     expect(gone).not.toHaveBeenCalled()
     source.muted = true
-    document.dispatchEvent(new Event('visibilitychange'))
-    vi.advanceTimersByTime(UNMUTE_LIMIT_MS)
+    tell()
+    await vi.advanceTimersByTimeAsync(UNMUTE_LIMIT_MS)
     expect(gone).toHaveBeenCalledTimes(1)
   })
 
+  it('opens a microphone again that gives nothing at all, less and less often while that changes nothing', async () => {
+    vi.useFakeTimers()
+    const { capture, asked } = owner()
+    const keep = (): void => { void capture.borrow('audio', keep) }
+    keep()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(asked).toHaveBeenCalledTimes(1)
+    silent.now = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(asked).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(asked.mock.calls.length).toBeLessThan(15)
+    capture.closeAll()
+  })
+
   it("gives LiveKit's copy back whoever stops it, and leaves nothing for LiveKit to reopen", async () => {
-    const capture = createNurseryCapture()
-    const track = await borrowForLiveKit(capture, 'video', () => liveKit.module.createLocalVideoTrack({}) as never, vi.fn())
-    expect((track as { isUserProvided: boolean }).isUserProvided).toBe(true)
-    const direct = await capture.borrow('video', open('video'), vi.fn())
-    ;(track as { stop(): void }).stop()
+    const { capture } = owner()
+    const track = await borrowForLiveKit(capture, 'video', vi.fn())
+    expect((track as unknown as { isUserProvided: boolean }).isUserProvided).toBe(true)
+    const direct = await capture.borrow('video', vi.fn())
+    track.stop()
     expect(direct.track.readyState).toBe('live')
     direct.giveBack()
     expect(hardware.on()).toEqual([])
@@ -268,6 +390,73 @@ describe('the nursery with direct streaming on', () => {
     await vi.waitFor(() => expect(hardware.opened.filter(({ kind }) => kind === 'audio')).toHaveLength(2))
     await vi.waitFor(() => expect(room.published.size).toBe(2))
     expect(hardware.on()).toEqual(['audio', 'video'])
+  })
+
+  it('sends LiveKit and a direct phone the same camera and microphone', async () => {
+    const { room } = await watched()
+    const direct = await directPhone.openMedia(vi.fn())
+    expect(hardware.opened).toHaveLength(2)
+    leave(room)
+    await vi.waitFor(() => expect(room.published.size).toBe(0))
+    expect([direct.audio.readyState, direct.video.readyState]).toEqual(['live', 'live'])
+    direct.giveBack()
+    expect(hardware.on()).toEqual([])
+  })
+
+  it.each(['switched off', 'closed'])('turns both off at once when the monitor is %s while a direct phone holds them', async how => {
+    const { settings, wrapper, room } = await watched()
+    await directPhone.openMedia(vi.fn())
+    leave(room)
+    if (how === 'closed') wrapper.unmount()
+    else settings.value = { monitorEnabled: false }
+    await nextTick()
+    expect(hardware.on()).toEqual([])
+    await expect(directPhone.openMedia(vi.fn())).rejects.toThrow('Monitoring is off')
+    expect(hardware.on()).toEqual([])
+  })
+
+  it('opens the other camera once for LiveKit and a direct phone after a flip', async () => {
+    const { publisher, room } = await watched()
+    const again: Promise<unknown>[] = []
+    await directPhone.openMedia(() => { again.push(directPhone.openMedia(vi.fn())) })
+    await publisher.flipCamera()
+    expect(again).toHaveLength(1)
+    await Promise.all(again)
+    const cameras = hardware.opened.filter(({ kind }) => kind === 'video')
+    expect(cameras).toHaveLength(2)
+    expect(cameras[1].options).toMatchObject({ facingMode: 'environment' })
+    expect(room.published.size).toBe(2)
+    expect(hardware.on()).toEqual(['audio', 'video'])
+  })
+
+  it("keeps the iPad's sound session for a direct phone alone, and lets it go after", async () => {
+    const { room } = await watched()
+    const direct = await directPhone.openMedia(vi.fn())
+    // Nurseries of earlier tests say they are off a moment after closing.
+    await new Promise(resolve => setTimeout(resolve, 700))
+    vi.mocked(setNativeAudioMode).mockClear()
+    leave(room)
+    await vi.waitFor(() => expect(room.published.size).toBe(0))
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect(setNativeAudioMode).not.toHaveBeenCalledWith('light')
+    direct.giveBack()
+    await vi.waitFor(() => expect(setNativeAudioMode).toHaveBeenLastCalledWith('light'))
+    await directPhone.openMedia(vi.fn())
+    expect(setNativeAudioMode).toHaveBeenLastCalledWith('nursery')
+  })
+
+  it('closes shared copies, and lets LiveKit open its own, once the family has it no more', async () => {
+    const { publisher, room } = await watched()
+    await directPhone.openMedia(vi.fn())
+    media.direct = undefined
+    await publisher.connect()
+    expect(hardware.on()).toEqual([])
+    const next = liveKit.FakeRoom.last
+    expect(next).not.toBe(room)
+    next.remoteParticipants.set(`${phone}:video`, {})
+    next.emit('join')
+    await vi.waitFor(() => expect(next.published.size).toBe(2))
+    for (const track of next.published.keys()) expect(track.isUserProvided).toBe(false)
   })
 
   it('lets LiveKit open and own them, as always, when it is off', async () => {

@@ -11,6 +11,8 @@ export interface Grant {
   kind: 'member' | 'nursery'
   nursery: string
   device: string
+  /** The one connection a phone's grant is for, if it is for one. */
+  session?: string
   /** SHA-256 of the certificate the device connects with. */
   fingerprint: string
   /** Our server's clock when it was signed, and when it ends. */
@@ -52,6 +54,8 @@ export interface GrantCheck {
   now: number
   /** The sender, where the connection service named them. */
   device?: string
+  /** The connection it is used for. */
+  session?: string
   /** The description it came with; left out for a renewal, which must match `fingerprint`. */
   sdp?: string
   fingerprint?: string
@@ -69,8 +73,9 @@ export const checkGrant = async (text: unknown, check: GrantCheck): Promise<Gran
     const fingerprint = check.sdp === undefined ? check.fingerprint : fingerprintOf(check.sdp)
     const holds = grant.aud === 'stream' && grant.kind === check.kind && grant.nursery === check.nursery &&
       (check.device === undefined || grant.device === check.device) &&
+      (grant.session === undefined || grant.session === check.session) &&
       Boolean(fingerprint) && grant.fingerprint === fingerprint &&
-      Number.isFinite(grant.at) && grant.exp > check.now && grant.exp - check.now <= GRANT_LIFETIME_MS
+      Number.isFinite(grant.at) && grant.exp > check.now && grant.exp - grant.at <= GRANT_LIFETIME_MS
     return holds ? grant : null
   } catch {
     return null
@@ -87,7 +92,7 @@ export interface Identity {
   now: () => number
 }
 
-export type AskForGrant = (fingerprint: string) => Promise<{ grant: string; publicKey: string; at: number }>
+export type AskForGrant = (fingerprint: string) => Promise<{ grant: string; publicKey: string }>
 
 /**
  * One certificate for as long as the page is open. Its grant is asked for
@@ -116,8 +121,8 @@ export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
     certificate ??= create()
     certificate.catch(() => { certificate = null })
     const own = await certificate
-    const { grant, publicKey, at } = await ask(own.fingerprint)
-    const { exp } = JSON.parse(new TextDecoder().decode(decode(grant.split('.')[0] ?? ''))) as Grant
+    const { grant, publicKey } = await ask(own.fingerprint)
+    const { at, exp } = JSON.parse(new TextDecoder().decode(decode(grant.split('.')[0] ?? ''))) as Grant
     known = { ...own, grant, publicKey, now: serverClock(at), at, until: exp }
     return known
   }
@@ -128,7 +133,7 @@ export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
       if (known && now - known.at < freshFor && now < known.until) return known
       asking ??= renew().finally(() => { asking = null })
       return asking.catch(cause => {
-        const refused = [401, 403, 404, 410].includes((cause as { status?: number }).status ?? 0)
+        const refused = [401, 403, 404, 409, 410].includes((cause as { status?: number }).status ?? 0)
         if (known && !refused && known.now() < known.until) return known
         throw cause
       })

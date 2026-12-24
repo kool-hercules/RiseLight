@@ -14,14 +14,19 @@ export type NurseryMessage =
   | { type: 'answer'; session: string; sdp: string; grant: string }
   | { type: 'refused'; session: string; reason: Refusal }
   | { type: 'bye'; session: string }
+  /** Whether this iPad can stream directly now. Said on connecting and at each change. */
+  | { type: 'direct'; ready: boolean }
 
 /** `grant`: not allowed. `full`: enough phones already. `off`: monitoring is off. `camera`: it would not open. */
 export type Refusal = 'grant' | 'full' | 'off' | 'camera'
 
 /** The other end, reached through the connection service. */
 export interface Signal<Out, In> {
-  /** False if it can't be sent now. `to` is a device ID; a phone's messages always go to the iPad. */
-  send(message: Out, to?: string): boolean
+  /**
+   * False if it can't be sent now. The service knows which phone offered each
+   * session, so the iPad names only that.
+   */
+  send(message: Out): boolean
   /** Returns how to stop listening. */
   listen(heard: (message: In, from: string) => void): () => void
 }

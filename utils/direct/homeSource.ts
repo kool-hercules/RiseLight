@@ -25,7 +25,7 @@ const REPLACE_AFTER_MS = 4_000
 const GIVE_UP_AFTER_MS = 30_000
 /** How long LiveKit may be joined without sound before the page is told the switch is over. */
 const SILENT_LIVEKIT_MS = 5_000
-const NEED_REPEAT_MS = 1_000
+const NEED_REPEAT_MS = 5_000
 const FIRST_RETRY_MS = 2_000
 const LONGEST_RETRY_MS = 5 * 60_000
 

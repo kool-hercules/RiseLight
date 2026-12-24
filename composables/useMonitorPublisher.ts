@@ -6,7 +6,7 @@ import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
-import { borrowForLiveKit, borrowOpened, createNurseryCapture, type CaptureKind } from '../utils/nurseryCapture'
+import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import type { DirectMedia } from '../utils/direct/nursery'
 import { useDirectStreams } from './useDirectStreams'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -42,7 +42,16 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // Direct streaming on the home Wi-Fi is on for this family. LiveKit then sends
   // copies of the camera and microphone; otherwise it opens and owns them.
   let direct = false
-  const capture = createNurseryCapture()
+  const capture = createNurseryCapture({
+    open: kind => openDevice(kind),
+    // iOS: microphone capture needs the record-capable audio session.
+    opening: () => setNativeAudioMode('nursery'),
+    allOff: () => {
+      void serial(async () => {
+        if (!capture.inUse() && !videoTrack && !audioTrack && !previewTrack) await setNativeAudioMode('light')
+      })
+    }
+  })
 
   const liveKit = () => import('livekit-client')
 
@@ -133,10 +142,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (track !== videoTrack && track !== audioTrack) track.stop()
   }
 
-  // The camera or microphone for LiveKit to send.
-  const openForLiveKit = async <T extends LocalVideoTrack | LocalAudioTrack>(kind: CaptureKind, open: () => Promise<T>): Promise<T> => {
-    if (!direct) return open()
-    const created: T = await borrowForLiveKit(capture, kind, open, () => restartEnded(created))
+  // Every camera and microphone that is sent anywhere is opened here.
+  const openDevice = async (kind: CaptureKind): Promise<LocalVideoTrack | LocalAudioTrack> => {
+    const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
+    return openInTime<LocalVideoTrack | LocalAudioTrack>(kind === 'video'
+      ? withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
+      : createLocalAudioTrack(audioOptions()))
+  }
+  // For LiveKit to send: a copy while phones may be sent the same one directly.
+  const openForLiveKit = async (kind: CaptureKind): Promise<LocalVideoTrack | LocalAudioTrack> => {
+    if (!direct) return openDevice(kind)
+    const created: LocalVideoTrack | LocalAudioTrack = await borrowForLiveKit(capture, kind, () => restartEnded(created))
     return created
   }
 
@@ -204,6 +220,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!target || !stillWantsPublishing(target)) return
     error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
     state.value = 'error'
+    streams.captureWorks(false)
     void retryCapture(cause)
   }
   // Every attempt that leaves both of them sending ends here.
@@ -211,6 +228,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (state.value === 'error') state.value = 'connected'
     error.value = null
     captureFailures = 0
+    streams.captureWorks(true)
   }
 
   // Publishing is wanted only for the current room of a monitor that is still
@@ -251,14 +269,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
 
   const publishTo = async (target: Room): Promise<void> => {
-    const { createLocalAudioTrack, createLocalVideoTrack, Track, TrackEvent, VideoPresets } = await liveKit()
+    const { Track, TrackEvent } = await liveKit()
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (unanswered.size > 0 && !await canAskQuietly()) throw new Error('The camera or microphone is waiting for permission')
     // iOS: microphone capture needs the record-capable audio session.
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (!videoTrack) {
-      const created = await openInTime(openForLiveKit('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)))
+      const created = await openForLiveKit('video') as LocalVideoTrack
       created.on(TrackEvent.Ended, () => restartEnded(created))
       created.on(TrackEvent.Restarted, () => keepStopped(created))
       videoTrack = created
@@ -268,7 +286,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     if (!audioTrack) {
-      const created = await openInTime(openForLiveKit('audio', () => createLocalAudioTrack(audioOptions())))
+      const created = await openForLiveKit('audio') as LocalAudioTrack
       created.on(TrackEvent.Ended, () => restartEnded(created))
       created.on(TrackEvent.Restarted, () => keepStopped(created))
       audioTrack = created
@@ -295,38 +313,30 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     })
   }
 
-  // The same camera and microphone for a phone on the home Wi-Fi, through the
-  // same queue, limits and permission rules. If they won't open, that phone goes
+  // The same camera and microphone for a phone on the home Wi-Fi, opened the
+  // same way and under the same permission rules. If they won't open, that phone goes
   // to LiveKit, and publishTo above says why and tries again.
   const wantsDirect = (): boolean => !disposed && settings.value.monitorEnabled
-  const openForDirect = (gone: () => void): Promise<DirectMedia> => serial(async () => {
-    const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
-    if (!wantsDirect()) throw new Error('Monitoring is off')
-    if (unanswered.size > 0 && !await canAskQuietly()) throw new Error('The camera or microphone is waiting for permission')
-    await setNativeAudioMode('nursery')
-    const copies: { track: MediaStreamTrack; stop(): void }[] = []
-    const giveBack = (): void => {
-      for (const copy of copies) copy.stop()
-      void serial(async () => {
-        if (!capture.inUse() && !videoTrack && !audioTrack && !previewTrack) await setNativeAudioMode('light')
-      })
-    }
-    const open = async (kind: CaptureKind, opening: () => Promise<LocalVideoTrack | LocalAudioTrack>): Promise<MediaStreamTrack> => {
+  const openForDirect = async (gone: () => void): Promise<DirectMedia> => {
+    const copies: Copy[] = []
+    const giveBack = (): void => { for (const copy of copies) copy.giveBack() }
+    const borrow = async (kind: CaptureKind): Promise<MediaStreamTrack> => {
       if (!wantsDirect()) throw new Error('Monitoring is off')
-      const copy = await openInTime(borrowOpened(capture, kind, opening, gone).then(({ track, giveBack }) => ({ track, stop: giveBack })))
+      const copy = await capture.borrow(kind, gone)
       copies.push(copy)
       return copy.track
     }
     try {
-      const video = await open('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
-      const audio = await open('audio', () => createLocalAudioTrack(audioOptions()))
+      if (unanswered.size > 0 && !await canAskQuietly()) throw new Error('The camera or microphone is waiting for permission')
+      const video = await borrow('video')
+      const audio = await borrow('audio')
       if (!wantsDirect()) throw new Error('Monitoring is off')
       return { video, audio, giveBack }
     } catch (cause) {
       giveBack()
       throw cause
     }
-  })
+  }
   const streams = useDirectStreams({ wanted: wantsDirect, openMedia: openForDirect })
 
   const stopPublishing = (): Promise<void> => serial(stopPublishingNow)
@@ -364,6 +374,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     state.value = 'disabled'
     closing?.disconnect()
     streams.stop()
+    // Whoever still has a copy, or is about to get one.
+    capture.closeAll()
     // Stopping the tracks waits its turn behind any publish in progress (a
     // camera prompt, say); that publish sees it is no longer wanted and stops
     // what it opened.
@@ -406,7 +418,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       direct = media.direct === true
       if (direct && media.nursery) streams.start(credential, media.nursery.id)
-      else streams.stop()
+      else {
+        streams.stop()
+        // Switched off for this family: LiveKit opens its own from here on.
+        capture.closeAll()
+      }
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
       room = opened

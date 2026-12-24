@@ -9,9 +9,16 @@ export interface OpenSignal<Out, In> extends Signal<Out, In> {
   close(): void
 }
 
-/** The nursery's line to its phones. `accessChanged`: someone may have lost their access. */
+export interface NurserySignalEvents {
+  /** Connected to the service, the first time or again. Whatever changed meanwhile was missed. */
+  welcome(): void
+  /** Closed with 4003: someone may have lost their access. */
+  accessChanged(): void
+}
+
+/** The nursery's line to its phones. */
 export const openNurserySignal = (
-  _credential: DeviceCredential, _nurseryId: string, _accessChanged: () => void
+  _credential: DeviceCredential, _nurseryId: string, _events: NurserySignalEvents
 ): OpenSignal<NurseryMessage, PhoneMessage> | null => null
 
 /** A phone's line to one nursery. */

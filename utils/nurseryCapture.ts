@@ -1,9 +1,10 @@
 import type { LocalAudioTrack, LocalVideoTrack } from 'livekit-client'
+import { isSilent } from './silentSound'
 
 // The one owner of the nursery's camera and microphone while they are sent to
 // more than one place: LiveKit, and phones streaming directly on the home
-// Wi-Fi. A device is opened once. Everyone who sends it gets a copy, and it is
-// turned off when the last copy is given back.
+// Wi-Fi. A device is opened once, always with the owner's settings. Everyone
+// who sends it gets a copy, and it is turned off when the last copy is given back.
 //
 // Copies, because whoever sends a track may also stop it: LiveKit stops the
 // tracks it was given when its room closes, and a shared one would go silent
@@ -17,36 +18,82 @@ export interface Copy {
   giveBack(): void
 }
 
+export interface CaptureOptions {
+  /** Opens the camera or microphone with the settings in force now. Nothing else opens one to be shared. */
+  open(kind: CaptureKind): Promise<LocalVideoTrack | LocalAudioTrack>
+  /** Awaited before a device is opened. */
+  opening?(): Promise<void>
+  /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
+  allOff?(): void
+}
+
 export interface NurseryCapture {
   /**
-   * A copy of the camera or microphone, which `open` opens if it isn't on.
-   * `gone` is called at most once, if the device stops for everyone: the
-   * system ended it, or renew() did. The copy has then been given back.
+   * A copy of the camera or microphone, opened if it isn't on. Everyone asking
+   * at once shares one request. `gone` is called at most once, if the copy
+   * stops and nobody here gave it back: the system ended the device, or
+   * renew() did. It has then been given back.
    */
-  borrow(kind: CaptureKind, open: () => Promise<MediaStreamTrack>, gone: () => void): Promise<Copy>
-  /** Turns the device off for everyone, so the next borrow opens it afresh (another camera, say). */
+  borrow(kind: CaptureKind, gone: () => void): Promise<Copy>
+  /**
+   * Turns the device off for everyone, so the next borrow opens it afresh
+   * (another camera, say). One still opening is thrown away and opened again.
+   */
   renew(kind: CaptureKind): void
+  /** Everything off now, whoever has a copy, and every request still opening refused. Nobody is told. */
+  closeAll(): void
+  /** On, or being opened. */
   inUse(): boolean
 }
 
-/** After the page has been away, how long the system may take to give a silenced device back. */
+/** How long the system may silence a device before it is opened afresh. Browsers do it briefly at the start. */
 export const UNMUTE_LIMIT_MS = 2_000
+/** How often a microphone in use is checked for giving nothing at all. */
+export const CHECK_MS = 60_000
+/** A device that is still silent after being opened afresh is left alone for longer each time. */
+const FIRST_REPAIR_WAIT_MS = 5_000
+const LONGEST_REPAIR_WAIT_MS = 10 * 60_000
+const ALL_OFF_AFTER_MS = 500
 
 interface Device {
   source: MediaStreamTrack
   /** Stops listening to the device and the page. */
   forget: () => void
-  /** Each copy, and who to tell when the device stops. */
+  /** Each copy, and what to do when the device stops. */
   copies: Map<MediaStreamTrack, () => void>
 }
 
-export const createNurseryCapture = (): NurseryCapture => {
+/** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
+const takeOver = (opened: LocalVideoTrack | LocalAudioTrack): MediaStreamTrack => {
+  const source = opened.mediaStreamTrack.clone()
+  opened.stop()
+  return source
+}
+
+export const createNurseryCapture = (options: CaptureOptions): NurseryCapture => {
   const devices = new Map<CaptureKind, Device>()
+  const pending = new Map<CaptureKind, Promise<Device>>()
+  const renewals: Record<CaptureKind, number> = { audio: 0, video: 0 }
+  const repairs: Record<CaptureKind, { count: number; notBefore: number }> = {
+    audio: { count: 0, notBefore: 0 }, video: { count: 0, notBefore: 0 }
+  }
+  // Aborted by closeAll(); each time everything closes, a new one starts.
+  let session = new AbortController()
+
+  const inUse = (): boolean => devices.size > 0 || pending.size > 0
+
+  let offTimer: ReturnType<typeof setTimeout> | undefined
+  const maybeOff = (): void => {
+    clearTimeout(offTimer)
+    if (inUse()) return
+    offTimer = setTimeout(() => { if (!inUse()) options.allOff?.() }, ALL_OFF_AFTER_MS)
+  }
 
   const turnOff = (kind: CaptureKind, device: Device): void => {
     if (devices.get(kind) === device) devices.delete(kind)
     device.forget()
     device.source.stop()
+    maybeOff()
   }
 
   const stopForEveryone = (kind: CaptureKind, device: Device): void => {
@@ -60,25 +107,47 @@ export const createNurseryCapture = (): NurseryCapture => {
 
   const adopt = (kind: CaptureKind, source: MediaStreamTrack): Device => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    const onEnded = (): void => stopForEveryone(kind, device)
-    // LiveKit does this for a device of its own: one the system silenced while
-    // the page was away, and left silent, is opened again.
-    const onVisibility = (): void => {
-      clearTimeout(timer)
-      if (document.visibilityState !== 'visible') return
-      timer = setTimeout(() => { if (source.muted) stopForEveryone(kind, device) }, UNMUTE_LIMIT_MS)
+    const inPlace = (): boolean => devices.get(kind) === device && document.visibilityState === 'visible'
+    const repair = (): void => {
+      const { count, notBefore } = repairs[kind]
+      if (Date.now() < notBefore) return
+      repairs[kind] = { count: count + 1, notBefore: Date.now() + Math.min(LONGEST_REPAIR_WAIT_MS, FIRST_REPAIR_WAIT_MS * 2 ** count) }
+      stopForEveryone(kind, device)
     }
+    // A call, or another app, can take a device away and leave it live but
+    // silent for good. LiveKit repairs that only for a device it owns, and
+    // mostly only on a phone (an iPad usually says it is a Mac).
+    const check = async (): Promise<void> => {
+      if (!inPlace()) return
+      if (source.muted) return repair()
+      if (kind === 'audio' && await isSilent(source)) {
+        if (inPlace()) repair()
+        return
+      }
+      repairs[kind] = { count: 0, notBefore: 0 }
+    }
+    const checkSoon = (): void => {
+      clearTimeout(timer)
+      timer = setTimeout(() => { void check() }, UNMUTE_LIMIT_MS)
+    }
+    const onEnded = (): void => stopForEveryone(kind, device)
+    const often = setInterval(() => { void check() }, CHECK_MS)
     const device: Device = {
       source,
       copies: new Map(),
       forget: () => {
         clearTimeout(timer)
+        clearInterval(often)
         source.removeEventListener('ended', onEnded)
-        document.removeEventListener('visibilitychange', onVisibility)
+        source.removeEventListener('mute', checkSoon)
+        source.removeEventListener('unmute', checkSoon)
+        document.removeEventListener('visibilitychange', checkSoon)
       }
     }
     source.addEventListener('ended', onEnded)
-    document.addEventListener('visibilitychange', onVisibility)
+    source.addEventListener('mute', checkSoon)
+    source.addEventListener('unmute', checkSoon)
+    document.addEventListener('visibilitychange', checkSoon)
     devices.set(kind, device)
     return device
   }
@@ -91,56 +160,103 @@ export const createNurseryCapture = (): NurseryCapture => {
     return devices.get(kind)
   }
 
+  const openDevice = async (kind: CaptureKind, { signal }: AbortController): Promise<Device> => {
+    for (;;) {
+      const renewal = renewals[kind]
+      const overtaken = (): boolean => renewals[kind] !== renewal
+      try {
+        await options.opening?.()
+        signal.throwIfAborted()
+        const source = takeOver(await options.open(kind))
+        if (!signal.aborted && !overtaken()) return adopt(kind, source)
+        source.stop()
+        signal.throwIfAborted()
+      } catch (cause) {
+        // The other camera may open where this one failed.
+        if (signal.aborted || !overtaken()) throw cause
+      }
+    }
+  }
+
+  /** The device, from the request already under way if there is one. */
+  const acquire = (kind: CaptureKind): Promise<Device> => {
+    const on = live(kind)
+    if (on) return Promise.resolve(on)
+    const waiting = pending.get(kind)
+    if (waiting) return waiting
+    clearTimeout(offTimer)
+    const { signal } = session
+    const opened = openDevice(kind, session)
+    // Refused at once when everything closes: a prompt may stay unanswered.
+    const request = new Promise<Device>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      opened.then(resolve, reject)
+    }).finally(() => {
+      if (pending.get(kind) === request) pending.delete(kind)
+      maybeOff()
+    })
+    pending.set(kind, request)
+    return request
+  }
+
   return {
-    borrow: async (kind, open, gone) => {
-      let device = live(kind)
-      if (!device) {
-        const source = await open()
-        device = live(kind)
-        // Two requests overlapped (one took too long). One device is enough.
-        if (device) source.stop()
-        else device = adopt(kind, source)
+    borrow: async (kind, gone) => {
+      const { signal } = session
+      let from = await acquire(kind)
+      // Closed, or renewed, in the moment between opening and here.
+      while (devices.get(kind) !== from) {
+        signal.throwIfAborted()
+        from = await acquire(kind)
       }
-      const from = device
+      signal.throwIfAborted()
       const track = from.source.clone()
-      from.copies.set(track, gone)
-      return {
-        track,
-        giveBack: () => {
-          track.stop()
-          if (from.copies.delete(track) && from.copies.size === 0) turnOff(kind, from)
-        }
+      const forget = (): void => track.removeEventListener('ended', onEnded)
+      const giveBack = (): void => {
+        forget()
+        track.stop()
+        if (from.copies.delete(track) && from.copies.size === 0) turnOff(kind, from)
       }
+      // Only this copy: the device may still be fine for the others.
+      const onEnded = (): void => {
+        if (!from.copies.has(track)) return
+        giveBack()
+        gone()
+      }
+      track.addEventListener('ended', onEnded)
+      from.copies.set(track, () => { forget(); gone() })
+      return { track, giveBack }
     },
     renew: kind => {
+      renewals[kind]++
+      repairs[kind] = { count: 0, notBefore: 0 }
       const device = devices.get(kind)
       if (device) stopForEveryone(kind, device)
     },
-    inUse: () => devices.size > 0
+    closeAll: () => {
+      const closing = session
+      session = new AbortController()
+      pending.clear()
+      closing.abort(new Error('Monitoring is off'))
+      for (const [kind, device] of [...devices]) {
+        for (const copy of device.copies.keys()) copy.stop()
+        device.copies.clear()
+        turnOff(kind, device)
+      }
+      maybeOff()
+    },
+    inUse
   }
 }
-
-/** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
-const takeOver = (opened: LocalVideoTrack | LocalAudioTrack): MediaStreamTrack => {
-  const source = opened.mediaStreamTrack.clone()
-  opened.stop()
-  return source
-}
-
-/** Opens a device for someone other than LiveKit, with the same settings. */
-export const borrowOpened = (
-  capture: NurseryCapture, kind: CaptureKind, open: () => Promise<LocalVideoTrack | LocalAudioTrack>, gone: () => void
-): Promise<Copy> => capture.borrow(kind, async () => takeOver(await open()), gone)
 
 /**
  * A copy for LiveKit to publish. LiveKit stops its tracks in several places (a
  * closed room, an unpublish), and each of them gives the copy back.
  */
-export const borrowForLiveKit = async <T extends LocalVideoTrack | LocalAudioTrack>(
-  capture: NurseryCapture, kind: CaptureKind, open: () => Promise<T>, gone: () => void
-): Promise<T> => {
+export const borrowForLiveKit = async (
+  capture: NurseryCapture, kind: CaptureKind, gone: () => void
+): Promise<LocalVideoTrack | LocalAudioTrack> => {
   const { LocalAudioTrack, LocalVideoTrack } = await import('livekit-client')
-  const copy = await borrowOpened(capture, kind, open, gone)
+  const copy = await capture.borrow(kind, gone)
   // `true`: LiveKit may not reopen the device by itself.
   const track = kind === 'video'
     ? new LocalVideoTrack(copy.track, undefined, true)
@@ -150,5 +266,5 @@ export const borrowForLiveKit = async <T extends LocalVideoTrack | LocalAudioTra
     stop()
     copy.giveBack()
   }
-  return track as T
+  return track
 }

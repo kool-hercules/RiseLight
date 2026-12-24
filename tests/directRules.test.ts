@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { generateKeyPairSync } from 'node:crypto'
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { signGrant } from '../netlify/functions/_lib/direct'
 import { checkGrant, fingerprintOf, GRANT_LIFETIME_MS, serverClock } from '../utils/direct/grant'
@@ -45,13 +45,25 @@ describe('a grant to stream', () => {
     }
   })
 
-  it("ends with a sitter's access, and never lasts longer than 12 hours", async () => {
+  it("ends with a sitter's access", async () => {
     const ends = new Date(at + 60_000)
     const sitter = signGrant(key, { ...claims, accessEndsAt: ends.toISOString() })
     expect((await checkGrant(sitter.grant, check))?.exp).toBe(ends.getTime())
     expect(await checkGrant(sitter.grant, { ...check, now: ends.getTime() })).toBeNull()
-    const long = signGrant(key, { ...claims, at: at + 60_000 })
-    expect(await checkGrant(long.grant, { ...check, now: at })).toBeNull()
+    expect(await checkGrant(grant, { ...check, now: at + GRANT_LIFETIME_MS - 1 })).not.toBeNull()
+  })
+
+  it('holds on an iPad whose own last word from our server is a little older', async () => {
+    expect(await checkGrant(grant, { ...check, now: at - 5_000 })).not.toBeNull()
+  })
+
+  it('holds only for its own connection, when it names one', async () => {
+    const payload = Buffer.from(JSON.stringify({ aud: 'stream', ...claims, session: 'one', exp: at + 1000_000 })).toString('base64url')
+    const privateKey = createPrivateKey({ key: Buffer.from(key, 'base64url'), format: 'der', type: 'pkcs8' })
+    const named = `${payload}.${sign('sha256', Buffer.from(payload), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`
+    expect(await checkGrant(named, { ...check, session: 'one' })).not.toBeNull()
+    expect(await checkGrant(named, { ...check, session: 'two' })).toBeNull()
+    expect(await checkGrant(named, check)).toBeNull()
   })
 
   it("reads our server's time from whichever clock has moved more", () => {

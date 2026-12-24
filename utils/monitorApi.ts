@@ -176,16 +176,18 @@ export const getMediaToken = (
 }, credential)
 
 /** Our server's word about this device's certificate, for a direct connection. */
-export const getDirectGrant = (
+export const getDirectGrant = async (
   credential: DeviceCredential, fingerprint: string, nurseryId?: string
-): Promise<{ grant: string; publicKey: string; at: number }> => request('/direct-grant', {
-  method: 'POST', body: JSON.stringify({ fingerprint, nurseryId })
-}, credential)
+): Promise<{ grant: string; publicKey: string }> => {
+  const answer = await request<{ enabled: false } | { enabled: true; grant: string; publicKey: string }>('/direct-grant', {
+    method: 'POST', body: JSON.stringify({ fingerprint, nurseryId })
+  }, credential)
+  if (!answer.enabled) throw new MonitorApiError(409, 'Direct streaming is off')
+  return answer
+}
 
-/** Which of these phones may still watch this nursery. */
-export const getDirectAccess = (credential: DeviceCredential, devices: string[]): Promise<{ allowed: string[] }> => request('/direct-access', {
-  method: 'POST', body: JSON.stringify({ devices })
-}, credential)
+/** The phones that may watch this nursery now. */
+export const getDirectAccess = (credential: DeviceCredential): Promise<{ devices: string[] }> => request('/direct-access', {}, credential)
 
 export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
 

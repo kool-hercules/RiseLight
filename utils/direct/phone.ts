@@ -9,7 +9,8 @@ import { arrivedOn, type Arrived } from './soundPath'
 
 /** From asking until connected; then it is given up. */
 export const LINK_LIMIT_MS = 8_000
-const REPEAT_OFFER_MS = 500
+/** The service takes 60 messages a minute from a phone. */
+const REPEAT_OFFER_MS = 1_000
 const HERE_MS = 1_000
 const RENEW_GRANT_MS = 30 * 60_000
 

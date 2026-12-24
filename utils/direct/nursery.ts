@@ -12,8 +12,17 @@ export const MAX_PHONES = 2
 export const CONNECT_LIMIT_MS = 10_000
 /** A phone says it is there every second. */
 export const GONE_AFTER_MS = 10_000
-/** How often our server is asked who may still watch, besides whenever something hints at a change. */
-export const RECHECK_MS = 60_000
+/** Quiet this long, it makes room for another phone that is asking. */
+export const YIELD_AFTER_MS = 3_000
+/** An older permission may have been withdrawn since: our server is asked again. */
+const RECENT_GRANT_MS = 60_000
+/**
+ * How often our server is asked who may still watch, besides whenever something
+ * hints at a change. Rarely: each time keeps its database awake for minutes.
+ */
+export const RECHECK_MS = 30 * 60_000
+const FIRST_RETRY_MS = 1_000
+const LONGEST_RETRY_MS = 30_000
 /** Close to what LiveKit is sent at 720p. */
 const VIDEO = { maxBitrate: 1_700_000, maxFramerate: 15 }
 const AUDIO = { maxBitrate: 48_000 }
@@ -32,8 +41,8 @@ export interface DirectNurseryOptions {
   wanted: () => boolean
   /** Copies of the camera and microphone; `gone` if a device stops. Throws if one won't open. */
   openMedia: (gone: () => void) => Promise<DirectMedia>
-  /** Which of these devices may still watch, by our server's word. */
-  stillAllowed: (devices: string[]) => Promise<string[]>
+  /** Every device that may watch now, by our server's word. */
+  allowed: () => Promise<string[]>
   /** The phones being streamed to. */
   onPhones: (devices: string[]) => void
 }
@@ -54,6 +63,8 @@ interface Session {
 export const createDirectNursery = (options: DirectNurseryOptions) => {
   const { nurseryId, signal } = options
   const sessions = new Map<string, Session>()
+  /** Never answered again, or an old offer could be sent a second time. */
+  const ended = new Set<string>()
   let closed = false
 
   const report = (): void => options.onPhones([...new Set([...sessions.values()].filter(({ media }) => media).map(({ device }) => device))])
@@ -61,6 +72,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const drop = (session: Session, tell = true): void => {
     if (sessions.get(session.id) !== session) return
     sessions.delete(session.id)
+    ended.add(session.id)
     clearTimeout(session.timers.connect)
     clearTimeout(session.timers.grant)
     if (tell) {
@@ -69,7 +81,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       } catch {
         // Already closing. The phone hears it from the service, or misses the sound.
       }
-      signal.send({ type: 'bye', session: session.id }, session.device)
+      signal.send({ type: 'bye', session: session.id })
     }
     // Off first: closing the connection must never keep the camera on.
     session.media?.giveBack()
@@ -101,7 +113,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       if (!media || session.media !== media) return
       session.media = null
       media.giveBack()
-      void openMedia(session).then(open => open ? sendTracks(session) : undefined).catch(() => drop(session))
+      void reopen(session)
     })
     if (sessions.get(session.id) !== session || !options.wanted()) {
       media.giveBack()
@@ -110,6 +122,20 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     }
     session.media = media
     return true
+  }
+
+  // The phone hears nothing meanwhile, and moves to LiveKit by itself.
+  const reopen = async (session: Session): Promise<void> => {
+    for (let wait = FIRST_RETRY_MS; sessions.get(session.id) === session; wait = Math.min(LONGEST_RETRY_MS, wait * 2)) {
+      try {
+        if (await openMedia(session)) await sendTracks(session)
+        return
+      } catch (cause) {
+        // Asking again after a refusal could put a prompt up in the night.
+        if (!options.wanted() || ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null)?.name))) return drop(session)
+        await new Promise(resolve => setTimeout(resolve, wait))
+      }
+    }
   }
 
   const hear = async (session: Session, data: unknown): Promise<void> => {
@@ -122,7 +148,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     } else if (message?.type === 'grant') {
       const { publicKey, now } = await options.identity()
       const fingerprint = await grantedTo.get(session)
-      const grant = await checkGrant(message.grant, { publicKey, kind: 'member', nursery: nurseryId, device: session.device, fingerprint, now: now() })
+      const grant = await checkGrant(message.grant, { publicKey, kind: 'member', nursery: nurseryId, device: session.device, session: session.id, fingerprint, now: now() })
       if (grant && sessions.get(session.id) === session) endWith(session, grant.exp, now())
     } else if (message?.type === 'bye') {
       drop(session, false)
@@ -131,19 +157,23 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   /** The certificate each session was allowed for. */
   const grantedTo = new WeakMap<Session, string>()
 
-  const refuse = (session: string, device: string, reason: Refusal): void => {
-    signal.send({ type: 'refused', session, reason }, device)
+  const refuse = (session: string, reason: Refusal): void => {
+    signal.send({ type: 'refused', session, reason })
   }
 
   const answer = async (device: string, offer: Extract<PhoneMessage, { type: 'offer' }>): Promise<void> => {
     const own = await options.identity()
-    const grant = await checkGrant(offer.grant, { publicKey: own.publicKey, kind: 'member', nursery: nurseryId, device, sdp: offer.sdp, now: own.now() })
-    if (!grant) return refuse(offer.session, device, 'grant')
-    if (closed || !options.wanted()) return refuse(offer.session, device, 'off')
+    const grant = await checkGrant(offer.grant, { publicKey: own.publicKey, kind: 'member', nursery: nurseryId, device, session: offer.session, sdp: offer.sdp, now: own.now() })
+    if (!grant) return refuse(offer.session, 'grant')
+    if (closed || !options.wanted()) return refuse(offer.session, 'off')
     if (sessions.has(offer.session)) return
     // A phone that asks again has lost its last connection, whatever this end thinks.
     for (const other of [...sessions.values()]) if (other.device === device) drop(other, false)
-    if (sessions.size >= MAX_PHONES) return refuse(offer.session, device, 'full')
+    if (sessions.size >= MAX_PHONES) {
+      const quiet = [...sessions.values()].find(({ connected, heardAt }) => connected && performance.now() - heardAt > YIELD_AFTER_MS)
+      if (quiet) drop(quiet)
+    }
+    if (sessions.size >= MAX_PHONES) return refuse(offer.session, 'full')
 
     const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', certificates: [own.certificate] })
     const session: Session = {
@@ -152,6 +182,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     sessions.set(session.id, session)
     grantedTo.set(session, grant.fingerprint)
     endWith(session, grant.exp, own.now())
+    if (own.now() - grant.at > RECENT_GRANT_MS) void recheck()
     const here = (): boolean => sessions.get(session.id) === session
     try {
       // Before the answer: with the camera on, a browser gives its real address
@@ -159,7 +190,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       try {
         if (!await openMedia(session)) return
       } catch {
-        refuse(session.id, device, 'camera')
+        refuse(session.id, 'camera')
         return drop(session, false)
       }
       report()
@@ -199,7 +230,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       if (!here()) return
       if (!hasAddress(sdp)) return drop(session)
       session.answer = { type: 'answer', session: session.id, sdp, grant: own.grant }
-      signal.send(session.answer, device)
+      signal.send(session.answer)
       session.timers.connect = setTimeout(() => { if (!session.connected) drop(session) }, CONNECT_LIMIT_MS)
     } catch {
       drop(session)
@@ -217,29 +248,34 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     if (message.type !== 'offer' || typeof message.session !== 'string' || typeof message.sdp !== 'string') return
     const known = sessions.get(message.session)
     if (known) {
-      if (known.device === from && known.answer) signal.send(known.answer, from)
+      if (known.device === from && known.answer) signal.send(known.answer)
       return
     }
     if (answering.has(message.session)) return
-    if (!options.wanted()) return refuse(message.session, from, 'off')
+    if (ended.has(message.session)) return refuse(message.session, 'grant')
+    if (!options.wanted()) return refuse(message.session, 'off')
     answering.add(message.session)
     // No identity (our server can't be reached): stay silent; the phone uses LiveKit.
     void answer(from, message).catch(() => undefined).finally(() => answering.delete(message.session))
   })
 
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
   /** Someone may have lost access: keep only the phones our server still names. */
-  const recheck = async (): Promise<void> => {
-    const devices = [...new Set([...sessions.values()].map(({ device }) => device))]
-    if (!devices.length) return
+  const recheck = async (retryIn = FIRST_RETRY_MS): Promise<void> => {
+    clearTimeout(retryTimer)
+    const asked = [...sessions.values()]
+    if (closed || !asked.length) return
     try {
-      const allowed = new Set(await options.stillAllowed(devices))
-      for (const session of [...sessions.values()]) {
-        if (devices.includes(session.device) && !allowed.has(session.device)) drop(session)
-      }
+      const allowed = new Set(await options.allowed())
+      for (const session of asked) if (!allowed.has(session.device)) drop(session)
     } catch (cause) {
       // This iPad itself was removed.
-      if ([401, 403].includes((cause as { status?: number }).status ?? 0)) dropAll()
-      // Offline: keep what was allowed. Every stream still ends with its grant.
+      if ([401, 403].includes((cause as { status?: number }).status ?? 0)) return dropAll()
+      // Offline: keep what was allowed, and ask until it is answered. Every
+      // stream still ends with its grant.
+      if (closed) return
+      clearTimeout(retryTimer)
+      retryTimer = setTimeout(() => { void recheck(Math.min(LONGEST_RETRY_MS, retryIn * 2)) }, retryIn)
     }
   }
   const recheckTimer = setInterval(() => { void recheck() }, RECHECK_MS)
@@ -254,12 +290,13 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const dropAll = (): void => { for (const session of [...sessions.values()]) drop(session) }
 
   return {
-    recheck,
+    recheck: (): void => { void recheck() },
     /** Monitoring was switched off, or the page closes. */
     close: (): void => {
       closed = true
       stopListening()
       clearInterval(recheckTimer)
+      clearTimeout(retryTimer)
       clearInterval(watchTimer)
       dropAll()
     }

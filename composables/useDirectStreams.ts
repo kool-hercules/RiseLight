@@ -19,7 +19,26 @@ export const useDirectStreams = (options: {
 }) => {
   /** The phones being streamed to, by device ID. */
   const phones = ref<string[]>([])
-  let running: { nurseryId: string; deviceId: string; nursery: DirectNursery; signal: OpenSignal<NurseryMessage, PhoneMessage> } | null = null
+  let running: { nurseryId: string; deviceId: string; nursery: DirectNursery; signal: OpenSignal<NurseryMessage, PhoneMessage>; sayReady: () => void } | null = null
+
+  // Until an attempt fails, there is no reason to think it won't work.
+  let cameraWorks = true
+  const captureWorks = (works: boolean): void => {
+    if (cameraWorks === works) return
+    cameraWorks = works
+    running?.sayReady()
+  }
+  const openMedia = async (gone: () => void): Promise<DirectMedia> => {
+    try {
+      const media = await options.openMedia(gone)
+      captureWorks(true)
+      return media
+    } catch (cause) {
+      // Switched off meanwhile is not a failure.
+      if (options.wanted()) captureWorks(false)
+      throw cause
+    }
+  }
 
   const stop = (): void => {
     const stopping = running
@@ -35,28 +54,46 @@ export const useDirectStreams = (options: {
     stop()
     // Without WebRTC certificates (or the connection service), LiveKit alone.
     if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return
-    const signal = openNurserySignal(credential, nurseryId, () => { void running?.nursery.recheck() })
-    if (!signal) return
+    let nursery: DirectNursery | null = null
+    let said: boolean | null = null
+    // A phone may still ask when told no: this is only a hint, so nothing waits for it.
+    const sayReady = (again = false): void => {
+      void identity.get().then(() => cameraWorks, () => false).then(ready => {
+        if (running?.nursery !== nursery || (ready === said && !again)) return
+        if (signal?.send({ type: 'direct', ready })) said = ready
+      })
+    }
     const identity = createIdentity(fingerprint => getDirectGrant(credential, fingerprint))
-    const nursery = createDirectNursery({
+    const signal = openNurserySignal(credential, nurseryId, {
+      welcome: () => {
+        sayReady(true)
+        nursery?.recheck()
+      },
+      accessChanged: () => nursery?.recheck()
+    })
+    if (!signal) return
+    const own: DirectNursery = createDirectNursery({
       nurseryId,
       signal,
       identity: identity.get,
-      wanted: () => options.wanted() && running?.nursery === nursery,
-      openMedia: options.openMedia,
-      stillAllowed: async devices => (await getDirectAccess(credential, devices)).allowed,
-      onPhones: devices => { if (running?.nursery === nursery) phones.value = devices }
+      wanted: () => options.wanted() && running?.nursery === own,
+      openMedia,
+      allowed: async () => (await getDirectAccess(credential)).devices,
+      onPhones: devices => { if (running?.nursery === own) phones.value = devices }
     })
-    running = { nurseryId, deviceId: credential.deviceId, nursery, signal }
-    // Ready before the first phone asks.
-    void identity.get().catch(() => undefined)
+    nursery = own
+    running = { nurseryId, deviceId: credential.deviceId, nursery: own, signal, sayReady }
+    // Its grant is then here before the first phone asks.
+    sayReady()
   }
 
   return {
     phones: readonly(phones),
     start,
     stop,
+    /** The camera and microphone opened, or didn't, for whoever asked. */
+    captureWorks,
     /** LiveKit closed the room or is reconnecting, which is how a removed phone looks from here. */
-    recheck: (): void => { void running?.nursery.recheck() }
+    recheck: (): void => { running?.nursery.recheck() }
   }
 }
