@@ -319,6 +319,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `quiet 36` | A silent room for 36 minutes, half of it with the app in the background, then `no-packets` |
 | `outage` | No network for 45s, twice, and for 150s: alarms, and the sound comes back by itself |
 | `broken-sound` | 27s lost, 1.5s heard, over and over: alarms, and moments of sound don't stop it |
+| `call` | The app is told of a phone call while nothing arrives: no alarm or rejoin until it ends, then both |
 | `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
 | `rules` | Mute, switching, naming, nursery mute, Background sound off, removal |
 

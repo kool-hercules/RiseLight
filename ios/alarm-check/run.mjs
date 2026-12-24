@@ -111,12 +111,14 @@ const prepareApp = () => {
 const device = prepareApp()
 const shim = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'shim.dylib')
 cleanup.push(() => rmSync(join(shim, '..'), { recursive: true }))
-execFileSync('xcrun', ['--sdk', 'iphonesimulator', 'clang', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios15.0-simulator`, '-dynamiclib', '-fobjc-arc', '-framework', 'Foundation', join(HERE, 'shim.m'), '-o', shim])
+execFileSync('xcrun', ['--sdk', 'iphonesimulator', 'clang', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios15.0-simulator`, '-dynamiclib', '-fobjc-arc', '-framework', 'Foundation', '-framework', 'AVFAudio', join(HERE, 'shim.m'), '-o', shim])
 const dropFlag = join(shim, '../drop')
 /** Loses the audio packets on their way into the phone; everything stays connected. */
 const losePackets = lose => lose ? writeFileSync(dropFlag, '') : rmSync(dropFlag, { force: true })
 /** Loses everything the phone receives over UDP, like a network outage that spares signaling. */
 const cutNetwork = cut => cut ? writeFileSync(`${dropFlag}-udp`, '') : rmSync(`${dropFlag}-udp`, { force: true })
+/** Tells the app that a phone call began or ended. */
+const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag } })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
@@ -308,6 +310,24 @@ const CHECKS = {
     expect('27 s lost, 1.5 s heard, for 3 minutes: alarm within 90 s', first !== null && first - from <= 90_000, first === null ? 'none' : `after ${seconds(first - from)}`)
     expect('moments of sound do not stop it', !statuses.some(status => status.at > first && !status.alerting))
     await clears('steady sound', Date.now())
+  },
+  // Only what iOS tells the app about a call; a real one needs a real iPhone.
+  async call() {
+    await openNursery(ROOMS.first)
+    start()
+    await hearing()
+    await wait(5000)
+    phoneCall(true)
+    await wait(1000)
+    const joined = joins
+    losePackets(true)
+    await quiet('nothing arrives during a call', 70_000)
+    expect('no rejoin during a call', joins === joined, `(${joins - joined} rejoins)`)
+    phoneCall(false)
+    await alarms('still nothing after the call', Date.now(), 28, 38)
+    expect('rejoins after the call', joins > joined, `(${joins - joined} rejoins)`)
+    losePackets(false)
+    await clears('sound again', Date.now())
   },
   async rules() {
     command('setBackgroundAudio', { enabled: true })

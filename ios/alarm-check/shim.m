@@ -1,5 +1,6 @@
 // Loaded into the app by run.mjs, in the simulator only. The app itself is
 // unchanged.
+#import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <sys/socket.h>
@@ -45,7 +46,28 @@ static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
     __attribute__((section("__DATA,__interpose"))) = { (const void *)replacement, (const void *)original };
 INTERPOSE(checked_recvmsg, recvmsg)
 
-// 2. With a VPN on the Mac,
+// 2. While the same name with "-call" exists, the app is told that a phone call
+// interrupted its audio, as iOS would; when it goes, that the call ended. The
+// audio itself is not touched, which a real call would do.
+__attribute__((constructor)) static void simulateCalls(void) {
+    static dispatch_source_t timer;
+    static BOOL inCall;
+    if (!getenv("ALARM_CHECK_DROP")) return;
+    NSString *flag = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-call"];
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        BOOL now = access(flag.fileSystemRepresentation, F_OK) == 0;
+        if (now == inCall) return;
+        inCall = now;
+        [NSNotificationCenter.defaultCenter postNotificationName:AVAudioSessionInterruptionNotification object:AVAudioSession.sharedInstance userInfo:@{
+            AVAudioSessionInterruptionTypeKey: @(now ? AVAudioSessionInterruptionTypeBegan : AVAudioSessionInterruptionTypeEnded)
+        }];
+    });
+    dispatch_resume(timer);
+}
+
+// 3. With a VPN on the Mac,
 // WebRTC in a simulator offers nothing but the VPN's address, which can't reach
 // a server on the same Mac. This tells it to leave the VPN out.
 
