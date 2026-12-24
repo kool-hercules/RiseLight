@@ -52,6 +52,8 @@ export default endpoint(async (request, context) => {
     room: nursery.room_name,
     canPublish: device.kind === 'nursery',
     canPublishData: device.kind === 'nursery',
+    // To say how its camera and microphone are (_lib/presence.ts).
+    canUpdateOwnMetadata: device.kind === 'nursery',
     canSubscribe: device.kind === 'member'
   })
 

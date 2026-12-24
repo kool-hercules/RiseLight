@@ -29,6 +29,7 @@
       :identifying="identifying ?? false"
       :color="clockStyle.color"
       :opacity="clockStyle.opacity"
+      :drift="driftTransform"
     />
 
     <!-- Status badges: tiny and dim so they never wake anyone. -->
@@ -89,6 +90,8 @@ const drift = computed(() => {
   return { x: wobble(12.9898), y: wobble(78.233) }
 })
 
+const driftTransform = computed(() => `translate(${drift.value.x}px, ${drift.value.y}px)`)
+
 const clockStyle = computed(() => {
   if (props.isLit || props.isPreview) {
     return {
@@ -99,7 +102,7 @@ const clockStyle = computed(() => {
   return {
     color: '#ffffff',
     opacity: '0.18',
-    transform: `translate(${drift.value.x}px, ${drift.value.y}px)`
+    transform: driftTransform.value
   }
 })
 

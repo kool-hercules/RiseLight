@@ -27,6 +27,7 @@ interface Props {
   monitorError?: string | null
   monitorStatus?: NurseryStatus | null
   needsCapture?: boolean
+  captureFailed?: boolean
   captureHelp?: string | null
 }
 
@@ -201,6 +202,7 @@ const updatePreviewColor = (event: Event) => {
           :publisher-error="monitorError"
           :status="monitorStatus"
           :needs-capture="needsCapture"
+          :capture-failed="captureFailed"
           :capture-help="captureHelp"
           @allow-capture="emit('allow-capture')"
           @update-enabled="enabled => emit('update-toggle', 'monitorEnabled', enabled)"

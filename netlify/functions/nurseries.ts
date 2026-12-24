@@ -1,52 +1,73 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
-import { query } from './_lib/db'
+import { query, transaction } from './_lib/db'
 import { closeRooms, tellNursery } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type AuthContext } from './_lib/server'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { nurseryPresence } from './_lib/presence'
+import { DEFAULT_NURSERY_NAME } from '../../utils/nurseryNames'
 import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type RemovedNursery } from '../../types/monitor'
 
 /**
  * A nursery device names its own room: whoever stands at it can already pair
  * and remove phones there. rename_nursery() (0004) is for members only, so this
- * is its nursery twin, household locked first like every family function.
- * False when another nursery in the family has the name.
+ * is its nursery twin. The family is locked in a statement of its own: the next
+ * one then sees a name another device took while this one waited.
+ *
+ * `ifUnnamed` is the device naming itself. It never replaces a name somebody
+ * chose, "Nursery" included, nor names a room this device was moved into.
  */
-const renameOwn = async ({ device }: AuthContext, displayName: string): Promise<boolean> => {
-  const renamed = await query<{ id: string }>(
-    `with family as materialized (
-       select id from households where id = $2 and deleted_at is null for update
-     ), previous as (
-       select n.id, n.display_name from monitors n join family on family.id = n.household_id
-        where n.removed_at is null
-          and n.id = (select d.monitor_id from devices d where d.id = $1 and d.kind = 'nursery' and d.revoked_at is null)
-          and not exists (
-            select 1 from monitors other
-             where other.household_id = n.household_id and other.removed_at is null and other.id <> n.id
-               and lower(other.display_name) = lower($3)
-          )
+const renameOwn = async ({ device }: AuthContext, displayName: string, ifUnnamed: boolean): Promise<string> => {
+  const [, [nursery]] = await transaction([
+    ['select 1 from households where id = $1 and deleted_at is null for update', [device.household_id]],
+    [`with own as materialized (
+       select n.id, n.display_name,
+              exists (
+                select 1 from monitors other
+                 where other.household_id = n.household_id and other.removed_at is null and other.id <> n.id
+                   and lower(other.display_name) = lower($3)
+              ) as taken,
+              $4::boolean and (n.display_name <> $5 or exists (
+                select 1 from family_events e
+                 where e.kind in ('nursery_renamed', 'nursery_added', 'nursery_replaced') and e.detail->>'nurseryId' = n.id::text
+              )) as kept
+         from devices d
+         join households h on h.id = d.household_id and h.deleted_at is null
+         join monitors n on n.id = d.monitor_id and n.household_id = d.household_id and n.removed_at is null
+        where d.id = $1 and d.household_id = $2 and d.kind = 'nursery' and d.revoked_at is null
+     ), renamed as (
+       update monitors n set display_name = $3 from own where n.id = own.id and not own.taken and not own.kept returning n.id
      ), logged as (
        insert into family_events (household_id, actor_device_id, kind, detail)
-       select $2, $1, 'nursery_renamed', jsonb_build_object('nurseryId', id, 'from', display_name, 'to', $3::text) from previous
+       select $2, $1, 'nursery_renamed', jsonb_build_object('nurseryId', own.id, 'from', own.display_name, 'to', $3::text)
+         from own join renamed on renamed.id = own.id
      )
-     update monitors n set display_name = $3 from previous where n.id = previous.id returning n.id`,
-    [device.id, device.household_id, displayName]
-  )
-  return renamed.length > 0
+     select display_name, taken, kept from own`,
+    [device.id, device.household_id, displayName, ifUnnamed, DEFAULT_NURSERY_NAME]]
+  ]) as [unknown, { display_name: string; taken: boolean; kept: boolean }[]]
+  if (!nursery) throw new HttpError(404, NURSERY_NOT_FOUND)
+  if (nursery.kept) return nursery.display_name
+  if (nursery.taken) throw new HttpError(409, NURSERY_NAME_TAKEN)
+  return displayName
 }
 
 /** "Which iPad is this?": its device shows its name large for a moment. */
-const identify = async (auth: AuthContext, nurseryId: string): Promise<Response> => {
+const identify = async (auth: AuthContext, nurseryId: string): Promise<IdentifiedNursery> => {
   await enforceRateLimit(`nursery-identify:${auth.device.id}`, 20, 300)
   const nursery = await requireNursery(auth, nurseryId)
-  const online = (await nurseryPresence(auth.device.household_id, [nursery])).get(nursery.id)?.online
-  const shown = online !== false && await tellNursery(nursery.room_name, { displayName: nursery.display_name, identify: crypto.randomUUID() })
-  return json({ shown } satisfies IdentifiedNursery)
+  const presence = (await nurseryPresence(auth.device.household_id, [nursery])).get(nursery.id)
+  if (!presence || presence.online === null) return { shown: false, reason: 'unknown' }
+  if (!presence.online) return { shown: false, reason: 'off' }
+  // Every page that can show its name also says how its camera is.
+  if (!presence.capture) return { shown: false, reason: 'old' }
+  return await tellNursery(nursery.room_name, { displayName: nursery.display_name, identify: crypto.randomUUID() })
+    ? { shown: true }
+    : { shown: false, reason: 'unknown' }
 }
 
 // GET    /nurseries      the rooms this device may watch (a nursery device: its own)
 // POST   /nurseries/:id  { displayName } renames one (owner or admin; a nursery device: its own)
+//                        { displayName, ifUnnamed: true } from a nursery device naming itself
 //                        { identify: true } makes its device show its name (anyone who may watch it)
 // DELETE /nurseries/:id  removes one, with its device's access (owner or admin)
 export default endpoint(async request => {
@@ -56,15 +77,15 @@ export default endpoint(async request => {
     const auth = await authenticate(request)
     const nurseryId = routeId(request, 'nurseries')
     if (!isUuid(nurseryId)) throw new HttpError(400, 'Nursery ID required')
-    const body = await readJson<{ displayName?: string; identify?: unknown }>(request)
-    if (body.identify === true) return identify(auth, nurseryId)
+    const body = await readJson<{ displayName?: string; ifUnnamed?: unknown; identify?: unknown }>(request)
+    if (body.identify === true) return json(await identify(auth, nurseryId))
 
     const own = auth.device.kind === 'nursery' && auth.device.monitor_id === nurseryId.toLowerCase()
     if (!own && !can(auth.actor, 'nursery.manage')) throw new HttpError(403, 'This device cannot perform that action')
-    const displayName = validName(body.displayName)
+    let displayName = validName(body.displayName)
     await enforceRateLimit(`nursery-rename:${auth.device.id}`, 30, 3600)
     if (own) {
-      if (!await renameOwn(auth, displayName)) throw new HttpError(409, NURSERY_NAME_TAKEN)
+      displayName = await renameOwn(auth, displayName, body.ifUnnamed === true)
     } else {
       try {
         await query('select rename_nursery($1, $2, $3)', [auth.device.id, nurseryId, displayName])
@@ -118,7 +139,7 @@ export default endpoint(async request => {
     nurseries: nurseries.map(nursery => ({
       id: nursery.id,
       displayName: nursery.display_name,
-      ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null })
+      ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null, capture: null })
     }))
   })
 })

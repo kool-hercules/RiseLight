@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useCodeEntry, useSteady } from '../../composables/useCodeEntry'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
+import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { isInPersonRequest } from '../../utils/pairingSlot'
 import FamilyInvites from '../family/FamilyInvites.vue'
 import FamilyPeople from '../family/FamilyPeople.vue'
@@ -20,6 +21,8 @@ defineProps<{ enabled: boolean }>()
 const emit = defineEmits<{ 'open-section': [id: 'nurseries'] }>()
 
 const family = useMonitorFamily()
+// Not while this device is still being put back in its family's place.
+const identity = useNurseryIdentity()
 
 const isParentDevice = computed(() => {
   const role = family.credential.value?.role
@@ -38,7 +41,7 @@ const decide = async (id: string, action: 'approve' | 'reject', code?: string): 
 
 <template>
   <div class="settings-section">
-    <template v-if="family.credential.value && (enabled || isParentDevice)">
+    <template v-if="family.credential.value && !identity.unfinished.value && (enabled || isParentDevice)">
       <FamilyInvites v-if="isParentDevice" @changed="family.refresh" />
       <PairingSlot v-else />
 

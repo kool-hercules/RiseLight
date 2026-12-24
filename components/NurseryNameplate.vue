@@ -12,20 +12,25 @@ defineProps<{
   identifying: boolean
   color: string
   opacity: string
+  /** The idle clock's few pixels, lit or not: this text is larger and stays all night. */
+  drift?: string
 }>()
 </script>
 
 <template>
-  <div class="nameplate" :style="{ color, opacity }" role="status" data-testid="nameplate" :data-tone="status.tone">
+  <div class="nameplate" :style="{ color, opacity, transform: drift }" role="status" data-testid="nameplate" :data-tone="status.tone">
     <p v-if="name" class="nameplate__name">{{ name }}</p>
     <p class="nameplate__title" :class="{ 'nameplate__title--attention': status.tone === 'attention' }">
       <span class="nameplate__dot" :class="`nameplate__dot--${status.tone}`" aria-hidden="true" />{{ status.title }}
     </p>
     <p class="nameplate__detail" :class="{ 'nameplate__detail--attention': status.tone === 'attention' }">{{ status.detail }}</p>
   </div>
-  <div v-if="identifying" class="identify" :style="{ color }" role="alert" data-testid="identify">
-    <p class="identify__lead">This is</p>
-    <p class="identify__name">{{ name ?? 'this nursery' }}</p>
+  <div v-if="identifying" class="identify" role="alert" data-testid="identify">
+    <!-- As dim as the clock: the size is what makes it readable. -->
+    <div :style="{ color, opacity }">
+      <p class="identify__lead">This is</p>
+      <p class="identify__name">{{ name ?? 'this nursery' }}</p>
+    </div>
   </div>
 </template>
 
@@ -40,7 +45,7 @@ defineProps<{
   font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
   line-height: 1.15;
   pointer-events: none;
-  transition: opacity 1s ease, color 1s ease;
+  transition: transform 2s ease, opacity 1s ease, color 1s ease;
 }
 .nameplate__name {
   font-size: clamp(1.75rem, 6vmin, 3.5rem);
@@ -74,8 +79,8 @@ defineProps<{
   font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
   pointer-events: none;
 }
-.identify__lead { font-size: clamp(1.25rem, 4vmin, 2.5rem); opacity: 0.6; }
-.identify__name { font-size: clamp(3rem, 15vmin, 10rem); font-weight: 700; line-height: 1.05; opacity: 0.55; overflow-wrap: anywhere; }
+.identify__lead { font-size: clamp(1.25rem, 4vmin, 2.5rem); }
+.identify__name { font-size: clamp(3rem, 15vmin, 10rem); font-weight: 700; line-height: 1.05; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   .nameplate { transition: none; }

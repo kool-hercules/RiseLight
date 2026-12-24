@@ -1,29 +1,116 @@
 import { Capacitor } from '@capacitor/core'
+import { MonitorAudio, usesNativeMonitorAudio } from './nativeMonitorAudio'
 import type { CapturePermission } from './nurseryStatus'
-import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from './safeStorage'
+import { getBrowserStorage, safeGetItem, safeSetItem } from './safeStorage'
 
-const STORAGE_KEY = 'riselight-capture-allowed'
+// Whether the camera and microphone would open with nobody here to tap Allow.
+//
+// Safari and Home Screen apps forget. After a capture ends, iOS asks again for
+// a request made without a tap once 1 minute has passed, and drops the
+// permission after 10, unless the site is set to Allow. Worse, for those 10
+// minutes the browser answers "granted" either way, across reloads too. So its
+// answer counts only once the last capture is longer ago than that.
+// https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/UserMediaPermissionRequestManagerProxy.cpp
+// (hasGrantedRequest, captureStateChanged, watchdogTimerFired)
+export const PERMISSION_LAPSES_MS = 11 * 60_000
 
-// The iOS and Android apps get permission from the system, once, and their web
-// view can't tell us, so the last time it worked is the best answer. A website
-// may be asked again after every reload, so there it proves nothing.
-export const rememberCapture = (allowed: boolean): void => {
-  if (!Capacitor.isNativePlatform()) return
-  if (allowed) safeSetItem(getBrowserStorage(), STORAGE_KEY, '1')
-  else safeRemoveItem(getBrowserStorage(), STORAGE_KEY)
+const STORAGE_KEY = 'riselight-capture-v1'
+interface Memory {
+  /** It has opened here before. */
+  allowed: boolean
+  /** When a camera or microphone was last closed; null if never. */
+  closedAt: number | null
+  /** One is open now, or was when the page went away. */
+  open: boolean
+  /** The permission outlived WebKit's 10 minutes, so it is a lasting one. */
+  lasting: boolean
 }
 
-/** Whether the camera and microphone would open without anyone tapping Allow. Never prompts. */
-export const capturePermission = async (): Promise<CapturePermission> => {
-  if (Capacitor.isNativePlatform() && safeGetItem(getBrowserStorage(), STORAGE_KEY) === '1') return 'ready'
+const read = (): Memory => {
   try {
+    const value = JSON.parse(safeGetItem(getBrowserStorage(), STORAGE_KEY) ?? '{}') as Partial<Memory>
+    return {
+      allowed: value.allowed === true,
+      closedAt: typeof value.closedAt === 'number' ? value.closedAt : null,
+      open: value.open === true,
+      lasting: value.lasting === true
+    }
+  } catch {
+    return { allowed: false, closedAt: null, open: false, lasting: false }
+  }
+}
+let memory: Memory | null = null
+const remember = (change: Partial<Memory>): void => {
+  memory = { ...(memory ?? recall()), ...change }
+  safeSetItem(getBrowserStorage(), STORAGE_KEY, JSON.stringify(memory))
+}
+// Still "open" from an earlier page: that capture ended when the page did.
+const recall = (): Memory => {
+  if (memory) return memory
+  const stored = read()
+  memory = stored.open ? { ...stored, open: false, closedAt: Date.now() } : stored
+  return memory
+}
+/** Tests reload the page through this seam. */
+export const forgetCaptureMemoryForTests = (): void => {
+  memory = null
+  checkedAt = null
+}
+
+// WebKit's timer stops while the iPad sleeps or shows another app, so only time
+// spent awake counts. After a gap, or a reload, the wait starts over.
+const AWAKE_GAP_MS = 3 * 60_000
+let checkedAt: number | null = null
+const lapsed = (now: number): boolean => {
+  const { open, closedAt } = recall()
+  if (open) return false
+  if (closedAt === null) return true
+  const awake = checkedAt !== null && now - checkedAt < AWAKE_GAP_MS
+  if (!awake && now > closedAt) remember({ closedAt: now })
+  checkedAt = now
+  return awake && now - closedAt >= PERMISSION_LAPSES_MS
+}
+
+export const captureOpened = (): void => remember({ allowed: true, open: true })
+export const captureClosed = (): void => { if (recall().open) remember({ open: false, closedAt: Date.now() }) }
+export const captureRefused = (): void => remember({ allowed: false, lasting: false })
+
+/** Safari, Home Screen apps and every other browser on iOS. Not Chrome or Edge elsewhere. */
+const isWebKit = (): boolean => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent)
+
+const nativePermission = async (): Promise<CapturePermission> => {
+  // The iOS app is asked about once, by the system, which can be asked in turn.
+  if (usesNativeMonitorAudio()) {
+    const { camera, microphone } = await MonitorAudio.getCapturePermission()
+    if (camera === 'denied' || microphone === 'denied') return 'blocked'
+    return camera === 'granted' && microphone === 'granted' ? 'ready' : 'ask'
+  }
+  // The Android app has no such answer.
+  return recall().allowed ? 'unsure' : 'ask'
+}
+
+/** Never prompts. 'ready' is a promise, so anything less certain is not that. */
+export const capturePermission = async (now = Date.now()): Promise<CapturePermission> => {
+  try {
+    if (Capacitor.isNativePlatform()) return await nativePermission()
     const states = await Promise.all(['camera', 'microphone'].map(async name =>
       (await navigator.permissions.query({ name: name as PermissionName })).state))
-    if (states.includes('denied')) return 'blocked'
-    return states.every(state => state === 'granted') ? 'ready' : 'ask'
+    if (states.includes('denied')) {
+      remember({ lasting: false })
+      return 'blocked'
+    }
+    const { allowed, lasting } = recall()
+    if (!states.every(state => state === 'granted')) {
+      if (lasting) remember({ lasting: false })
+      return allowed ? 'unsure' : 'ask'
+    }
+    if (!isWebKit() || lasting) return 'ready'
+    if (!lapsed(now)) return 'unsure'
+    remember({ lasting: true })
+    return 'ready'
   } catch {
-    // A browser that can't say: find out while someone is here.
-    return 'ask'
+    // A browser that can't say.
+    return recall().allowed ? 'unsure' : 'ask'
   }
 }
 
@@ -32,12 +119,21 @@ const isStandalone = (): boolean =>
 const isAppleTouch = (): boolean =>
   /iPad|iPhone/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 
-/** Where to undo a refusal, once the browser no longer asks. */
-export const blockedCaptureHelp = (): string => {
-  if (Capacitor.isNativePlatform()) return 'If nothing is asked, turn on Camera and Microphone for RiseLight in the Settings app.'
-  if (isStandalone()) return 'If nothing is asked, close RiseLight completely, open it again, and tap Allow.'
-  if (isAppleTouch()) return 'If nothing is asked, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Then reload.'
-  return 'If nothing is asked, allow the camera and microphone for this site in the browser, then reload.'
+/** How to get a permission that lasts, or undo a refusal the browser no longer asks about. */
+export const captureHelp = (capture: CapturePermission): string | null => {
+  if (capture === 'ready') return null
+  if (Capacitor.isNativePlatform()) {
+    return capture === 'blocked' ? 'If nothing is asked, turn on Camera and Microphone for RiseLight in the Settings app.' : null
+  }
+  if (isStandalone() && isAppleTouch()) {
+    return capture === 'blocked'
+      ? 'If nothing is asked, close RiseLight completely, open it again, and tap Allow.'
+      : 'From the Home Screen, the iPad may ask again each time, and somebody here has to tap Allow. The RiseLight iPad app asks only once.'
+  }
+  if (isWebKit()) {
+    return 'To make it last, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Leave RiseLight open: it says Ready once the permission has lasted 10 minutes.'
+  }
+  return capture === 'blocked' ? 'If nothing is asked, allow the camera and microphone for this site in the browser, then reload.' : null
 }
 
 /**

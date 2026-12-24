@@ -189,6 +189,10 @@ export const renameNursery = (
 )
 
 /** "Which iPad is this?": its device shows its name large for a moment. */
+/** A nursery device naming itself. Answers with the name it has: somebody may have chosen one. */
+export const nameNursery = (id: string, displayName: string, credential: DeviceCredential): Promise<{ nursery: { id: string; displayName: string } }> =>
+  request(`/nurseries/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ displayName, ifUnnamed: true }) }, credential)
+
 export const identifyNursery = (id: string, credential: DeviceCredential): Promise<IdentifiedNursery> =>
   request(`/nurseries/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ identify: true }) }, credential)
 

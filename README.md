@@ -133,11 +133,22 @@ name and state on the light: ready, streaming, or what needs attention. The
 camera and microphone stay off until a parent opens the live view. If they can't
 start, both the light and the waiting phone say so.
 
-On an iPad, add RiseLight to the Home Screen before setting it up. Safari can
-erase what a website saved, this setup included, after
-[seven days without a tap](https://webkit.org/tracking-prevention/). An iPad may
-ask for the camera again after RiseLight is reopened, so check the light says
-**Ready**.
+**Ready** means a parent can start the camera without anybody touching the
+device. How long a permission lasts depends on how RiseLight is opened on the
+iPad, best first:
+
+- **The iPad app** keeps its setup and is asked once. If Camera or Microphone is
+  later turned off in iOS Settings, the light says so.
+- **Safari** asks again soon after the camera closes, unless Camera and
+  Microphone are set to **Allow** in Website Settings (the page button beside
+  the address). The light says "Camera may not start" until the permission has
+  outlasted Safari's short memory, about 11 minutes with RiseLight open. Safari can
+  also erase the setup after
+  [seven days without a tap](https://webkit.org/tracking-prevention/).
+- **The Home Screen version** is safe from that erasure, but some iOS versions
+  ask for the camera again. Trust it only while the light says **Ready**.
+
+A browser that can't report its permissions never says Ready.
 
 A family can have several nurseries, each with its own device:
 

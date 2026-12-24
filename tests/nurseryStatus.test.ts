@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parsePairingPayload } from '../utils/monitorSecurity'
 import { isUnnamedNursery, nurseryNameIn, suggestNurseryName, withNurseryName } from '../utils/nurseryNames'
 import { parseNurseryNews } from '../utils/nurseryNews'
-import { decodeCapture, encodeCapture, nurseryStatus, phonesWatching, presenceLabel, type NurseryStatusInput } from '../utils/nurseryStatus'
+import { decodeCapture, encodeCapture, isReady, nurseryStatus, phonesWatching, presenceLabel, type NurseryStatusInput } from '../utils/nurseryStatus'
 
 const idle: NurseryStatusInput = {
   setUp: true, connection: 'connected', viewerCount: 0, publishing: false, capture: 'ready', phones: 1, error: null
@@ -14,8 +14,9 @@ describe('what a nursery says about itself', () => {
     expect(say({})).toMatchObject({ tone: 'ready', title: 'Ready' })
     expect(say({}).detail).toContain('off')
     for (const broken of [
-      { setUp: false }, { capture: 'ask' }, { capture: 'blocked' }, { phones: 0 },
-      { failed: true, viewerCount: 1 }, { connection: 'offline' }, { connection: 'connecting' }, { connection: 'reconnecting' }, { connection: 'error' }
+      { setUp: false }, { capture: 'ask' }, { capture: 'unsure' }, { capture: 'blocked' }, { phones: 0 }, { phones: null },
+      // The setup check failed, or the microphone was taken, and nobody is watching.
+      { failed: true }, { failed: true, viewerCount: 1 }, { asking: true }, { connection: 'offline' }, { connection: 'connecting' }, { connection: 'reconnecting' }, { connection: 'error' }
     ] as Partial<NurseryStatusInput>[]) {
       expect(say(broken).tone, JSON.stringify(broken)).toBe('attention')
     }
@@ -24,6 +25,10 @@ describe('what a nursery says about itself', () => {
   it('says streaming only while the camera and microphone are being sent', () => {
     expect(say({ viewerCount: 2, publishing: true })).toMatchObject({ tone: 'live', title: 'Streaming' })
     expect(say({ viewerCount: 1 }).tone).toBe('attention')
+    // The tracks outlive a dropped connection, and a silenced one looks live.
+    for (const broken of [{ connection: 'reconnecting' }, { connection: 'offline' }, { connection: 'connecting' }, { failed: true }] as const) {
+      expect(say({ viewerCount: 1, publishing: true, ...broken }).tone, JSON.stringify(broken)).toBe('attention')
+    }
   })
 
   it('names the permission, not the error it caused', () => {
@@ -39,10 +44,21 @@ describe('what a nursery says about itself', () => {
 describe('on or off, on the phone', () => {
   const now = Date.parse('2026-12-24T12:00:00Z')
   it('never makes a device that is off, or unknown, look ready', () => {
-    expect(presenceLabel({ online: true }, now)).toBe('On')
-    expect(presenceLabel({ online: false, lastSeenAt: '2026-12-24T11:55:00Z' }, now)).toBe('Off · last seen 5 min ago')
-    expect(presenceLabel({ online: false, lastSeenAt: null }, now)).toBe('Off')
-    expect(presenceLabel({ online: null, lastSeenAt: null }, now)).toBe('Can’t check right now')
+    // From before it said how its camera is.
+    expect(presenceLabel({ online: true }, false, now)).toBe('On')
+    expect(presenceLabel({ online: true, capture: 'ready' }, false, now)).toBe('Ready')
+    for (const capture of ['ask', 'unsure', 'blocked', 'failed'] as const) {
+      expect(presenceLabel({ online: true, capture }, false, now)).toMatch(/^On · /)
+      expect(isReady({ online: true, capture })).toBe(false)
+    }
+    // The last check failed.
+    expect(presenceLabel({ online: true, capture: 'ready' }, true, now)).toBe('Can’t check right now')
+    expect(isReady({ online: true, capture: 'ready' }, true)).toBe(false)
+    expect(isReady({ online: true })).toBe(false)
+    expect(isReady({ online: true, capture: 'ready' })).toBe(true)
+    expect(presenceLabel({ online: false, lastSeenAt: '2026-12-24T11:55:00Z' }, false, now)).toBe('Off · last seen 5 min ago')
+    expect(presenceLabel({ online: false, lastSeenAt: null }, false, now)).toBe('Off')
+    expect(presenceLabel({ online: null, lastSeenAt: null }, false, now)).toBe('Can’t check right now')
   })
 })
 

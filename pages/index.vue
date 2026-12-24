@@ -50,6 +50,7 @@
       :monitor-viewer-count="monitorPublisher.viewerCount.value"
       :sound-icon="playingSoundIcon"
       :needs-capture="needsCapture"
+      :capture-failed="monitorPublisher.failed.value"
       :capture-help="captureHelp"
       @allow-capture="monitorPublisher.allowCapture"
       @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
@@ -77,6 +78,7 @@
       :monitor-error="monitorPublisher.error.value"
       :monitor-status="nurseryState"
       :needs-capture="needsCapture"
+      :capture-failed="monitorPublisher.failed.value"
       :capture-help="captureHelp"
       @allow-capture="monitorPublisher.allowCapture"
       @close="closeSettings"
@@ -132,7 +134,7 @@ import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseryIdentity } from '../composables/useNurseryIdentity'
-import { blockedCaptureHelp } from '../utils/capturePermission'
+import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import KidScene from '../components/KidScene.vue'
@@ -168,25 +170,34 @@ const monitorPublisher = useMonitorPublisher(settings)
 const identity = useNurseryIdentity()
 const family = useMonitorFamily()
 const { credential, ready: credentialReady } = useMonitorCredential()
+const setUp = computed(() => credential.value?.role === 'monitor' && !identity.unfinished.value)
 const nurseryState = computed(() => settings.value.monitorEnabled && credentialReady.value
   ? nurseryStatus({
-    setUp: credential.value?.role === 'monitor',
+    setUp: setUp.value,
     connection: monitorPublisher.state.value,
     viewerCount: monitorPublisher.viewerCount.value,
     publishing: monitorPublisher.publishing.value,
     capture: monitorPublisher.capture.value,
     failed: monitorPublisher.failed.value,
+    asking: monitorPublisher.asking.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
     error: monitorPublisher.error.value
   })
   : null)
-const needsCapture = computed(() =>
-  settings.value.monitorEnabled && credential.value?.role === 'monitor' && monitorPublisher.capture.value !== 'ready')
-const captureHelp = computed(() => monitorPublisher.capture.value === 'blocked' ? blockedCaptureHelp() : null)
-// Whether any phone is linked: asked once per connection, not on a timer.
-watch(() => monitorPublisher.state.value, state => {
-  if (state === 'connected') void family.refresh()
+const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&
+  (monitorPublisher.failed.value || (!monitorPublisher.publishing.value && monitorPublisher.capture.value !== 'ready')))
+const captureHelp = computed(() => helpFor(monitorPublisher.capture.value))
+// Whether any phone is linked: asked once per connection, and again only until
+// there is an answer.
+const PHONES_RETRY_MS = 60_000
+let phonesTimer: ReturnType<typeof setInterval> | null = null
+const askForPhones = (): void => { void family.refresh() }
+watch([() => monitorPublisher.state.value === 'connected', () => family.loaded.value], ([connected, loaded], [wasConnected]) => {
+  if (connected && !wasConnected) askForPhones()
+  if (phonesTimer) clearInterval(phonesTimer)
+  phonesTimer = connected && !loaded ? setInterval(askForPhones, PHONES_RETRY_MS) : null
 })
+onBeforeUnmount(() => { if (phonesTimer) clearInterval(phonesTimer) })
 const {
   currentTime,
   phase,

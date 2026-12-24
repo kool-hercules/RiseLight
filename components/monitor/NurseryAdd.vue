@@ -281,7 +281,7 @@ defineExpose({ open })
           <label class="block text-sm mb-1" for="nursery-as">Add it as</label>
           <select id="nursery-as" v-model="replaces" class="add-input mb-3">
             <option :value="NEW_ROOM">A new nursery</option>
-            <option v-for="room in rooms" :key="room.id" :value="room.id">The new device for {{ room.displayName }} ({{ presenceLabel(room) }})</option>
+            <option v-for="room in rooms" :key="room.id" :value="room.id">The new device for {{ room.displayName }} ({{ presenceLabel(room, nurseries.stale.value) }})</option>
           </select>
         </template>
         <template v-if="replaces === NEW_ROOM">

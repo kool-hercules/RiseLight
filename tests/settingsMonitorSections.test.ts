@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 const api = vi.hoisted(() => ({
   getNurseryClaimState: vi.fn(),
-  createNurseryClaim: vi.fn(async () => { throw new Error('offline') }),
+  createNurseryClaim: vi.fn(async (): Promise<unknown> => { throw new Error('offline') }),
   getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })),
   getNurseries: vi.fn(async () => ({ familyName: '', homeNurseryId: 'room', canManage: true, nurseries: [{ id: 'room', displayName: 'Maya', online: true }] }))
 }))
@@ -17,6 +17,7 @@ vi.mock('../composables/useMonitorCredential', () => ({
 import NurserySection from '../components/settings/NurserySection.vue'
 import PeopleSection from '../components/settings/PeopleSection.vue'
 import PairingSlot from '../components/settings/PairingSlot.vue'
+import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { MonitorApiError } from '../utils/monitorApi'
 import { DECISION_CONFIRMATION_MS } from '../utils/pairingSlot'
 
@@ -118,13 +119,43 @@ describe('NurserySection', () => {
       wrapper.unmount()
     })
 
-    it('goes to the family code when it was set up before', async () => {
+    it('keeps asking when the family code is not used, and leaves no nursery that looks set up', async () => {
       const wrapper = show()
       await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
       family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
       await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
-      await vi.waitFor(() => expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(false))
-      expect(api.createNurseryClaim).toHaveBeenCalled()
+      await flushPromises()
+      expect(api.createNurseryClaim).toHaveBeenCalledTimes(1)
+      const askedAgain = () => expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(true)
+      askedAgain()
+      expect(wrapper.find('[data-testid="nursery-name"]').exists()).toBe(false)
+      expect(wrapper.find('input[aria-label="Baby monitor"]').element).toHaveProperty('checked', false)
+      expect(useNurseryIdentity().unfinished.value).toBe(true)
+
+      // The same identity shows the next code, and the question steps aside for it.
+      api.createNurseryClaim.mockResolvedValueOnce({ qrPayload: 'https://riselight.test/monitor/?claim=x', expiresInSeconds: 300 })
+      await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="join-family"]').attributes('data-view')).toBe('code'))
+      expect(family.initialize).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(false)
+      await buttonNamed(wrapper, 'Cancel')!.trigger('click')
+      askedAgain()
+
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await flushPromises()
+      expect(useNurseryIdentity().unfinished.value).toBe(false)
+      expect(wrapper.find('[data-testid="nursery-name"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('asks for permission even when Monitor was already on', async () => {
+      const wrapper = mount(NurserySection, {
+        props: { enabled: true, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+      })
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.emitted('allow-capture')).toHaveLength(1)
       wrapper.unmount()
     })
   })

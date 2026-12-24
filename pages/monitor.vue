@@ -122,7 +122,13 @@ watch([silent, () => viewer.nurseryId.value], ([isSilent]) => {
   noSound.value = false
   silentTimer = isSilent ? setTimeout(() => { noSound.value = true }, NO_SOUND_MS) : null
 }, { immediate: true })
-const soundNotice = computed(() => noSound.value ? `No sound from ${viewer.nurseryName.value ?? 'the nursery'}` : nativeAudioNotice.value)
+const soundNotice = computed(() => {
+  if (!noSound.value) return nativeAudioNotice.value
+  const name = viewer.nurseryName.value ?? 'the nursery'
+  // The nursery says one of them has stopped, but not which: a frozen picture
+  // and a silent track both still arrive here.
+  return viewer.nativeAudio || viewer.audioAvailable.value ? `${name}: camera or microphone stopped. You may hear nothing.` : `No sound from ${name}`
+})
 // iOS plays nursery audio natively; surface its state next to the video's.
 const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value

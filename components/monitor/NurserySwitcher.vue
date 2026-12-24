@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
-import { presenceLabel } from '../../utils/nurseryStatus'
+import { isReady, presenceLabel } from '../../utils/nurseryStatus'
 
 // One button per nursery, always on screen while a family has more than one,
 // so the parent can see which room is playing and change it with one tap.
@@ -34,7 +34,7 @@ const currentStatus = computed(() => {
   return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'
 })
 const statusOf = (room: Nursery): string | null =>
-  isCurrent(room) ? currentStatus.value : presenceLabel(room)
+  isCurrent(room) ? currentStatus.value : presenceLabel(room, nurseries.stale.value)
 
 // Best effort: the connection itself says when a room is gone.
 const refresh = (): void => {
@@ -84,7 +84,7 @@ onBeforeUnmount(() => {
       v-for="room in rooms"
       :key="room.id"
       class="nursery-switcher__room"
-      :class="{ 'nursery-switcher__room--off': !isCurrent(room) && room.online === false }"
+      :class="{ 'nursery-switcher__room--off': !isCurrent(room) && !isReady(room, nurseries.stale.value) }"
       :aria-pressed="isCurrent(room)"
       @click="emit('switch', { id: room.id, displayName: room.displayName })"
     >

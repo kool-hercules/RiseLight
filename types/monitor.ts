@@ -141,12 +141,15 @@ export interface Nursery {
   online: boolean | null
   /** When its device last proved it was there. Absent from older servers. */
   lastSeenAt?: string | null
+  /** What its device says about its camera and microphone; null when it doesn't say. */
+  capture?: 'ready' | 'unsure' | 'ask' | 'blocked' | 'failed' | null
 }
 
 /** POST /nurseries/:id { identify } */
 export interface IdentifiedNursery {
-  /** False: its device is off, so nothing was shown. */
   shown: boolean
+  /** Why not. 'unknown': it couldn't be checked. 'old': its page is from before this existed. */
+  reason?: 'off' | 'unknown' | 'old'
 }
 
 export interface NurseryList {

@@ -100,16 +100,16 @@ describe('a picture without sound', () => {
     const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
     await vi.advanceTimersByTimeAsync(20_000)
     expect(wrapper.text()).not.toContain('No sound')
-    for (const [silent, restored] of [
-      [() => { viewing.audio.value = false }, () => { viewing.audio.value = true }],
-      [() => { viewing.capture.value = 'failed' }, () => { viewing.capture.value = null }]
-    ]) {
+    for (const [silent, restored, text] of [
+      [() => { viewing.audio.value = false }, () => { viewing.audio.value = true }, 'No sound from Nursery'],
+      [() => { viewing.capture.value = 'failed' }, () => { viewing.capture.value = null }, 'Nursery: camera or microphone stopped. You may hear nothing.']
+    ] as const) {
       silent()
       await vi.advanceTimersByTimeAsync(5_100)
-      expect(wrapper.find('.monitor-audio-notice').text()).toBe('No sound from Nursery')
+      expect(wrapper.find('.monitor-audio-notice').text()).toBe(text)
       restored()
       await vi.advanceTimersByTimeAsync(100)
-      expect(wrapper.text()).not.toContain('No sound')
+      expect(wrapper.find('.monitor-audio-notice').exists()).toBe(false)
     }
     wrapper.unmount()
     vi.useRealTimers()

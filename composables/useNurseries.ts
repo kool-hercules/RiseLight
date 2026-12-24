@@ -12,6 +12,8 @@ export type NurseryChoice = Pick<Nursery, 'id' | 'displayName'>
 export const NURSERY_CHOICE_STORAGE_KEY = 'riselight-monitor-nursery-v1'
 
 const list = ref<NurseryList | null>(null)
+/** The last look failed, so on or off may have changed since. */
+const stale = ref(false)
 let latestRefresh = 0
 
 /** The room this device chose, or null for its home nursery. A choice made under an earlier pairing doesn't count. */
@@ -62,7 +64,11 @@ export const readRemovedNursery = (deviceId: string): { name: string | null } | 
 const refresh = async (credential: DeviceCredential | null): Promise<void> => {
   if (!credential) return
   const current = ++latestRefresh
-  const next = await getNurseries(credential)
+  const next = await getNurseries(credential).catch(cause => {
+    if (current === latestRefresh) stale.value = true
+    throw cause
+  })
+  if (current === latestRefresh) stale.value = false
   // A server from before nurseries answers with something else entirely.
   if (current === latestRefresh && Array.isArray(next.nurseries)) list.value = next
 }
@@ -90,4 +96,4 @@ const forget = (): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), refresh, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refresh, rename, remove, forget })

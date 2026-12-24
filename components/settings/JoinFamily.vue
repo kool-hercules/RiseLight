@@ -89,7 +89,8 @@ const adopt = async (householdId: string, nursery: { id: string; displayName: st
     // The next launch still works with what is stored; only this session
     // may need a nudge to change rooms, which checkCamera notices.
   }
-  identity.heard(nursery)
+  identity.setUnfinished(false)
+  identity.heard(nursery, true)
   await checkCamera()
 }
 
@@ -235,7 +236,10 @@ const cancel = (): void => {
   view.value = 'idle'
 }
 
-defineExpose({ start })
+/** Between making a code and the end of that request. */
+const busy = computed(() => ['creating', 'code', 'request', 'joining'].includes(view.value))
+
+defineExpose({ start, busy })
 
 onMounted(async () => {
   if (!current()) return

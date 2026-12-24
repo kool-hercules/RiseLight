@@ -1,4 +1,5 @@
 import { deviceIdFromIdentity } from '../../../utils/monitorIdentity'
+import { CAPTURE_ATTRIBUTE, captureReport, type CaptureReport } from '../../../utils/nurseryStatus'
 import { query } from './db'
 import { before, PRESENCE_LIMIT_MS } from './rooms'
 import { roomService } from './server'
@@ -8,6 +9,8 @@ export interface NurseryPresence {
   online: boolean | null
   /** When its device last proved it was there; null if it has no device. */
   lastSeenAt: string | null
+  /** What it says about its camera and microphone. Null when off, or its page is from before it said. */
+  capture: CaptureReport | null
 }
 
 /**
@@ -31,10 +34,11 @@ export const nurseryPresence = async (
     const seen = camera?.last_seen_at ? new Date(camera.last_seen_at).toISOString() : null
     try {
       const participants = await before(deadline, roomService().listParticipants(nursery.room_name))
-      const online = participants.some(participant => deviceIdFromIdentity(participant.identity) === camera?.id)
-      return [nursery.id, { online, lastSeenAt: online ? new Date().toISOString() : seen }]
+      const device = participants.find(participant => deviceIdFromIdentity(participant.identity) === camera?.id)
+      if (!device) return [nursery.id, { online: false, lastSeenAt: seen, capture: null }]
+      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture: captureReport(device.attributes?.[CAPTURE_ATTRIBUTE]) }]
     } catch {
-      return [nursery.id, { online: null, lastSeenAt: seen }]
+      return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
     }
   })))
   // A connected nursery makes no requests for hours. Note that it was there,

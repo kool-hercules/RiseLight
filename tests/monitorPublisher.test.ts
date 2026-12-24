@@ -19,6 +19,7 @@ const liveKit = vi.hoisted(() => {
     return {
       kind,
       stop: vi.fn(),
+      mediaStreamTrack: { muted: false },
       attach: vi.fn(),
       detach: vi.fn(),
       restartTrack: vi.fn(async () => undefined),
@@ -40,7 +41,7 @@ const liveKit = vi.hoisted(() => {
     state = 'disconnected'
     handlers = new Map<string, ((...args: unknown[]) => void)[]>()
     remoteParticipants = new Map<string, object>()
-    localParticipant = { publishTrack: vi.fn(async () => undefined), unpublishTrack: vi.fn(async () => undefined), publishData: vi.fn(async (_data: Uint8Array, _options: unknown) => undefined) }
+    localParticipant = { publishTrack: vi.fn(async () => undefined), unpublishTrack: vi.fn(async () => undefined), publishData: vi.fn(async (_data: Uint8Array, _options: unknown) => undefined), setAttributes: vi.fn(async (_attributes: Record<string, string>) => undefined) }
     connect = vi.fn(async () => { await roomGate.open; this.state = 'connected' })
     disconnect = vi.fn()
     constructor() { FakeRoom.last = this }
@@ -71,10 +72,11 @@ vi.mock('livekit-client', () => liveKit.module)
 
 const nursery = { deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }
 // The latest mount's own; publishers from earlier tests stay mounted.
-let credential = ref(nursery)
+let startsWith: typeof nursery | null = nursery
+let credential = ref<typeof nursery | null>(nursery)
 vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => {
-    credential = ref(nursery)
+    credential = ref(startsWith)
     return { credential, load: async () => undefined }
   }
 }))
@@ -87,6 +89,7 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 
 import { useMonitorPublisher, WAITING_MS } from '../composables/useMonitorPublisher'
+import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
@@ -129,7 +132,7 @@ describe('camera permission on the nursery', () => {
       await publisher.allowCapture()
       await vi.advanceTimersByTimeAsync(100)
       expect(publisher.publishing.value).toBe(true)
-      expect(publisher.capture.value).toBe('ready')
+      expect(publisher.capture.value).not.toBe('blocked')
       room.localParticipant.publishData.mockClear()
       await vi.advanceTimersByTimeAsync(WAITING_MS * 3)
       expect(told(room).filter(report => report !== 'ready')).toEqual([])
@@ -155,6 +158,95 @@ describe('camera permission on the nursery', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('is not ready after a failed check that nobody watched, until it works', async () => {
+    const { publisher, room } = await mountNursery()
+    liveKit.module.createLocalAudioTrack.mockRejectedValueOnce(Object.assign(new Error('In use'), { name: 'NotReadableError' }))
+    await publisher.allowCapture()
+    expect(publisher.failed.value).toBe(true)
+    await vi.waitFor(() => expect(room.localParticipant.setAttributes).toHaveBeenLastCalledWith({ capture: 'failed' }))
+    await publisher.allowCapture()
+    expect(publisher.failed.value).toBe(false)
+  })
+
+  it('is not ready after the microphone was taken and the parent left', async () => {
+    const { publisher, room } = await mountNursery()
+    const microphone = vi.fn(liveKit.module.createLocalAudioTrack.getMockImplementation())
+    let track!: { end: () => void }
+    liveKit.module.createLocalAudioTrack.mockImplementationOnce(async () => (track = await microphone()) as never)
+    room.remoteParticipants.set(phone, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(publisher.publishing.value).toBe(true))
+    liveKit.module.createLocalAudioTrack.mockRejectedValueOnce(Object.assign(new Error('In use'), { name: 'NotReadableError' }))
+    track.end()
+    await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+    room.remoteParticipants.clear()
+    room.emit('leave')
+    await idle()
+    expect(publisher.viewerCount.value).toBe(0)
+    expect(publisher.failed.value).toBe(true)
+  })
+
+  it('reports a track the system silenced, but not a brief mute', async () => {
+    const { publisher, room } = await mountNursery()
+    vi.useFakeTimers()
+    try {
+      let track!: { mediaStreamTrack: { muted: boolean } }
+      const microphone = liveKit.module.createLocalAudioTrack.getMockImplementation()!
+      liveKit.module.createLocalAudioTrack.mockImplementationOnce(async () => (track = await microphone()) as never)
+      room.remoteParticipants.set(phone, {})
+      room.emit('join')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(publisher.publishing.value).toBe(true)
+      track.mediaStreamTrack.muted = true
+      await vi.advanceTimersByTimeAsync(WAITING_MS + 100)
+      track.mediaStreamTrack.muted = false
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 4)
+      expect(publisher.failed.value).toBe(false)
+      expect(told(room)).toEqual([])
+
+      track.mediaStreamTrack.muted = true
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 4)
+      expect(publisher.failed.value).toBe(true)
+      expect(told(room)).toContain('failed')
+      track.mediaStreamTrack.muted = false
+      await vi.advanceTimersByTimeAsync(WAITING_MS)
+      expect(publisher.failed.value).toBe(false)
+      expect(told(room).at(-1)).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops saying Ready when the permission lapses while nobody watches', async () => {
+    const query = vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'granted' } as PermissionStatus)
+    localStorage.clear()
+    forgetCaptureMemoryForTests()
+    vi.useFakeTimers()
+    try {
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(publisher.capture.value).toBe('ready')
+      query.mockResolvedValue({ state: 'prompt' } as PermissionStatus)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(publisher.capture.value).toBe('ask')
+      // Nothing was opened to find out.
+      expect(liveKit.module.createLocalVideoTrack).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('connects once this device is set up, if Monitor was already on', async () => {
+    startsWith = null
+    mount(defineComponent({ setup() { useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+    startsWith = nursery
+    await idle()
+    expect(liveKit.FakeRoom.last).toBeNull()
+    credential.value = nursery
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
   })
 
   it('tells a waiting phone while the question is still unanswered on the iPad', async () => {
