@@ -52,7 +52,15 @@ const liveKit = vi.hoisted(() => {
         this.trackPublications.delete(published)
       })
     }
-    connect = vi.fn(async () => { await roomGate.open; this.state = 'connected' })
+    engine = { pcManager: { close: vi.fn(async () => undefined) } }
+    connect = vi.fn(async () => {
+      try { await roomGate.open } catch (cause) {
+        // As LiveKit does: a new engine, with the old one's connection left open.
+        this.engine = { pcManager: { close: vi.fn(async () => undefined) } }
+        throw cause
+      }
+      this.state = 'connected'
+    })
     disconnect = vi.fn()
     constructor() { FakeRoom.last = this }
     on(event: string, handler: (...args: unknown[]) => void) {
@@ -442,6 +450,24 @@ describe('switching the nursery monitor off mid-connect', () => {
     await idle()
 
     expect(liveKit.created).toEqual({ video: 0, audio: 0 })
+  })
+
+  it('closes the unused peer connection of an attempt that never reached the server', async () => {
+    const { roomGate, FakeRoom } = liveKit
+    const open = roomGate.open
+    let fail!: (cause: Error) => void
+    roomGate.open = new Promise<void>((_, reject) => { fail = reject })
+    try {
+      FakeRoom.last = null
+      const { publisher } = mountWith(ref({ monitorEnabled: true }))
+      await vi.waitFor(() => expect(FakeRoom.last?.connect).toHaveBeenCalled())
+      const { engine } = FakeRoom.last!
+      fail(new Error('could not establish signal connection'))
+      await vi.waitFor(() => expect(publisher().state.value).toBe('reconnecting'))
+      expect(engine.pcManager.close).toHaveBeenCalledTimes(1)
+    } finally {
+      roomGate.open = open
+    }
   })
 
   it('stays switched off, with no error, when closing the room makes a publish in flight fail', async () => {

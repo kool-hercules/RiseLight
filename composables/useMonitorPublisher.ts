@@ -386,15 +386,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         void stopPublishing()
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
       }))
-      await opened.connect(media.wsUrl, media.token, { autoSubscribe: false })
+      // LiveKit prepares a peer connection before it reaches the server, and
+      // leaves it open if it never does. Each retry would add one.
+      const { engine } = opened
+      await opened.connect(media.wsUrl, media.token, { autoSubscribe: false }).catch(cause => {
+        void engine?.pcManager?.close().catch(() => undefined)
+        throw cause
+      })
       if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
       updateViewers()
     } catch (cause) {
-      // disconnect() does nothing for a room that never connected, and its peer
-      // connection would stay open.
-      void nextRoom?.engine?.close()
       // Overtaken while failing: the newer attempt (or the switch-off) owns
       // the state now, so neither report this failure nor retry it.
       if (!current()) return abandon()
