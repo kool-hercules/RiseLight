@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,viewport-fit=cover"><title>Home Wi-Fi test</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0 auto;max-width:640px;padding:16px;font:18px/1.4 system-ui;background:#0b0f1a;color:#f4f6fb}
+h1{font-size:22px;margin:4px 0 12px}h2{font-size:20px;margin:0 0 8px}p{margin:0 0 12px}
+button{display:block;width:100%;margin:10px 0;padding:16px;font:600 18px system-ui;color:#fff;background:#3b6fe0;border:0;border-radius:14px}
+button.quiet{background:#26304a}input{width:100%;padding:14px;font:600 24px system-ui;border-radius:12px;border:0;text-align:center;letter-spacing:4px}
+video{width:100%;max-height:38vh;background:#000;border-radius:14px;display:block}
+#state{padding:12px;border-radius:12px;margin:12px 0;font-weight:600;background:#26304a}
+#state.good{background:#1d6b3c}#state.bad{background:#a5302a}
+.card{background:#161d30;border-radius:16px;padding:16px;margin-top:12px}small{color:#aab4cc}
+</style></head><body>
+<h1>Home Wi-Fi test</h1>
+<div id="choose">
+  <div id="ask-code"><p>Code from the Mac:</p><input id="code" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="Code"></div>
+  <button id="be-nursery">This is the iPad (camera)</button>
+  <button id="be-parent">This is the phone (watching)</button>
+</div>
+<div id="stage" hidden>
+  <video id="picture" playsinline muted autoplay></video>
+  <div id="state" role="status">Starting…</div>
+  <button id="tap" hidden>Tap to hear the room</button>
+  <div class="card" id="card"></div>
+</div>
+<p id="problem" role="alert"></p>
+<script type="module">
+const $ = id => document.getElementById(id)
+const fromLink = new URLSearchParams(location.search).get('c') ?? ''
+if (/^\d{6}$/.test(fromLink)) { $('code').value = fromLink; $('ask-code').hidden = true }
+const [nursery, parent] = await Promise.all([import('./nursery.mjs'), import('./parent.mjs')])
+const go = page => async () => {
+  if (!/^\d{6}$/.test($('code').value)) { $('problem').textContent = 'Type the 6-digit code first.'; return }
+  $('problem').textContent = ''
+  $('choose').hidden = true
+  $('stage').hidden = false
+  try { await page.start($('code').value) } catch (error) {
+    $('problem').textContent = error.status === 401 ? 'That code is not right.' : `${error.name}: ${error.message}`
+    $('ask-code').hidden = false
+    $('choose').hidden = false
+    $('stage').hidden = true
+  }
+}
+$('be-nursery').onclick = go(nursery)
+$('be-parent').onclick = go(parent)
+document.body.dataset.ready = 'yes'
+</script></body></html>
