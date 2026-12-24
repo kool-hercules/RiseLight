@@ -1,0 +1,69 @@
+# Turns ../compose.yaml into a throwaway lab on one computer: the same
+# containers and config on a private network, with a made-up certificate
+# authority, a disposable database and real browsers. See README.md.
+name: riselight-lab
+
+services:
+  # Stands in for the server's own network, so that LiveKit and Caddy share it
+  # and restart separately, as they do with host networking.
+  machine:
+    image: alpine
+    command: sleep infinity
+    init: true
+    networks:
+      lab:
+        ipv4_address: 10.77.0.10
+        aliases: [live.lab.test, turn.lab.test]
+
+  livekit:
+    network_mode: !override "service:machine"
+    # The size of the smallest server being considered.
+    cpus: ${LAB_CPUS:-1}
+    mem_limit: ${LAB_MEMORY:-1g}
+    command: --config /etc/livekit.yaml --node-ip 10.77.0.10
+
+  caddy:
+    network_mode: !override "service:machine"
+    volumes:
+      - ./lab/tmp/caddy:/data
+
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_PASSWORD: lab, POSTGRES_DB: lab }
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [lab]
+    ports: ["127.0.0.1:54329:5432"]
+
+  # The app (static build and its real functions) and the browsers at home.
+  home: &browsers
+    build: { context: ./lab, dockerfile: Dockerfile }
+    init: true
+    shm_size: 2g
+    networks:
+      lab: { ipv4_address: 10.77.0.20 }
+    ports: ["127.0.0.1:4310:4310", "127.0.0.1:4399:4399"]
+    volumes:
+      - ../../.output/public:/site:ro
+      - ./lab/tmp:/lab
+    environment:
+      ROLE: home
+      LIVEKIT_URL: wss://live.lab.test
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      CREDENTIAL_PEPPER: throwaway-lab-pepper-throwaway-lab-pepper
+      DATABASE_URL: postgres://postgres:lab@postgres:5432/lab
+      NODE_EXTRA_CA_CERTS: /lab/caddy/pki/authorities/local/root.crt
+    depends_on: [livekit, caddy, postgres]
+
+  # A phone on a hotel network: only TCP 443 (and the app's own page) gets out.
+  hotel:
+    <<: *browsers
+    cap_add: [NET_ADMIN]
+    networks:
+      lab: { ipv4_address: 10.77.0.30 }
+    ports: ["127.0.0.1:4398:4399"]
+    environment: { ROLE: hotel }
+
+networks:
+  lab:
+    ipam: { config: [{ subnet: 10.77.0.0/24 }] }

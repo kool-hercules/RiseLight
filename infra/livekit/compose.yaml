@@ -1,0 +1,114 @@
+# RiseLight's own LiveKit server: one small Linux machine, two containers.
+#
+#   caddy    owns port 443. Gets and renews both certificates, and splits
+#            traffic by name: LIVEKIT_DOMAIN goes to LiveKit's API and
+#            WebSocket, TURN_DOMAIN to its TURN server (the way in for networks
+#            that only allow web traffic).
+#   livekit  the media server.
+#
+# Settings come from .env beside this file (see .env.example). Nothing is stored
+# here that can't be rebuilt: rooms live in memory, and the family list lives in
+# the app's database.
+name: riselight-livekit
+
+services:
+  caddy:
+    # Caddy with the layer 4 module, built by LiveKit. Pinned on purpose.
+    image: livekit/caddyl4:v2.11.3
+    command: run --config /etc/caddy.yaml --adapter yaml
+    network_mode: host
+    restart: unless-stopped
+    configs:
+      - source: caddy
+        target: /etc/caddy.yaml
+    volumes:
+      - caddy-data:/data
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    command: --config /etc/livekit.yaml
+    network_mode: host
+    restart: unless-stopped
+    # Asked to stop, LiveKit waits for everyone to leave. A nursery never
+    # leaves, so without a short limit an update would hang here. Clients rejoin
+    # by themselves.
+    stop_grace_period: 2s
+    configs:
+      - source: livekit
+        target: /etc/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?}: ${LIVEKIT_API_SECRET:?}"
+    healthcheck:
+      # 406 when its own status loop stalls, not only when it is down.
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:7880/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    logging: *logging
+
+volumes:
+  caddy-data:
+
+configs:
+  livekit:
+    content: |
+      port: 7880
+      # Only Caddy, on this machine, talks to it.
+      bind_addresses: ["127.0.0.1"]
+      rtc:
+        port_range_start: 50000
+        port_range_end: 60000
+        tcp_port: 7881
+        use_external_ip: ${USE_EXTERNAL_IP:-true}
+      turn:
+        enabled: true
+        domain: ${TURN_DOMAIN:?}
+        # Caddy ends the TLS and passes plain TURN here. Clients are told 443.
+        tls_port: 5349
+        external_tls: true
+        # Caddy says who is really calling: told it is 127.0.0.1, Firefox gives up.
+        proxy_protocol: true
+        # Caddy only listens on TCP 443, so UDP 443 is free: some networks allow
+        # it (it looks like HTTP/3) while blocking other UDP.
+        udp_port: 443
+        relay_range_start: 30000
+        relay_range_end: 40000
+        allow_restricted_peer_cidrs: ${TURN_ALLOW_PRIVATE_PEERS:-[]}
+      logging:
+        level: info
+        json: true
+  caddy:
+    content: |
+      logging:
+        logs:
+          default: { level: INFO }
+      storage: { module: file_system, root: /data }
+      apps:
+        tls:
+          certificates:
+            automate: ["${LIVEKIT_DOMAIN:?}", "${TURN_DOMAIN:?}"]
+          automation:
+            policies:
+              - issuers: [{ module: "${TLS_ISSUER:-acme}" }]
+        layer4:
+          servers:
+            main:
+              listen: [":443"]
+              routes:
+                - match: [{ tls: { sni: ["${TURN_DOMAIN:?}"] } }]
+                  handle:
+                    - handler: tls
+                    - handler: proxy
+                      proxy_protocol: v2
+                      upstreams: [{ dial: ["127.0.0.1:5349"] }]
+                - match: [{ tls: { sni: ["${LIVEKIT_DOMAIN:?}"] } }]
+                  handle:
+                    - handler: tls
+                      connection_policies: [{ alpn: ["http/1.1"] }]
+                    - handler: proxy
+                      upstreams: [{ dial: ["127.0.0.1:7880"] }]
