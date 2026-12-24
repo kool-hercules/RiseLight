@@ -5,8 +5,7 @@ throwaway Postgres and a made-up certificate authority, then drives the real
 web app and the real server functions against it. It never touches production,
 its database or LiveKit Cloud.
 
-Needs Docker, about 4 GB of free memory, and the nursery and invitation
-endpoints from pull request 28.
+Needs Docker and about 4 GB of free memory.
 
 ```sh
 npm ci
