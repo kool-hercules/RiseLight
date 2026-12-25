@@ -366,8 +366,9 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
 | `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and alarms on time, and the notification is there once the service is back. Needs `WEB` |
+| `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
 
-`two-rooms-page`, `sound-only` and `held-notifications` need a web build that talks to the check's own server:
+`two-rooms-page`, `sound-only` and both `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

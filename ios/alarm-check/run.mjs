@@ -118,7 +118,7 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  if (['two-rooms-page', 'sound-only', 'held-notifications'].includes(check)) {
+  if (['two-rooms-page', 'sound-only', 'held-notifications', 'held-website-check'].includes(check)) {
     if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
     rmSync(join(copy, 'public'), { recursive: true })
     cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
@@ -173,6 +173,13 @@ const notifications = () => {
     else if (event.posted && !event.later) up[event.posted] = event
   }
   return up
+}
+/** The process of one of this simulator's own iOS services; undefined if it isn't running. */
+const serviceNamed = name => {
+  const processes = execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n').map(line => line.trim().split(/\s+/))
+  const simulator = processes.find(([, , ...command]) => command.join(' ').includes('launchd_sim') && command.join(' ').includes(device))[0]
+  const found = processes.find(([, parent, ...command]) => parent === simulator && command.join(' ').includes(name))
+  return found && Number(found[0])
 }
 const alarmSounds = () => events().findLast(event => event.alarm)?.alarm === 'play'
 const results = []
@@ -605,9 +612,7 @@ const CHECKS = {
     const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
     command('open', '/monitor/')
     await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room')
-    const processes = execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n').map(line => line.trim())
-    const simulator = processes.find(line => line.includes('launchd_sim') && line.includes(device)).split(/\s+/)[0]
-    const service = Number(processes.find(line => line.split(/\s+/)[1] === simulator && line.includes('usernotificationsd')).split(/\s+/)[0])
+    const service = serviceNamed('usernotificationsd')
     const hold = on => process.kill(service, on ? 'SIGSTOP' : 'SIGCONT')
     cleanup.push(() => { try { hold(false) } catch {} })
     const reopen = async (what, ready, ...drops) => {
@@ -647,6 +652,28 @@ const CHECKS = {
     await shows('one room', page => page.rooms.length === 0 && page.text.includes('See both rooms'), 20_000)
     await wait(5000)
     await reopen('one room', page => page.text.includes('See both rooms'), 'riselight-monitor-drop')
+  },
+  // Safari's check for fraudulent websites answers nothing, as it may for minutes
+  // on a new device. WebKit then holds back every prompt(), and Capacitor's
+  // first script begins with one.
+  async 'held-website-check'() {
+    await openNursery(FIRST)
+    await openNursery(SECOND)
+    await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room', 180_000)
+    simctl('terminate', device, BUNDLE)
+    const held = new Set()
+    cleanup.push(() => { for (const service of held) try { process.kill(service, 'SIGCONT') } catch {} })
+    const hold = () => {
+      const service = serviceNamed('Safari.SafeBrowsing.Service')
+      if (service && !held.has(service)) { process.kill(service, 'SIGSTOP'); held.add(service) }
+    }
+    hold()
+    pages.length = 0
+    launch()
+    const from = Date.now()
+    while (Date.now() - from < 30_000 && !pages.length) { hold(); await wait(20) }
+    expect('service held: the app opens within 10 s', pages.length > 0 && Date.now() - from < 10_000, `${pages.length ? `after ${((Date.now() - from) / 1000).toFixed(1)} s` : 'not in 30 s'}, ${held.size ? 'service held' : 'the service was never asked'}`)
+    await shows('and both rooms are heard', page => page.summary === 'Hearing First room and Second room', 30_000)
   },
   async 'two-rooms-quiet'() {
     const nursery = await startBoth({ dtx: Boolean(process.env.DTX), level: -20 })
