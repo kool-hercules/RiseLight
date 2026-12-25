@@ -47,8 +47,6 @@ Run `node prototypes/direct-wifi/field/server.mjs`. It prints an address and a c
 
 The phone walks through five steps, most important first: is it working, lock the phone, leave the Wi-Fi, walk around, last questions. Both pages measure by themselves. Read a run with `node prototypes/direct-wifi/field/summary.mjs <run.jsonl>`.
 
-**If Safari won't go past the warning,** stop the server and run it with `--install`. It then uses port 17880, starting with a page that installs a test certificate and says how to remove it. The certificate is valid for one day and only for this Mac's address, and its signing key is deleted as soon as it is made. Both devices must use this address.
-
 **Stopping:** the last button on the phone, Ctrl+C, or by itself after 12 hours. The server answers only devices on this Wi-Fi that have the code, and sees no picture or sound.
 
 `node prototypes/direct-wifi/field/dry-run.mjs webkit` (or `chromium`) runs every step in two browsers.
