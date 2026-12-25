@@ -456,8 +456,15 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       const sitter = await newPhone(nursery, 'sitter', { ends, rooms: [nursery.nursery] })
       directOn(nursery.household)
       const session = randomUUID()
+      let checkedAt = 0
+      queries.mockImplementationOnce(() => {
+        // Long enough to tell whether the date was taken before the access was checked.
+        checkedAt = Date.now()
+        while (Date.now() < checkedAt + 5);
+      })
       const grant = await readGrant((await askGrant(owner, { nurseryId: second, session })).body.grant)
       expect(grant).toEqual({ aud: 'stream', kind: 'member', nursery: second, device: owner.id, session, fingerprint, at: expect.any(Number), exp: grant.at + GRANT_LIFETIME_MS })
+      expect(grant.at).toBeLessThanOrEqual(checkedAt)
       expect((await readGrant((await askGrant(sitter)).body.grant)).exp).toBe(ends.getTime())
       expect(await read((await ask(sitter)).body.ticket)).toHaveProperty('until', ends.getTime())
       for (const asking of [ask, askGrant]) expect((await asking(sitter, { nurseryId: second })).status).toBe(404)

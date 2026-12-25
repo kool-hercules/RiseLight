@@ -6,7 +6,7 @@ import {
   CHECKS_PER_MINUTE, KEEP_MS, MESSAGE_LIMIT_BYTES, MESSAGES_PER_MINUTE, SOCKET_LIFETIME_MS, WAKE_REPEAT_FOR_MS, WAKE_REPEAT_MS
 } from '../src/nurseryConnection'
 import {
-  connect, connected, device, key, later, nursery, objectOf, open, origin, phoneConnected, server, settle, status, ticket, wake, wakeIdOf, worker
+  connect, connected, device, key, later, newerKey, nursery, objectOf, open, origin, phoneConnected, server, settle, status, ticket, wake, wakeIdOf, worker
 } from './helpers'
 
 describe('tickets', () => {
@@ -40,6 +40,12 @@ describe('tickets', () => {
 
   it('refuses kinds it does not know', async () => {
     expect((await open(await ticket({ kind: 'visitor' as never }))).status).toBe(401)
+  })
+
+  it('takes either key while they are being changed, whatever else is set', async () => {
+    expect((await open(await ticket())).status).toBe(101)
+    expect((await open(await ticket({}, newerKey))).status).toBe(101)
+    expect((await server('wake', { signer: newerKey })).status).toBe(200)
   })
 
   it('refuses one dated in the future, which would outlive an access change', async () => {

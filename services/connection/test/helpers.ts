@@ -8,9 +8,10 @@ import {
 } from '../../../utils/connectionProtocol'
 import type { Env } from '../src/keys'
 
-const { NURSERIES, TEST_SIGNING_KEY } = env as unknown as Env & { TEST_SIGNING_KEY: string }
+const { NURSERIES, TEST_SIGNING_KEY, TEST_NEWER_SIGNING_KEY } = env as unknown as Env & { TEST_SIGNING_KEY: string; TEST_NEWER_SIGNING_KEY: string }
 const worker = (exports as unknown as { default: Fetcher }).default
 const key = await importSigningKey(TEST_SIGNING_KEY)
+const newerKey = await importSigningKey(TEST_NEWER_SIGNING_KEY)
 const origin = 'https://connection.test'
 
 let nursery: string
@@ -96,4 +97,4 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers() })
 
-export { NURSERIES, worker, key, origin, nursery, device, objectOf, ticket, phoneTicket, grant, open, connect, connected, phoneConnected, server, status, wake, wakeIdOf, settle, later }
+export { NURSERIES, worker, key, newerKey, origin, nursery, device, objectOf, ticket, phoneTicket, grant, open, connect, connected, phoneConnected, server, status, wake, wakeIdOf, settle, later }

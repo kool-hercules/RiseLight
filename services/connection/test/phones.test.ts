@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CLOCK_DIFFERENCE_MS, CLOSE, REFUSALS, type Grant, type PhoneServiceMessage } from '../../../utils/connectionProtocol'
 import { MESSAGES_PER_MINUTE, PHONE_SOCKETS, SESSIONS_PER_PHONE, WAKE_REPEAT_FOR_MS, WAKE_REPEAT_MS } from '../src/nurseryConnection'
 import {
-  connect, connected, device, grant, later, objectOf, open, phoneConnected, phoneTicket, server, settle, status, wake, wakeIdOf
+  connect, connected, device, grant, later, newerKey, objectOf, open, phoneConnected, phoneTicket, server, settle, status, wake, wakeIdOf
 } from './helpers'
 
 type Phone = Awaited<ReturnType<typeof phoneConnected>>
@@ -204,6 +204,59 @@ describe('setting up a direct stream', () => {
     expect(pad.received).toEqual([])
     phone.send({ type: 'offer', session: id, sdp: 'x', grant: good })
     expect(await pad.next()).toMatchObject({ type: 'offer', session: id })
+  })
+
+  it('takes a grant signed with either key while they are being changed', async () => {
+    const [pad, phone] = await family()
+    for (const text of [await grant(phone.id), await grant(phone.id, {}, newerKey)]) {
+      phone.send({ type: 'offer', session: session(), sdp: 'x', grant: text })
+      expect(await pad.next()).toMatchObject({ type: 'offer', grant: text })
+    }
+  })
+
+  describe('while a signature is being checked', () => {
+    /** Sends an offer, and lets something happen before the service knows whether its grant is signed. */
+    const during = async (phone: Phone, text: string, happens: () => unknown) => {
+      const verify = crypto.subtle.verify.bind(crypto.subtle)
+      let finish = () => {}
+      const held = new Promise<void>(resolve => { finish = resolve })
+      const spy = vi.spyOn(crypto.subtle, 'verify').mockImplementation(async (...args) => {
+        const signed = new TextDecoder().decode(args[3] as Uint8Array)
+        if (text.startsWith(signed)) await held
+        return verify(...args)
+      })
+      try {
+        phone.send({ type: 'offer', session: session(), sdp: 'x', grant: text })
+        await vi.waitFor(() => expect(spy).toHaveBeenCalled())
+        await happens()
+        finish()
+        await settle()
+      } finally {
+        spy.mockRestore()
+      }
+    }
+
+    it('an access change still counts', async () => {
+      const pad = await connected()
+      const id = session()
+      const text = await grant(id)
+      later(1000)
+      const changedAt = Date.now()
+      later(1000)
+      // Connected after the change, of which word arrives late, with a grant from before it.
+      const newPad = await connected()
+      const phone = await phoneConnected(id)
+      await during(phone, text, () => server('access-changed', { at: changedAt }))
+      expect([pad.received, newPad.received]).toEqual([[], []])
+      expect(phone.received).toEqual([expect.objectContaining({ type: 'refused', reason: 'grant' })])
+    })
+
+    it('a phone that is gone offers nothing', async () => {
+      const [pad, phone] = await family()
+      await during(phone, await grant(phone.id), () => phoneConnected(phone.id))
+      expect(phone.closed).toEqual([CLOSE.replaced])
+      expect(pad.received).toEqual([])
+    })
   })
 
   it('ignores what a phone or an iPad may not say, and messages with parts missing', async () => {
