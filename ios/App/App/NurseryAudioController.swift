@@ -29,7 +29,7 @@ final class NurseryAudioController: NSObject {
     /// parent chooses another.
     private static let nurseryRemovedNotificationId = "riselight-monitor-nursery-removed"
     /// The dead man's switch (StopWatchdog): fires only if the app dies.
-    private static let stoppedNotificationId = "riselight-monitor-stopped"
+    private nonisolated static let stoppedNotificationId = "riselight-monitor-stopped"
 
     private static let knownRoomsKey = "riselight-monitor-known-rooms"
 
@@ -82,6 +82,17 @@ final class NurseryAudioController: NSObject {
             Task { @MainActor in self?.networkChanged(available: available) }
         }
         path.start(queue: .global(qos: .utility))
+    }
+
+    // MARK: - Notifications
+
+    /// The only way to the notification service, for the whole app: some of its
+    /// calls wait for an answer, which can take over a minute, and one on the
+    /// main thread froze the app at opening.
+    private nonisolated static let outbox = Outbox(label: "com.riselight.app.notifications")
+
+    nonisolated static func notifications(_ work: @escaping @Sendable (UNUserNotificationCenter) -> Void) {
+        outbox.send { work(UNUserNotificationCenter.current()) }
     }
 
     // MARK: - Commands
@@ -339,20 +350,27 @@ final class NurseryAudioController: NSObject {
         }
         let leaving = old.map { $0.leave() }
         Task { @MainActor [weak self] in
-            defer { UIApplication.shared.endBackgroundTask(task) }
             for room in leaving { await room.value }
-            for _ in 0 ..< 5 {
-                guard self?.generation == released, AudioSessionMode.intended == .parent else { return }
-                if AudioSessionMode.deactivate() {
-                    // Inactive now, so a non-mixable category interrupts nothing.
-                    if let mode { AudioSessionMode.prepare(mode) }
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 400_000_000)
-            }
-            // Still active: stay mixable rather than interrupt other apps.
-            print("RiseLight: gave up deactivating the audio session")
+            await self?.deactivateSession(released: released, then: mode)
+            // Whatever there was to say about it must get out before iOS
+            // suspends the app.
+            await Self.outbox.emptied()
+            UIApplication.shared.endBackgroundTask(task)
         }
+    }
+
+    private func deactivateSession(released: Int, then mode: AudioSessionMode?) async {
+        for _ in 0 ..< 5 {
+            guard generation == released, AudioSessionMode.intended == .parent else { return }
+            if AudioSessionMode.deactivate() {
+                // Inactive now, so a non-mixable category interrupts nothing.
+                if let mode { AudioSessionMode.prepare(mode) }
+                return
+            }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        // Still active: stay mixable rather than interrupt other apps.
+        print("RiseLight: gave up deactivating the audio session")
     }
 
     /// Back in the foreground after a suspend: rejoin from scratch.
@@ -395,7 +413,7 @@ final class NurseryAudioController: NSObject {
         // delivered banner down once the parent is back in the app, not while
         // it only got time in the background: the gap stays visible until seen.
         if UIApplication.shared.applicationState == .active {
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.stoppedNotificationId])
+            Self.notifications { $0.removeDeliveredNotifications(withIdentifiers: [Self.stoppedNotificationId]) }
         }
         postAlert(
             id: Self.stoppedNotificationId,
@@ -473,6 +491,11 @@ final class NurseryAudioController: NSObject {
     private var isAlarming: Bool { rooms.contains { $0.status.alerting } }
 
     private func startAlarm(for room: RoomMonitor) {
+        // First, so that audio which is slow to start can't hold it up.
+        postAlert(
+            id: notificationId(Self.dropNotificationId, for: room),
+            text: .lost(room: room.name, connected: room.status.state == .connected)
+        )
         if alarmPlayer == nil {
             alarmPlayer = try? AVAudioPlayer(data: ToneClip.alarm())
             alarmPlayer?.numberOfLoops = -1
@@ -482,11 +505,6 @@ final class NurseryAudioController: NSObject {
             alarmPlayer?.currentTime = 0
             alarmPlayer?.play()
         }
-
-        postAlert(
-            id: notificationId(Self.dropNotificationId, for: room),
-            text: .lost(room: room.name, connected: room.status.state == .connected)
-        )
     }
 
     /// This room's alarm is over; another's goes on.
@@ -501,10 +519,15 @@ final class NurseryAudioController: NSObject {
     }
 
     private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            guard settings.authorizationStatus == .notDetermined else { return }
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
-                Task { @MainActor in self?.refreshNotificationPermission() }
+        let answered: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.refreshNotificationPermission() }
+        }
+        Self.notifications { center in
+            center.getNotificationSettings { settings in
+                guard settings.authorizationStatus == .notDetermined else { return }
+                Self.notifications { center in
+                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in answered() }
+                }
             }
         }
     }
@@ -514,22 +537,28 @@ final class NurseryAudioController: NSObject {
     /// back), so the app can say so instead of the warnings going unseen on a
     /// locked phone at night.
     private func refreshNotificationPermission() {
-        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            let allowed = settings.authorizationStatus != .denied
-                && settings.alertSetting != .disabled
-                && settings.lockScreenSetting != .disabled
-                // .notSupported means the signed build lacks the Time Sensitive
-                // entitlement, which no Settings switch fixes; release:ios
-                // refuses to ship such a build.
-                && settings.timeSensitiveSetting != .disabled
-            Task { @MainActor in
-                guard let self else { return }
-                self.rooms.forEach { $0.setNotificationsAllowed(allowed) }
-                var next = self.idle
-                next.notificationsAllowed = allowed
-                if self.rooms.isEmpty { self.setIdle(next) } else { self.idle = next }
+        let answered: @Sendable (Bool) -> Void = { [weak self] allowed in
+            Task { @MainActor in self?.notificationsAllowed(allowed) }
+        }
+        Self.notifications { center in
+            center.getNotificationSettings { settings in
+                let allowed = settings.authorizationStatus != .denied
+                    && settings.alertSetting != .disabled
+                    && settings.lockScreenSetting != .disabled
+                    // .notSupported means the signed build lacks the Time Sensitive
+                    // entitlement, which no Settings switch fixes; release:ios
+                    // refuses to ship such a build.
+                    && settings.timeSensitiveSetting != .disabled
+                answered(allowed)
             }
         }
+    }
+
+    private func notificationsAllowed(_ allowed: Bool) {
+        rooms.forEach { $0.setNotificationsAllowed(allowed) }
+        var next = idle
+        next.notificationsAllowed = allowed
+        if rooms.isEmpty { setIdle(next) } else { idle = next }
     }
 
     /// Warnings about the monitor are time-sensitive: they break through Focus
@@ -543,13 +572,15 @@ final class NurseryAudioController: NSObject {
         content.sound = sound ? .default : nil
         content.interruptionLevel = .timeSensitive
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        Self.notifications { $0.add(request) }
     }
 
     private func removeNotifications(_ ids: [String]) {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: ids)
-        center.removeDeliveredNotifications(withIdentifiers: ids)
+        Self.notifications { center in
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
     }
 
     // MARK: - System events

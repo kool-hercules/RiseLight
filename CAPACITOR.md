@@ -43,6 +43,12 @@ native apps are an additional target that reuses 100% of it.
   back; the "paused" notice for leaving with Background sound off is silent,
   since the parent chose it. The end of an interruption always skips the
   restart backoff; a route change may skip it once per steady run.
+  Every call to iOS's notification service goes through one queue of its own
+  (`NurseryAudioController.notifications`), in order: just after the phone
+  started the service can take over a minute to answer, and some calls wait for
+  it. For the same reason the night light takes its old alarms back with
+  `cancelScheduled` instead of `LocalNotifications.cancel`, which waits on the
+  queue every plugin call goes through.
   With RiseLight's notifications turned off, kept off the Lock Screen or out
   of Time Sensitive, the monitor page says so while monitoring runs. Mute is in the app only: there are no lock-screen
   controls, because iOS shows none for a mixable session.
@@ -355,8 +361,9 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `two-rooms-quiet 36` | Two silent rooms, half of the time in the background, then one is lost |
 | `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
 | `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
+| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and alarms on time, and the notification is there once the service is back. Needs `WEB` |
 
-`two-rooms-page` and `sound-only` need a web build that talks to the check's own server:
+`two-rooms-page`, `sound-only` and `held-notifications` need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import type { Settings } from '../types'
 import { ALARM_IDS, planAlarms } from '../utils/alarm'
+import { MonitorAudio, usesNativeMonitorAudio } from '../utils/nativeMonitorAudio'
 import type { NightLightRuntime } from './useNightLight'
 
 // Fires an "okay to get up" local notification at each of the next seven
@@ -65,7 +66,8 @@ export const useWakeAlarm = (
       return
     }
     try {
-      await LocalNotifications.cancel({ notifications: ALARM_IDS.map(id => ({ id })) })
+      if (usesNativeMonitorAudio()) await MonitorAudio.cancelScheduled({ ids: [...ALARM_IDS] })
+      else await LocalNotifications.cancel({ notifications: ALARM_IDS.map(id => ({ id })) })
     } catch {
       // Nothing scheduled, or the platform rejected — never fatal.
     }

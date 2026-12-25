@@ -67,6 +67,14 @@ describe('iOS privacy manifest', () => {
   })
 })
 
+describe('the notification service', () => {
+  // Waiting for it on the main thread froze the app at opening for a minute.
+  it('is only ever called from its own queue', () => {
+    const calls = ourSwift.flatMap(({ path, source }) => source.split('\n').filter(line => line.includes('UNUserNotificationCenter.current()')).map(line => `${path}: ${line.trim()}`))
+    expect(calls).toEqual(['ios/App/App/NurseryAudioController.swift: outbox.send { work(UNUserNotificationCenter.current()) }'])
+  })
+})
+
 describe('iOS time-sensitive notifications', () => {
   it('has the entitlement, wired into both configurations', () => {
     expect(read('ios/App/App/App.entitlements')).toMatch(/<key>com\.apple\.developer\.usernotifications\.time-sensitive<\/key>\s*<true\/>/)

@@ -90,6 +90,8 @@ export interface MonitorAudioPlugin {
   setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>
   /** The system's own answer, which never prompts. 'prompt': not asked yet. */
   getCapturePermission(): Promise<Record<'camera' | 'microphone', 'granted' | 'denied' | 'prompt'>>
+  /** Takes scheduled local notifications back, like LocalNotifications.cancel, but without holding up any other plugin call. */
+  cancelScheduled(options: { ids: number[] }): Promise<void>
   addListener(event: 'statusChange', listener: (status: NativeMonitorAudioStatus) => void): Promise<PluginListenerHandle>
 }
 

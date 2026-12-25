@@ -71,7 +71,11 @@ const status = computed(() => roomStatus({
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && !gone.value
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : null)
-const noPicture = useNoPictureReason(viewer, computed(() => warning.value !== null))
+const noPicture = useNoPictureReason(viewer, {
+  // Native counts a room it can't play during a call as arriving: that isn't the room's fault.
+  arriving: computed(() => viewer.nativeAudio ? viewer.nativeStatus.value?.nurseryPresent === true : roomWatch.arriving.value),
+  lost: computed(() => warning.value !== null)
+})
 
 // Old, or never came although the track did. A tap may start it again.
 const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))

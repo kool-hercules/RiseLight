@@ -143,7 +143,11 @@ const statusLabel = computed(() => {
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
 
-const waitingReason = useNoPictureReason(viewer, computed(() => viewer.nativeStatus.value?.alerting === true))
+const waitingReason = useNoPictureReason(viewer, {
+  // A browser with one room on screen only knows whether there is a sound track.
+  arriving: computed(() => viewer.nativeAudio ? viewer.nativeStatus.value?.nurseryPresent === true : viewer.soundAvailable.value),
+  lost: computed(() => viewer.nativeStatus.value?.alerting === true)
+})
 // A picture without sound looks fine at a glance, so it is said out loud. The
 // microphone opens just after the camera: give it a moment first.
 const NO_SOUND_MS = 5000

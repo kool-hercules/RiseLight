@@ -13,7 +13,9 @@ Capacitor.nativePromise = (plugin, method, options) => {
 if (!localStorage.getItem('riselight-monitor-two-rooms-v1')) {
   localStorage.setItem('riselight-monitor-two-rooms-v1', JSON.stringify({ deviceId: 'phone', on: true, rooms: ROOMS }))
 }
-history.replaceState(null, '', '/monitor/')
+// The app opens on the light; `open` goes on from there.
+history.replaceState(null, '', 'START')
+const goTo = path => window.useNuxtApp?.().$router?.push(path) ?? setTimeout(goTo, 100, path)
 const text = (parent, selector) => parent.querySelector(selector)?.innerText.trim() ?? null
 setInterval(async () => {
   await post('/page', {
@@ -25,6 +27,7 @@ setInterval(async () => {
   })
   for (const { method, options } of await post('/commands', {})) {
     if (method === 'failKeychain') keychainFails = options
+    else if (method === 'open') goTo(options)
     else if (method === 'tap') [...document.querySelectorAll('button')].find(button => button.innerText.trim() === options)?.click()
     else await native.call(Capacitor, 'MonitorAudio', method, options)
   }

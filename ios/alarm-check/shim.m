@@ -113,9 +113,12 @@ __attribute__((constructor)) static void follow(void) {
         for (NSString *name in ids) note(@{@"removed": name});
         ((void (*)(id, SEL, id))original)(self, removal, ids);
     }; });
-    // Its question would cover the app.
-    replace(center, @selector(requestAuthorizationWithOptions:completionHandler:), ^id(IMP original) { return (id)^(id self, NSUInteger options, void (^done)(BOOL, NSError *)) {
-        done(YES, nil);
+    // Its question would cover the app. With ALARM_CHECK_DELIVER notifications are
+    // allowed without one, but quietly, which the app reports as turned off.
+    SEL ask = @selector(requestAuthorizationWithOptions:completionHandler:);
+    replace(center, ask, ^id(IMP original) { return (id)^(id self, NSUInteger options, void (^done)(BOOL, NSError *)) {
+        if (getenv("ALARM_CHECK_DELIVER")) ((void (*)(id, SEL, NSUInteger, id))original)(self, ask, options | UNAuthorizationOptionProvisional, done);
+        else done(YES, nil);
     }; });
     // The other player loops one second of silence.
     for (NSString *name in @[@"play", @"stop"]) {
@@ -145,7 +148,21 @@ __attribute__((constructor)) static void follow(void) {
     dispatch_resume(timer);
 }
 
-// 5. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
+// 5. With ALARM_CHECK_DELIVER: once a second, what iOS itself says is on the Lock Screen.
+__attribute__((constructor)) static void deliver(void) {
+    static dispatch_source_t timer;
+    if (!getenv("ALARM_CHECK_DELIVER") || !getenv("ALARM_CHECK_DROP")) return;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        [UNUserNotificationCenter.currentNotificationCenter getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *up) {
+            note(@{@"delivered": [up valueForKeyPath:@"request.identifier"]});
+        }];
+    });
+    dispatch_resume(timer);
+}
+
+// 6. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
 // a server on the same Mac. This tells it to leave the VPN out.
 
 @interface NSObject (FactoryOptions)

@@ -17,7 +17,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelScheduled", returnType: CAPPluginReturnPromise)
     ]
 
     private var controller: NurseryAudioController?
@@ -129,6 +130,17 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func getStatus(_ call: CAPPluginCall) {
         onMain { [self] in
             call.resolve(sharedController().status.dictionary)
+        }
+    }
+
+    /// LocalNotifications.cancel for the night light, which opens the app. That
+    /// one waits for the notification service on the queue every plugin call goes
+    /// through, so a slow service would keep the monitor from starting.
+    @objc func cancelScheduled(_ call: CAPPluginCall) {
+        let ids = (call.getArray("ids") ?? []).compactMap { ($0 as? NSNumber)?.stringValue }
+        NurseryAudioController.notifications { center in
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            call.resolve()
         }
     }
 
