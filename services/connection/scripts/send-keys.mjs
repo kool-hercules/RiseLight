@@ -103,12 +103,13 @@ const setOnNetlify = async (key, value, scopes, secret) => {
   // Believe what Netlify says it stored, not what was asked for. It spells
   // post_processing in two ways.
   const { content } = await netlify('GET', variable(key))
-  const right = Array.isArray(content?.scopes) && content.scopes.length > 0 && content.scopes.every(scope => scopes.includes(String(scope).replace('-', '_'))) &&
+  const stored = Array.isArray(content?.scopes) ? content.scopes.map(scope => String(scope).replace('-', '_')) : []
+  const right = stored.every(scope => scopes.includes(scope)) && scopes.every(scope => stored.includes(scope)) &&
     (!secret || content.is_secret === true) &&
     Array.isArray(content.values) && content.values.length > 0 && content.values.every(({ context }) => context === 'production')
   if (!right) {
     await netlify('DELETE', variable(key))
-    await giveUp(key, `Netlify did not confirm that it is stored ${secret ? 'as a secret, ' : ''}for production and only where asked, so it was to be removed again.${secret && !alsoBuilds ? ` ${NEEDS_BUILDS}` : ''}`, Boolean(before.content))
+    await giveUp(key, `Netlify did not confirm that it is stored ${secret ? 'as a secret, ' : ''}for production, everywhere it is needed and nowhere else, so it was to be removed again.${secret && !alsoBuilds ? ` ${NEEDS_BUILDS}` : ''}`, Boolean(before.content))
   }
   console.log(`${key} on Netlify: done`)
 }
