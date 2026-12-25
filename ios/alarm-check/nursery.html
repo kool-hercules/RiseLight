@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Test nursery</title>
+<script type="module">
+// Publishes a made-up microphone the way composables/useMonitorPublisher.ts
+// publishes the real one, with controls for the ways it can fail.
+import { Room, Track, createLocalAudioTrack, setLogLevel } from '/livekit-client.mjs'
+
+const WORKLET = `registerProcessor('room', class extends AudioWorkletProcessor {
+  constructor() { super(); this.level = 0; this.port.onmessage = ({ data }) => { this.level = data } }
+  // Gaussian noise at an RMS level, as a real microphone's floor is; 0 is digital silence.
+  process(_, [[channel]]) {
+    for (let i = 0; i < channel.length; i++) channel[i] = this.level && this.level * Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random())
+    return true
+  }
+})`
+let level
+let sending = true
+setLogLevel('silent')
+
+// LiveKit republishes after about 20 s without packets; that must not send either.
+const addTransceiver = RTCPeerConnection.prototype.addTransceiver
+RTCPeerConnection.prototype.addTransceiver = function (track, init = {}) {
+  const encodings = (init.sendEncodings ?? [{}]).map(encoding => ({ ...encoding, active: sending }))
+  return addTransceiver.call(this, track, { ...init, sendEncodings: encodings })
+}
+
+let room
+// Not kept: LiveKit replaces the publication when it reconnects.
+const current = () => room.localParticipant.getTrackPublication(Track.Source.Microphone)
+
+window.nursery = {
+  // capture: the browser's (fake) microphone through its real audio processing,
+  // with the app's constraints, instead of the worklet.
+  async start({ url, token, dtx, capture }) {
+    let track
+    if (capture) {
+      track = await createLocalAudioTrack({ echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 })
+    } else {
+      const context = new AudioContext({ sampleRate: 48000 })
+      await context.resume()
+      await context.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })))
+      const source = new AudioWorkletNode(context, 'room', { numberOfInputs: 0 })
+      const output = context.createMediaStreamDestination()
+      output.channelCount = 1
+      source.connect(output)
+      level = source.port
+      track = output.stream.getAudioTracks()[0]
+    }
+    room = new Room({ adaptiveStream: true, dynacast: true })
+    await room.connect(url, token, { autoSubscribe: false })
+    await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone, dtx })
+  },
+  /** dBFS RMS, or null for a dead microphone (zeros). */
+  setLevel: dBFS => level.postMessage(dBFS === null ? 0 : 10 ** (dBFS / 20)),
+  /** Stops the packets and nothing else: still connected, published and unmuted. */
+  async setSending(active) {
+    sending = active
+    const { sender } = current().track
+    const parameters = sender.getParameters()
+    parameters.encodings.forEach(encoding => { encoding.active = active })
+    await sender.setParameters(parameters)
+  },
+  setMuted: muted => muted ? current().mute() : current().unmute(),
+  async stats() {
+    for (const stat of (await current().track.sender.getStats()).values()) if (stat.type === 'outbound-rtp') return { packets: stat.packetsSent, bytes: stat.bytesSent }
+  },
+  stop: () => room.disconnect()
+}
+</script>

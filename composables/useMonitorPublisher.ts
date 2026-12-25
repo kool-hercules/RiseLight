@@ -5,6 +5,7 @@ import type { MonitorConnectionState } from '../types/monitor'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
+import { borrowForLiveKit, createNurseryCapture, type CaptureKind } from '../utils/nurseryCapture'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked } from '../utils/capturePermission'
@@ -65,6 +66,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // The room the live tracks were published to, so they are unpublished from
   // that room even after `room` has moved on.
   let publishedTo: Room | null = null
+
+  // Direct streaming on the home Wi-Fi is on for this family. LiveKit then sends
+  // copies of the camera and microphone; otherwise it opens and owns them.
+  let direct = false
+  const owner = createNurseryCapture(() => released())
 
   const liveKit = () => import('livekit-client')
 
@@ -128,6 +134,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // ---- Every request for the camera or microphone, and what became of it ----
   // openDevice() is the only way to one. It records that something opened, was
   // refused, failed or still waits; captured() and released() record the rest.
+  // One that is running already is borrowed, which proves nothing new.
 
   /** Both work. */
   let timesCaptured = 0
@@ -147,15 +154,23 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     captureRefused()
   }
   const released = (): void => {
-    if (videoTrack || audioTrack || previewTrack) return
+    if (videoTrack || audioTrack || previewTrack || owner.inUse()) return
     captureClosed()
     void checkCapture()
   }
 
-  const recorded = async <T>(open: () => Promise<T>): Promise<T> => {
-    const before = timesCaptured
+  /** Something is being opened. Slow means somebody has to answer first. Call the result when it is over. */
+  const waiting = (): (() => void) => {
     const prompt = Symbol('prompt')
     const timer = setTimeout(() => { prompts.add(prompt) }, ASKING_MS[capture.value])
+    return () => {
+      clearTimeout(timer)
+      prompts.delete(prompt)
+    }
+  }
+  const recorded = async <T>(open: () => Promise<T>): Promise<T> => {
+    const before = timesCaptured
+    const over = waiting()
     try {
       const opened = await open()
       captureOpened()
@@ -165,8 +180,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!publishing.value && timesCaptured === before) captureFailed(cause)
       throw cause
     } finally {
-      clearTimeout(timer)
-      prompts.delete(prompt)
+      over()
     }
   }
 
@@ -199,10 +213,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     })
 
   type Track = LocalVideoTrack | LocalAudioTrack
+  const forLiveKit = async <T extends Track>(kind: CaptureKind, open: () => Promise<T>): Promise<T> => {
+    if (!direct) return open()
+    const created: T = await borrowForLiveKit(owner, kind, open, () => restartEnded(created))
+    return created
+  }
   /** `answered`: what to do if it opens after its time limit. It has been closed again by then. */
-  const openDevice = <T extends Track>(open: () => Promise<T>, answered = tryCapture): Promise<T> =>
-    inTime(recorded(open), opened => opened.stop(), answered)
-  /** The same for one that is open already, and changes to another device. */
+  const openDevice = <T extends Track>(kind: CaptureKind, open: () => Promise<T>, answered = tryCapture): Promise<T> =>
+    inTime(forLiveKit(kind, () => recorded(open)), opened => opened.stop(), answered)
+  /** For the preview on this screen, which changes camera by itself and is never shared. */
+  const openPreview = (open: () => Promise<LocalVideoTrack>): Promise<LocalVideoTrack> =>
+    inTime(recorded(open), opened => opened.stop(), tryCapture)
+  /** For one that is open already, not shared, and changes to another device. */
   const reopenDevice = (track: Track, reopen: () => Promise<unknown>): Promise<unknown> =>
     inTime(recorded(reopen), () => { if (track !== videoTrack && track !== audioTrack && track !== previewTrack) track.stop() }, tryCapture)
 
@@ -212,6 +234,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // A parent with no picture or sound must hear why. The phone may still be
   // connecting when the first one goes out, so it repeats until everything
   // runs or nobody is watching. Older phones ignore it.
+  // report() is the one place reports leave from. It reaches the phones in the
+  // LiveKit room; phones watching directly are to be told from here as well,
+  // and count as watching in tellWatching().
   let waitingTimer: ReturnType<typeof setInterval> | null = null
   let mutedChecks = 0
   let troubled = false
@@ -283,13 +308,15 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     // Here, so a slow unpublish can't delay it.
     if (video || audio) released()
     if (from) await unpublish(from, [video, audio])
-    if (releaseSession && !previewTrack) await setNativeAudioMode('light')
+    if (releaseSession && !previewTrack && !owner.inUse()) await setNativeAudioMode('light')
   }
 
   // LiveKit reopens the camera and microphone to publish them again after a full
   // reconnect. One that was stopped here meanwhile must not come back on.
-  const keepStopped = (track: LocalVideoTrack | LocalAudioTrack): void => {
+  // That doesn't go through openDevice(), so one that did open is recorded here.
+  const reopened = (track: LocalVideoTrack | LocalAudioTrack): void => {
     if (track !== videoTrack && track !== audioTrack) track.stop()
+    else captureOpened()
   }
 
   // Nobody is there at night to try a busy camera or microphone again. After a
@@ -322,6 +349,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
   // Every attempt that leaves both of them sending ends here.
   const attemptSucceeded = (): void => {
+    captured()
     clearError()
     captureFailures = 0
   }
@@ -375,9 +403,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!videoTrack || !audioTrack) await setNativeAudioMode('nursery')
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (!videoTrack) {
-      const created = await openDevice(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
+      const created = await openDevice('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
       created.on(TrackEvent.Ended, () => restartEnded(created))
-      created.on(TrackEvent.Restarted, () => keepStopped(created))
+      created.on(TrackEvent.Restarted, () => reopened(created))
       videoTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
@@ -385,9 +413,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     if (!audioTrack) {
-      const created = await openDevice(() => createLocalAudioTrack(audioOptions()))
+      const created = await openDevice('audio', () => createLocalAudioTrack(audioOptions()))
       created.on(TrackEvent.Ended, () => restartEnded(created))
-      created.on(TrackEvent.Restarted, () => keepStopped(created))
+      created.on(TrackEvent.Restarted, () => reopened(created))
       audioTrack = created
       if (!stillWantsPublishing(target)) return stopPublishingNow()
       publishedTo = target
@@ -397,7 +425,6 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!stillWantsPublishing(target)) return stopPublishingNow()
     }
     publishing.value = true
-    captured()
     attemptSucceeded()
     void devices.refresh()
   }
@@ -495,6 +522,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       const media = await getMediaToken(credential)
       if (!current()) return abandon()
+      direct = media.direct === true
       if (media.nursery) identity.heard(media.nursery)
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
@@ -514,14 +542,19 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // From the moment LiveKit starts sending the tracks again it waits for the
       // camera and microphone without a limit, and says nothing meanwhile.
       let resending: ReturnType<typeof setTimeout> | undefined
+      let resent: (() => void) | undefined
       opened.on(RoomEvent.LocalTrackUnpublished, own(() => {
         if (opened.state !== 'reconnecting') return
-        resending ??= setTimeout(own(() => { void connect() }), OPEN_LIMIT_MS)
+        resending ??= setTimeout(own(() => { resent?.(); void connect() }), OPEN_LIMIT_MS)
+        // Shared copies are sent again as they are; nothing is opened.
+        if (!direct) resent ??= waiting()
       }))
       opened.on(RoomEvent.ConnectionStateChanged, connection => {
         if (connection === 'reconnecting') return
         clearTimeout(resending)
         resending = undefined
+        resent?.()
+        resent = undefined
       })
       opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() }))
       opened.on(RoomEvent.Disconnected, own(reason => {
@@ -580,6 +613,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     devices.selectCamera(null)
     await serial(async () => {
       if (previewElement) await previewCameraNow(previewElement)
+      // Direct phones are sent the new one too.
+      owner.renew('video')
       // While LiveKit reconnects no parent is listed, but it would send the old camera.
       if (viewerCount.value > 0 || videoTrack) {
         await stopPublishingNow(false)
@@ -594,11 +629,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await stopCameraPreviewNow(false)
       await setNativeAudioMode('nursery')
       previewElement = element
-      previewTrack = await openDevice(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
+      previewTrack = await openPreview(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
       previewTrack.attach(element)
 
       // Confirm microphone permission during setup as well, then release it.
-      const microphoneCheck = await openDevice(() => createLocalAudioTrack(audioOptions()))
+      const microphoneCheck = await openDevice('audio', () => createLocalAudioTrack(audioOptions()))
       microphoneCheck.stop()
       captured()
       await devices.refresh()
@@ -616,7 +651,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     previewTrack = null
     previewElement = null
     if (previewed) released()
-    if (releaseSession && !videoTrack && !audioTrack) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack && !owner.inUse()) await setNativeAudioMode('light')
   }
 
   // Opens both for a moment while someone is here to tap Allow, then closes
@@ -628,9 +663,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
       if (!videoTrack && !previewTrack) {
         await setNativeAudioMode('nursery')
-        ;(await openDevice(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack), allowCapture)).stop()
+        ;(await openDevice('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack), allowCapture)).stop()
       }
-      if (!audioTrack) (await openDevice(() => createLocalAudioTrack(audioOptions()), allowCapture)).stop()
+      if (!audioTrack) (await openDevice('audio', () => createLocalAudioTrack(audioOptions()), allowCapture)).stop()
       captured()
       released()
       clearError()
@@ -649,9 +684,15 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // microphone is chosen, or a virtual default is replaced by a real camera.
   // Nothing is sent while a live one restarts, and one that can't is gone: its
   // old capture has already been stopped. The other keeps running.
-  const restartLive = async (live: LocalVideoTrack | LocalAudioTrack | null, restart: () => Promise<unknown>): Promise<void> => {
+  // A shared one can't restart in place, which would open a device its owner
+  // doesn't know about: it is closed for everyone, and each sender opens the
+  // new one.
+  const restartLive = async (kind: CaptureKind, live: LocalVideoTrack | LocalAudioTrack | null, restart: () => Promise<unknown>): Promise<void> => {
     if (live && live !== videoTrack && live !== audioTrack) return
-    if (live) {
+    if (direct || owner.inUse(kind)) {
+      owner.renew(kind)
+      if (live) await stopPublishingNow(false)
+    } else if (live) {
       publishing.value = false
       try {
         await reopenDevice(live, restart)
@@ -681,12 +722,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (preview && preview === previewTrack) {
         await reopenDevice(preview, () => restart(preview)).catch(cause => { if (!live) throw cause })
       }
-      await restartLive(live, () => restart(live!))
+      await restartLive('video', live, () => restart(live!))
     })
   })
   watch(devices.microphoneId, () => {
     const live = audioTrack
-    switched('microphone', () => restartLive(live, () => live!.restartTrack(audioOptions())))
+    switched('microphone', () => restartLive('audio', live, () => live!.restartTrack(audioOptions())))
   })
 
   watch(() => settings.value.monitorEnabled, enabled => {

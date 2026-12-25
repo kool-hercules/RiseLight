@@ -179,7 +179,9 @@ A family can have several nurseries, each with its own device:
   by side in landscape. Tap one to enlarge it, and drag it to see the edges. You
   hear both unless you pick one, and the page says which rooms are really being
   heard. Each room has its own connection and is checked every second, heard or
-  not; after 30 seconds without sound it is outlined in red with its name. That
+  not; after 30 seconds without sound it is outlined in red with its name. A room
+  with no picture says why: it needs permission, its camera failed, or it is off
+  and when it was last seen. The 30-second
   warning is only on the screen, and only while the page is open. The iPhone and
   Android apps don't offer this yet, because the iPhone app's native sound and
   alarm follow one room (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
@@ -265,7 +267,8 @@ monitoring should use the native iOS app.
 On the iOS app the parent's nursery audio plays natively, so it keeps going
 with the phone locked and mixes with other apps (a YouTube video or music no
 longer interrupts it), and an alarm sounds (even on silent) with a notification
-if the nursery or the connection is gone for 30 seconds. That includes opening
+if the nursery, the connection or just the sound is gone for 30 seconds (about
+40 if the nursery's microphone goes dead). A quiet room doesn't set it off. That includes opening
 the app while a nursery it has played before is off. The monitor has a
 **Background sound** toggle (default on): on keeps playing when you leave the
 app or lock your phone; off plays only while RiseLight is open and resumes when

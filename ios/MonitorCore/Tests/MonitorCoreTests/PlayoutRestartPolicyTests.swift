@@ -149,4 +149,19 @@ final class PlayoutRestartPolicyTests: XCTestCase {
         XCTAssertEqual(policy.restarts, 0)
         XCTAssertEqual(restarts(&policy, running: false, from: 101, to: 106), [106])
     }
+
+    /// As the app uses it for a stream that never starts again after an outage:
+    /// each rejoin takes a few seconds, during which nothing is expected.
+    func testRejoinsForMissingAudioBackOffAndStopWhenItArrives() {
+        var policy = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
+        var rejoins: [Int] = []
+        for second in 0 ... 600 {
+            let connecting = rejoins.last.map { second - $0 <= 2 } ?? false
+            if policy.update(expected: !connecting, running: false, now: TimeInterval(second)) { rejoins.append(second) }
+        }
+        XCTAssertEqual(rejoins, [7, 27, 67, 147, 267, 387, 507])
+        for second in 601 ... 900 {
+            XCTAssertFalse(policy.update(expected: true, running: true, now: TimeInterval(second)))
+        }
+    }
 }

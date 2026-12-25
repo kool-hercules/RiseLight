@@ -132,6 +132,8 @@ export interface MediaTokenResponse {
   nursery?: { id: string; displayName: string }
   /** How many nurseries this device can watch. */
   nurseryCount?: number
+  /** Streaming directly on the home Wi-Fi is on for this family. Absent when it is off. */
+  direct?: true
 }
 
 export interface Nursery {

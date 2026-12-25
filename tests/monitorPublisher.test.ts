@@ -1254,6 +1254,21 @@ describe('a full LiveKit reconnect', () => {
       expect(publisher.state.value).toBe('connected')
     })
 
+    it('says somebody must tap Allow when it is LiveKit whose request waits', async () => {
+      const { publisher, room } = await watched()
+      vi.useFakeTimers()
+      lose(room)
+      await pass(60_000)
+      expect(publisher.asking.value).toBe(false)
+      room.emit('unpublished')
+      await pass(9_000)
+      expect(publisher.asking.value).toBe(true)
+      expect(publisher.failed.value).toBe(false)
+      recover(room)
+      await pass(100)
+      expect(publisher.asking.value).toBe(false)
+    })
+
     it('does not open a fresh room when LiveKit does send them again in time', async () => {
       const { room } = await watched()
       vi.useFakeTimers()
