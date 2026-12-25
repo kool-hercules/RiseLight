@@ -220,6 +220,20 @@ describe('who a nursery streams to directly', () => {
     clearInterval(here)
   })
 
+  it('ends whoever our server no longer names, and refuses them until they have a newer grant', async () => {
+    await maya.join('one')
+    await maya.join('two')
+    const old = grantFor('one').grant
+    maya.direct.allow(['two'])
+    expect(maya.phones()).toEqual(['two'])
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await maya.offer('one', 'one-2', old)).toMatchObject({ type: 'refused', reason: 'grant' })
+    expect(await maya.offer('one', 'one-3', grantFor('one').grant)).toMatchObject({ type: 'answer' })
+    maya.direct.allow([])
+    expect(maya.phones()).toEqual([])
+    expect(maya.options.allowed).not.toHaveBeenCalled()
+  })
+
   it('asks our server only rarely when nothing hints at a change', async () => {
     const peer = await maya.join('one')
     const here = setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000)

@@ -30,10 +30,12 @@ const room = (liveKitNow = false) => {
   const closed = vi.fn()
   const grant = vi.fn()
   const check = vi.fn()
+  const off = vi.fn()
+  let say: (message: { type: 'presence'; nursery: boolean; direct: boolean }) => void = () => undefined
   const sent: string[] = []
   const source = createHomeSource({
-    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: () => () => undefined, check },
-    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed,
+    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check },
+    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed, off,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
       liveKit.events = told
@@ -46,7 +48,7 @@ const room = (liveKitNow = false) => {
   }, events)
   const joining = source.join()
   joining.catch(() => undefined)
-  return { source, events, liveKit, playing, closed, sent, joining, grant, check }
+  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const directSound = () => {
@@ -230,6 +232,33 @@ describe('a room that plays directly when it can', () => {
     links[0]!.options.ended('grant')
     await expect(home.joining).rejects.toThrow('removed')
     expect(home.closed).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops trying direct once our server says it is off, and plays through LiveKit', async () => {
+    home = room()
+    links[0]!.options.ended('unreachable', Object.assign(new Error('off'), { status: 409 }))
+    await home.joining
+    expect(home.off).toHaveBeenCalledTimes(1)
+    await pass(60 * 60_000)
+    window.dispatchEvent(new Event('online'))
+    await pass(5_000)
+    expect(links).toHaveLength(1)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  })
+
+  it("doesn't wait for an iPad that can't stream directly, and tries it as soon as it can", async () => {
+    home = room()
+    home.presence(false)
+    await pass(100)
+    expect(home.liveKit.joined).toBe(1)
+    links[0]!.options.ended('unreachable')
+    await pass(20 * 60_000)
+    links.at(-1)!.options.ended('unreachable')
+    const before = links.length
+    await pass(1_000)
+    expect(links).toHaveLength(before)
+    home.presence(true)
+    expect(links).toHaveLength(before + 1)
   })
 
   it('leaves both paths, and says nothing more, when left', async () => {

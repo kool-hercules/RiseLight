@@ -79,7 +79,7 @@ export const openHomeRoom = (options: {
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
-  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.outdated)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,
@@ -90,6 +90,7 @@ export const openHomeRoom = (options: {
     liveKitNow: options.liveKitNow,
     liveKit: options.liveKit,
     playing: path => rememberAway(options.credential.deviceId, path === 'livekit'),
+    off: () => rememberDirect(options.credential.deviceId, false),
     closed: signal.close
   }, events)
   return source

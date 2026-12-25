@@ -96,7 +96,13 @@ export interface Identity {
 const FIRST_NEW_GRANT_MS = 10_000
 const LONGEST_NEW_GRANT_MS = 5 * 60_000
 
-export type AskForGrant = (fingerprint: string) => Promise<{ grant: string; publicKey: string }>
+interface Granted { grant: string; publicKey: string }
+export type AskForGrant = (fingerprint: string) => Promise<Granted>
+
+/** What asking fails with where direct streaming is switched off for this family. */
+export const DIRECT_OFF = 409
+export const directIsOff = (): Error => Object.assign(new Error('Direct streaming is off'), { status: DIRECT_OFF })
+export const isDirectOff = (cause: unknown): boolean => (cause as { status?: unknown } | null)?.status === DIRECT_OFF
 
 /**
  * One certificate for as long as the page is open. Its grant, good for 12
@@ -128,17 +134,25 @@ export const createIdentity = (ask: AskForGrant, freshFor = 4 * 60 * 60_000) => 
     }
   }
 
-  const renew = async (): Promise<Identity> => {
-    const asked = ++since
+  const ownCertificate = () => {
     certificate ??= create()
     certificate.catch(() => { certificate = null })
-    const own = await certificate
-    const { grant, publicKey } = await ask(own.fingerprint)
+    return certificate
+  }
+  const renew = async (request: AskForGrant): Promise<Identity> => {
+    const asked = ++since
+    const own = await ownCertificate()
+    const { grant, publicKey } = await request(own.fingerprint)
     const { at, exp } = JSON.parse(new TextDecoder().decode(decode(grant.split('.')[0] ?? ''))) as Grant
     // Our server may have signed it just before access changed.
     if (asked <= outdatedBefore) throw new Error('This grant was outdated before it came')
     known = { ...own, grant, publicKey, now: serverClock(at), at, until: exp }
     return known
+  }
+
+  const startAsking = (request: AskForGrant): Promise<Identity> => {
+    const mine = asking = renew(request).finally(() => { if (asking === mine) asking = null })
+    return mine
   }
 
   return {
@@ -147,13 +161,26 @@ export const createIdentity = (ask: AskForGrant, freshFor = 4 * 60 * 60_000) => 
       if (known && now - known.at < freshFor && now < known.until) return known
       if (!asking) {
         if (!known && performance.now() < mayAskAt) throw new Error('Too soon to ask for another grant')
-        const mine = asking = renew().finally(() => { if (asking === mine) asking = null })
+        startAsking(ask)
       }
-      return asking.catch(cause => {
+      return (asking as Promise<Identity>).catch(cause => {
         const refused = [401, 403, 404, 409, 410].includes((cause as { status?: number }).status ?? 0)
         if (known && !refused && known.now() < known.until) return known
         throw cause
       })
+    },
+    /**
+     * Another request to our server that can bring a grant along, which saves
+     * asking for one. get() waits for it. Its own answer or failure is returned.
+     */
+    with: <Answer extends object>(request: (fingerprint?: string) => Promise<Answer>): Promise<Answer> => {
+      let answer: Promise<Answer> | null = null
+      startAsking(async fingerprint => {
+        const given: Partial<Granted> & { enabled?: boolean } = await (answer = request(fingerprint))
+        if (given.enabled === false) throw directIsOff()
+        return given.grant && given.publicKey ? { grant: given.grant, publicKey: given.publicKey } : ask(fingerprint)
+      }).catch(() => undefined)
+      return ownCertificate().then(() => undefined, () => undefined).then(() => answer ?? request())
     },
     /**
      * Someone's access changed, or the grant was turned down: the service takes

@@ -1,6 +1,6 @@
 import { createDirectLink, LINK_LIMIT_MS, type DirectLink, type LinkEnd } from './phone'
-import type { Identity } from './grant'
-import type { NurseryMessage, PhoneMessage, Signal } from './messages'
+import { isDirectOff, type Identity } from './grant'
+import type { NurseryMessage, PhoneMessage, Presence, Signal } from './messages'
 import type { RoomSource, RoomSourceEvents, RoomTrack } from '../roomSource'
 import { createArrival, type Trust } from './soundPath'
 
@@ -42,7 +42,7 @@ export type Path = 'direct' | 'livekit'
 
 export interface HomeSourceOptions {
   nurseryId: string
-  signal: Signal<PhoneMessage, NurseryMessage>
+  signal: Signal<PhoneMessage, NurseryMessage | Presence>
   identity: () => Promise<Identity>
   /** The iPad took the grant, or it was turned down and only a new one will do. */
   grant: (accepted: boolean) => void
@@ -54,6 +54,8 @@ export interface HomeSourceOptions {
   liveKitNow: boolean
   /** Told at each move which path plays now. */
   playing: (path: Path) => void
+  /** Our server says direct streaming is switched off. It isn't tried again. */
+  off: () => void
   /** This source is done, whoever ended it. */
   closed: () => void
 }
@@ -149,8 +151,13 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     arrival = createArrival()
   }
   // Whatever the reason, LiveKit is next; if this phone has lost its access, it hears so there.
-  const linkEnded = (why: LinkEnd): void => {
+  let off = false
+  const linkEnded = (why: LinkEnd, cause?: unknown): void => {
     if (why === 'grant') options.grant(false)
+    if (isDirectOff(cause)) {
+      off = true
+      options.off()
+    }
     link = null
     for (const track of [...tracks.direct]) gone('direct', track)
     arrival = createArrival()
@@ -161,6 +168,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (playing !== 'livekit') needLiveKit()
   }
   const openLink = (): void => {
+    if (off) return
     linkSince = now()
     link = createDirectLink({
       nurseryId: options.nurseryId,
@@ -203,6 +211,14 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     retryAt = at
     if (!link) openLink()
   }
+  // An iPad that can't stream directly isn't worth waiting for; once it can, try at once.
+  let iPadReady = true
+  const stopListening = signal.listen(message => {
+    if (message.type !== 'presence' || message.direct === iPadReady) return
+    iPadReady = message.direct
+    if (iPadReady) online()
+    else if (!playing) needLiveKit()
+  })
   // While the page was away nothing was looked at: look first, then judge.
   const visible = (): void => { if (document.visibilityState === 'visible') setTimeout(online, LOOK_MS * 5) }
 
@@ -377,6 +393,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     window.removeEventListener('online', online)
     document.removeEventListener('visibilitychange', visible)
     if (timer) clearTimeout(timer)
+    stopListening()
     settle?.resolve()
     settle = null
     closeLink()

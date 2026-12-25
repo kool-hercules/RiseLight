@@ -168,9 +168,9 @@ describe('direct streaming over that line', () => {
   const offer = (session: string) => ({ type: 'offer' as const, session, sdp: 'v=0', grant: 'g' })
 
   it("holds a phone's newest offer until the line is open", async () => {
-    const signal = open = openPhoneSignal(credential, 'maya', () => undefined)
+    const signal = open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
     await pass(0)
-    expect(api.ticket).toHaveBeenCalledWith(credential, 'maya')
+    expect(api.ticket).toHaveBeenCalledWith(credential, 'maya', undefined)
     signal.send(offer('a'))
     signal.send(offer('a'))
     signal.send({ type: 'bye', session: 'a' })
@@ -188,7 +188,7 @@ describe('direct streaming over that line', () => {
 
   it('does not send an offer from before access changed', async () => {
     const changed = vi.fn()
-    const signal = open = openPhoneSignal(credential, 'maya', changed)
+    const signal = open = openPhoneSignal(credential, 'maya', request => request(), changed)
     await pass(0)
     signal.send(offer('a'))
     signal.send({ type: 'need-livekit' })
@@ -200,8 +200,8 @@ describe('direct streaming over that line', () => {
   })
 
   it('takes who an offer is from only from the service', async () => {
-    const events = { welcome: vi.fn(), accessChanged: vi.fn(), inLiveKit: () => true }
-    const signal = open = openNurserySignal(credential, 'maya', events)
+    const events = { allowed: vi.fn(), welcome: vi.fn(), refused: vi.fn(), inLiveKit: () => true }
+    const signal = open = openNurserySignal(credential, request => request(), events)
     const heard = vi.fn()
     signal.listen(heard)
     await pass(0)
@@ -215,7 +215,7 @@ describe('direct streaming over that line', () => {
 
   it('answers a call to LiveKit only once it is there', async () => {
     let there = false
-    const signal = open = openNurserySignal(credential, 'maya', { welcome: vi.fn(), accessChanged: vi.fn(), inLiveKit: () => there })
+    const signal = open = openNurserySignal(credential, request => request(), { allowed: vi.fn(), welcome: vi.fn(), refused: vi.fn(), inLiveKit: () => there })
     expect(signal).toBeTruthy()
     await pass(0)
     FakeSocket.last.welcome({ wakeId: 'w' })
@@ -227,9 +227,24 @@ describe('direct streaming over that line', () => {
 
   it('has the streams checked when the iPad itself is refused', async () => {
     api.ticket.mockRejectedValue(new MonitorApiError(401, 'no'))
-    const accessChanged = vi.fn()
-    open = openNurserySignal(credential, 'maya', { welcome: vi.fn(), accessChanged, inLiveKit: () => true })
+    const refused = vi.fn()
+    open = openNurserySignal(credential, request => request(), { allowed: vi.fn(), welcome: vi.fn(), refused, inLiveKit: () => true })
     await pass(0)
-    expect(accessChanged).toHaveBeenCalledTimes(1)
+    expect(refused).toHaveBeenCalledTimes(1)
+  })
+
+  it('hears with every ticket who may watch, and nobody where it is switched off', async () => {
+    api.ticket.mockResolvedValue({ ...good, devices: ['one'] } as Ticket)
+    const allowed = vi.fn()
+    open = openNurserySignal(credential, request => request('AA'), { allowed, welcome: vi.fn(), refused: vi.fn(), inLiveKit: () => true })
+    await pass(0)
+    expect(api.ticket).toHaveBeenCalledWith(credential, undefined, 'AA')
+    expect(allowed).toHaveBeenLastCalledWith(['one'])
+    FakeSocket.last.welcome()
+    api.ticket.mockResolvedValue({ enabled: false })
+    FakeSocket.last.end(CLOSE.accessChanged)
+    await pass(500)
+    expect(allowed).toHaveBeenLastCalledWith([])
+    expect(allowed).toHaveBeenCalledTimes(2)
   })
 })

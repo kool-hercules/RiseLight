@@ -17,10 +17,12 @@ export const YIELD_AFTER_MS = 3_000
 /** An older permission may have been withdrawn since: our server is asked again, unless it was lately. */
 const RECENT_GRANT_MS = 60_000
 /**
- * How often our server is asked who may still watch, besides whenever something
- * hints at a change. Rarely: each time keeps its database awake for minutes.
+ * How often our server is asked who may still watch while someone does, besides
+ * whenever something hints at a change. Nothing tells an iPad that direct
+ * streaming was switched off, so this is how long a stream may outlive that.
+ * Not more often: each time counts towards the site's monthly calls.
  */
-export const RECHECK_MS = 2 * 60 * 60_000
+export const RECHECK_MS = 60 * 60_000
 const FIRST_RETRY_MS = 1_000
 const LONGEST_RETRY_MS = 5 * 60_000
 /** Close to what LiveKit is sent at 720p. */
@@ -164,7 +166,8 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const answer = async (device: string, offer: Extract<PhoneMessage, { type: 'offer' }>): Promise<void> => {
     const own = await options.identity()
     const grant = await checkGrant(offer.grant, { publicKey: own.publicKey, kind: 'member', nursery: nurseryId, device, session: offer.session, sdp: offer.sdp, now: own.now() })
-    if (!grant) return refuse(offer.session, 'grant')
+    // One from before our server left this phone out proves nothing any more.
+    if (!grant || (latest && !latest.devices.has(device) && grant.at <= latest.at)) return refuse(offer.session, 'grant')
     if (closed || !options.wanted()) return refuse(offer.session, 'off')
     if (sessions.has(offer.session)) return
     // A phone that asks again has lost its last connection, whatever this end thinks.
@@ -261,15 +264,23 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let recheckedAt = -Infinity
+  /** Whom our server last named, and its time by then. */
+  let latest: { devices: Set<string>; at: number } | null = null
+  const allow = async (devices: string[], asked = [...sessions.values()]): Promise<void> => {
+    clearTimeout(retryTimer)
+    recheckedAt = performance.now()
+    const allowed = new Set(devices)
+    for (const session of asked) if (!allowed.has(session.device)) drop(session)
+    const own = await options.identity().catch(() => null)
+    if (own) latest = { devices: allowed, at: own.now() - (performance.now() - recheckedAt) }
+  }
   /** Someone may have lost access: keep only the phones our server still names. */
   const recheck = async (retryIn = FIRST_RETRY_MS): Promise<void> => {
     clearTimeout(retryTimer)
     const asked = [...sessions.values()]
     if (closed || !asked.length) return
     try {
-      const allowed = new Set(await options.allowed())
-      recheckedAt = performance.now()
-      for (const session of asked) if (!allowed.has(session.device)) drop(session)
+      void allow(await options.allowed(), asked)
     } catch (cause) {
       // This iPad itself was removed.
       if ([401, 403].includes((cause as { status?: number }).status ?? 0)) return dropAll()
@@ -293,6 +304,8 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   return {
     recheck: (): void => { void recheck() },
+    /** Our server named the phones that may watch now, without being asked. */
+    allow: (devices: string[]): void => { void allow(devices) },
     /** Monitoring was switched off, or the page closes. */
     close: (): void => {
       closed = true

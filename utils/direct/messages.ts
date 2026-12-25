@@ -17,6 +17,9 @@ export type NurseryMessage =
   /** Whether this iPad can stream directly now. Said on connecting and at each change. */
   | { type: 'direct'; ready: boolean }
 
+/** The service's own word: whether the iPad is connected to it and can stream directly. Only a hint. */
+export interface Presence { type: 'presence'; nursery: boolean; direct: boolean }
+
 /** `grant`: not allowed. `full`: enough phones already. `off`: monitoring is off. `camera`: it would not open. */
 export type Refusal = 'grant' | 'full' | 'off' | 'camera'
 

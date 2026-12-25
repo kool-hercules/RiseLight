@@ -1,3 +1,4 @@
+import { directIsOff } from './direct/grant'
 import type {
   CreatedFamilyInvite,
   CreateFamilyInvite,
@@ -175,11 +176,19 @@ export const getMediaToken = (
   method: 'POST', body: JSON.stringify({ purpose, nurseryId })
 }, credential)
 
+/**
+ * `grant` and `publicKey` as from getDirectGrant, if a fingerprint was sent.
+ * `devices` as from getDirectAccess, for an iPad. Neither where direct is off.
+ */
+export type ConnectionTicket = { enabled: false } | {
+  enabled: true; url: string; ticket: string; grant?: string; publicKey?: string; devices?: string[]
+}
+
 /** How this device connects to the connection service, if its family has it. A phone says for which nursery. */
 export const getConnectionTicket = (
-  credential: DeviceCredential, nurseryId?: string
-): Promise<{ enabled: false } | { enabled: true; url: string; ticket: string }> => request('/connection-ticket', {
-  method: 'POST', body: JSON.stringify(nurseryId ? { nurseryId, purpose: 'video' } : {})
+  credential: DeviceCredential, nurseryId?: string, fingerprint?: string
+): Promise<ConnectionTicket> => request('/connection-ticket', {
+  method: 'POST', body: JSON.stringify({ ...(nurseryId && { nurseryId, purpose: 'video' }), fingerprint })
 }, credential)
 
 /** Our server's word about this device's certificate, for a direct connection. */
@@ -189,7 +198,7 @@ export const getDirectGrant = async (
   const answer = await request<{ enabled: false } | { enabled: true; grant: string; publicKey: string }>('/direct-grant', {
     method: 'POST', body: JSON.stringify({ fingerprint, nurseryId })
   }, credential)
-  if (!answer.enabled) throw new MonitorApiError(409, 'Direct streaming is off')
+  if (!answer.enabled) throw directIsOff()
   return answer
 }
 

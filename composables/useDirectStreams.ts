@@ -66,12 +66,10 @@ export const useDirectStreams = (options: {
       })
     }
     const identity = createIdentity(fingerprint => getDirectGrant(credential, fingerprint))
-    const signal = openNurserySignal(credential, nurseryId, {
-      welcome: () => {
-        sayReady(true)
-        nursery?.recheck()
-      },
-      accessChanged: () => nursery?.recheck(),
+    const signal = openNurserySignal(credential, identity.with, {
+      allowed: devices => devices ? nursery?.allow(devices) : nursery?.recheck(),
+      welcome: () => sayReady(true),
+      refused: () => nursery?.recheck(),
       inLiveKit: options.inLiveKit
     })
     if (!signal) return

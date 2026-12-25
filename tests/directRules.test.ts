@@ -39,6 +39,27 @@ describe("a phone's grant after access changed", () => {
     expect(ask).toHaveBeenCalledTimes(3)
   })
 
+  it('can come with another request, which then saves asking', async () => {
+    const { ask, identity } = setUp()
+    const given = await ask()
+    ask.mockClear()
+    const ticket = identity.with(async print => ({ enabled: true, ticket: print, ...given }))
+    expect((await identity.get()).grant).toBe(given.grant)
+    expect(await ticket).toMatchObject({ ticket: fingerprint })
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it('is asked for itself if the other request brings none, and not at all where direct is off', async () => {
+    const { ask, identity } = setUp()
+    expect(await identity.with(async () => ({ enabled: true }))).toEqual({ enabled: true })
+    expect((await identity.get()).grant).toBeTruthy()
+    expect(ask).toHaveBeenCalledTimes(1)
+    identity.outdated()
+    void identity.with(async () => ({ enabled: false }))
+    await expect(identity.get()).rejects.toMatchObject({ status: 409 })
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
   it('does not count when it was asked for before the change', async () => {
     const { identity } = setUp()
     const asking = identity.get()

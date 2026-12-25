@@ -1,21 +1,29 @@
 import type { DeviceCredential } from '../../types/monitor'
 import { createConnection, type ServiceMessage } from '../connection/socket'
-import { getConnectionTicket } from '../monitorApi'
-import type { NurseryMessage, PhoneMessage, Signal } from './messages'
+import { getConnectionTicket, type ConnectionTicket } from '../monitorApi'
+import type { NurseryMessage, PhoneMessage, Presence, Signal } from './messages'
 
 // How the two ends find each other: messages.ts carried by the connection
-// service. The service's side for phones is not built yet (it refuses them,
-// and doesn't pass offers on), so whatever depends on that design is here.
+// service.
 
 export interface OpenSignal<Out, In> extends Signal<Out, In> {
   close(): void
 }
 
+/** Asks for a ticket, and for a grant with it (grant.ts, `with`). */
+type WithGrant = (request: (fingerprint?: string) => Promise<ConnectionTicket>) => Promise<ConnectionTicket>
+
 export interface NurserySignalEvents {
-  /** Connected to the service, the first time or again. Whatever changed meanwhile was missed. */
+  /**
+   * The phones that may watch now, which came with a ticket: on every
+   * connection, so also after someone's access changed. None where direct is
+   * switched off. Undefined if our server didn't say.
+   */
+  allowed(devices: string[] | undefined): void
+  /** Connected to the service, the first time or again. */
   welcome(): void
-  /** Someone may have lost their access, this iPad included. */
-  accessChanged(): void
+  /** Our server turned this iPad away. */
+  refused(): void
   /** Whether this iPad is in its LiveKit room now, where a phone needs it. */
   inLiveKit(): boolean
 }
@@ -34,7 +42,7 @@ const audience = <In>() => {
 
 /** The nursery's line to its phones. */
 export const openNurserySignal = (
-  credential: DeviceCredential, _nurseryId: string, events: NurserySignalEvents
+  credential: DeviceCredential, withGrant: WithGrant, events: NurserySignalEvents
 ): OpenSignal<NurseryMessage, PhoneMessage> => {
   const { tell, listen } = audience<PhoneMessage>()
   // Our server calls the iPad to LiveKit for every phone that joins it, and
@@ -43,7 +51,11 @@ export const openNurserySignal = (
     if (typeof wakeId === 'string' && events.inLiveKit()) connection.send({ type: 'awake', wakeId })
   }
   const connection = createConnection({
-    ticket: () => getConnectionTicket(credential),
+    ticket: async () => {
+      const ticket = await withGrant(fingerprint => getConnectionTicket(credential, undefined, fingerprint))
+      events.allowed(ticket.enabled ? ticket.devices : [])
+      return ticket
+    },
     welcome: message => {
       answerWake(message)
       events.welcome()
@@ -53,21 +65,22 @@ export const openNurserySignal = (
       // The service names the sender, from their ticket. Without a name it is nobody's word.
       if ((message.type === 'offer' || message.type === 'bye') && typeof message.from === 'string') tell(message, message.from)
     },
-    accessChanged: events.accessChanged,
-    refused: events.accessChanged
+    // The next ticket, a moment from now, says who may still watch.
+    accessChanged: () => undefined,
+    refused: events.refused
   })
   return { send: message => connection.send(message), listen, check: connection.check, close: connection.close }
 }
 
 /** A phone's line to one nursery. */
 export const openPhoneSignal = (
-  credential: DeviceCredential, nurseryId: string, accessChanged: () => void
-): OpenSignal<PhoneMessage, NurseryMessage> => {
-  const { tell, listen } = audience<NurseryMessage>()
+  credential: DeviceCredential, nurseryId: string, withGrant: WithGrant, accessChanged: () => void
+): OpenSignal<PhoneMessage, NurseryMessage | Presence> => {
+  const { tell, listen } = audience<NurseryMessage | Presence>()
   // The first offer is usually ready before the line is, and then goes out with it.
   const waiting = new Map<string, PhoneMessage>()
   const connection = createConnection({
-    ticket: () => getConnectionTicket(credential, nurseryId),
+    ticket: () => withGrant(fingerprint => getConnectionTicket(credential, nurseryId, fingerprint)),
     welcome: () => {
       for (const message of waiting.values()) connection.send(message)
       waiting.clear()

@@ -1,6 +1,6 @@
 import { checkGrant, type Identity } from './grant'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
-import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
+import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
 import { gathered } from './nursery'
 import { arrivedOn, type Arrived } from './soundPath'
 
@@ -19,7 +19,7 @@ export type LinkEnd = Refusal | 'unreachable' | 'ended' | 'untrusted'
 
 export interface DirectLinkOptions {
   nurseryId: string
-  signal: Signal<PhoneMessage, NurseryMessage>
+  signal: Signal<PhoneMessage, NurseryMessage | Presence>
   identity: () => Promise<Identity>
   pictureWanted: () => boolean
   track: (track: MediaStreamTrack) => void
