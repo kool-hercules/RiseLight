@@ -51,6 +51,7 @@ let wrapper: Wrapper
 beforeEach(() => {
   vi.useFakeTimers()
   vi.resetAllMocks()
+  useNurseries().forget()
   save.mockImplementation(async value => { credential.value = value })
   credential.value = nursery
   api.getNurseryClaimState.mockResolvedValue(before)

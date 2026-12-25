@@ -1,6 +1,8 @@
-import { readonly, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, readonly, ref, shallowRef, watch } from 'vue'
 import type { DeviceCredential, Nursery, NurseryList, RemovedNursery } from '../types/monitor'
 import { getNurseries, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
+import type { Staleness } from '../utils/nurseryStatus'
+import { createCallGate } from '../utils/callGate'
 import { getBrowserStorage } from '../utils/safeStorage'
 
 // The family's nurseries, and which one this phone last chose. Which room is
@@ -12,11 +14,70 @@ export type NurseryChoice = Pick<Nursery, 'id' | 'displayName'>
 export const NURSERY_CHOICE_STORAGE_KEY = 'riselight-monitor-nursery-v1'
 
 const list = ref<NurseryList | null>(null)
-/** The last look failed, so on or off may have changed since. */
-const stale = ref(false)
+/**
+ * The last look failed or is too long ago, so on or off may have changed since.
+ * 'checking' while the first look after a pause is on its way.
+ */
+const stale = ref<Staleness>(false)
 /** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
 const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
+// Bumped by forget(), so that nothing is asked, or believed, for a family this phone has left.
+let generation = 0
+/** Every look at the list goes through this, whoever wants it. */
+const gate = createCallGate(20)
+
+/** How often the list is asked for while somebody can see it. Each look is one of the site's monthly function calls. */
+export const REFRESH_MS = 60_000
+/** An answer older than this is no longer shown as how things are. */
+export const FRESH_FOR_MS = 90_000
+/** After a failed look, ask again this soon, once. If that fails too, it is back to the usual pace. */
+export const RETRY_MS = 30_000
+/** A look that takes longer than this is no longer just "Checking…". */
+export const SLOW_LOOK_MS = 10_000
+let answeredAt = 0
+let failures = 0
+let failedAt = 0
+/** It has said that it can't check, and says so until there is an answer. */
+let warned = false
+let slowLook: ReturnType<typeof setTimeout> | null = null
+let aging: ReturnType<typeof setTimeout> | null = null
+/** When this person's access runs out (a babysitter's), by this phone's clock. */
+let accessEndsAt: number | null = null
+
+const stopSlowLook = (): void => {
+  if (slowLook) clearTimeout(slowLook)
+  slowLook = null
+}
+const isVisible = (): boolean => typeof document === 'undefined' || document.visibilityState === 'visible'
+const cannotCheck = (): void => {
+  stopSlowLook()
+  // Nobody sees a hidden page: coming back to it starts with "Checking…".
+  if (isVisible()) warned = true
+  stale.value = true
+}
+/** Nothing known is current any more, but an answer is on its way. */
+const checkingAgain = (): void => {
+  if (warned) return
+  stale.value = 'checking'
+  slowLook ??= setTimeout(cannotCheck, SLOW_LOOK_MS)
+}
+
+const heardList = (next: NurseryList): void => {
+  answeredAt = Date.now()
+  failures = 0
+  warned = false
+  stopSlowLook()
+  stale.value = false
+  if (aging) clearTimeout(aging)
+  aging = setTimeout(() => {
+    if (stale.value === 'checking') return
+    if (watchers.size && lookedAt > answeredAt) cannotCheck()
+    else stale.value = true
+  }, FRESH_FOR_MS)
+  accessEndsAt = typeof next.accessEndsInSeconds === 'number' ? answeredAt + Math.max(1, next.accessEndsInSeconds) * 1000 : null
+  schedule()
+}
 
 /** The room this device chose, or null for its home nursery. A choice made under an earlier pairing doesn't count. */
 export const readNurseryChoice = (deviceId: string): NurseryChoice | null => {
@@ -70,54 +131,101 @@ let confirming: ReturnType<typeof setTimeout> | null = null
 // Only the server's own refusal: no network, or a server in trouble, says nothing about access.
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
 
-const ask = async (credential: DeviceCredential): Promise<void> => {
-  const current = ++latestRefresh
-  const next = await getNurseries(credential).catch(cause => {
-    if (current === latestRefresh) stale.value = true
-    throw cause
-  })
-  if (current === latestRefresh) stale.value = false
+const ask = async (credential: DeviceCredential, current: number): Promise<void> => {
+  const next = await getNurseries(credential)
+  if (current !== latestRefresh) return
+  heardList(next)
   // A server from before nurseries answers with something else entirely.
-  if (current === latestRefresh && Array.isArray(next.nurseries)) list.value = next
+  if (Array.isArray(next.nurseries)) list.value = next
+}
+
+/** `confirms`: the second look after a refusal, which is not a failure of its own. */
+const check = async (credential: DeviceCredential, start: <T>(call: () => Promise<T>) => Promise<T>, confirms = false): Promise<void> => {
+  const family = generation
+  let current = 0
+  try {
+    await start(async () => {
+      if (family !== generation) return
+      current = ++latestRefresh
+      lookedAt = Date.now()
+      schedule()
+      await ask(credential, current)
+    })
+    schedule()
+  } catch (cause) {
+    if (family === generation) {
+      // Only the newest one says how things are.
+      if (current === latestRefresh) {
+        cannotCheck()
+        if (!confirms) failures++
+        failedAt = Date.now()
+        schedule()
+      }
+      if (!confirms && isRefusal(cause)) confirmRefusal(credential)
+    }
+    throw cause
+  }
 }
 
 const confirmRefusal = (credential: DeviceCredential): void => {
   confirming ??= setTimeout(() => {
     confirming = null
-    ask(credential).catch((cause: unknown) => {
+    check(credential, call => gate.enter(call), true).catch((cause: unknown) => {
       if (isRefusal(cause)) refusal.value = { deviceId: credential.deviceId }
     })
   }, CONFIRM_REFUSAL_MS)
 }
 
-const refresh = async (credential: DeviceCredential | null): Promise<void> => {
-  if (!credential) return
-  try {
-    await ask(credential)
-  } catch (cause) {
-    if (isRefusal(cause)) confirmRefusal(credential)
-    throw cause
+// Everyone who asks while no look may start shares the next one, so each gets
+// an answer from after they asked.
+let queued: { credential: DeviceCredential; done: Promise<void> } | null = null
+const refresh = (credential: DeviceCredential | null): Promise<void> => {
+  if (!credential) return Promise.resolve()
+  if (queued) {
+    if (queued.credential.deviceId === credential.deviceId) return queued.done
+  } else if (!gate.wait('event')) return check(credential, gate.run)
+  const mine = {
+    credential,
+    done: check(credential, call => gate.enter(() => {
+      if (queued === mine) queued = null
+      return call()
+    }))
   }
+  queued = mine
+  return mine.done
+}
+/** For somebody's own tap: waits only for a look already under way, which may be from before it. */
+const refreshNow = async (credential: DeviceCredential | null): Promise<void> => {
+  if (credential) await check(credential, call => gate.enter(call, 'tap'))
 }
 
 const rename = async (id: string, displayName: string, credential: DeviceCredential): Promise<void> => {
   await renameNursery(id, displayName, credential)
-  await refresh(credential)
+  await refreshNow(credential)
 }
 
 /** Whoever is watching it is told by useMonitorViewer, once the list no longer has it. */
 const remove = async (id: string, credential: DeviceCredential): Promise<RemovedNursery> => {
   const result = await removeNursery(id, credential)
-  await refresh(credential).catch(() => undefined)
+  await refreshNow(credential).catch(() => undefined)
   return result
 }
 
 /** Drops everything about this family, for when this device leaves it. */
 const forget = (): void => {
   latestRefresh++
+  generation++
+  queued = null
+  gate.reset()
   list.value = null
   stale.value = false
   refusal.value = null
+  accessEndsAt = null
+  failures = 0
+  warned = false
+  stopSlowLook()
+  if (aging) clearTimeout(aging)
+  aging = null
   if (confirming) clearTimeout(confirming)
   confirming = null
   try {
@@ -127,4 +235,84 @@ const forget = (): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, refreshNow, rename, remove, forget })
+
+// One timer for every component that shows the list, however many are on screen.
+interface Watcher {
+  credential: () => DeviceCredential | null
+  /** How often it needs the list, or null while it doesn't. */
+  every: () => number | null
+}
+const watchers = new Set<Watcher>()
+let timer: ReturnType<typeof setTimeout> | null = null
+let lookedAt = 0
+
+const credentialOf = (): DeviceCredential | null => [...watchers].map(watcher => watcher.credential()).find(Boolean) ?? null
+
+const look = (onTimer = false): void => {
+  // Timers stand still while a phone sleeps, so the answer may have aged unnoticed.
+  if (list.value && Date.now() - answeredAt >= FRESH_FOR_MS) {
+    if (onTimer && lookedAt > answeredAt) cannotCheck()
+    else checkingAgain()
+  }
+  // Best effort: the connection itself says when a room is gone.
+  void refresh(credentialOf()).catch(() => undefined)
+}
+
+const schedule = (): void => {
+  if (timer) clearTimeout(timer)
+  timer = null
+  const wanted = [...watchers].map(watcher => watcher.every()).filter(every => every !== null)
+  if (!wanted.length || !credentialOf() || !isVisible()) return
+  const usual = Math.min(...wanted)
+  const now = Date.now()
+  // The last look has failed, and none has started since.
+  const retry = failures === 1 && failedAt >= lookedAt
+  const next = retry ? Math.min(lookedAt + usual, failedAt + RETRY_MS)
+    : lookedAt + (failures > 1 ? Math.max(usual, REFRESH_MS) : usual)
+  // Asked for the moment access runs out too, so that it ends then and not up to a minute later.
+  const ends = accessEndsAt !== null && accessEndsAt > lookedAt && accessEndsAt < next
+  // The clock was set back: don't wait for it to catch up.
+  const due = lookedAt > now ? now : ends ? accessEndsAt! : next
+  // Whatever the above says, the gate decides how soon that can be.
+  timer = setTimeout(() => {
+    if (gate.wait(ends ? 'event' : 'timer')) schedule()
+    else look(true)
+  }, Math.max(due - now, gate.wait(ends ? 'event' : 'timer')))
+}
+
+const onVisibility = (): void => {
+  if (isVisible()) {
+    gate.show()
+    look()
+  } else {
+    gate.hide()
+    stopSlowLook()
+  }
+  schedule()
+}
+
+/**
+ * Keeps the list fresh while the calling component is on screen and the page
+ * is visible: at once, on coming back to the page, and every `every()`
+ * milliseconds. Returns a function that asks now.
+ */
+export const useNurseriesRefresh = (
+  credential: () => DeviceCredential | null,
+  every: () => number | null = () => REFRESH_MS
+): (() => void) => {
+  const watcher: Watcher = { credential, every }
+  onMounted(() => {
+    if (!watchers.size) document.addEventListener('visibilitychange', onVisibility)
+    watchers.add(watcher)
+    if (isVisible()) look()
+    schedule()
+  })
+  watch([every, () => Boolean(credential())], () => { if (watchers.has(watcher)) schedule() })
+  onBeforeUnmount(() => {
+    watchers.delete(watcher)
+    if (!watchers.size) document.removeEventListener('visibilitychange', onVisibility)
+    schedule()
+  })
+  return () => { if (watchers.has(watcher) && isVisible()) look() }
+}

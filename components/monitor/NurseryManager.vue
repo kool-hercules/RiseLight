@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { LAST_NURSERY, NURSERY_NOT_FOUND, type DeviceCredential, type Nursery } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
-import { useNurseries } from '../../composables/useNurseries'
+import { useNurseries, useNurseriesRefresh } from '../../composables/useNurseries'
 import { groupByPerson } from '../../utils/familyPeople'
 import { identifyNursery, MonitorApiError } from '../../utils/monitorApi'
 import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
+import { pollDelay } from '../../utils/pollPace'
 import NurseryAdd from './NurseryAdd.vue'
 
 // The owner's and admins' list of nurseries, in the family sheet and in settings.
@@ -99,11 +100,11 @@ const remove = async (): Promise<void> => {
     // Somebody else removed the other one a moment ago.
     if (cause instanceof MonitorApiError && cause.message === LAST_NURSERY) {
       isLast.value = true
-      await nurseries.refresh(credential).catch(() => undefined)
+      await nurseries.refreshNow(credential).catch(() => undefined)
       return
     }
     // Already removed, or it was and the answer got lost: the list knows.
-    const known = await nurseries.refresh(credential).then(() => true, () => false)
+    const known = await nurseries.refreshNow(credential).then(() => true, () => false)
     if (known && !rooms.value.some(({ id }) => id === room.id)) return done(false)
     error.value = cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500 && cause.message !== NURSERY_NOT_FOUND
       ? cause.message
@@ -119,18 +120,9 @@ const replaceInstead = (): void => {
 }
 
 // On or off has to be true while somebody is looking at it.
-const REFRESH_MS = 20_000
-const refresh = (): void => {
-  if (document.visibilityState === 'visible') void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined)
-}
-let timer: ReturnType<typeof setInterval> | null = null
-onMounted(() => {
-  refresh()
-  timer = setInterval(refresh, REFRESH_MS)
-})
-onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-})
+const QUICK_REFRESH_MS = 20_000
+const openedAt = Date.now()
+useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pollDelay(openedAt, QUICK_REFRESH_MS))
 </script>
 
 <template>

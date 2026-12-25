@@ -160,6 +160,8 @@ export interface NurseryList {
   /** The room a request that names none gets. Null when that one was removed or isn't theirs to watch. */
   homeNurseryId: string | null
   canManage: boolean
+  /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
+  accessEndsInSeconds?: number | null
   nurseries: Nursery[]
 }
 
