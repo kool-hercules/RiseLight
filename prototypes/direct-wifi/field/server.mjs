@@ -6,7 +6,9 @@ import { execFileSync } from 'node:child_process'
 import { randomInt, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import http from 'node:http'
 import https from 'node:https'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,24 +81,31 @@ export const startFieldServer = async ({ port = 17870, results, code = String(ra
     stop: () => { setTimeout(() => { close(); onStop() }, 300); return {} }
   }
 
-  const server = https.createServer(makeCertificate(host), async (request, response) => {
+  // Who knocked, when, and what became of it: the first thing to read when a page won't open.
+  const knocks = join(results, 'connections.txt')
+  const knock = (socket, what) => appendFileSync(knocks, `${new Date().toLocaleTimeString()} ${socket?.remoteAddress ?? '?'} ${what}\n`)
+  const page = (title, text) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><body style="font:20px/1.4 system-ui;margin:32px;background:#0b0f1a;color:#f4f6fb"><h1>${title}</h1><p>${text}</p>`
+  const local = socket => (socket.remoteAddress ?? '').replace('::ffff:', '').startsWith(`${network}.`)
+  const elsewhere = page('Not on the same Wi-Fi', 'The Mac can see this device, but it is on another network. Turn off any VPN here, join the same Wi-Fi as the Mac (not the guest one), and reload.')
+
+  const secure = https.createServer(makeCertificate(host), async (request, response) => {
     const reply = (status, body, type = 'application/json') => {
       response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' })
       response.end(body)
     }
     try {
       // Only this Wi-Fi, even if something forwards a port here.
-      const from = request.socket.remoteAddress?.replace('::ffff:', '') ?? ''
-      if (!from.startsWith(`${network}.`)) return reply(403, '{}')
+      if (!local(request.socket)) { knock(request.socket, 'refused: another network'); return reply(403, elsewhere, TYPES['.html']) }
       const { pathname } = new URL(request.url, 'https://localhost')
       if (request.method === 'GET') {
+        knock(request.socket, `GET ${pathname} (asked for ${request.headers.host}) ${request.headers['user-agent']}`)
         const file = FILES[pathname]
-        return file ? reply(200, await readFile(join(root, file)), TYPES[extname(file)]) : reply(404, '{}')
+        return file ? reply(200, await readFile(join(root, file)), TYPES[extname(file)]) : reply(404, page('Nothing here', `Open ${host}:${port}`), TYPES['.html'])
       }
       let body = ''
       for await (const chunk of request) { body += chunk; if (body.length > 4_000_000) return reply(413, '{}') }
       const data = JSON.parse(body)
-      if (!right(data.code)) return reply(401, '{"error":"wrong code"}')
+      if (!right(data.code)) { knock(request.socket, 'refused: wrong code'); return reply(401, '{"error":"wrong code"}') }
       const route = Object.hasOwn(routes, pathname.slice(1)) ? routes[pathname.slice(1)] : null
       if (!route || !Object.hasOwn(boxes, data.role)) return reply(404, '{}')
       reply(200, JSON.stringify(await route(data, response)))
@@ -104,8 +113,30 @@ export const startFieldServer = async ({ port = 17870, results, code = String(ra
       if (!response.headersSent) reply(500, JSON.stringify({ error: error.message }))
     }
   })
-  server.keepAliveTimeout = 60_000
-  const close = () => { server.close(); server.closeAllConnections() }
+  secure.keepAliveTimeout = 60_000
+  secure.on('tlsClientError', (error, socket) => knock(socket, `secure connection not finished: ${error.code}. Normal once or twice, while the browser shows its warning`))
+  // Typed without https://, an address means plain http, which a secure server
+  // just hangs up on ("connection closed"). Send those to the right place.
+  const plain = http.createServer((request, response) => {
+    knock(request.socket, `plain http ${request.url.split('?')[0]}, sent to https. ${request.headers['user-agent']}`)
+    if (!local(request.socket)) { response.writeHead(403, { 'content-type': TYPES['.html'] }); return response.end(elsewhere) }
+    response.writeHead(302, { location: `https://${host}:${port}${request.url.startsWith('/') ? request.url : '/'}`, 'cache-control': 'no-store' })
+    response.end()
+  })
+  const sockets = new Set()
+  const server = net.createServer(socket => {
+    sockets.add(socket)
+    socket.on('error', () => {})
+    socket.on('close', () => sockets.delete(socket))
+    socket.once('data', first => {
+      socket.pause()
+      socket.unshift(first)
+      // 22 opens every TLS handshake.
+      ;(first[0] === 22 ? secure : plain).emit('connection', socket)
+      process.nextTick(() => socket.resume())
+    })
+  })
+  const close = () => { server.close(); for (const socket of sockets) socket.destroy() }
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
   return { host, port, code, log, close, url: `https://${host}:${port}` }
 }
@@ -114,7 +145,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const results = process.argv[2] ?? join(root, '../../.context/field-test')
   const pidFile = join(results, 'server.pid')
   const end = why => { console.log(`Stopped: ${why}`); rmSync(pidFile, { force: true }); process.exit() }
-  const server = await startFieldServer({ results, onStop: () => end('from the page') })
+  const server = await startFieldServer({ results, code: process.env.FIELD_CODE, onStop: () => end('from the page') })
   const { default: QRCode } = await import('qrcode')
   // Not "#code": after "Visit Website", iPhone Safari never loads an address with a # in it.
   await QRCode.toFile(join(results, 'open-this.png'), `${server.url}/?c=${server.code}`, { width: 480, margin: 3 })
