@@ -3,8 +3,8 @@
 Expected cost: $0 (see "Cost"). These steps put the service online and give the site its
 address and key. They **turn it on for nobody**: every family's monitor works as
 before until a family is listed in `CONNECTION_HOUSEHOLDS`, and direct streaming
-also needs it in `DIRECT_HOUSEHOLDS`. That comes later, with its own steps; don't
-add either yet.
+also needs it in `DIRECT_HOUSEHOLDS`. That comes later:
+[Switching a family on](#switching-a-family-on).
 
 It needs a free Cloudflare account with two-factor sign-in, and a Mac where the
 Netlify command line tool is signed in **in its settings file**. By default it now
@@ -133,6 +133,46 @@ blocked requests stay out of the daily count, so this is not proven to help.
 Netlify counts every call to the site's functions. What the service adds is
 listed in [README.md](README.md#what-it-adds-in-netlify-calls).
 
+## Switching a family on
+
+Direct streaming on the home Wi-Fi, for one family. The order matters: the pages may
+only connect to the service if a production build saw its address, and each device
+keeps the page it has open until it is reloaded.
+
+1. **The service is online**, as above, from a `main` that has the direct streaming
+   code, and answers **401** to the check.
+2. **The site was built after `send-keys`.** If the last production deploy is older,
+   start one. Then this must print the service's host:
+
+   ```
+   curl -sI https://SITE-NAME.netlify.app/ | grep -io 'wss://riselight-connection[^ ;]*'
+   ```
+
+   If it prints nothing, stop: everything would quietly stay on LiveKit.
+3. **Find the family's ID.** In Neon's SQL editor, on the production database (this
+   only reads):
+
+   ```
+   select household_id, display_name from monitors where removed_at is null order by 1;
+   ```
+
+   Don't post it anywhere public.
+4. **On Netlify**, in the site's environment variables, set both to that ID, with a
+   value for **Production only**, because deploy previews use the real database:
+   `CONNECTION_HOUSEHOLDS` and `DIRECT_HOUSEHOLDS`. Several families are separated by
+   commas. The second does nothing without the first.
+5. **Start a production deploy** and wait until it is live. Changed settings do
+   nothing before that.
+6. **Reload RiseLight on the iPad first, then on the phone.** Both must use the
+   website in the browser. An installed app has its own older copy of the pages, and
+   the iPhone app always uses LiveKit.
+7. Open the room on the phone, with both on the home Wi-Fi and no VPN. Under the
+   picture it must say that an alarm rings if the sound is lost. If it doesn't, the
+   family isn't on: check steps 4 to 6.
+8. For the first family, go through `docs/home-wifi-device-test.html` on a computer
+   beside you. Its step without the internet is what proves that the sound comes
+   directly. If an answer means stop, switch the family off.
+
 ## Switching a family off
 
 In two stages, so that nobody's access is changed unnoticed while a direct stream
@@ -143,19 +183,23 @@ deploy.
 
 1. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` **only**, and start a
    production deploy.
-2. Once it is live, reload RiseLight on the iPad. This ends any direct stream at
-   once. Without the reload one can go on for up to 12 hours: then wait that long
-   before the second stage.
+2. Once it is live, reload RiseLight on the iPad, then on the phones. The first
+   ends any direct stream at once, and the phones go to LiveKit. Without the reload
+   a stream ends within about an hour, when the iPad next asks our server. An iPad
+   that can't reach our server can go on for up to 12 hours.
+3. Check picture and sound on a phone. It no longer says that an alarm rings if the
+   sound is lost: that alarm belongs to direct streaming.
 
-This is all it takes to switch off only direct streaming.
+This is all it takes to switch off only direct streaming. **In a hurry,** turn
+Wi-Fi off on the phone: it uses LiveKit over mobile data at once.
 
 **Then, the service:**
 
-3. Open the live view on a phone and leave it open. This calls the iPad back to
+4. Open the live view on a phone and leave it open. This calls the iPad back to
    LiveKit. Wait until there is picture and sound.
-4. Take the family out of `CONNECTION_HOUSEHOLDS` too, and start a production
+5. Take the family out of `CONNECTION_HOUSEHOLDS` too, and start a production
    deploy.
-5. Once it is live, reload RiseLight on the iPad, which ends its connection to the
+6. Once it is live, reload RiseLight on the iPad, which ends its connection to the
    service. Then check picture and sound on the phone.
 
 ## Going back to an earlier version

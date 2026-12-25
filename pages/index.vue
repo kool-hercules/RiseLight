@@ -183,6 +183,8 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     failed: monitorPublisher.failed.value,
     cameraOnly: monitorPublisher.cameraOnly.value,
     cameraRefused: monitorPublisher.cameraRefused.value,
+    direct: monitorPublisher.direct.value,
+    directSound: monitorPublisher.directSound.value,
     asking: monitorPublisher.asking.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
     error: monitorPublisher.error.value

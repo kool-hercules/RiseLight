@@ -40,6 +40,7 @@ const liveKit = vi.hoisted(() => {
     connect = vi.fn(async () => undefined)
     disconnect = vi.fn()
     startAudio = vi.fn(async () => undefined)
+    engine = { pcManager: { close: vi.fn(async () => undefined) } }
     constructor() { FakeRoom.last = this }
     on(event: string, handler: (...args: unknown[]) => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler])
@@ -469,6 +470,21 @@ describe('parent viewer on the web', () => {
     expect(plugin.setMuted).not.toHaveBeenCalled()
     viewer.setBackgroundSound(false)
     expect(plugin.setBackgroundAudio).not.toHaveBeenCalled()
+  })
+
+  it('closes the unused peer connection of an attempt that never reached the server, and of no other', async () => {
+    const connect = vi.spyOn(liveKit.FakeRoom.prototype, 'on')
+    onTestFinished(() => connect.mockRestore())
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    expect(liveKit.FakeRoom.last!.engine.pcManager.close).not.toHaveBeenCalled()
+
+    connect.mockImplementation(function (this: InstanceType<typeof liveKit.FakeRoom>) {
+      this.connect.mockRejectedValue(new Error('could not establish signal connection'))
+      return this
+    })
+    await viewer.connect()
+    await vi.waitFor(() => expect(liveKit.FakeRoom.last!.engine.pcManager.close).toHaveBeenCalledTimes(1))
   })
 
   it('leave disconnects the room and clears the credential without touching the native plugin', async () => {
