@@ -1,0 +1,149 @@
+import type { FamilyDevice, MonitorConnectionState, Nursery } from '../types/monitor'
+
+/**
+ * Whether the camera and microphone will open by themselves: 'ready' they
+ * will, 'unsure' they did before but the browser may ask again, 'ask' someone
+ * has to tap Allow first, 'blocked' they were refused.
+ */
+export type CapturePermission = 'ready' | 'unsure' | 'ask' | 'blocked'
+/** What a waiting phone is told: also 'failed', for one that is busy, broken or being retried. 'camera' and
+ * 'camera-blocked': only the camera failed, or was refused, and the sound goes on. */
+export type CaptureReport = CapturePermission | 'failed' | 'camera' | 'camera-blocked'
+const REPORTS: readonly unknown[] = ['ready', 'unsure', 'ask', 'blocked', 'failed', 'camera', 'camera-blocked'] satisfies CaptureReport[]
+export const captureReport = (value: unknown): CaptureReport | null => REPORTS.includes(value) ? value as CaptureReport : null
+
+/** What a nursery device says of itself to the server, in its LiveKit attributes. */
+export const CAPTURE_ATTRIBUTE = 'capture'
+
+// The nursery tells a waiting phone why there is no picture, as a data message
+// in the live room. Phones from before this ignore it.
+export const CAPTURE_TOPIC = 'riselight-capture'
+export const encodeCapture = (capture: CaptureReport): Uint8Array<ArrayBuffer> =>
+  new Uint8Array(new TextEncoder().encode(JSON.stringify({ capture })))
+export const decodeCapture = (payload: Uint8Array): CaptureReport | null => {
+  try {
+    return captureReport((JSON.parse(new TextDecoder().decode(payload)) as { capture?: unknown }).capture)
+  } catch {
+    return null
+  }
+}
+
+/** Phones that can watch the nursery with this name. Some people may only see some rooms. */
+export const phonesWatching = (devices: readonly FamilyDevice[], name: string | null): number =>
+  devices.filter(device => device.role !== 'monitor' && !device.revokedAt &&
+    (!device.nurseryNames || name === null || device.nurseryNames.includes(name))).length
+
+export interface NurseryStatusInput {
+  /** It has a nursery identity stored, and nobody is still deciding which nursery it is. */
+  setUp: boolean
+  connection: MonitorConnectionState
+  viewerCount: number
+  /** Camera and microphone are both being sent. */
+  publishing: boolean
+  capture: CapturePermission
+  /** The browser has been asked for them and is waiting for somebody to answer. */
+  asking?: boolean
+  /** They would not open the last time, or stopped, for another reason than permission. */
+  failed?: boolean
+  /** That was only the camera: the microphone goes on. */
+  cameraOnly?: boolean
+  /** Only the camera was refused: the microphone goes on. */
+  cameraRefused?: boolean
+  /** Phones are watching over the home Wi-Fi, which needs no internet. */
+  direct?: boolean
+  /** At least one of them is connected and sent the microphone. */
+  directSound?: boolean
+  /** Phones that can watch it; null until known. */
+  phones: number | null
+  /** What went wrong, from the publisher. */
+  error: string | null
+}
+
+export interface NurseryStatus {
+  /** 'unsure': nothing is known to be wrong, but it can't promise either. */
+  tone: 'ready' | 'live' | 'unsure' | 'attention'
+  title: string
+  detail: string
+}
+
+const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'attention', title, detail })
+
+/**
+ * What a nursery device says about itself, on its light and in settings.
+ * "Ready" is a promise that the camera will start when a parent opens the live
+ * view, so anything that would break it, or that isn't known, comes first.
+ */
+export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
+  const { connection, viewerCount } = input
+  if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
+  if (connection === 'offline' && !input.direct) return attention('No internet', 'Nobody can watch until it is back.')
+  if (input.asking) return attention('Tap Allow', 'The camera or microphone is waiting for an answer on this screen.')
+  const soundOnly = viewerCount > 0 && (connection === 'connected' || input.directSound) ? 'Parents have sound, but no picture. ' : ''
+  if (input.capture === 'blocked' && input.cameraRefused) return attention('Camera blocked', `${soundOnly}Tap, then tap Allow camera and microphone.`)
+  if (input.capture === 'blocked') return attention('Camera or microphone blocked', 'Tap, then tap Allow camera and microphone.')
+  if (input.failed && input.cameraOnly) {
+    return attention('Camera failed', `${soundOnly}Tap, then tap Try camera and microphone.`)
+  }
+  if (input.failed) {
+    return attention('Camera or microphone failed', `${viewerCount > 0 ? 'A parent may have no picture or sound. ' : ''}Tap, then tap Try camera and microphone.`)
+  }
+  if (!input.direct) {
+    if (connection === 'error') return attention('Not working', input.error ?? 'Nobody can watch. Open Settings > Nurseries.')
+    if (connection === 'reconnecting') return attention('Reconnecting…', 'Nobody can watch until it is back.')
+    if (connection !== 'connected') return attention('Connecting…', 'Nobody can watch yet.')
+  }
+  if (input.publishing && viewerCount > 0) {
+    return { tone: 'live', title: 'Streaming', detail: `${connection === 'connected' ? 'Camera and microphone on' : 'On the home Wi-Fi only'} · ${viewerCount} watching` }
+  }
+  if (input.phones === 0) return attention('No phone linked', 'Nobody can watch. Tap, then open Settings > People & invites.')
+  if (input.capture === 'ask') return attention('Camera not allowed yet', 'Tap, then tap Allow camera and microphone.')
+  if (viewerCount > 0) return attention('Starting camera…', 'A parent is waiting for the picture.')
+  if (input.capture === 'unsure') {
+    return { tone: 'unsure', title: 'Camera not confirmed yet', detail: 'It may well start by itself, or this browser may first ask somebody here to tap Allow. Tap to see how to be sure.' }
+  }
+  if (input.phones === null) return { tone: 'unsure', title: 'Checking…', detail: 'Not sure yet that a phone is linked.' }
+  return { tone: 'ready', title: 'Ready', detail: 'Camera and microphone are off. They start when a parent opens the live view.' }
+}
+
+/** Beside the button that asks for the camera and microphone. */
+export const captureNotice = (failed: boolean, unsure: boolean): string =>
+  failed ? 'The camera or microphone did not work the last time. Another app may be using it.'
+    : unsure ? "RiseLight isn't sure yet that the camera and microphone will start by themselves. They may well, but this browser may first ask somebody here to tap Allow."
+      : 'Somebody here has to allow the camera and microphone before a parent can watch.'
+
+/** "5 min ago", for a device that is off. */
+export const timeAgo = (iso: string, now = Date.now()): string => {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60_000)
+  if (!Number.isFinite(minutes)) return 'a while ago'
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} hr ago`
+  const days = Math.floor(hours / 24)
+  return days === 1 ? 'yesterday' : `${days} days ago`
+}
+
+const ON_BUT: Record<Exclude<CaptureReport, 'ready'>, string> = {
+  unsure: 'On · camera not confirmed yet',
+  ask: 'On · needs camera permission',
+  blocked: 'On · needs camera permission',
+  failed: 'On · camera or microphone failed',
+  camera: 'On · sound only, camera failed',
+  'camera-blocked': 'On · sound only, camera blocked'
+}
+
+/**
+ * Whether a nursery's device is on, as a phone shows it. Only "Ready" suggests
+ * that it will stream, and only its own device can say that. `stale`: the last
+ * check failed, so what is known may be over.
+ */
+export const presenceLabel = (nursery: Pick<Nursery, 'online' | 'lastSeenAt' | 'capture'>, stale = false, now = Date.now()): string => {
+  if (stale || nursery.online === null) return 'Can’t check right now'
+  if (nursery.online) return !nursery.capture ? 'On' : nursery.capture === 'ready' ? 'Ready' : ON_BUT[nursery.capture]
+  return nursery.lastSeenAt ? `Off · last seen ${timeAgo(nursery.lastSeenAt, now)}` : 'Off'
+}
+/** Nothing is known to be wrong, but it can't promise either. */
+export const isUnsure = (nursery: Pick<Nursery, 'online' | 'capture'>, stale = false): boolean =>
+  !stale && nursery.online === true && nursery.capture === 'unsure'
+export const isReady = (nursery: Pick<Nursery, 'online' | 'capture'>, stale = false): boolean =>
+  !stale && nursery.online === true && nursery.capture === 'ready'

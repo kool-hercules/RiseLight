@@ -1,3 +1,4 @@
+import type { NurseryNews } from '../../../utils/nurseryNews'
 import { roomService } from './server'
 
 // Closing a LiveKit room is what ends an open live view: revoking someone in
@@ -53,6 +54,21 @@ const closeRoom = async (room: string, deadline: number): Promise<boolean> => {
 export const closeRooms = async (rooms: Iterable<string>): Promise<boolean> => {
   const deadline = Date.now() + CLOSE_LIMIT_MS
   return (await Promise.all(Array.from(new Set(rooms), room => closeRoom(room, deadline)))).every(Boolean)
+}
+
+/**
+ * Tells everyone in a nursery's room its name now, and with `identify` (a new
+ * value each time) asks its device to show it large. False if nobody was told.
+ */
+export const tellNursery = async (room: string, news: NurseryNews): Promise<boolean> => {
+  try {
+    await before(Date.now() + PRESENCE_LIMIT_MS, roomService().updateRoomMetadata(room, JSON.stringify(news)))
+    return true
+  } catch (error) {
+    // Nobody is in it, so there is nobody to tell.
+    if (!isGone(error)) console.error('Telling a live room failed', error instanceof Error ? error.message : 'Unknown error')
+    return false
+  }
 }
 
 /** Who LiveKit says is connected. A room that can't be read is logged and left for the next run. */

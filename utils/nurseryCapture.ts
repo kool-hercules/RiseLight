@@ -40,10 +40,12 @@ export interface NurseryCapture {
    * (another camera, say). One still opening is thrown away and opened again.
    */
   renew(kind: CaptureKind): void
+  /** Requests still opening are made once more when they fail, for everyone waiting: somebody is here to answer now. */
+  askAgain(): void
   /** Everything off now, whoever has a copy, and every request still opening refused. Nobody is told. */
   closeAll(): void
-  /** On, or being opened. */
-  inUse(): boolean
+  /** That device is on, or being opened; without a kind, either of them. */
+  inUse(kind?: CaptureKind): boolean
 }
 
 /** How long the system may silence a device before it is opened afresh. Browsers do it briefly at the start. */
@@ -80,7 +82,8 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
   // Aborted by closeAll(); each time everything closes, a new one starts.
   let session = new AbortController()
 
-  const inUse = (): boolean => devices.size > 0 || pending.size > 0
+  const inUse = (kind?: CaptureKind): boolean =>
+    kind ? devices.has(kind) || pending.has(kind) : devices.size > 0 || pending.size > 0
 
   let offTimer: ReturnType<typeof setTimeout> | undefined
   const maybeOff = (): void => {
@@ -232,6 +235,7 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       const device = devices.get(kind)
       if (device) stopForEveryone(kind, device)
     },
+    askAgain: () => { for (const kind of pending.keys()) renewals[kind]++ },
     closeAll: () => {
       const closing = session
       session = new AbortController()

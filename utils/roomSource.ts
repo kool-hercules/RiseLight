@@ -7,6 +7,8 @@ import {
   RoomEvent,
   Track
 } from 'livekit-client'
+import { parseNurseryNews } from './nurseryNews'
+import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from './nurseryStatus'
 
 // Where one nursery's picture and sound come from. A viewer knows nothing else
 // about how they arrive, so another way of carrying them only has to provide
@@ -28,6 +30,11 @@ export interface RoomSourceEvents {
   reconnected(): void
   /** Ended for good, and not by leave(). */
   lost(): void
+  /** Why it sends no picture or sound, repeated while that lasts. Null if it can't be read. */
+  nurserySays(report: CaptureReport | null): void
+  /** Some device left the room, perhaps the nursery's own. */
+  someoneLeft(): void
+  renamed(name: string): void
 }
 
 export interface RoomSource {
@@ -97,6 +104,15 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   room.on(RoomEvent.Reconnected, own(events.reconnected))
   room.on(RoomEvent.Disconnected, own(reason => {
     if (reason !== DisconnectReason.CLIENT_INITIATED) events.lost()
+  }))
+  // Only a nursery device may send data (media-token.ts).
+  room.on(RoomEvent.DataReceived, own((payload, _participant, _kind, topic) => {
+    if (topic === CAPTURE_TOPIC) events.nurserySays(decodeCapture(payload))
+  }))
+  room.on(RoomEvent.ParticipantDisconnected, own(() => events.someoneLeft()))
+  room.on(RoomEvent.RoomMetadataChanged, own(metadata => {
+    const news = parseNurseryNews(metadata)
+    if (news) events.renamed(news.displayName)
   }))
 
   return {

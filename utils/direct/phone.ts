@@ -1,3 +1,4 @@
+import { captureReport, type CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
@@ -25,6 +26,8 @@ export interface DirectLinkOptions {
   identity: () => Promise<Identity>
   pictureWanted: () => boolean
   track: (track: MediaStreamTrack) => void
+  /** Why the iPad sends no picture or sound. */
+  nurserySays?: (report: CaptureReport) => void
   /** At most once, and not after close(). */
   ended: (why: LinkEnd, cause?: unknown) => void
 }
@@ -115,6 +118,8 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     link.onmessage = ({ data }) => {
       const message = parseMessage<LinkMessage>(data)
       if (message?.type === 'bye') end('ended')
+      const report = message?.type === 'capture' ? captureReport(message.capture) : null
+      if (report && !over) options.nurserySays?.(report)
       if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }
     }
     sound = opened.addTransceiver('audio', { direction: 'recvonly' }).receiver

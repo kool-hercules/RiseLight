@@ -5,6 +5,7 @@ import { createDirectNursery, type DirectNursery } from '../utils/direct/nursery
 import { openNurserySignal, type OpenSignal } from '../utils/direct/signal'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
 import type { CaptureKind, Copy } from '../utils/nurseryCapture'
+import type { CaptureReport } from '../utils/nurseryStatus'
 import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
 
 /**
@@ -23,6 +24,10 @@ export const useDirectStreams = (options: {
 }) => {
   /** The phones being streamed to, by device ID. */
   const phones = ref<string[]>([])
+  /** There are some, and each is sent both the camera and the microphone. */
+  const complete = ref(false)
+  /** At least one is connected and sent the microphone. */
+  const sound = ref(false)
   let running: { nurseryId: string; deviceId: string; nursery: DirectNursery; signal: OpenSignal<NurseryMessage, PhoneMessage>; sayReady: () => void } | null = null
 
   // Until an attempt fails, there is no reason to think it won't work.
@@ -50,6 +55,8 @@ export const useDirectStreams = (options: {
     stopping?.nursery.close()
     stopping?.signal.close()
     phones.value = []
+    complete.value = false
+    sound.value = false
   }
 
   /** On for this nursery, as our server just said. Does nothing if it already is. */
@@ -83,7 +90,12 @@ export const useDirectStreams = (options: {
       openMedia,
       mayAskAgain: options.mayAskAgain,
       allowed: async () => (await getDirectAccess(credential)).devices,
-      onPhones: devices => { if (running?.nursery === own) phones.value = devices }
+      onPhones: (devices, both, hearing) => {
+        if (running?.nursery !== own) return
+        phones.value = devices
+        complete.value = both
+        sound.value = hearing
+      }
     })
     nursery = own
     running = { nurseryId, deviceId: credential.deviceId, nursery: own, signal, sayReady }
@@ -93,6 +105,10 @@ export const useDirectStreams = (options: {
 
   return {
     phones: readonly(phones),
+    complete: readonly(complete),
+    sound: readonly(sound),
+    /** Why the picture or sound is missing. */
+    tell: (report: CaptureReport): void => { running?.nursery.tell(report) },
     start,
     stop,
     /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */

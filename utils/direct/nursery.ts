@@ -1,3 +1,4 @@
+import type { CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
@@ -45,8 +46,8 @@ export interface DirectNurseryOptions {
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
   /** Every device that may watch now, by our server's word. */
   allowed: () => Promise<string[]>
-  /** The phones being streamed to. */
-  onPhones: (devices: string[]) => void
+  /** The phones being streamed to, and whether each has both the camera and the microphone. */
+  onPhones: (devices: string[], complete: boolean, sound: boolean) => void
 }
 
 interface Session {
@@ -71,7 +72,11 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const ended = new Set<string>()
   let closed = false
 
-  const report = (): void => options.onPhones([...new Set([...sessions.values()].filter(({ media }) => media.audio || media.video).map(({ device }) => device))])
+  const report = (): void => {
+    const streamed = [...sessions.values()].filter(({ media }) => media.audio || media.video)
+    options.onPhones([...new Set(streamed.map(({ device }) => device))], streamed.length > 0 && streamed.every(({ media }) => media.audio && media.video),
+      streamed.some(({ media, connected }) => connected && media.audio))
+  }
 
   const drop = (session: Session, tell = true): void => {
     if (sessions.get(session.id) !== session) return
@@ -120,6 +125,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       if (!copy || session.media[kind] !== copy) return
       session.media[kind] = null
       copy.giveBack()
+      report()
       void sendTracks(session).catch(() => undefined)
       void reopen(session, kind)
     })
@@ -220,6 +226,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
         if (peer.connectionState === 'failed' || peer.connectionState === 'closed') return drop(session, false)
         if (peer.connectionState !== 'connected' || session.connected) return
         session.connected = true
+        report()
         clearTimeout(session.timers.connect)
         void routeOf(peer).then(({ local, remote, relayed }) => {
           if (relayed || !staysHome(local, remote)) drop(session)
@@ -331,6 +338,16 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     recheck: (): void => { void recheck() },
     /** Our server named the phones that may watch now, without being asked. */
     allow: (devices: string[]): void => { void allow(devices) },
+    /** Why the picture or sound is missing. */
+    tell: (capture: CaptureReport): void => {
+      for (const { link } of sessions.values()) {
+        try {
+          if (link?.readyState === 'open') link.send(JSON.stringify({ type: 'capture', capture } satisfies LinkMessage))
+        } catch {
+          // Closing.
+        }
+      }
+    },
     /** Monitoring was switched off, or the page closes. */
     close: (): void => {
       closed = true

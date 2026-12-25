@@ -39,7 +39,7 @@ export const formatHm = (value: string): string => {
 const MONITOR_STATE_LABEL: Record<MonitorConnectionState, string> = {
   disabled: 'off',
   connecting: 'connecting',
-  connected: 'live',
+  connected: 'on',
   switching: 'switching',
   reconnecting: 'reconnecting',
   offline: 'offline',
@@ -54,6 +54,8 @@ export interface SummaryInput {
   settings: Settings
   now: Date
   monitorState: MonitorConnectionState
+  /** What the nursery says about itself, which knows more than the connection. */
+  monitorTitle?: string
   devices: readonly FamilyDevice[]
   pendingCount: number
   /** A parent's phone, which manages the family with no monitor of its own. */
@@ -84,7 +86,7 @@ export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId,
       ? `Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`
       : 'Runs when you tap Start now',
     sound: sound ? `${sound.label}, ${settings.ambientVolume}%` : 'Off',
-    nurseries: settings.monitorEnabled ? `Baby monitor ${MONITOR_STATE_LABEL[monitorState]}` : 'Baby monitor off',
+    nurseries: settings.monitorEnabled ? `Baby monitor: ${input.monitorTitle ?? MONITOR_STATE_LABEL[monitorState]}` : 'Baby monitor off',
     people,
     devices: `Child lock ${settings.childLock ? 'on' : 'off'}`,
     account: 'Help and reset'

@@ -179,6 +179,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
         options.grant(true)
         arrived('direct', directTrack(track))
       },
+      nurserySays: report => events.nurserySays(report),
       ended: linkEnded
     })
   }
@@ -271,7 +272,10 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
           moving = false
           events.reconnected()
         },
-        lost: () => { if (current()) liveKitLost() }
+        lost: () => { if (current()) liveKitLost() },
+        nurserySays: report => { if (current()) events.nurserySays(report) },
+        someoneLeft: () => { if (current()) events.someoneLeft() },
+        renamed: name => { if (current()) events.renamed(name) }
       })
       if (!current()) return opened.leave()
       liveKit = opened

@@ -59,7 +59,10 @@ vi.mock('livekit-client', () => ({
     TrackUnsubscribed: 'trackUnsubscribed',
     Reconnecting: 'reconnecting',
     Reconnected: 'reconnected',
-    Disconnected: 'disconnected'
+    Disconnected: 'disconnected',
+    ParticipantDisconnected: 'participantDisconnected',
+    DataReceived: 'data',
+    RoomMetadataChanged: 'metadata'
   },
   DisconnectReason: { CLIENT_INITIATED: 1 },
   Track: { Kind: { Audio: 'audio', Video: 'video' } },
@@ -104,6 +107,7 @@ vi.mock('../utils/monitorApi', async original => ({
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { useNurseries } from '../composables/useNurseries'
 import { MonitorApiError } from '../utils/monitorApi'
+import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
 
 // A viewer left over from another test would answer the shared nursery list too.
@@ -414,6 +418,38 @@ describe('parent viewer on native iOS', () => {
     await viewer.connect()
     wrapper.unmount()
     expect(plugin.stop).toHaveBeenCalled()
+  })
+})
+
+describe('news from the nursery', () => {
+  const connected = async () => {
+    platform.name = 'web'
+    api.getMediaToken.mockResolvedValueOnce({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video', nursery: { id: 'leo', displayName: 'Leo' } } as never)
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    return { viewer, room: liveKit.FakeRoom.last! }
+  }
+
+  it('knows the camera needs permission, until that nursery leaves', async () => {
+    const { viewer, room } = await connected()
+    room.emit('data', encodeCapture('ask'), undefined, undefined, 'something-else')
+    expect(viewer.nurseryCapture.value).toBeNull()
+    room.emit('data', encodeCapture('blocked'), undefined, undefined, CAPTURE_TOPIC)
+    expect(viewer.nurseryCapture.value).toBe('blocked')
+    room.emit('participantDisconnected')
+    expect(viewer.nurseryCapture.value).toBeNull()
+    room.emit('data', encodeCapture('failed'), undefined, undefined, CAPTURE_TOPIC)
+    expect(viewer.nurseryCapture.value).toBe('failed')
+    room.emit('data', encodeCapture('ready'), undefined, undefined, CAPTURE_TOPIC)
+    expect(viewer.nurseryCapture.value).toBeNull()
+  })
+
+  it('takes a new name while watching', async () => {
+    const { viewer, room } = await connected()
+    room.emit('metadata', JSON.stringify({ displayName: 'Zoe' }))
+    expect(viewer.nurseryName.value).toBe('Zoe')
+    room.emit('metadata', 'not ours')
+    expect(viewer.nurseryName.value).toBe('Zoe')
   })
 })
 

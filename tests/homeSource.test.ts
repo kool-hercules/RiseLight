@@ -24,7 +24,7 @@ const track = (id: string) => ({ kind: 'audio', id }) as unknown as MediaStreamT
 vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false) => {
-  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn() }
+  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
   const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
@@ -58,6 +58,18 @@ const directSound = () => {
   link.sound = true
   return link
 }
+it('passes on what the iPad says of its camera, by either path', async () => {
+  vi.useFakeTimers()
+  const { events, liveKit, source } = room(true)
+  await pass(500)
+  links.at(-1)!.options.nurserySays!('camera')
+  expect(events.nurserySays).toHaveBeenLastCalledWith('camera')
+  liveKit.events.nurserySays('blocked')
+  expect(events.nurserySays).toHaveBeenLastCalledWith('blocked')
+  liveKit.events.renamed('Leo')
+  expect(events.renamed).toHaveBeenCalledWith('Leo')
+  source.leave()
+})
 const heard = (events: ReturnType<typeof room>['events']) => (events.track.mock.lastCall?.[0].mediaStreamTrack as { id?: string } | undefined)?.id
 
 describe('a room that plays directly when it can', () => {

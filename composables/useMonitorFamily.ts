@@ -2,11 +2,15 @@ import { computed, getCurrentInstance, onBeforeUnmount, reactive, readonly, ref 
 import type { DeviceCredential, FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, removeFamilyMember, revokeFamilyDevice, type Revoked } from '../utils/monitorApi'
+import { suggestNurseryName, withNurseryName } from '../utils/nurseryNames'
 import { isInPersonRequest } from '../utils/pairingSlot'
 import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
+import { useNurseryIdentity } from './useNurseryIdentity'
 
 const devices = ref<FamilyDevice[]>([])
+/** The list above is the server's, not just empty. */
+const loaded = ref(false)
 const pending = ref<PairingRequest[]>([])
 const invite = ref<PairingInvite | null>(null)
 const inviteQr = ref<string | null>(null)
@@ -87,6 +91,7 @@ const forget = (): void => {
   decideErrors.clear()
   clearInvite()
   devices.value = []
+  loaded.value = false
   pending.value = []
   error.value = null
   busy.value = false
@@ -118,13 +123,15 @@ export const useMonitorFamily = () => {
   }
   const canManage = computed(() => ['monitor', 'owner'].includes(credentials.credential.value?.role ?? ''))
 
-  const initialize = async (displayName = 'Nursery'): Promise<void> => {
+  /** Sets this device up as a new nursery, in a family of its own. It names itself. */
+  const initialize = async (displayName = suggestNurseryName()): Promise<void> => {
     if (credentials.credential.value) return
     busy.value = true
     error.value = null
     try {
       const response = await bootstrapMonitor(displayName)
       await credentials.save(response.credential)
+      if (response.monitor) useNurseryIdentity().heard(response.monitor)
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : 'Could not set up the monitor'
       throw cause
@@ -141,6 +148,7 @@ export const useMonitorFamily = () => {
       const response = await getFamilyDevices(credential)
       if (generation !== familyGeneration) return
       devices.value = response.devices
+      loaded.value = true
       pending.value = response.pending
       // An in-person request newer than the invitation means someone used it: the code is
       // spent, so take it down and let the approve/reject card take its place.
@@ -168,8 +176,10 @@ export const useMonitorFamily = () => {
     // QR that may already be used or expired.
     clearInvite()
     try {
-      const created = await createPairingInvite(credential)
+      const answer = await createPairingInvite(credential)
       const receivedAt = Date.now()
+      // So the phone can say which nursery it is about to link.
+      const created = { ...answer, qrPayload: withNurseryName(answer.qrPayload, useNurseryIdentity().name.value) }
       const { default: QRCode } = await import('qrcode')
       const qr = await QRCode.toDataURL(created.qrPayload, { width: 320, margin: 2 })
       if (!isLatest()) return
@@ -266,6 +276,7 @@ export const useMonitorFamily = () => {
     credentialReady: credentials.ready,
     canManage,
     devices: readonly(devices),
+    loaded: readonly(loaded),
     pending: readonly(pending),
     invite: readonly(invite),
     inviteQr: readonly(inviteQr),

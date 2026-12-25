@@ -65,6 +65,8 @@ export interface MonitorAudioPlugin {
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */
   setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>
+  /** The system's own answer, which never prompts. 'prompt': not asked yet. */
+  getCapturePermission(): Promise<Record<'camera' | 'microphone', 'granted' | 'denied' | 'prompt'>>
   addListener(event: 'statusChange', listener: (status: NativeMonitorAudioStatus) => void): Promise<PluginListenerHandle>
 }
 

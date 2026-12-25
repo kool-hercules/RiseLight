@@ -1,3 +1,4 @@
+import type { CaptureReport } from '../nurseryStatus'
 import type { NurseryMessage as ToService, PhoneServiceMessage } from '../connectionProtocol'
 
 // What a phone and a nursery iPad say to each other to set up a direct
@@ -34,6 +35,8 @@ export type LinkMessage =
   | { type: 'grant'; grant: string }
   /** Once a second from the iPad: how loud its microphone is, before encoding. 0 is a dead one, not a quiet room. */
   | { type: 'microphone'; level: number }
+  /** Why the picture or sound is missing, as phones in the LiveKit room are told. */
+  | { type: 'capture'; capture: CaptureReport }
   /** The iPad ends the stream: don't wait to miss the sound. */
   | { type: 'bye' }
 

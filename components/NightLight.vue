@@ -22,6 +22,16 @@
          short tap opens the controls. -->
     <CornerLockHold :locked="childLock" @lock="$emit('lock')" @reveal="$emit('reveal')" />
 
+    <NurseryNameplate
+      v-if="nurseryStatus"
+      :name="nurseryName ?? null"
+      :status="nurseryStatus"
+      :identifying="identifying ?? false"
+      :color="clockStyle.color"
+      :opacity="clockStyle.opacity"
+      :drift="driftTransform"
+    />
+
     <!-- Status badges: tiny and dim so they never wake anyone. -->
     <div class="status-badges">
       <span v-if="needsAudioUnlock" class="status-badge" role="status" aria-label="Tap anywhere to turn sound on">
@@ -43,7 +53,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { LightColor } from '../types'
+import type { NurseryStatus } from '../utils/nurseryStatus'
 import CornerLockHold from './CornerLockHold.vue'
+import NurseryNameplate from './NurseryNameplate.vue'
 
 interface Props {
   currentColor: LightColor
@@ -55,6 +67,10 @@ interface Props {
   announcement: string
   needsAudioUnlock: boolean
   screenMaySleep: boolean
+  /** Only while this device is a nursery monitor. */
+  nurseryStatus?: NurseryStatus | null
+  nurseryName?: string | null
+  identifying?: boolean
 }
 
 const props = defineProps<Props>()
@@ -74,6 +90,8 @@ const drift = computed(() => {
   return { x: wobble(12.9898), y: wobble(78.233) }
 })
 
+const driftTransform = computed(() => `translate(${drift.value.x}px, ${drift.value.y}px)`)
+
 const clockStyle = computed(() => {
   if (props.isLit || props.isPreview) {
     return {
@@ -84,7 +102,7 @@ const clockStyle = computed(() => {
   return {
     color: '#ffffff',
     opacity: '0.18',
-    transform: `translate(${drift.value.x}px, ${drift.value.y}px)`
+    transform: driftTransform.value
   }
 })
 

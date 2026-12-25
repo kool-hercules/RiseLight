@@ -4,6 +4,7 @@ import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor
 import type { MediaTokenResponse } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
+import type { CaptureReport } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, quietListenContext, releaseListenContext } from '../utils/listenContext'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
@@ -51,6 +52,9 @@ const refusedDeviceIds = new Set<string>()
 /** Tests start each case with no refused devices through this seam. */
 export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 
+/** Three of the nursery's repeats (WAITING_MS). */
+const CAPTURE_REPORT_LASTS_MS = 10_000
+
 export interface MonitorViewerOptions {
   /**
    * Watch this one room, next to another viewer that watches another. It never
@@ -93,6 +97,16 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // The room was removed from the family. Nothing plays, and nothing else is
   // opened, until the parent picks another room.
   const removedNursery = ref<{ name: string | null } | null>(null)
+  // Why there is no picture or sound, when the nursery device says so. It
+  // repeats this while it lasts, so silence means it is over. Nurseries from
+  // before this say nothing.
+  const nurseryCapture = ref<CaptureReport | null>(null)
+  let captureTimer: ReturnType<typeof setTimeout> | null = null
+  const heardCapture = (report: CaptureReport | null): void => {
+    if (captureTimer) clearTimeout(captureTimer)
+    nurseryCapture.value = report === 'ready' ? null : report
+    captureTimer = nurseryCapture.value ? setTimeout(() => heardCapture(null), CAPTURE_REPORT_LASTS_MS) : null
+  }
   let nativeListener: Promise<PluginListenerHandle> | null = null
   // Started once per visit; after that only the Listen button restarts it, so
   // a stop from native (revocation, teardown) is not undone by the video
@@ -232,6 +246,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     source?.leave()
     source = null
     videoAvailable.value = false
+    soundAvailable.value = false
     stopNativeAudio()
     // Losing the family outweighs an earlier word about one of its rooms.
     removedNursery.value = null
@@ -418,6 +433,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     // No last frame of the old room behind the new one's name.
     if (videoElement) videoElement.srcObject = null
     videoAvailable.value = false
+    heardCapture(null)
     live.value = null
     closing?.leave()
   }
@@ -499,6 +515,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     state.value = 'disabled'
     connectionError.value = null
     videoAvailable.value = false
+    soundAvailable.value = false
     audioBlocked.value = false
     muted.value = false
     nativeStatus.value = null
@@ -533,6 +550,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     const stale = (): boolean => current !== connectAttempt || disposed
     source?.leave()
     source = null
+    heardCapture(null)
     state.value = 'connecting'
     connectionError.value = null
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
@@ -569,7 +587,16 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         trackGone: detachTrack,
         reconnecting: () => { state.value = 'reconnecting' },
         reconnected: () => { state.value = 'connected'; attempt = 0; if (!homeStreaming.value) recheckRoom() },
-        lost: () => { videoAvailable.value = false; scheduleRetry() },
+        lost: () => { videoAvailable.value = false; soundAvailable.value = false; scheduleRetry() },
+        nurserySays: heardCapture,
+        // It may be the nursery that left, and what it said with it. One still
+        // here says it again within seconds.
+        someoneLeft: () => heardCapture(null),
+        renamed: (name: string) => {
+          if (!live.value || name === live.value.displayName) return
+          live.value = { ...live.value, displayName: name }
+          recheckRoom()
+        },
         switching: () => { state.value = 'switching' }
       }
       const room = media ? media.nursery : known
@@ -749,6 +776,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   })
 
   return {
+    nurseryCapture: readonly(nurseryCapture),
     credential: credentials.credential,
     credentialReady: credentials.ready,
     state: readonly(state),

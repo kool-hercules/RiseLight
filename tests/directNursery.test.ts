@@ -70,6 +70,7 @@ const nursery = () => {
     })
   }
   let phones: string[] = []
+  let sound = false
   const direct = createDirectNursery({
     nurseryId: 'maya',
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
@@ -78,7 +79,7 @@ const nursery = () => {
     openMedia: options.openMedia,
     mayAskAgain: async () => options.mayAsk,
     allowed: options.allowed,
-    onPhones: now => { phones = now }
+    onPhones: (now, _, hearing) => { phones = now; sound = hearing }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
     const before = sent.length
@@ -92,7 +93,7 @@ const nursery = () => {
     peer.connect()
     return peer
   }
-  return { direct, options, sent, offer, join, phones: () => phones, devices: () => on.length, on, goneOf, bye: (device: string, session: string) => heard({ type: 'bye', session }, device) }
+  return { direct, options, sent, offer, join, phones: () => phones, sound: () => sound, devices: () => on.length, on, goneOf, bye: (device: string, session: string) => heard({ type: 'bye', session }, device) }
 }
 
 describe('who a nursery streams to directly', () => {
@@ -286,6 +287,17 @@ describe('who a nursery streams to directly', () => {
   const opens = (kind: CaptureKind) => maya.options.openMedia.mock.calls.filter(([opened]) => opened === kind).length
   const sending = (peer: FakePeer) => peer.transceivers.map(({ sender }) => (sender.track as { kind: string } | null)?.kind ?? null)
   const stay = (peer: FakePeer) => { staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000)) }
+
+  it('says that the sound arrives only once a phone with the microphone is connected', async () => {
+    maya.options.broken.video = new Error('no camera')
+    await maya.offer('one')
+    expect(maya.phones()).toEqual(['one'])
+    expect(maya.sound()).toBe(false)
+    FakePeer.all.at(-1)!.connect()
+    expect(maya.sound()).toBe(true)
+    maya.bye('one', 'one-1')
+    expect(maya.sound()).toBe(false)
+  })
 
   it.each(['audio', 'video'] as const)('opens %s that ended again, waiting longer after each failure, and leaves the other alone', async kind => {
     const peer = await maya.join('one')

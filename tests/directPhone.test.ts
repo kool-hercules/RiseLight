@@ -44,8 +44,9 @@ const started = async () => {
   const sent: PhoneMessage[] = []
   let heard!: (message: NurseryMessage, from: string) => void
   const ended = vi.fn()
+  const nurserySays = vi.fn()
   const link = createDirectLink({
-    nurseryId: 'maya', ended, track: vi.fn(), pictureWanted: () => true,
+    nurseryId: 'maya', ended, nurserySays, track: vi.fn(), pictureWanted: () => true,
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
     identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor().publicKey, now: () => Date.now() })
   })
@@ -53,7 +54,7 @@ const started = async () => {
   await vi.waitFor(() => expect(sent).toHaveLength(1))
   const { session, sdp } = sent[0] as Extract<PhoneMessage, { type: 'offer' }>
   const answer = (grant = grantFor().grant, description = describeAs(print('BB'))) => heard({ type: 'answer', session, sdp: description, grant }, '')
-  return { link, ended, sdp, answer, peer: FakePeer.last }
+  return { link, ended, nurserySays, sdp, answer, peer: FakePeer.last }
 }
 const open: { close(): void }[] = []
 
@@ -153,5 +154,12 @@ describe("a phone's direct connection", () => {
       peer.channel.onmessage!({ data: JSON.stringify({ type: 'microphone', level: 'loud' }) })
       expect(link.microphoneLevel()).toBeNull()
     } finally { vi.useRealTimers() }
+  })
+
+  it('hears why there is no picture, and nothing it does not know', async () => {
+    const { peer, nurserySays } = await started()
+    peer.channel.onmessage!({ data: JSON.stringify({ type: 'capture', capture: 'camera' }) })
+    peer.channel.onmessage!({ data: JSON.stringify({ type: 'capture', capture: 'nonsense' }) })
+    expect(nurserySays.mock.calls).toEqual([['camera']])
   })
 })

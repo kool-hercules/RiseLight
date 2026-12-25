@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Capacitor
 
@@ -15,7 +16,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise)
     ]
 
     private var controller: NurseryAudioController?
@@ -119,6 +121,18 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         onMain { [self] in
             call.resolve(sharedController().status.dictionary)
         }
+    }
+
+    /// What iOS Settings says now, for the nursery's own screen. Never prompts.
+    @objc func getCapturePermission(_ call: CAPPluginCall) {
+        func answer(for mediaType: AVMediaType) -> String {
+            switch AVCaptureDevice.authorizationStatus(for: mediaType) {
+            case .authorized: return "granted"
+            case .notDetermined: return "prompt"
+            default: return "denied"
+            }
+        }
+        call.resolve(["camera": answer(for: .video), "microphone": answer(for: .audio)])
     }
 
     @objc func setAudioMode(_ call: CAPPluginCall) {

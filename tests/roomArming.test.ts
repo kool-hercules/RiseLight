@@ -6,7 +6,7 @@ import { nextTick, ref } from 'vue'
 // Whether a room on the home Wi-Fi has its alarm, and says Live only for real
 // sound: on its own (the page), and as one of two (RoomTile).
 
-const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, bytes: 0, peak: 0.1 as number | null, arriving: true }))
+const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, bytes: 0, peak: 0.1 as number | null, arriving: true }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
 vi.mock('../composables/useMonitorViewer', () => ({
@@ -16,7 +16,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
       credentialReady: ref(true), nurseryId: ref('m'), nurseryName: ref('Maya'), severalNurseries: ref(false),
       nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: ref(false),
-      audioBlocked: ref(false), videoAvailable: ref(true), soundAvailable: ref(true), homeStreaming: room.home, picture: ref('moving'),
+      audioBlocked: ref(false), nurseryCapture: room.capture, videoAvailable: ref(true), soundAvailable: ref(true), homeStreaming: room.home, picture: ref('moving'),
       nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed', listenBoost: ref('louder'),
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
@@ -57,6 +57,7 @@ beforeEach(() => {
   localStorage.clear()
   room.home = ref(false)
   room.state = ref('connecting')
+  room.capture = ref(null)
   Object.assign(room, { bytes: 0, peak: 0.1, arriving: true })
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -123,6 +124,22 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(Context.ringing).toBe(1)
   })
 
+  it('says that only the camera is gone while the room is heard, and rings for nothing', async () => {
+    const view = show()
+    await play(true)
+    room.capture.value = 'camera'
+    await pass(60_000)
+    expect(view.text()).toMatch(/camera stopped|Camera failed/)
+    expect(view.text()).not.toMatch(/hear nothing|no picture or sound|microphone failed/i)
+    expect(Context.ringing).toBe(0)
+    room.capture.value = 'blocked'
+    await pass(6_000)
+    expect(view.text()).toMatch(/needs camera permission/i)
+    room.capture.value = 'camera-blocked'
+    await pass(6_000)
+    expect(view.text()).toMatch(/camera is blocked|Camera blocked/)
+  })
+
   it('neither warns nor rings for a very quiet room', async () => {
     room.peak = 5 / 32767
     const view = show()
@@ -132,4 +149,17 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(view.text()).toContain('Live')
     expect(view.text()).not.toMatch(/no sound from|: no sound/i)
   })
+})
+
+it.each(['camera', 'camera-blocked'])('says no sound, not only the camera, when the iPad says %s but nothing is heard', async capture => {
+  const view = page()
+  await play(true)
+  await pass(5_000)
+  room.capture.value = capture
+  await pass(6_000)
+  expect(view.text()).toMatch(/the camera (stopped|is blocked)/)
+  room.arriving = false
+  await pass(6_000)
+  expect(view.text()).toContain('No sound from Maya')
+  expect(view.text()).not.toMatch(/the camera (stopped|is blocked)/)
 })
