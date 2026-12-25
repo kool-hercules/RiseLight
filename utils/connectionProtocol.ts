@@ -52,6 +52,10 @@ export interface ServerCall {
   aud: 'server'
   method: string
   path: string
+  /** For `check`: the iPad that asked. */
+  device?: string
+  /** For `access`: every device, the iPad included, that may use this nursery. */
+  devices?: string[]
   at: number
   exp: number
 }

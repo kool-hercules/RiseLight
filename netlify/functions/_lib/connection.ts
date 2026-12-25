@@ -1,9 +1,10 @@
 import type { Context } from '@netlify/functions'
 import {
   CHECK_PASS_LIFETIME_MS, exportPublicKey, GRANT_LIFETIME_MS, importSigningKey, publicKeyOf, readStatement,
-  SERVER_CALL_LIFETIME_MS, signStatement, TICKET_LIFETIME_MS, type Grant, type NurseryStatus, type PhoneTicket
+  SERVER_CALL_LIFETIME_MS, signStatement, TICKET_LIFETIME_MS, type Grant, type NurseryStatus, type PhoneTicket, type ServerCall
 } from '../../../utils/connectionProtocol'
 import { query } from './db'
+import { isUuid } from './server'
 
 // Our side of the connection service (services/connection), which a nursery
 // iPad stays connected to while it is out of LiveKit, and which carries what an
@@ -23,8 +24,9 @@ export interface Service { url: string; key: CryptoKey }
 /** Netlify's: lets work go on after the response. A scheduled function has none. */
 type Later = Partial<Pick<Context, 'waitUntil'>>
 
+const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
 const isListed = (households: string | undefined, householdId: string): boolean =>
-  households !== undefined && households !== '' && households.toLowerCase().split(/[\s,]+/).includes(householdId.toLowerCase())
+  Boolean(households) && listed(households).includes(householdId.toLowerCase())
 
 const report = (what: string, error: unknown): void =>
   // Never an address: it names the nursery.
@@ -107,12 +109,15 @@ export const phonesAllowed = async (householdId: string, nurseryId: string): Pro
   [householdId, nurseryId]
 )).map(({ id }) => id)
 
-type Action = 'wake' | 'check' | 'access-changed'
+type Action = 'wake' | 'check' | 'access-changed' | 'access'
+/** What a call says besides its name. `at` is when what it reports happened. */
+type Details = Partial<Pick<ServerCall, 'at' | 'device' | 'devices'>>
 
-/** One call. `at` is when what it reports happened. */
-const callOnce = async ({ url, key }: Service, nurseryId: string, action: Action, at = Date.now()): Promise<Response> => {
+const callOnce = async ({ url, key }: Service, nurseryId: string, action: Action, details: Details = {}): Promise<Response> => {
   const path = `${nurseryPath(nurseryId)}/${action}`
-  const statement = await signStatement(key, { aud: 'server', method: 'POST', path, at, exp: Date.now() + SERVER_CALL_LIFETIME_MS })
+  const statement = await signStatement(key, {
+    aud: 'server', method: 'POST', path, at: Date.now(), ...details, exp: Date.now() + SERVER_CALL_LIFETIME_MS
+  })
   const response = await fetch(`${url}${path}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${statement}` },
@@ -123,11 +128,11 @@ const callOnce = async ({ url, key }: Service, nurseryId: string, action: Action
 }
 
 /** Calls the service, twice at most and two seconds in all. Every call may safely arrive twice. Null if it failed. */
-const call = async (service: Service, nurseryId: string, action: Action, at?: number): Promise<{ status: NurseryStatus | null } | null> => {
+const call = async (service: Service, nurseryId: string, action: Action, details?: Details): Promise<{ status: NurseryStatus | null } | null> => {
   let failure: unknown
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     try {
-      const response = await callOnce(service, nurseryId, action, at)
+      const response = await callOnce(service, nurseryId, action, details)
       return { status: response.status === 429 ? null : await response.json() as NurseryStatus }
     } catch (error) {
       failure = error
@@ -137,17 +142,12 @@ const call = async (service: Service, nurseryId: string, action: Action, at?: nu
   return null
 }
 
-/** Goes on after the response: a phone may be waiting in an empty room for this wake, or someone's access may still be open. */
-const keepTrying = async (service: Service, nurseryId: string, action: Action, at: number): Promise<void> => {
+/** Goes on after the response, until this works or time runs out. Reported once already. */
+const keepTrying = async (work: () => Promise<unknown>): Promise<void> => {
   const stopAt = Date.now() + RETRY_FOR_MS
   while (Date.now() < stopAt) {
     await new Promise(resolve => { setTimeout(resolve, RETRY_EVERY_MS) })
-    try {
-      await callOnce(service, nurseryId, action, at)
-      return
-    } catch {
-      // Reported once already.
-    }
+    if (await work().then(() => true, () => false)) return
   }
 }
 
@@ -159,33 +159,85 @@ const keepTrying = async (service: Service, nurseryId: string, action: Action, a
 export const wakeNursery = async (householdId: string, nurseryId: string, later: Later = {}): Promise<void> => {
   try {
     const service = await connectionService(householdId)
-    if (service && !await call(service, nurseryId, 'wake')) later.waitUntil?.(keepTrying(service, nurseryId, 'wake', Date.now()))
+    if (service && !await call(service, nurseryId, 'wake')) later.waitUntil?.(keepTrying(() => callOnce(service, nurseryId, 'wake')))
   } catch (error) {
     report('wake', error)
   }
 }
 
+/** Nurseries where someone may have lost access, and the families they belong or belonged to. */
+interface Change {
+  households: string[]
+  nurseries: string[] | (() => Promise<string[]>)
+}
+
 /**
- * Someone may have lost access to these nurseries: whoever is connected to the
- * service there must ask for a new ticket, and older ones are refused. Call it
- * once the change is saved. The service is told if it is on for any of the
- * families. False if a nursery may not have been told. Never throws.
+ * Call it once a change of access is saved: whoever is connected to the service
+ * at these nurseries must ask for a new ticket, and older ones are refused. The
+ * service is told if it is on for any of the families. False if a nursery may
+ * not have been told; it is then tried again after the response, and
+ * sendAccess() makes up for it within the hour. Never throws.
  */
-export const accessChanged = async (householdIds: string[], nurseryIds: string[] | (() => Promise<string[]>), later: Later = {}): Promise<boolean> => {
+export const accessChanged = async (change: Change | (() => Promise<Change>), later: Later = {}): Promise<boolean> => {
+  if (!process.env.CONNECTION_HOUSEHOLDS) return true
   const at = Date.now()
+  let service: Service | undefined
+  /** Null until it is known. */
+  let left: Set<string> | null = null
+  const tell = async (once: (service: Service, nursery: string) => Promise<unknown>): Promise<void> => {
+    if (!left) {
+      const { households, nurseries } = typeof change === 'function' ? await change() : change
+      service = (await Promise.all(households.map(connectionService))).find(item => item !== null)
+      left = new Set(!service ? [] : typeof nurseries === 'function' ? await nurseries() : nurseries)
+    }
+    const waiting = left
+    await Promise.all(Array.from(waiting, async nursery => { if (await once(service!, nursery)) waiting.delete(nursery) }))
+    if (waiting.size) throw new Error('Not every nursery was told')
+  }
   try {
-    const service = (await Promise.all(householdIds.map(connectionService))).find(Boolean)
-    if (!service) return true
-    const nurseries = new Set(typeof nurseryIds === 'function' ? await nurseryIds() : nurseryIds)
-    return (await Promise.all(Array.from(nurseries, async nursery => {
-      if (await call(service, nursery, 'access-changed', at)) return true
-      later.waitUntil?.(keepTrying(service, nursery, 'access-changed', at))
-      return false
-    }))).every(Boolean)
+    await tell((to, nursery) => call(to, nursery, 'access-changed', { at }))
+    return true
   } catch (error) {
     report('access-changed', error)
+    later.waitUntil?.(keepTrying(() => tell((to, nursery) => callOnce(to, nursery, 'access-changed', { at }).catch(() => null))))
     return false
   }
+}
+
+/**
+ * Tells the service who may use each nursery of every family it is on for, so
+ * that a change it was never told of doesn't last. A nursery that was removed,
+ * or whose family was, is for nobody; after a day nothing from before is valid.
+ */
+export const sendAccess = async (): Promise<void> => {
+  const households = listed(process.env.CONNECTION_HOUSEHOLDS).filter(isUuid)
+  if (!households.length) return
+  // Before asking: whoever is let in meanwhile has something newer.
+  const at = Date.now()
+  const nurseries = await query<{ id: string; household_id: string; devices: string[] }>(
+    `select n.id, n.household_id, array(
+        select d.id::text
+          from devices d
+          left join members m on m.id = d.member_id
+         where n.removed_at is null and h.deleted_at is null
+           and d.household_id = n.household_id and d.revoked_at is null
+           and case d.kind
+             when 'nursery' then d.monitor_id = n.id
+             else m.removed_at is null and (m.access_expires_at is null or m.access_expires_at > now())
+                  and n.id in (select member_nursery_ids(m.id))
+           end
+      ) as devices
+       from monitors n
+       join households h on h.id = n.household_id
+      where n.household_id = any($1::uuid[])
+        and coalesce(n.removed_at, 'infinity') > now() - interval '1 day'
+        and coalesce(h.deleted_at, 'infinity') > now() - interval '1 day'`,
+    [households]
+  )
+  await Promise.all(nurseries.map(async ({ id, household_id, devices }) => {
+    const service = await connectionService(household_id)
+    if (service) await call(service, id, 'access', { at, devices })
+  }))
 }
 
 /** Every nursery a family has now. */
@@ -219,7 +271,7 @@ export const checkNursery = async (pass: string): Promise<boolean | 'limited' | 
   const statement = await readStatement(key, pass, 'check')
   if (!statement) return null
   const service = await connectionService(statement.household)
-  const answer = service && await call(service, statement.nursery, 'check')
+  const answer = service && await call(service, statement.nursery, 'check', { device: statement.device })
   if (!answer) return false
   return answer.status ? answer.status.connectedDevice === statement.device : 'limited'
 }

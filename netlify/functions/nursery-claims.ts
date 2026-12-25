@@ -215,13 +215,15 @@ const claimStatus = async (request: Request, requestId: string): Promise<Respons
  * On the connection service, both nurseries changed hands: the one this device
  * was, in the family it left, and the one it is now.
  */
-const endConnections = async (requestId: string, householdId: string, context: Context): Promise<boolean> => {
-  if (!process.env.CONNECTION_HOUSEHOLDS) return true
+const endConnections = (requestId: string, householdId: string, context: Context): Promise<boolean> => accessChanged(async () => {
   const [claim] = await query<{ household_id: string; monitor_id: string; replaces_monitor_id: string | null }>(
     'select household_id, monitor_id, replaces_monitor_id from pairing_requests where id = $1', [requestId])
-  if (!claim) return false
-  return accessChanged([householdId, claim.household_id], [claim.monitor_id, claim.replaces_monitor_id].filter(id => id !== null), context)
-}
+  if (!claim) throw new Error('The request is gone')
+  return {
+    households: [householdId, claim.household_id],
+    nurseries: [claim.monitor_id, claim.replaces_monitor_id].filter(id => id !== null)
+  }
+}, context)
 
 const decide = async (request: Request, requestId: string, context: Context): Promise<Response> => {
   // claim_nursery checks who may do which: the nursery itself approves, and

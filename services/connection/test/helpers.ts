@@ -69,11 +69,13 @@ const phoneConnected = async (id: string = crypto.randomUUID(), changes: Partial
   return { ...phone, id }
 }
 
-const server = async (action = '', { method = action ? 'POST' : 'GET', signedPath, signedMethod = method, id = nursery, at = Date.now(), exp = Date.now() + 60_000, signer = key } = {} as {
+const server = async (action = '', { method = action ? 'POST' : 'GET', signedPath, signedMethod = method, id = nursery, at = Date.now(), exp = Date.now() + 60_000, signer = key, asking = device, devices } = {} as {
   method?: string; signedPath?: string; signedMethod?: string; id?: string; at?: number; exp?: number; signer?: CryptoKey
+  /** The iPad a check is for, and who has access. */
+  asking?: string; devices?: string[]
 }) => {
   const path = `/v1/nurseries/${id}${action && `/${action}`}`
-  const statement = await signStatement(signer, { aud: 'server', method: signedMethod, path: signedPath ?? path, at, exp })
+  const statement = await signStatement(signer, { aud: 'server', method: signedMethod, path: signedPath ?? path, at, exp, ...(action === 'check' && { device: asking }), ...(devices && { devices }) })
   return worker.fetch(origin + path, { method, headers: { authorization: `Bearer ${statement}` } })
 }
 const status = async () => await (await server()).json() as NurseryStatus

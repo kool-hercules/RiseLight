@@ -30,7 +30,7 @@ import connectionCheck from '../netlify/functions/connection-check'
 import connectionTicket from '../netlify/functions/connection-ticket'
 import directAccess from '../netlify/functions/direct-access'
 import directGrant from '../netlify/functions/direct-grant'
-import { expireSitters } from '../netlify/functions/expire-sitters'
+import { expireSitters, runScheduled } from '../netlify/functions/expire-sitters'
 import devices from '../netlify/functions/family-devices'
 import claims from '../netlify/functions/nursery-claims'
 import nurseries from '../netlify/functions/nurseries'
@@ -57,10 +57,12 @@ const service = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
 
 /** What a function goes on with after its response. */
 const afterwards: Promise<unknown>[] = []
+/** Only for tests that wait for it: anything still going on would reach the next test. */
+let mayGoOn = false
 const call = (handler: typeof mediaToken, path: string, body: unknown = {}, device?: Device, method = 'POST') => handler(new Request(`https://riselight.test${path}`, {
   method, ...(method === 'POST' && { body: JSON.stringify(body) }),
   headers: { 'content-type': 'application/json', ...(device && { authorization: `Device ${device.id}.${device.secret}` }) }
-}), { ip: `10.1.0.${++ip % 250}`, waitUntil: (work: Promise<unknown>) => { afterwards.push(work) } } as never)
+}), { ip: `10.1.0.${++ip % 250}`, ...(mayGoOn && { waitUntil: (work: Promise<unknown>) => { afterwards.push(work) } }) } as never)
 const askTicket = async (device: Device) => await (await call(connectionTicket, '/connection-ticket', {}, device)).json() as
   { enabled: boolean; url: string; ticket: string; pass: string }
 
@@ -90,15 +92,17 @@ const directOn = (...households: string[]) => {
 const secondRoom = async (nursery: Device): Promise<string> => (await pool.query(
   `insert into monitors (household_id, room_name, display_name) values ($1, new_monitor_room_name(), 'Second') returning id`, [nursery.household])).rows[0].id
 const fingerprint = `AB${':0A'.repeat(31)}`
-/** Lets time pass, and real signing and requests in between, until this is done. For faked timers. */
+/** Skips the waits until this is done. Faked time stands still during real work, however slow the machine. */
 const finish = async (work: Promise<unknown>) => {
   let done = false
   void work.finally(() => { done = true })
   while (!done) {
-    await vi.advanceTimersByTimeAsync(1000)
-    await new Promise(resolve => { setImmediate(resolve) })
+    if (vi.getTimerCount()) await vi.advanceTimersToNextTimerAsync()
+    else await new Promise(resolve => { setImmediate(resolve) })
   }
 }
+const statementOf = async (init: RequestInit) =>
+  (await readStatement(await verifyKey, new Headers(init.headers).get('authorization')!.replace('Bearer ', ''), 'server'))!
 /** The calls the service got, as [nursery, action]. */
 const told = () => service.mock.calls.map(([url]) => new URL(url).pathname.split('/').slice(3))
 
@@ -137,6 +141,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
     liveKit.rooms.clear()
     afterwards.length = 0
+    mayGoOn = false
     service.mockReset().mockImplementation(async () => Response.json({ connectedDevice: 'ipad', asleep: true }))
   })
 
@@ -300,7 +305,10 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
   })
 
   describe('when the call to wake the iPad fails', () => {
-    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout'] }) })
+    beforeEach(() => {
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+    })
     afterEach(() => { vi.useRealTimers() })
 
     it('goes on after the phone has its token, until it gets through', async () => {
@@ -334,6 +342,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     const phone = await newPhone(nursery)
     switchOn(nursery.household)
     service.mockImplementation(async () => { throw new Error('unreachable') })
+    mayGoOn = true
     vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
     try {
       await call(mediaToken, '/media-token', {}, phone)
@@ -578,6 +587,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
         dates.add((await readStatement(await verifyKey, new Headers(headers).get('authorization')!.replace('Bearer ', ''), 'server'))!.at)
         return working ? Response.json({}) : new Response(null, { status: 500 })
       })
+      mayGoOn = true
       vi.useFakeTimers({ toFake: ['setTimeout'] })
       try {
         expect(await remove(`/family-devices/${phone.id}`, owner)).toEqual({ status: 200, body: { revoked: true, disconnected: false } })
@@ -591,6 +601,107 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       }
     })
 
+    it('says so when it cannot tell which nurseries, and tells them once it can', async () => {
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      const phone = await newPhone(nursery, 'caregiver')
+      switchOn(nursery.household)
+      let failures = 2
+      queries.mockImplementation(text => {
+        if (text.startsWith('select id from monitors') && failures-- > 0) throw new Error('database')
+      })
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+      try {
+        expect((await remove(`/family-devices/${phone.id}`, owner)).body).toEqual({ revoked: true, disconnected: false })
+        expect(service).not.toHaveBeenCalled()
+        await finish(afterwards[0])
+        expect(told()).toEqual([[nursery.nursery, 'access-changed']])
+      } finally {
+        vi.useRealTimers()
+        queries.mockReset()
+      }
+    })
+
+    it("never fails a nursery's approval, whichever family the service is on for", async () => {
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      const newer = await newNursery()
+      switchOn((await newNursery()).household)
+      queries.mockImplementation(text => { if (text.startsWith('select household_id, monitor_id, replaces')) throw new Error('database') })
+      try {
+        expect(await claim(newer, owner, { displayName: 'Leo' })).toMatchObject({ status: 'approved', disconnected: false })
+      } finally {
+        queries.mockReset()
+      }
+    })
+
+    describe('is made up for every hour', () => {
+      const hour = new Date(Date.UTC(2026, 11, 22, 20, 0, 10))
+      const lists = async () => Object.fromEntries(await Promise.all(service.mock.calls.map(async ([url, init]) => {
+        expect(url).toMatch(/\/access$/)
+        return [url.split('/').at(-2), (await statementOf(init)).devices!.sort()]
+      })))
+
+      it('with everyone who may use each nursery', async () => {
+        const nursery = await newNursery()
+        const second = await secondRoom(nursery)
+        const owner = await newPhone(nursery)
+        const soon = new Date(Date.now() + 3_600_000)
+        const sitter = await newPhone(nursery, 'sitter', { ends: soon, rooms: [second] })
+        await newPhone(nursery, 'sitter', { ends: new Date(Date.now() - 1000) })
+        const revoked = await newPhone(nursery, 'caregiver')
+        await pool.query('update devices set revoked_at = now() where id = $1', [revoked.id])
+        const removed = await newPhone(nursery, 'caregiver')
+        await pool.query('update members set removed_at = now() where id = (select member_id from devices where id = $1)', [removed.id])
+        await newPhone(await newNursery())
+        switchOn(nursery.household, 'not-an-id')
+        const before = Date.now()
+        await runScheduled(hour)
+        expect(await lists()).toEqual({ [nursery.nursery]: [nursery.id, owner.id].sort(), [second]: [owner.id, sitter.id].sort() })
+        expect((await statementOf(service.mock.calls[0][1])).at).toBeGreaterThanOrEqual(before)
+      })
+
+      it('with nobody for a nursery without phones, a removed one and a deleted family', async () => {
+        const nursery = await newNursery()
+        const removed = await secondRoom(nursery)
+        const longGone = await secondRoom(nursery)
+        await pool.query('update monitors set removed_at = now() where id = $1', [removed])
+        await pool.query("update monitors set removed_at = now() - interval '2 days' where id = $1", [longGone])
+        const deleted = await newNursery()
+        await newPhone(deleted)
+        await pool.query('update households set deleted_at = now() where id = $1', [deleted.household])
+        switchOn(nursery.household, deleted.household)
+        await runScheduled(hour)
+        expect(await lists()).toEqual({ [nursery.nursery]: [nursery.id], [removed]: [], [deleted.nursery]: [] })
+      })
+
+      it('even if LiveKit does not answer, but not on other runs or where the service is off', async () => {
+        const nursery = await newNursery()
+        await runScheduled(hour)
+        queries.mockClear()
+        await runScheduled(new Date(hour.getTime() + 5 * 60_000))
+        switchOn(nursery.household)
+        await runScheduled(new Date(hour.getTime() + 5 * 60_000))
+        expect(queries).not.toHaveBeenCalled()
+        expect(service).not.toHaveBeenCalled()
+        liveKit.rooms.keys = () => { throw new Error('timeout') }
+        try {
+          await runScheduled(hour)
+        } finally {
+          delete (liveKit.rooms as Partial<typeof liveKit.rooms>).keys
+        }
+        expect(told()).toEqual([[nursery.nursery, 'access']])
+      })
+
+      it('without stopping sitters from expiring when the service or its settings fail', async () => {
+        const nursery = await newNursery()
+        switchOn(nursery.household)
+        service.mockImplementation(async () => { throw new Error('unreachable') })
+        await expect(runScheduled(hour)).resolves.toBeUndefined()
+      })
+    })
+
     it('still says so when only the LiveKit room stays open', async () => {
       const nursery = await newNursery()
       const owner = await newPhone(nursery)
@@ -601,6 +712,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     })
 
     it('changes nothing where the service is off: no call, no more queries', async () => {
+      mayGoOn = true
       const nursery = await newNursery()
       await secondRoom(nursery)
       const owner = await newPhone(nursery)
