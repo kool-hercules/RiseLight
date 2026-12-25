@@ -1,0 +1,81 @@
+import { expect, test } from '@playwright/test'
+import { nurseryStatus, type NurseryStatusInput } from '../utils/nurseryStatus'
+import { seedReturningParent } from './helpers'
+
+// The nursery's name and status stay on the light all night. They must never
+// cover the kid picture or the clock, and a warning must never be cut short.
+
+const LONGEST_NAME = 'Grandma Rosalind and Leonard upstairs rm'
+const working: NurseryStatusInput = {
+  setUp: true, connection: 'connected', viewerCount: 0, publishing: false, capture: 'ready', phones: 1, error: null
+}
+// One of each thing it can say.
+const STATUSES = ([
+  {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null }, { phones: 0 }, { setUp: false },
+  { connection: 'offline' }, { connection: 'reconnecting' }, { connection: 'connecting' }, { capture: 'ask' }, { viewerCount: 1 },
+  { asking: true }, { capture: 'blocked' }, { failed: true }, { failed: true, viewerCount: 1 },
+  { connection: 'error', error: 'This device no longer has access to the monitor' }
+] as Partial<NurseryStatusInput>[]).map(change => nurseryStatus({ ...working, ...change }))
+
+const SCREENS = {
+  'iPad 11"': [820, 1180], 'iPad 9.7"': [768, 1024], 'iPad mini': [744, 1133], 'iPad 13"': [1024, 1366], iPhone: [390, 844], 'small iPhone': [375, 667]
+} as const
+// Lit, with every kind of picture; the line drawing's moon and stars move.
+const PICTURES = [['painted', '07:30'], ['lines', '19:29'], ['lines', '20:00'], ['lines', '07:30']] as const
+
+for (const [device, [short, long]] of Object.entries(SCREENS)) {
+  for (const [orientation, width, height] of [['portrait', short, long], ['landscape', long, short]] as const) {
+    test(`the name and status keep clear of the picture and the clock: ${device}, ${orientation}`, async ({ page }) => {
+      await page.setViewportSize({ width, height })
+      for (const [sceneStyle, clock] of PICTURES) {
+        await seedReturningParent(page, { monitorEnabled: true, sceneStyle })
+        await page.goto(`/?clock=${clock}`)
+        await expect(page.getByTestId('nameplate')).toContainText('Not set up')
+        const problems = await page.evaluate(({ name, statuses }) => {
+          const plate = document.querySelector<HTMLElement>('.nameplate')!
+          const title = plate.querySelector<HTMLElement>('.nameplate__title')!
+          const detail = plate.querySelector<HTMLElement>('.nameplate__detail')!
+          const nameLine = title.cloneNode() as HTMLElement
+          nameLine.className = 'nameplate__name'
+          nameLine.textContent = name
+          plate.prepend(nameLine)
+          plate.style.transition = 'none'
+          const lines = (element: Element): DOMRect[] => {
+            const range = document.createRange()
+            range.selectNodeContents(element)
+            return [...range.getClientRects()]
+          }
+          const painting = document.querySelector('.kid-scene__art')
+          const shapes = [...document.querySelectorAll('.kid-scene__svg *')]
+            .filter(shape => shape instanceof SVGGeometryElement && !shape.closest('defs'))
+          const picture = (painting ? [painting] : shapes).map(element => element.getBoundingClientRect())
+          const clock = document.querySelector('.time-display')!.getBoundingClientRect()
+          const meet = (a: DOMRect, b: DOMRect): boolean => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+          const found: string[] = picture.length ? [] : ['no picture']
+          for (const status of statuses) {
+            for (const [element, base] of [[title, 'nameplate__title'], [detail, 'nameplate__detail']] as const) {
+              element.classList.toggle(`${base}--attention`, status.tone === 'attention')
+            }
+            title.lastChild!.textContent = status.title
+            detail.textContent = status.detail
+            // As far as it drifts.
+            for (const [x, y] of [[-6, -6], [6, -6], [-6, 6], [6, 6]]) {
+              plate.style.transform = `translate(${x}px, ${y}px)`
+              // The name's box: what its line clamp hides is not on the screen.
+              const text = [nameLine.getBoundingClientRect(), ...lines(title), ...lines(detail)]
+              if (text.some(line => picture.some(shape => meet(line, shape)))) found.push(`over the picture: ${status.title}`)
+              if (text.some(line => meet(line, clock))) found.push(`over the clock: ${status.title}`)
+              if (text.some(line => line.left < 0 || line.top < 0 || line.right > innerWidth || line.bottom > innerHeight)) found.push(`off the screen: ${status.title}`)
+            }
+            for (const element of [title, detail]) {
+              if (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1) found.push(`cut: ${status.title}`)
+              if (parseFloat(getComputedStyle(element).fontSize) < 13.5) found.push(`too small: ${status.title}`)
+            }
+          }
+          return [...new Set(found)]
+        }, { name: LONGEST_NAME, statuses: STATUSES })
+        expect(problems, `${sceneStyle} at ${clock}`).toEqual([])
+      }
+    })
+  }
+}

@@ -35,35 +35,64 @@ defineProps<{
 </template>
 
 <style scoped>
+/* Beside or above the kid picture (KidScene.vue), never over it: on the bright
+   morning painting this text would vanish, warnings included. The sizes come
+   from the room that is left, and only the name may be cut short.
+   e2e/nameplate.spec.ts measures it. */
 .nameplate {
+  --picture: min(100vw - 1rem, 100vh - 4.5rem, 40rem);
+  --top: calc(max(1rem, env(safe-area-inset-top, 1rem)) + 2.5rem);
+  --left: max(1.25rem, env(safe-area-inset-left, 1.25rem));
+  /* Between the clock and the picture, less the drift. */
+  --room: calc((100vh - 4.5rem - var(--picture)) / 2 + 3.5rem - var(--top) - 0.5rem);
   position: absolute;
   z-index: 10;
-  /* Under the status badges, clear of the clock and the corner lock. */
-  top: calc(max(1rem, env(safe-area-inset-top, 1rem)) + 2rem);
-  left: max(1.25rem, env(safe-area-inset-left, 1.25rem));
-  max-width: min(70vw, 44rem);
+  /* Under the status badges and the clock. */
+  top: var(--top);
+  left: var(--left);
+  max-width: calc(100vw - 2 * var(--left));
   font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
   line-height: 1.15;
   pointer-events: none;
   transition: transform 2s ease, opacity 1s ease, color 1s ease;
 }
 .nameplate__name {
-  font-size: clamp(1.75rem, 6vmin, 3.5rem);
+  font-size: min(clamp(1.75rem, 6vmin, 3.5rem), var(--room) * 0.25);
   font-weight: 600;
   overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.nameplate__title { font-size: clamp(1.125rem, 3.4vmin, 2rem); font-weight: 500; margin-top: 0.35rem; }
-.nameplate__title--attention { color: #fbbf24; font-size: clamp(1.5rem, 4.6vmin, 2.75rem); }
-.nameplate__detail { font-size: clamp(0.875rem, 2.2vmin, 1.25rem); margin-top: 0.25rem; }
-.nameplate__detail--attention { font-size: clamp(1.125rem, 3.2vmin, 1.875rem); }
+.nameplate__title { font-size: min(clamp(1.125rem, 3.4vmin, 2rem), var(--room) * 0.18); font-weight: 500; margin-top: 0.25rem; }
+.nameplate__title--attention { color: #fbbf24; font-size: min(clamp(1.25rem, 4.6vmin, 2.75rem), var(--room) * 0.18); }
+.nameplate__detail { font-size: min(clamp(0.875rem, 2.2vmin, 1.25rem), var(--room) * 0.125); margin-top: 0.125rem; }
+.nameplate__detail--attention { font-size: min(clamp(0.875rem, 3.2vmin, 1.875rem), var(--room) * 0.125); }
 .nameplate__dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; margin-right: 0.4em; border: 2px solid currentColor; }
 .nameplate__dot--unsure { border-style: dotted; }
 .nameplate__dot--live { background: #f87171; border-color: #f87171; }
 .nameplate__dot--attention { background: currentColor; }
+
+/* On its side: the strip to the left of the picture, as far down as it needs. */
+@media (orientation: landscape) {
+  .nameplate { max-width: calc((100vw - var(--picture)) / 2 - var(--left) - 0.75rem); }
+  .nameplate__name { font-size: clamp(1.5rem, 4vmin, 2rem); -webkit-line-clamp: 4; }
+  .nameplate__title { font-size: clamp(1rem, 2.8vmin, 1.375rem); }
+  .nameplate__detail { font-size: 1rem; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .nameplate__name { -webkit-line-clamp: 2; }
+  .nameplate__detail { font-size: 0.875rem; }
+}
+/* A nearly square window (iPad split view) leaves no room beside the picture:
+   the text goes over it, on black. */
+@media (min-aspect-ratio: 77/100) and (max-aspect-ratio: 125/100) {
+  .nameplate { max-width: calc(100vw - 2 * var(--left)); padding: 0.5rem 0.75rem; border-radius: 0.75rem; background: #000; }
+  .nameplate__name { font-size: 1.75rem; -webkit-line-clamp: 1; }
+  .nameplate__title { font-size: 1.25rem; }
+  .nameplate__detail { font-size: 1rem; }
+}
 
 /* Black, so the name is the only light it adds, and only for a moment. */
 .identify {
