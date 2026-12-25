@@ -87,13 +87,18 @@ const liveKit = vi.hoisted(() => {
 vi.mock('livekit-client', () => liveKit.module)
 // A phone streaming directly, which never gives its copies back by itself.
 const directPhone = vi.hoisted(() => ({
-  openMedia: null as unknown as (gone: () => void) => Promise<{ audio: MediaStreamTrack; video: MediaStreamTrack; giveBack(): void }>,
-  stop: vi.fn(), works: vi.fn()
+  open: null as unknown as (kind: 'audio' | 'video', gone: () => void) => Promise<{ track: MediaStreamTrack; giveBack(): void }>,
+  stop: vi.fn(), works: vi.fn(), recheck: vi.fn(),
+  openMedia: async (gone: () => void) => {
+    const video = await directPhone.open('video', gone)
+    const audio = await directPhone.open('audio', gone)
+    return { audio: audio.track, video: video.track, giveBack: () => { audio.giveBack(); video.giveBack() } }
+  }
 }))
 vi.mock('../composables/useDirectStreams', () => ({
-  useDirectStreams: (options: { openMedia: typeof directPhone.openMedia }) => {
-    directPhone.openMedia = options.openMedia
-    return { phones: ref([]), start: vi.fn(), stop: directPhone.stop, recheck: vi.fn(), online: vi.fn(), captureWorks: directPhone.works }
+  useDirectStreams: (options: { openMedia: typeof directPhone.open }) => {
+    directPhone.open = options.openMedia
+    return { phones: ref([]), start: vi.fn(), stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), captureWorks: directPhone.works }
   }
 }))
 const silent = vi.hoisted(() => ({ now: false }))
@@ -457,6 +462,60 @@ describe('the nursery with direct streaming on', () => {
     next.emit('join')
     await vi.waitFor(() => expect(next.published.size).toBe(2))
     for (const track of next.published.keys()) expect(track.isUserProvided).toBe(false)
+  })
+
+  /** The camera fails from now on; returns what mends it. */
+  const breakCamera = () => {
+    const works = liveKit.module.createLocalVideoTrack.getMockImplementation()!
+    liveKit.module.createLocalVideoTrack.mockImplementation(async () => { throw new Error('busy') })
+    return () => { liveKit.module.createLocalVideoTrack.mockImplementation(works) }
+  }
+  const kinds = (room: InstanceType<typeof liveKit.FakeRoom>) => Array.from(room.published.keys(), track => track.mediaStreamTrack.kind).sort()
+
+  it('keeps sending the sound, from the same microphone, through trouble with the camera', async () => {
+    const { publisher, room } = await watched()
+    const gone = vi.fn()
+    const direct = await directPhone.open('audio', gone)
+    directPhone.works.mockClear()
+    const mend = breakCamera()
+    try {
+      hardware.FakeTrack.fail(hardware.opened.find(({ kind }) => kind === 'video')!)
+      await vi.waitFor(() => expect(publisher.error.value).toBe('Sound only: busy'))
+      expect(kinds(room)).toEqual(['audio'])
+      expect(hardware.on()).toEqual(['audio'])
+      expect(publisher.state.value).toBe('connected')
+      expect(gone).not.toHaveBeenCalled()
+      expect(direct.track.readyState).toBe('live')
+      expect(directPhone.works).not.toHaveBeenCalledWith(false)
+    } finally { mend() }
+    await vi.waitFor(() => expect(kinds(room)).toEqual(['audio', 'video']), 4_000)
+    expect(publisher.error.value).toBeNull()
+    expect(hardware.opened.filter(({ kind }) => kind === 'audio')).toHaveLength(1)
+  })
+
+  it('sends the sound alone to a parent who joins while the camera will not open', async () => {
+    const mend = breakCamera()
+    try {
+      const settings = ref({ monitorEnabled: true })
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
+      await vi.waitFor(() => expect(publisher.state.value).toBe('connected'))
+      const room = liveKit.FakeRoom.last
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.waitFor(() => expect(kinds(room)).toEqual(['audio']))
+      await vi.waitFor(() => expect(publisher.error.value).toBe('Sound only: busy'))
+      expect(publisher.state.value).toBe('connected')
+    } finally { mend() }
+  })
+
+  it('asks who may still watch when LiveKit closes the room or reconnects', async () => {
+    const { room } = await watched()
+    directPhone.recheck.mockClear()
+    room.emit('reconnecting')
+    expect(directPhone.recheck).toHaveBeenCalledTimes(1)
+    room.emit('disconnected', 2)
+    expect(directPhone.recheck).toHaveBeenCalledTimes(2)
   })
 
   it('lets LiveKit open and own them, as always, when it is off', async () => {

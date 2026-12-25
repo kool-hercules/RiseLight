@@ -1,0 +1,51 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+// What the iPad does with the list of phones that comes with its ticket.
+
+type Events = { allowed(devices?: string[]): void; refused(): void; welcome(): void }
+const line = vi.hoisted(() => ({ events: null as unknown as Events, send: vi.fn(() => true), check: vi.fn(), close: vi.fn() }))
+const nursery = vi.hoisted(() => ({ allow: vi.fn(), recheck: vi.fn(), close: vi.fn() }))
+vi.mock('../utils/direct/signal', () => ({
+  openNurserySignal: (_credential: unknown, _with: unknown, events: Events) => { line.events = events; return line }
+}))
+vi.mock('../utils/direct/nursery', () => ({ createDirectNursery: () => nursery }))
+vi.mock('../utils/direct/grant', async original => ({
+  ...await original<typeof import('../utils/direct/grant')>(),
+  createIdentity: () => ({ get: async () => ({}), with: vi.fn(), outdated: vi.fn(), accepted: vi.fn() })
+}))
+import { useDirectStreams } from '../composables/useDirectStreams'
+
+const start = () => {
+  const streams = useDirectStreams({
+    wanted: () => true, inLiveKit: () => true, mayAskAgain: async () => true,
+    openMedia: async kind => ({ track: { kind } as MediaStreamTrack, giveBack: () => undefined })
+  })
+  streams.start({ deviceId: 'ipad' } as never, 'maya')
+  return streams
+}
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => ({}) })
+})
+afterEach(() => { vi.unstubAllGlobals() })
+
+it('keeps only the phones named with the ticket, without asking again', () => {
+  start()
+  line.events.allowed(['one'])
+  expect(nursery.allow).toHaveBeenLastCalledWith(['one'])
+  line.events.allowed([])
+  expect(nursery.allow).toHaveBeenLastCalledWith([])
+  expect(nursery.recheck).not.toHaveBeenCalled()
+})
+
+it('asks when the ticket named nobody either way, when it is refused, and when LiveKit hints at a change', () => {
+  const streams = start()
+  line.events.allowed(undefined)
+  expect(nursery.recheck).toHaveBeenCalledTimes(1)
+  line.events.refused()
+  expect(nursery.recheck).toHaveBeenCalledTimes(2)
+  streams.recheck()
+  expect(nursery.recheck).toHaveBeenCalledTimes(3)
+  expect(nursery.allow).not.toHaveBeenCalled()
+})

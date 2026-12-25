@@ -1,0 +1,129 @@
+// @vitest-environment happy-dom
+import { generateKeyPairSync } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { signGrant } from './helpers/signGrant'
+import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import { createDirectLink } from '../utils/direct/phone'
+
+// What a phone accepts as the iPad's end of a direct connection.
+
+const print = (first: string) => `${first}${':0A'.repeat(31)}`
+const home = 'a=candidate:1 1 udp 1 192.168.1.20 5000 typ host\r\n'
+const outside = 'a=candidate:2 1 udp 1 203.0.113.7 5000 typ host\r\n'
+const describeAs = (fingerprint: string, addresses = home) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\nm=audio 9 x\r\n${addresses}`
+
+class FakePeer {
+  static last: FakePeer
+  static addresses = home
+  iceGatheringState = 'complete'
+  connectionState = 'new'
+  localDescription = { sdp: describeAs(print('AA'), FakePeer.addresses) }
+  onconnectionstatechange: (() => void) | null = null
+  ontrack: unknown = null
+  remote: string | null = null
+  closed = false
+  stats = new Map<string, Record<string, unknown>>()
+  channel = { readyState: 'open', sent: [] as string[], send(data: string) { this.sent.push(data) }, onopen: null as null | (() => void), onmessage: null as null | ((event: { data: string }) => void) }
+  constructor() { FakePeer.last = this }
+  createDataChannel() { return this.channel }
+  addTransceiver() { return { receiver: { getStats: async () => new Map() } } }
+  async setLocalDescription() {}
+  async setRemoteDescription({ sdp }: { sdp: string }) { this.remote = sdp }
+  async getStats() { return this.stats }
+  close() { this.closed = true }
+  connect() { this.connectionState = 'connected'; this.onconnectionstatechange?.() }
+}
+
+const newKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
+const signingKey = newKey()
+const grantFor = (change: Partial<Parameters<typeof signGrant>[1]> = {}, key = signingKey) => signGrant(key, {
+  kind: 'nursery', nursery: 'maya', device: 'ipad', fingerprint: print('BB'), at: Date.now(), accessEndsAt: null, ...change
+})
+
+const started = async () => {
+  const sent: PhoneMessage[] = []
+  let heard!: (message: NurseryMessage, from: string) => void
+  const ended = vi.fn()
+  const link = createDirectLink({
+    nurseryId: 'maya', ended, track: vi.fn(), pictureWanted: () => true,
+    signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
+    identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor().publicKey, now: () => Date.now() })
+  })
+  open.push(link)
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+  const { session, sdp } = sent[0] as Extract<PhoneMessage, { type: 'offer' }>
+  const answer = (grant = grantFor().grant, description = describeAs(print('BB'))) => heard({ type: 'answer', session, sdp: description, grant }, '')
+  return { link, ended, sdp, answer, peer: FakePeer.last }
+}
+const open: { close(): void }[] = []
+
+describe("a phone's direct connection", () => {
+  beforeEach(() => {
+    vi.stubGlobal('RTCPeerConnection', FakePeer)
+    vi.stubGlobal('MediaStream', class {})
+    FakePeer.addresses = home
+  })
+  afterEach(() => {
+    for (const link of open.splice(0)) link.close()
+    vi.unstubAllGlobals()
+  })
+
+  it('takes the answer our server vouches for', async () => {
+    const { answer, peer, ended } = await started()
+    answer()
+    await vi.waitFor(() => expect(peer.remote).toContain(print('BB')))
+    expect(ended).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['for another nursery', () => grantFor({ nursery: 'leo' }).grant],
+    ["that is a phone's", () => grantFor({ kind: 'member' }).grant],
+    ['for another certificate', () => grantFor({ fingerprint: print('CC') }).grant],
+    ['that ended', () => grantFor({ at: Date.now() - 13 * 60 * 60_000 }).grant],
+    ['somebody else signed', () => grantFor({}, newKey()).grant],
+    ['that is no grant', () => 'x']
+  ])('refuses an answer with a grant %s, and connects to nobody', async (_, grant) => {
+    const { answer, peer, ended } = await started()
+    answer(grant())
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledWith('untrusted', undefined))
+    expect(peer.remote).toBeNull()
+    expect(peer.closed).toBe(true)
+  })
+
+  it('neither tells nor uses a public address', async () => {
+    FakePeer.addresses = home + outside
+    const { answer, peer, sdp } = await started()
+    expect(sdp).toContain('192.168.1.20')
+    expect(sdp).not.toContain('203.0.113.7')
+    answer(undefined, describeAs(print('BB'), home + outside))
+    await vi.waitFor(() => expect(peer.remote).toContain('192.168.1.20'))
+    expect(peer.remote).not.toContain('203.0.113.7')
+  })
+
+  it.each([['203.0.113.7', 'host', true], ['192.168.1.9', 'relay', true], ['192.168.1.9', 'host', false]])('with a route to %s (%s), ends: %s', async (address, candidateType, ends) => {
+    const { answer, peer, ended } = await started()
+    answer()
+    await vi.waitFor(() => expect(peer.remote).not.toBeNull())
+    peer.stats = new Map<string, Record<string, unknown>>([
+      ['t', { type: 'transport', selectedCandidatePairId: 'p' }], ['p', { type: 'candidate-pair', localCandidateId: 'l', remoteCandidateId: 'r' }],
+      ['l', { address: '192.168.1.20', candidateType: 'host' }], ['r', { address, candidateType }]
+    ])
+    peer.connect()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(ended.mock.calls.map(([why]) => why)).toEqual(ends ? ['unreachable'] : [])
+  })
+
+  it("knows the iPad's microphone only while it is told", async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    try {
+      const { link, peer } = await started()
+      expect(link.microphoneLevel()).toBeNull()
+      peer.channel.onmessage!({ data: JSON.stringify({ type: 'microphone', level: 0 }) })
+      expect(link.microphoneLevel()).toBe(0)
+      vi.advanceTimersByTime(6_000)
+      expect(link.microphoneLevel()).toBeNull()
+      peer.channel.onmessage!({ data: JSON.stringify({ type: 'microphone', level: 'loud' }) })
+      expect(link.microphoneLevel()).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+})

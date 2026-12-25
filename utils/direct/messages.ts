@@ -20,6 +20,8 @@ export interface Signal<Out, In> {
   send(message: Out): boolean
   /** Returns how to stop listening. */
   listen(heard: (message: In, from: string) => void): () => void
+  /** Whether the line is up, so that a message would arrive now. */
+  open?(): boolean
   /** The network may have changed: make sure the line still works, now. */
   check?(): void
 }
@@ -30,6 +32,8 @@ export type LinkMessage =
   | { type: 'here'; picture: boolean }
   /** A fresh grant, well before the last one ends. */
   | { type: 'grant'; grant: string }
+  /** Once a second from the iPad: how loud its microphone is, before encoding. 0 is a dead one, not a quiet room. */
+  | { type: 'microphone'; level: number }
   /** The iPad ends the stream: don't wait to miss the sound. */
   | { type: 'bye' }
 

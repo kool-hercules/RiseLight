@@ -5,7 +5,7 @@ import { signGrant } from './helpers/signGrant'
 import { GRANT_LIFETIME_MS } from '../utils/connectionProtocol'
 import { checkGrant, createIdentity, fingerprintOf, serverClock } from '../utils/direct/grant'
 import { hasAddress, isHomeAddress, onlyHomeAddresses, staysHome } from '../utils/direct/localNetwork'
-import { createArrival, createTrust, FIRST_HOLD_MS, FORGIVE_MS, LONGEST_HOLD_MS, STALE_MS } from '../utils/direct/soundPath'
+import { arrivedOn, createArrival, createTrust, FIRST_HOLD_MS, FORGIVE_MS, LONGEST_HOLD_MS, STALE_MS } from '../utils/direct/soundPath'
 
 const newKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
 const fingerprint = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':')
@@ -214,6 +214,11 @@ describe('sound that really arrives', () => {
     expect(arrival.fresh(2000)).toBe(false)
     run(2100, 4000, at => ({ packets: 100, samples: at * 48 }))
     expect(arrival.fresh(4000)).toBe(false)
+  })
+
+  it('does not count the sound a browser makes up for a dead stream', async () => {
+    const receiver = { getStats: async () => new Map([['a', { type: 'inbound-rtp', packetsReceived: 9, totalSamplesReceived: 5_000, concealedSamples: 4_000 }]]) }
+    expect(await arrivedOn(receiver as never)).toEqual({ packets: 9, samples: 1_000 })
   })
 
   it('is not disproven by one late answer', () => {

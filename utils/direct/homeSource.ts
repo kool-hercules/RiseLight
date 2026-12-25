@@ -21,7 +21,7 @@ const LOOK_MS = 100
 const OVERLAP_MS = 1_000
 /** A direct connection with no sound for this long is replaced. */
 const REPLACE_AFTER_MS = 4_000
-/** Unless it can't be replaced: without internet, wait for the Wi-Fi to return. */
+/** Unless nothing can replace it: without internet, wait for the Wi-Fi to return. */
 const GIVE_UP_AFTER_MS = 30_000
 /** How long LiveKit may be joined without sound before the page is told the switch is over. */
 const SILENT_LIVEKIT_MS = 5_000
@@ -373,10 +373,13 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
 
     if (link) {
       const quiet = at - Math.max(linkSince, arrival.lastAt() ?? 0)
-      const limit = arrival.lastAt() === null ? LINK_LIMIT_MS + REPLACE_AFTER_MS : liveKitJoined ? REPLACE_AFTER_MS : GIVE_UP_AFTER_MS
+      const heard = arrival.lastAt() !== null
+      const replaceable = liveKitJoined || (signal.open?.() ?? false)
+      const limit = !heard ? LINK_LIMIT_MS + REPLACE_AFTER_MS : replaceable ? REPLACE_AFTER_MS : GIVE_UP_AFTER_MS
       if (quiet > limit) {
         closeLink()
-        retryAt = at + retryIn
+        // One that did work: with nothing else playing, don't wait to try another.
+        retryAt = heard && !liveKitJoined ? at : at + retryIn
         retryIn = Math.min(LONGEST_RETRY_MS, retryIn * 2)
       }
     } else if (at >= retryAt) {
@@ -421,6 +424,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       link?.pictureChanged()
       liveKit?.setPictureWanted(wanted)
     },
+    microphoneLevel: () => playing === 'direct' ? link?.microphoneLevel() ?? null : null,
     soundBytes: async () => await (playing === 'direct' ? link : liveKit)?.soundBytes() ?? null
   }
 }

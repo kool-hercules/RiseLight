@@ -40,6 +40,8 @@ export interface RoomSource {
   setPictureWanted(wanted: boolean): void
   /** Bytes of encoded sound received so far; null while no sound track is there. */
   soundBytes(): Promise<number | null>
+  /** How loud the iPad says its microphone is, 0 being a dead one; null if it doesn't say. */
+  microphoneLevel?(): number | null
 }
 
 export interface LiveKitOptions {
@@ -99,7 +101,14 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
 
   return {
     join: async () => {
-      await room.connect(options.wsUrl, options.token, { autoSubscribe: !pictureOnly })
+      // LiveKit prepares a peer connection before it reaches the server, and
+      // leaves it open if it never does. Each retry would add one, until the
+      // browser allows no more.
+      const { engine } = room
+      await room.connect(options.wsUrl, options.token, { autoSubscribe: !pictureOnly }).catch(cause => {
+        void engine?.pcManager?.close().catch(() => undefined)
+        throw cause
+      })
       if (pictureOnly && !left) publications().forEach(subscribeToPicture)
     },
     leave: () => {

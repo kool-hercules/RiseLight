@@ -40,6 +40,8 @@ export interface ConnectionOptions {
 export interface Connection {
   /** False if it is not open now. */
   send(message: object): boolean
+  /** Whether it is open, as far as is known. */
+  open(): boolean
   /** The network may have changed: find out now whether this line still works, and don't sit out a wait. */
   check(): void
   close(): void
@@ -181,6 +183,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
       socket.send(JSON.stringify(message))
       return true
     },
+    open: () => welcomed && socket?.readyState === 1,
     check: hurry,
     close
   }

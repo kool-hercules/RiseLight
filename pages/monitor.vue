@@ -41,6 +41,8 @@ const inviteText = ref('')
 // Rooms that play over the home Wi-Fi have an alarm (utils/roomAlarm.ts). It
 // stays through every retry, until the parent stops watching.
 const alarmOn = ref(false)
+/** What RoomAlarm knows of the sound: a moving picture alone is not Live. */
+const heard = ref<'live' | 'silent' | 'unknown' | 'none'>('none')
 watch([viewer.homeStreaming, viewer.state], ([home, state]) => {
   if (state === 'disabled') alarmOn.value = false
   else if (home) alarmOn.value = true
@@ -138,6 +140,9 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
+  if (viewer.state.value === 'connected' && alarmOn.value && heard.value !== 'live') {
+    return { silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: 'Connected · no sound yet' }[heard.value]
+  }
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
 // iOS plays nursery audio natively; surface its state next to the video's.
@@ -423,6 +428,7 @@ onBeforeUnmount(() => {
         :video-available="viewer.videoAvailable.value"
         :picture="viewer.picture.value"
         :unavailable="viewer.nurseryUnavailable.value"
+        :unheard="alarmOn && heard !== 'live'"
         @switch="viewer.switchNursery"
       />
       </template>
@@ -455,7 +461,7 @@ onBeforeUnmount(() => {
       </div>
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
-        <RoomAlarm v-if="alarmOn" :key="viewer.nurseryId.value ?? ''" :viewer="viewer" />
+        <RoomAlarm v-if="alarmOn" :key="viewer.nurseryId.value ?? ''" :viewer="viewer" @sound="value => { heard = value }" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">

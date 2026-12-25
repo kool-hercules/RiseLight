@@ -795,7 +795,13 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (bytes === null) return null
       // Measured in our own graph: WebRTC's figures read zero in Chrome while
       // the element is muted, which it always is next to the graph.
-      return { bytes, peak: listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null }
+      const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
+      if (!homeStreaming.value) return { bytes, peak }
+      // The iPad's own word is better: encoded, the zeros of a dead microphone
+      // come out as a constant 1/32767, which passes for a very quiet room.
+      const said = source?.microphoneLevel?.() ?? null
+      const decoded = peak !== null && peak < 1.5 / 32767 ? 0 : peak
+      return { bytes, peak: said === null ? decoded : said > 0 ? 1 : 0 }
     }
   }
 }

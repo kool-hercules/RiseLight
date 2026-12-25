@@ -1,9 +1,10 @@
 import { readonly, ref } from 'vue'
 import type { DeviceCredential } from '../types/monitor'
 import { createIdentity } from '../utils/direct/grant'
-import { createDirectNursery, type DirectMedia, type DirectNursery } from '../utils/direct/nursery'
+import { createDirectNursery, type DirectNursery } from '../utils/direct/nursery'
 import { openNurserySignal, type OpenSignal } from '../utils/direct/signal'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
 
 /**
@@ -17,27 +18,28 @@ export const useDirectStreams = (options: {
   wanted: () => boolean
   /** In the LiveKit room, where phones that can't be streamed to directly look for it. */
   inLiveKit: () => boolean
-  openMedia: (gone: () => void) => Promise<DirectMedia>
+  openMedia: (kind: CaptureKind, gone: () => void) => Promise<Copy>
+  mayAskAgain: (kind: CaptureKind) => Promise<boolean>
 }) => {
   /** The phones being streamed to, by device ID. */
   const phones = ref<string[]>([])
   let running: { nurseryId: string; deviceId: string; nursery: DirectNursery; signal: OpenSignal<NurseryMessage, PhoneMessage>; sayReady: () => void } | null = null
 
   // Until an attempt fails, there is no reason to think it won't work.
-  let cameraWorks = true
+  let microphoneWorks = true
   const captureWorks = (works: boolean): void => {
-    if (cameraWorks === works) return
-    cameraWorks = works
+    if (microphoneWorks === works) return
+    microphoneWorks = works
     running?.sayReady()
   }
-  const openMedia = async (gone: () => void): Promise<DirectMedia> => {
+  const openMedia = async (kind: CaptureKind, gone: () => void): Promise<Copy> => {
     try {
-      const media = await options.openMedia(gone)
-      captureWorks(true)
-      return media
+      const copy = await options.openMedia(kind, gone)
+      if (kind === 'audio') captureWorks(true)
+      return copy
     } catch (cause) {
       // Switched off meanwhile is not a failure.
-      if (options.wanted()) captureWorks(false)
+      if (kind === 'audio' && options.wanted()) captureWorks(false)
       throw cause
     }
   }
@@ -60,7 +62,7 @@ export const useDirectStreams = (options: {
     let said: boolean | null = null
     // A phone may still ask when told no: this is only a hint, so nothing waits for it.
     const sayReady = (again = false): void => {
-      void identity.get().then(() => cameraWorks, () => false).then(ready => {
+      void identity.get().then(() => microphoneWorks, () => false).then(ready => {
         if (running?.nursery !== nursery || (ready === said && !again)) return
         if (signal?.send({ type: 'direct', ready })) said = ready
       })
@@ -79,6 +81,7 @@ export const useDirectStreams = (options: {
       identity: identity.get,
       wanted: () => options.wanted() && running?.nursery === own,
       openMedia,
+      mayAskAgain: options.mayAskAgain,
       allowed: async () => (await getDirectAccess(credential)).devices,
       onPhones: devices => { if (running?.nursery === own) phones.value = devices }
     })
@@ -92,7 +95,7 @@ export const useDirectStreams = (options: {
     phones: readonly(phones),
     start,
     stop,
-    /** The camera and microphone opened, or didn't, for whoever asked. */
+    /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */
     captureWorks,
     /** LiveKit closed the room or is reconnecting, which is how a removed phone looks from here. */
     recheck: (): void => { running?.nursery.recheck() },

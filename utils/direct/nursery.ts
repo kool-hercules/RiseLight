@@ -1,5 +1,7 @@
 import { checkGrant, type Identity } from './grant'
+import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
+import type { CaptureKind, Copy } from '../nurseryCapture'
 import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
 
 // The nursery's side of direct streaming: answers phones our server vouches
@@ -25,15 +27,11 @@ const RECENT_GRANT_MS = 60_000
 export const RECHECK_MS = 60 * 60_000
 const FIRST_RETRY_MS = 1_000
 const LONGEST_RETRY_MS = 5 * 60_000
+/** A device is tried again more often: that asks nothing of our server. */
+const LONGEST_REOPEN_MS = 30_000
 /** Close to what LiveKit is sent at 720p. */
 const VIDEO = { maxBitrate: 1_700_000, maxFramerate: 15 }
 const AUDIO = { maxBitrate: 48_000 }
-
-export interface DirectMedia {
-  audio: MediaStreamTrack
-  video: MediaStreamTrack
-  giveBack(): void
-}
 
 export interface DirectNurseryOptions {
   nurseryId: string
@@ -41,8 +39,10 @@ export interface DirectNurseryOptions {
   identity: () => Promise<Identity>
   /** Monitoring is on. Looked at again after every wait. */
   wanted: () => boolean
-  /** Copies of the camera and microphone; `gone` if a device stops. Throws if one won't open. */
-  openMedia: (gone: () => void) => Promise<DirectMedia>
+  /** A copy of the camera or microphone; `gone` if the device stops. Throws if it won't open. */
+  openMedia: (kind: CaptureKind, gone: () => void) => Promise<Copy>
+  /** Whether trying again after a refusal is sure not to put a prompt on the screen. */
+  mayAskAgain: (kind: CaptureKind) => Promise<boolean>
   /** Every device that may watch now, by our server's word. */
   allowed: () => Promise<string[]>
   /** The phones being streamed to. */
@@ -53,7 +53,9 @@ interface Session {
   id: string
   device: string
   peer: RTCPeerConnection
-  media: DirectMedia | null
+  /** Each comes and goes by itself: trouble with the camera must never cost the sound. */
+  media: Record<CaptureKind, Copy | null>
+  energy: AudioEnergy | null
   link: RTCDataChannel | null
   answer: NurseryMessage | null
   picture: boolean
@@ -69,7 +71,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const ended = new Set<string>()
   let closed = false
 
-  const report = (): void => options.onPhones([...new Set([...sessions.values()].filter(({ media }) => media).map(({ device }) => device))])
+  const report = (): void => options.onPhones([...new Set([...sessions.values()].filter(({ media }) => media.audio || media.video).map(({ device }) => device))])
 
   const drop = (session: Session, tell = true): void => {
     if (sessions.get(session.id) !== session) return
@@ -86,8 +88,10 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       signal.send({ type: 'bye', session: session.id })
     }
     // Off first: closing the connection must never keep the camera on.
-    session.media?.giveBack()
-    session.media = null
+    for (const kind of ['audio', 'video'] as const) {
+      session.media[kind]?.giveBack()
+      session.media[kind] = null
+    }
     session.peer.close()
     report()
   }
@@ -103,38 +107,46 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   const sendTracks = async (session: Session): Promise<void> => {
     await Promise.all([
-      ...senders(session, 'audio').map(sender => sender.replaceTrack(session.media?.audio ?? null)),
-      ...senders(session, 'video').map(sender => sender.replaceTrack(session.picture ? session.media?.video ?? null : null))
+      ...senders(session, 'audio').map(sender => sender.replaceTrack(session.media.audio?.track ?? null)),
+      ...senders(session, 'video').map(sender => sender.replaceTrack(session.picture ? session.media.video?.track ?? null : null))
     ])
   }
 
-  const openMedia = async (session: Session): Promise<boolean> => {
-    let media: DirectMedia | null = null
-    media = await options.openMedia(() => {
+  /** False if it is no longer wanted. */
+  const openMedia = async (session: Session, kind: CaptureKind): Promise<boolean> => {
+    let copy: Copy | null = null
+    copy = await options.openMedia(kind, () => {
       // Another camera was chosen, or the system took one away: open it afresh.
-      if (!media || session.media !== media) return
-      session.media = null
-      media.giveBack()
-      void reopen(session)
+      if (!copy || session.media[kind] !== copy) return
+      session.media[kind] = null
+      copy.giveBack()
+      void sendTracks(session).catch(() => undefined)
+      void reopen(session, kind)
     })
     if (sessions.get(session.id) !== session || !options.wanted()) {
-      media.giveBack()
+      copy.giveBack()
       drop(session)
       return false
     }
-    session.media = media
+    session.media[kind] = copy
     return true
   }
 
-  // The phone hears nothing meanwhile, and moves to LiveKit by itself.
-  const reopen = async (session: Session): Promise<void> => {
-    for (let wait = FIRST_RETRY_MS; sessions.get(session.id) === session; wait = Math.min(LONGEST_RETRY_MS, wait * 2)) {
+  // Without the microphone the phone hears nothing meanwhile, and moves to
+  // LiveKit by itself. Without the camera it still hears the room.
+  const reopen = async (session: Session, kind: CaptureKind): Promise<void> => {
+    for (let wait = FIRST_RETRY_MS; sessions.get(session.id) === session; wait = Math.min(LONGEST_REOPEN_MS, wait * 2)) {
       try {
-        if (await openMedia(session)) await sendTracks(session)
+        if (await openMedia(session, kind)) {
+          await sendTracks(session).catch(() => undefined)
+          report()
+        }
         return
       } catch (cause) {
+        if (!options.wanted()) return drop(session)
         // Asking again after a refusal could put a prompt up in the night.
-        if (!options.wanted() || ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null)?.name))) return drop(session)
+        const refused = ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null)?.name))
+        if (refused && !await options.mayAskAgain(kind)) return kind === 'audio' ? drop(session) : undefined
         await new Promise(resolve => setTimeout(resolve, wait))
       }
     }
@@ -180,7 +192,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
     const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', certificates: [own.certificate] })
     const session: Session = {
-      id: offer.session, device, peer, media: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
+      id: offer.session, device, peer, media: { audio: null, video: null }, energy: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
     }
     sessions.set(session.id, session)
     grantedTo.set(session, grant.fingerprint)
@@ -188,15 +200,17 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     if (own.now() - grant.at > RECENT_GRANT_MS && performance.now() - recheckedAt > RECHECK_MS) void recheck()
     const here = (): boolean => sessions.get(session.id) === session
     try {
-      // Before the answer: with the camera on, a browser gives its real address
+      // Before the answer: with the microphone on, a browser gives its real address
       // instead of a stand-in name that some routers don't pass on.
       try {
-        if (!await openMedia(session)) return
+        if (!await openMedia(session, 'audio')) return
       } catch {
         refuse(session.id, 'camera')
         return drop(session, false)
       }
       report()
+      // Joins in when it is ready, or whenever it works again.
+      void reopen(session, 'video')
       peer.ondatachannel = ({ channel }) => {
         if (channel.label !== LINK_CHANNEL || session.link) return
         session.link = channel
@@ -294,10 +308,20 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   }
   const recheckTimer = setInterval(() => { void recheck() }, RECHECK_MS)
 
+  // Once encoded, a dead microphone sounds almost like a very quiet room. Only
+  // this end can tell them apart.
+  const sayLevel = async (session: Session): Promise<void> => {
+    const said = microphoneLevel(await session.peer.getStats(), session.energy)
+    session.energy = said.energy
+    if (said.level === null || !session.media.audio || session.link?.readyState !== 'open') return
+    session.link.send(JSON.stringify({ type: 'microphone', level: said.level } satisfies LinkMessage))
+  }
+
   const watchTimer = setInterval(() => {
     const now = performance.now()
     for (const session of [...sessions.values()]) {
       if (session.connected && now - session.heardAt > GONE_AFTER_MS) drop(session)
+      else if (session.connected) void sayLevel(session).catch(() => undefined)
     }
   }, 1_000)
 

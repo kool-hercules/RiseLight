@@ -13,7 +13,7 @@ vi.mock('../utils/direct/phone', () => ({
     links.push(link)
     return {
       arrived: async () => (link.sound ? { packets: ++link.packets, samples: link.packets * 960 } : { packets: link.packets, samples: link.packets * 960 }),
-      soundBytes: async () => link.packets * 100, pictureChanged: vi.fn(), close: () => { link.closed = true }
+      soundBytes: async () => link.packets * 100, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
     }
   }
 }))
@@ -30,11 +30,12 @@ const room = (liveKitNow = false) => {
   const closed = vi.fn()
   const grant = vi.fn()
   const check = vi.fn()
+  const line = { open: false }
   const off = vi.fn()
   let say: (message: { type: 'presence'; nursery: boolean; direct: boolean }) => void = () => undefined
   const sent: string[] = []
   const source = createHomeSource({
-    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check },
+    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check, open: () => line.open },
     identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed, off,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
@@ -48,7 +49,7 @@ const room = (liveKitNow = false) => {
   }, events)
   const joining = source.join()
   joining.catch(() => undefined)
-  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
+  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, line, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const directSound = () => {
@@ -268,6 +269,36 @@ describe('a room that plays directly when it can', () => {
     home.presence(true)
     expect(links).toHaveLength(waiting + 1)
   }, 30_000)
+
+  it.each([[true, 4_000], [false, 30_000]])('with LiveKit unavailable, replaces a direct stream gone silent (service line open: %s) after %i ms', async (open, after) => {
+    home = room()
+    home.line.open = open
+    directSound()
+    await pass(2_000)
+    home.liveKit.fails = new Error('down')
+    links[0]!.sound = false
+    await pass(after - 300)
+    expect(links[0]!.closed).toBe(false)
+    expect(links).toHaveLength(1)
+    await pass(1_000)
+    expect(links[0]!.closed).toBe(true)
+    expect(links).toHaveLength(2)
+    directSound()
+    await pass(500)
+    expect(home.events.reconnected).toHaveBeenCalled()
+  })
+
+  it("passes on the iPad's word about its microphone only while direct plays", async () => {
+    home = room()
+    expect(home.source.microphoneLevel!()).toBeNull()
+    directSound()
+    await pass(500)
+    expect(home.source.microphoneLevel!()).toBe(0.25)
+    links[0]!.sound = false
+    await pass(3_000)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+    expect(home.source.microphoneLevel!()).toBeNull()
+  })
 
   it('leaves both paths, and says nothing more, when left', async () => {
     home = room(true)

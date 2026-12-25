@@ -12,6 +12,8 @@ export const LINK_LIMIT_MS = 8_000
 /** The service takes 60 messages a minute from a phone. */
 const REPEAT_OFFER_MS = 1_000
 const HERE_MS = 1_000
+/** The iPad says how loud its microphone is every second. */
+const LEVEL_HOLDS_MS = 5_000
 /** Sent again this often; our server is asked only once the grant is hours old (grant.ts). */
 const RENEW_GRANT_MS = 60 * 60_000
 
@@ -30,6 +32,8 @@ export interface DirectLinkOptions {
 export interface DirectLink {
   arrived(): Promise<Arrived | null>
   soundBytes(): Promise<number | null>
+  /** What the iPad last said of its microphone; null if it hasn't lately. */
+  microphoneLevel(): number | null
   pictureChanged(): void
   close(): void
 }
@@ -42,6 +46,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   let sound: RTCRtpReceiver | null = null
   let over = false
   let answered = false
+  let said: { level: number; at: number } | null = null
   const timers: { limit?: ReturnType<typeof setTimeout>; offer?: ReturnType<typeof setInterval>; here?: ReturnType<typeof setInterval>; grant?: ReturnType<typeof setInterval> } = {}
   // Browsers decode sound that nothing plays only if an element takes it, and
   // decoded sound is the proof that this path works. Always muted.
@@ -107,7 +112,11 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
         void options.identity().then(({ grant }) => say({ type: 'grant', grant })).catch(() => undefined)
       }, RENEW_GRANT_MS)
     }
-    link.onmessage = ({ data }) => { if (parseMessage<LinkMessage>(data)?.type === 'bye') end('ended') }
+    link.onmessage = ({ data }) => {
+      const message = parseMessage<LinkMessage>(data)
+      if (message?.type === 'bye') end('ended')
+      if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }
+    }
     sound = opened.addTransceiver('audio', { direction: 'recvonly' }).receiver
     opened.addTransceiver('video', { direction: 'recvonly' })
     opened.ontrack = ({ track }) => {
@@ -147,6 +156,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       for (const stat of (await sound.getStats()).values()) if (stat.type === 'inbound-rtp') return stat.bytesReceived ?? 0
       return null
     },
+    microphoneLevel: () => said && performance.now() - said.at < LEVEL_HOLDS_MS ? said.level : null,
     pictureChanged: sayHere,
     close: () => close()
   }

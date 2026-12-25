@@ -69,7 +69,7 @@ export const openNurserySignal = (
     accessChanged: () => undefined,
     refused: events.refused
   })
-  return { send: message => connection.send(message), listen, check: connection.check, close: connection.close }
+  return { send: message => connection.send(message), listen, open: connection.open, check: connection.check, close: connection.close }
 }
 
 /** A phone's line to one nursery. */
@@ -102,7 +102,7 @@ export const openPhoneSignal = (
       return false
     },
     listen,
-    check: connection.check,
+    open: connection.open, check: connection.check,
     close: connection.close
   }
 }

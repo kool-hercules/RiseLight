@@ -18,6 +18,8 @@ const props = defineProps<{
   picture?: PictureState | 'none'
   /** The server refused the current room: show the others even if only one is left. */
   unavailable: boolean
+  /** This page checks the sound, and hasn't heard the room (yet). */
+  unheard?: boolean
 }>()
 const emit = defineEmits<{ switch: [nursery: Pick<Nursery, 'id' | 'displayName'>] }>()
 
@@ -28,12 +30,13 @@ const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
 const visible = computed(() => rooms.value.length > 1 || (props.unavailable && rooms.value.length > 0))
 
 const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.currentId && !props.unavailable
-const live = computed(() => props.state === 'connected' && props.videoAvailable &&
+const live = computed(() => props.state === 'connected' && props.videoAvailable && !props.unheard &&
   !['frozen', 'missing', 'unchecked'].includes(props.picture ?? ''))
 const currentStatus = computed(() => {
   if (live.value) return 'Live'
   if (props.state === 'connected' && props.picture === 'frozen') return 'Picture frozen'
   if (props.state === 'connected' && props.picture === 'unchecked') return 'Picture not checked'
+  if (props.state === 'connected' && props.unheard) return 'Sound not checked'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
   if (props.state === 'switching') return 'Switching'
