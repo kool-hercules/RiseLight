@@ -1,88 +1,13 @@
 // The service inside the real Workers runtime (workerd), on this machine only.
-import { env, exports } from 'cloudflare:workers'
 import { abortAllDurableObjects, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { CLOSE, CLOCK_DIFFERENCE_MS, signStatement, SOCKET_PROTOCOL, type ServiceMessage } from '../../../utils/connectionProtocol'
 import {
-  CLOSE, importSigningKey, signStatement, SOCKET_PROTOCOL, TICKET_LIFETIME_MS,
-  type NurseryStatus, type ServiceMessage, type Ticket
-} from '../../../utils/connectionProtocol'
-import { MESSAGE_LIMIT_BYTES, MESSAGES_PER_MINUTE, SOCKET_LIFETIME_MS, WAKE_REPEAT_FOR_MS, WAKE_REPEAT_MS } from '../src/nurseryConnection'
-import type { Env } from '../src/index'
-
-const { NURSERIES, TEST_SIGNING_KEY } = env as unknown as Env & { TEST_SIGNING_KEY: string }
-const worker = (exports as unknown as { default: Fetcher }).default
-const key = await importSigningKey(TEST_SIGNING_KEY)
-const origin = 'https://connection.test'
-
-let nursery: string
-let device: string
-let lastTicket = 0
-
-const objectOf = (id = nursery) => NURSERIES.get(NURSERIES.idFromName(id))
-
-const ticket = (changes: Partial<Ticket> = {}, signer = key) => {
-  // Never two in the same millisecond: real ones are a round trip apart.
-  lastTicket = Math.max(Date.now(), lastTicket + 1)
-  return signStatement(signer, { aud: 'device', kind: 'nursery', nursery, device, at: lastTicket, exp: Date.now() + TICKET_LIFETIME_MS, ...changes })
-}
-
-const open = (text: string, id = nursery, protocols = `${SOCKET_PROTOCOL}, ticket.${text}`) =>
-  worker.fetch(`${origin}/v1/nurseries/${id}/socket`, { headers: { upgrade: 'websocket', 'sec-websocket-protocol': protocols } })
-
-const connect = async (text?: string) => {
-  const response = await open(text ?? await ticket())
-  expect(response.status).toBe(101)
-  const socket = response.webSocket!
-  const received: (ServiceMessage | 'pong')[] = []
-  const closed: number[] = []
-  socket.accept()
-  socket.addEventListener('message', ({ data }) => { received.push(data === 'pong' ? 'pong' : JSON.parse(data as string)) })
-  socket.addEventListener('close', ({ code }) => { closed.push(code) })
-  return {
-    received, closed, protocol: response.headers.get('sec-websocket-protocol'),
-    send: (message: unknown) => socket.send(typeof message === 'string' ? message : JSON.stringify(message)),
-    close: () => socket.close(1000),
-    /** The next message, taken off the list. */
-    next: () => vi.waitFor(() => {
-      expect(received.length).toBeGreaterThan(0)
-      return received.shift()!
-    })
-  }
-}
-
-const connected = async () => {
-  const pad = await connect()
-  expect(await pad.next()).toEqual({ type: 'welcome' })
-  return pad
-}
-
-const server = async (action = '', { method = action ? 'POST' : 'GET', signedPath, signedMethod = method, id = nursery, at = Date.now(), exp = Date.now() + 60_000, signer = key } = {} as {
-  method?: string; signedPath?: string; signedMethod?: string; id?: string; at?: number; exp?: number; signer?: CryptoKey
-}) => {
-  const path = `/v1/nurseries/${id}${action && `/${action}`}`
-  const statement = await signStatement(signer, { aud: 'server', method: signedMethod, path: signedPath ?? path, at, exp })
-  return worker.fetch(origin + path, { method, headers: { authorization: `Bearer ${statement}` } })
-}
-const status = async () => await (await server()).json() as NurseryStatus
-const wake = async () => {
-  const response = await server('wake')
-  expect(response.status).toBe(200)
-  return await response.json() as NurseryStatus
-}
-const wakeIdOf = (message: ServiceMessage | 'pong'): string => {
-  expect(message).toMatchObject({ type: 'wake', wakeId: expect.any(String) })
-  return (message as { wakeId: string }).wakeId
-}
-const settle = () => new Promise(resolve => { setTimeout(resolve, 50) })
-const later = (ms: number) => vi.setSystemTime(Date.now() + ms)
-
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'] })
-  nursery = crypto.randomUUID()
-  device = crypto.randomUUID()
-  lastTicket = 0
-})
-afterEach(() => { vi.useRealTimers() })
+  CHECKS_PER_MINUTE, KEEP_MS, MESSAGE_LIMIT_BYTES, MESSAGES_PER_MINUTE, SOCKET_LIFETIME_MS, WAKE_REPEAT_FOR_MS, WAKE_REPEAT_MS
+} from '../src/nurseryConnection'
+import {
+  connect, connected, device, key, later, newerKey, nursery, objectOf, open, origin, phoneConnected, server, settle, status, ticket, wake, wakeIdOf, worker
+} from './helpers'
 
 describe('tickets', () => {
   it('opens a socket and never repeats the ticket back', async () => {
@@ -100,7 +25,7 @@ describe('tickets', () => {
       await ticket({}, stranger.privateKey),
       await ticket({ exp: Date.now() - 1 }),
       await signStatement(key, { aud: 'server', method: 'GET', path: `/v1/nurseries/${nursery}/socket`, at: Date.now(), exp: Date.now() + 60_000 }),
-      await signStatement(key, { aud: 'check', household: nursery, nursery, at: Date.now(), exp: Date.now() + 60_000 })
+      await signStatement(key, { aud: 'check', household: nursery, nursery, device, at: Date.now(), exp: Date.now() + 60_000 })
     ]) expect((await open(text)).status, text).toBe(401)
     expect((await open(good, nursery, SOCKET_PROTOCOL)).status).toBe(401)
     expect((await open(good, nursery, `ticket.${good}`)).status).toBe(401)
@@ -113,8 +38,19 @@ describe('tickets', () => {
     expect((await open(await ticket({ nursery: theirs }))).status).toBe(403)
   })
 
-  it('refuses kinds it does not know, such as phones', async () => {
-    expect((await open(await ticket({ kind: 'member' as never }))).status).toBe(401)
+  it('refuses kinds it does not know', async () => {
+    expect((await open(await ticket({ kind: 'visitor' as never }))).status).toBe(401)
+  })
+
+  it('takes either key while they are being changed, whatever else is set', async () => {
+    expect((await open(await ticket())).status).toBe(101)
+    expect((await open(await ticket({}, newerKey))).status).toBe(101)
+    expect((await server('wake', { signer: newerKey })).status).toBe(200)
+  })
+
+  it('refuses one dated in the future, which would outlive an access change', async () => {
+    expect((await open(await ticket({ at: Date.now() + CLOCK_DIFFERENCE_MS + 1000, exp: Date.now() + 10 * 60_000 }))).status).toBe(401)
+    expect((await open(await ticket({ at: Date.now() + CLOCK_DIFFERENCE_MS - 5000 }))).status).toBe(101)
   })
 
   it('works once, and an older one never replaces a newer connection', async () => {
@@ -242,6 +178,48 @@ describe('sleep and wake', () => {
   })
 })
 
+describe('checks', () => {
+  it('are limited, and never use up what the iPad may say', async () => {
+    const pad = await connected()
+    for (let index = 0; index < CHECKS_PER_MINUTE; index++) expect((await server('check')).status).toBe(200)
+    expect((await server('check')).status).toBe(429)
+    await settle()
+    expect(pad.received.splice(0)).toHaveLength(CHECKS_PER_MINUTE)
+    pad.send({ type: 'sleep' })
+    expect(await pad.next()).toEqual({ type: 'sleep-ok' })
+    later(61_000)
+    expect((await server('check')).status).toBe(200)
+    expect(await pad.next()).toEqual({ type: 'checked' })
+  })
+})
+
+describe('what is kept', () => {
+  const stored = () => runInDurableObject(objectOf(), async (_, state) => [...(await state.storage.list()).keys()])
+
+  it('is nothing at all once nobody has connected for longer than any grant lasts', async () => {
+    const pad = await connected()
+    const phone = await phoneConnected()
+    await wake()
+    await server('access-changed', { at: Date.now() + 1000 })
+    await vi.waitFor(() => expect([pad.closed.length, phone.closed.length]).toEqual([1, 1]))
+    expect((await stored()).sort()).toEqual(['accessChangedAt', `last:${phone.id}:video`, 'last:nursery', 'wake'].sort())
+    later(KEEP_MS - 5000)
+    await runDurableObjectAlarm(objectOf())
+    expect(await stored()).toContain('accessChangedAt')
+    later(10_000)
+    expect(await runDurableObjectAlarm(objectOf())).toBe(true)
+    expect(await stored()).toEqual([])
+    expect(await runDurableObjectAlarm(objectOf())).toBe(false)
+  })
+
+  it('is no ticket older than two minutes', async () => {
+    const phone = await phoneConnected()
+    later(121_000)
+    await connected()
+    expect(await stored()).not.toContain(`last:${phone.id}:video`)
+  })
+})
+
 describe('restarts', () => {
   it('still knows the iPad, its sleep and its wake after being put to sleep itself', async () => {
     const pad = await connected()
@@ -284,6 +262,16 @@ describe('losing access', () => {
     expect((await open(before)).status).toBe(401)
     later(1000)
     await connected()
+  })
+
+  it('leaves alone whoever connected after the change, when word of it arrives twice', async () => {
+    const at = Date.now()
+    await server('access-changed', { at })
+    later(1000)
+    const pad = await connected()
+    expect((await server('access-changed', { at })).status).toBe(200)
+    await settle()
+    expect(pad.closed).toEqual([])
   })
 
   it('is not undone by an older change arriving late', async () => {
@@ -346,13 +334,13 @@ describe('limits', () => {
 
   it('allows so many messages a minute, also across a restart, and not counting pings', async () => {
     const pad = await connected()
-    for (let index = 0; index < MESSAGES_PER_MINUTE; index++) pad.send({ type: 'unknown' })
+    for (let index = 0; index < MESSAGES_PER_MINUTE.nursery; index++) pad.send({ type: 'unknown' })
     for (let index = 0; index < 20; index++) pad.send('ping')
     await settle()
     expect(pad.closed).toEqual([])
     await evictDurableObject(objectOf())
     later(61_000)
-    for (let index = 0; index < MESSAGES_PER_MINUTE; index++) pad.send({ type: 'unknown' })
+    for (let index = 0; index < MESSAGES_PER_MINUTE.nursery; index++) pad.send({ type: 'unknown' })
     await settle()
     expect(pad.closed).toEqual([])
     await evictDurableObject(objectOf())
