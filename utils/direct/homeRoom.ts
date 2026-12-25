@@ -24,17 +24,27 @@ export const rememberDirect = (deviceId: string, on: boolean, home?: NurseryChoi
     if (safeGetItem(storage, DIRECT_STORAGE_KEY) !== null) safeRemoveItem(storage, DIRECT_STORAGE_KEY)
     return
   }
-  safeSetItem(storage, DIRECT_STORAGE_KEY, JSON.stringify({ deviceId, home: home ?? directRemembered(deviceId)?.home ?? null }))
+  const before = directRemembered(deviceId)
+  safeSetItem(storage, DIRECT_STORAGE_KEY, JSON.stringify({ deviceId, home: home ?? before?.home ?? null, away: before?.away ?? false }))
 }
 
-/** Null if it is off. `home` is the room this phone opens when none is chosen, once known. */
-export const directRemembered = (deviceId: string): { home: NurseryChoice | null } | null => {
+/** Away from home, the next visit shouldn't wait for direct first. */
+const rememberAway = (deviceId: string, away: boolean): void => {
+  const before = directRemembered(deviceId)
+  if (before && before.away !== away) safeSetItem(getBrowserStorage(), DIRECT_STORAGE_KEY, JSON.stringify({ deviceId, ...before, away }))
+}
+
+/**
+ * Null if it is off. `home` is the room this phone opens when none is chosen,
+ * once known. `away`: it last played through LiveKit.
+ */
+export const directRemembered = (deviceId: string): { home: NurseryChoice | null; away: boolean } | null => {
   try {
     const stored = JSON.parse(safeGetItem(getBrowserStorage(), DIRECT_STORAGE_KEY) ?? 'null') as
-      { deviceId?: unknown; home?: Partial<NurseryChoice> | null } | null
+      { deviceId?: unknown; home?: Partial<NurseryChoice> | null; away?: unknown } | null
     if (stored?.deviceId !== deviceId) return null
     const { id, displayName } = stored.home ?? {}
-    return { home: typeof id === 'string' && typeof displayName === 'string' ? { id, displayName } : null }
+    return { home: typeof id === 'string' && typeof displayName === 'string' ? { id, displayName } : null, away: stored.away === true }
   } catch {
     return null
   }
@@ -63,7 +73,7 @@ export const openHomeRoom = (options: {
   credential: DeviceCredential
   nurseryId: string
   pictureWanted: () => boolean
-  /** Join LiveKit right away rather than wait for direct: its token is here already. */
+  /** Join LiveKit right away rather than wait for direct: its token is here already, or direct didn't work last time. */
   liveKitNow: boolean
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
 }, events: HomeSourceEvents): RoomSource | null => {
@@ -79,6 +89,7 @@ export const openHomeRoom = (options: {
     pictureWanted: options.pictureWanted,
     liveKitNow: options.liveKitNow,
     liveKit: options.liveKit,
+    playing: path => rememberAway(options.credential.deviceId, path === 'livekit'),
     closed: signal.close
   }, events)
   return source

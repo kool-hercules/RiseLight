@@ -29,6 +29,8 @@ const NEED_REPEAT_MS = 5_000
 const FIRST_RETRY_MS = 2_000
 const LONGEST_RETRY_MS = 5 * 60_000
 
+export type Path = 'direct' | 'livekit'
+
 export interface HomeSourceOptions {
   nurseryId: string
   signal: Signal<PhoneMessage, NurseryMessage>
@@ -39,6 +41,8 @@ export interface HomeSourceOptions {
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
   /** Join LiveKit at once instead of giving direct a moment first. */
   liveKitNow: boolean
+  /** Told at each move which path plays now. */
+  playing: (path: Path) => void
   /** This source is done, whoever ended it. */
   closed: () => void
 }
@@ -65,8 +69,6 @@ const directTrack = (mediaStreamTrack: MediaStreamTrack): RoomTrack => {
     }
   }
 }
-
-type Path = 'direct' | 'livekit'
 
 export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceEvents): RoomSource => {
   const { trust, signal } = options
@@ -113,6 +115,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (from !== path) {
       if (from) for (const track of tracks[from]) events.trackGone(track)
       for (const track of tracks[path]) events.track(track)
+      options.playing(path)
     }
     leaveOtherAt = now() + OVERLAP_MS
     if (path === 'direct') trust.started(now())
@@ -262,10 +265,18 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     const directFresh = arrival.fresh(at)
     if (directFresh && arrival.steadyFor(at) >= trust.hold()) {
       if (playing !== 'direct' || moving) play('direct')
+      else if (liveKitWanted) leaveOtherAt ??= at + OVERLAP_MS
       retryIn = FIRST_RETRY_MS
       trust.settle(at)
     } else if (playing === 'direct') {
-      if (!directFresh) directStopped()
+      if (!directFresh) {
+        directStopped()
+      } else if (moving && !liveKitArrival.fresh(at)) {
+        // Back before LiveKit was there. LiveKit still comes, and stays ready
+        // until direct has been steady for a while.
+        moving = false
+        events.reconnected()
+      }
       // With nothing from LiveKit either, stop saying Switching: the page then
       // says what is missing, as it does for LiveKit alone.
       const waited = liveKitJoined && at - liveKitSince >= SILENT_LIVEKIT_MS

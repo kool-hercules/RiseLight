@@ -570,7 +570,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           credential,
           nurseryId: room.id,
           pictureWanted,
-          liveKitNow: media !== null,
+          liveKitNow: media !== null || remembered?.away === true,
           liveKit: async events => {
             const token = media ?? await askForToken()
             // It lets one connection in; the next needs a new one.
