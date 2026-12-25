@@ -34,7 +34,7 @@ one device and its certificate, and the phone and the iPad each check the
 other's. The service turns away offers whose grant can't be right.
 
 **What is kept:** nursery and device IDs with each open socket; the open wake; the
-time of the last access change; the last list of devices with access; used
+time of the last access change; the last list of devices with access, and phones that connected since; used
 tickets, for two minutes; the number of checks, for one. 13 hours after the
 last of these, with nobody connected, all of it is deleted. No names, session
 descriptions or grants are stored, and nothing is logged.

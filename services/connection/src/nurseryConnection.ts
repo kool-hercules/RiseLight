@@ -58,6 +58,9 @@ interface Access {
   devices: string[]
 }
 
+/** Phones that connected since the last list of who has access, by device ID, with their newest ticket's `at`. */
+type Since = Record<string, number>
+
 /** The minute being counted against CHECKS_PER_MINUTE, for one iPad. */
 interface Checks {
   from: number
@@ -116,6 +119,7 @@ export class NurseryConnection extends DurableObject<Env> {
     if (ticket.kind === 'member' && this.open('member').length - same.length >= PHONE_SOCKETS) return new Response(null, { status: 503 })
     await this.ctx.storage.put(last, ticket.at)
     await this.forgetOld(now)
+    if (ticket.kind === 'member') await this.remember(ticket, now)
 
     for (const socket of same) socket.close(CLOSE.replaced, 'connected again')
     const { 0: client, 1: server } = new WebSocketPair()
@@ -219,10 +223,16 @@ export class NurseryConnection extends DurableObject<Env> {
     const before = await this.ctx.storage.get<Access>('access')
     if (before && at <= before.at) return this.status()
     await this.ctx.storage.put<Access>('access', { at, devices })
+    // A phone may have come and gone since the last list, and still be streaming.
+    // One let in after this list was made is not missing from it: it waits for the next.
+    const since = Object.entries(await this.ctx.storage.get<Since>('since') ?? {})
+    const later = Object.fromEntries(since.filter(([, issuedAt]) => issuedAt > at))
+    await this.ctx.storage.put<Since>('since', later)
+    const known = [...before?.devices ?? [], ...since.map(([device]) => device)].filter(device => !(device in later))
     const outdated = this.open().filter(socket => sessionOf(socket).issuedAt <= at)
     const gone = outdated.filter(socket => !devices.includes(sessionOf(socket).device))
     // Without an earlier list there is no telling whom the iPad still streams to.
-    const removed = gone.length > 0 || !before || before.devices.some(device => !devices.includes(device))
+    const removed = gone.length > 0 || !before || known.some(device => !devices.includes(device))
     for (const socket of outdated) {
       if (gone.includes(socket) || (removed && sessionOf(socket).kind === 'nursery')) socket.close(CLOSE.accessChanged, 'access changed')
     }
@@ -342,6 +352,12 @@ export class NurseryConnection extends DurableObject<Env> {
     return await this.ctx.storage.get<number>('accessChangedAt') ?? 0
   }
 
+  /** For access(). Without lists, nothing is kept for longer than a stream could last. */
+  private async remember({ device, at }: Ticket, now: number): Promise<void> {
+    const since = Object.entries(await this.ctx.storage.get<Since>('since') ?? {}).filter(([, issuedAt]) => issuedAt + KEEP_MS > now)
+    await this.ctx.storage.put<Since>('since', { ...Object.fromEntries(since), [device]: at })
+  }
+
   /** Whether a ticket or grant is from after its device last lost access, as far as we were told. */
   private async isCurrent({ at, device }: { at: number; device: string }): Promise<boolean> {
     const access = await this.ctx.storage.get<Access>('access')
@@ -383,7 +399,9 @@ export class NurseryConnection extends DurableObject<Env> {
     const used = await this.ctx.storage.list<number>({ prefix: 'last:' })
     const checks = await this.ctx.storage.list<Checks>({ prefix: 'checks:' })
     const access = await this.ctx.storage.get<Access>('access')
+    const since = await this.ctx.storage.get<Since>('since') ?? {}
     const newest = Math.max(
+      ...Object.values(since),
       await this.accessChangedAt(), access?.at ?? 0, wake?.sentAt ?? 0, ...used.values(), ...[...checks.values()].map(({ from }) => from)
     )
     if (Date.now() < newest + KEEP_MS) return this.ctx.storage.setAlarm(newest + KEEP_MS)

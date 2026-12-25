@@ -244,6 +244,76 @@ describe('the regular list of who has access', () => {
     await vi.waitFor(() => expect(pad.closed).toEqual([CLOSE.accessChanged]))
   })
 
+  describe('and a phone that connected since the last one, and is gone again', () => {
+    /** The iPad, connected all along, and the phone that came and went. The object is then put to sleep. */
+    const cameAndWent = async () => {
+      await access([device])
+      later(1000)
+      const pad = await connected()
+      const phone = await phoneConnected()
+      phone.close()
+      await settle()
+      await evictDurableObject(objectOf())
+      later(1000)
+      return { pad, phone }
+    }
+
+    it('makes the iPad ask again if that phone was removed meanwhile, once', async () => {
+      const { pad } = await cameAndWent()
+      await access([device])
+      await vi.waitFor(() => expect(pad.closed).toEqual([CLOSE.accessChanged]))
+      later(1000)
+      const again = await connected()
+      later(1000)
+      await access([device])
+      await settle()
+      expect(again.closed).toEqual([])
+    })
+
+    it('still does after the service lost every socket', async () => {
+      await cameAndWent()
+      await abortAllDurableObjects()
+      const pad = await connected()
+      later(1000)
+      await access([device])
+      await vi.waitFor(() => expect(pad.closed).toEqual([CLOSE.accessChanged]))
+    })
+
+    it('drops nobody if that phone still has access', async () => {
+      const { pad, phone } = await cameAndWent()
+      const back = await phoneConnected(phone.id)
+      later(1000)
+      await access([device, phone.id])
+      await settle()
+      expect([pad.closed, back.closed]).toEqual([[], []])
+    })
+
+    it('waits for the next list if that phone was let in after this one was made', async () => {
+      await access([device])
+      later(1000)
+      const pad = await connected()
+      later(1000)
+      const madeAt = Date.now()
+      later(1000)
+      const phone = await phoneConnected()
+      phone.close()
+      await access([device], madeAt)
+      await settle()
+      expect(pad.closed).toEqual([])
+      later(1000)
+      await access([device])
+      await vi.waitFor(() => expect(pad.closed).toEqual([CLOSE.accessChanged]))
+    })
+  })
+
+  it('remembers no phone for longer than a stream could last, even if no list ever comes', async () => {
+    await phoneConnected()
+    later(KEEP_MS + 1000)
+    const { id } = await phoneConnected()
+    const since = await runInDurableObject(objectOf(), (_, state) => state.storage.get<object>('since'))
+    expect(Object.keys(since!)).toEqual([id])
+  })
+
   it('makes the iPad ask again the first time, when nobody knows who was on it before', async () => {
     const pad = await connected()
     later(1000)
@@ -288,7 +358,7 @@ describe('what is kept', () => {
     await wake()
     await server('access-changed', { at: Date.now() + 1000 })
     await vi.waitFor(() => expect([pad.closed.length, phone.closed.length]).toEqual([1, 1]))
-    expect((await stored()).sort()).toEqual(['accessChangedAt', `last:${phone.id}:video`, 'last:nursery', 'wake'].sort())
+    expect((await stored()).sort()).toEqual(['accessChangedAt', `last:${phone.id}:video`, 'last:nursery', 'since', 'wake'].sort())
     later(KEEP_MS - 5000)
     await runDurableObjectAlarm(objectOf())
     expect(await stored()).toContain('accessChangedAt')
