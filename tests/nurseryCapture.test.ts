@@ -93,7 +93,7 @@ const directPhone = vi.hoisted(() => ({
 vi.mock('../composables/useDirectStreams', () => ({
   useDirectStreams: (options: { openMedia: typeof directPhone.openMedia }) => {
     directPhone.openMedia = options.openMedia
-    return { phones: ref([]), start: vi.fn(), stop: directPhone.stop, recheck: vi.fn(), captureWorks: directPhone.works }
+    return { phones: ref([]), start: vi.fn(), stop: directPhone.stop, recheck: vi.fn(), online: vi.fn(), captureWorks: directPhone.works }
   }
 }))
 const silent = vi.hoisted(() => ({ now: false }))
