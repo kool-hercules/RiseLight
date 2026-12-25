@@ -75,6 +75,14 @@ describe('the notification service', () => {
   })
 })
 
+describe('the web view', () => {
+  // WebKit holds back Capacitor's first script until that check is done: minutes, on a new device.
+  it('starts our own page without the check for fraudulent websites', () => {
+    expect(read('ios/App/App/MainViewController.swift')).toContain('preferences.isFraudulentWebsiteWarningEnabled = false')
+    expect(read('ios/App/App/Base.lproj/Main.storyboard')).toContain('customClass="MainViewController"')
+  })
+})
+
 describe('iOS time-sensitive notifications', () => {
   it('has the entitlement, wired into both configurations', () => {
     expect(read('ios/App/App/App.entitlements')).toMatch(/<key>com\.apple\.developer\.usernotifications\.time-sensitive<\/key>\s*<true\/>/)

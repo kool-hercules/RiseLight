@@ -49,6 +49,10 @@ native apps are an additional target that reuses 100% of it.
   it. For the same reason the night light takes its old alarms back with
   `cancelScheduled` instead of `LocalNotifications.cancel`, which waits on the
   queue every plugin call goes through.
+  The web view (`MainViewController`) skips Safari's check for fraudulent
+  websites. WebKit holds back Capacitor's first script until that check is
+  done, and on a device without the list of such websites that kept our own
+  bundled page blank, with nothing monitored, for 39 seconds to two minutes.
   With RiseLight's notifications turned off, kept off the Lock Screen or out
   of Time Sensitive, the monitor page says so while monitoring runs. Mute is in the app only: there are no lock-screen
   controls, because iOS shows none for a mixable session.
