@@ -219,6 +219,17 @@ describe('coming back to the page', () => {
   })
 })
 
+it('waits a second when the server says that no time is left, rather than ask again at once', async () => {
+  api.getNurseries.mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    return list({ accessEndsInSeconds: 0 })
+  })
+  await using(() => { useNurseriesRefresh(() => phone) })
+  await pass(100)
+  expect(await callsIn(api.getNurseries, 999)).toBe(0)
+  expect(await callsIn(api.getNurseries, 1)).toBe(1)
+})
+
 describe('two checks that fail together', () => {
   it('count as one failure, so the next is still early', async () => {
     await using(() => { useNurseriesRefresh(() => phone) })
