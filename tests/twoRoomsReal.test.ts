@@ -71,6 +71,11 @@ vi.mock('../utils/monitorApi', async original => ({
   getNurseries: api.list
 }))
 
+// The home Wi-Fi, for a browser: a room that connects and never sends anything.
+const home = vi.hoisted(() => ({ open: vi.fn(), ring: vi.fn(() => () => undefined) }))
+vi.mock('../utils/direct/homeRoom', async original => ({ ...await original<typeof import('../utils/direct/homeRoom')>(), openHomeRoom: home.open }))
+vi.mock('../utils/roomAlarm', async original => ({ ...await original<typeof import('../utils/roomAlarm')>(), ring: home.ring }))
+
 const phone = { deviceId: 'phone', secret: 's', role: 'member', monitorId: 'm', householdId: 'h', displayName: 'Phone' }
 const credential = ref<typeof phone | null>(phone)
 const clearCredential = vi.fn()
@@ -650,6 +655,47 @@ describe('two rooms with real viewers', () => {
       await pass(100)
       expect(starts()).toContainEqual(expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }))
       expect(tile(page, 'Maya').find('[role=alert]').exists()).toBe(false)
+    })
+
+    describe('of a family that streams over the home Wi-Fi', () => {
+      const browserAlarm = /alarm can't sound|Stop .*alarm|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      beforeEach(() => {
+        localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
+        api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>
+          ({ token: id, wsUrl: 'wss://test', nursery: id === 'leo' ? leo : maya, nurseryCount: 2, direct: true }))
+        home.open.mockImplementation(() => ({ join: async () => undefined, leave: () => undefined, startAudio: async () => undefined, setPictureWanted: () => undefined, soundBytes: async () => null }))
+      })
+
+      it.each([['one room', openPage], ['two rooms', openTwo]])('leaves sound and alarm to native, with %s', async (_, open) => {
+        const page = await open()
+        await pass(2_000)
+        for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id, lost) : { ...native.playing, ...lost })
+        for (let waited = 0; waited < 90; waited += 5) {
+          await pass(5_000)
+          expect(page.text()).not.toMatch(browserAlarm)
+        }
+        expect(page.text()).toMatch(open === openTwo ? /Maya: no sound since/ : /audio lost/i)
+        for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id) : native.playing)
+        await pass(5_000)
+        expect(page.text()).not.toMatch(browserAlarm)
+        expect(home.open).not.toHaveBeenCalled()
+        expect(home.ring).not.toHaveBeenCalled()
+      })
+
+      it('says only that nothing listens to a room, for no number of seconds', async () => {
+        const page = await openTwo()
+        native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
+        await pass(100)
+        expect(tile(page, 'Maya').get('[role=alert]').text()).toBe('Maya: not listening')
+      })
+
+      it.each([['one room', openPage], ['two rooms', openTwo]])('which a browser does itself, with %s', async (_, open) => {
+        platform.name = 'web'
+        const page = await open()
+        await pass(60_000)
+        expect(home.open).toHaveBeenCalled()
+        expect(page.text()).toMatch(browserAlarm)
+      })
     })
 
     it('says what Background sound does for both, and when notifications are off', async () => {

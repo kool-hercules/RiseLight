@@ -19,6 +19,7 @@ import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
+import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
@@ -40,6 +41,15 @@ const scanning = ref(false)
 const pairing = ref(false)
 const pairingError = ref<string | null>(null)
 const inviteText = ref('')
+// Rooms that play over the home Wi-Fi have an alarm (utils/roomAlarm.ts). It
+// stays through every retry, until the parent stops watching.
+const alarmOn = ref(false)
+/** What RoomAlarm knows of the sound: a moving picture alone is not Live. */
+const heard = ref<'live' | 'silent' | 'unknown' | 'none'>('none')
+watch([viewer.homeStreaming, viewer.state], ([home, state]) => {
+  if (state === 'disabled') alarmOn.value = false
+  else if (home) alarmOn.value = true
+})
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
 // watches one room, has none.
 const nurseries = useNurseries()
@@ -140,12 +150,17 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
+  if (viewer.state.value === 'connected' && alarmOn.value && heard.value !== 'live') {
+    return { silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: 'Connected · no sound yet' }[heard.value]
+  }
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
 
 const waitingReason = useNoPictureReason(viewer, {
-  // A browser with one room on screen only knows whether there is a sound track.
-  arriving: computed(() => viewer.nativeAudio ? viewer.nativeStatus.value?.nurseryPresent === true : viewer.soundAvailable.value),
+  // Through LiveKit, a browser with one room on screen only knows whether there is a sound track.
+  arriving: computed(() => viewer.nativeAudio
+    ? viewer.nativeStatus.value?.nurseryPresent === true
+    : alarmOn.value ? heard.value === 'live' || heard.value === 'unknown' : viewer.soundAvailable.value),
   lost: computed(() => viewer.nativeStatus.value?.alerting === true)
 })
 // A picture without sound looks fine at a glance, so it is said out loud. The
@@ -160,15 +175,22 @@ watch([silent, () => viewer.nurseryId.value], ([isSilent]) => {
   noSound.value = false
   silentTimer = isSilent ? setTimeout(() => { noSound.value = true }, NO_SOUND_MS) : null
 }, { immediate: true })
+/** Not merely sent: a room on the home Wi-Fi has a sound track even while its microphone is off. */
+const soundArrives = computed(() => viewer.nativeAudio
+  ? viewer.nativeStatus.value?.state === 'connected' && !viewer.nativeStatus.value.alerting
+  : alarmOn.value ? heard.value === 'live' : viewer.soundAvailable.value)
 const soundNotice = computed(() => {
   if (!noSound.value) return nativeAudioNotice.value
   const name = viewer.nurseryName.value ?? 'the nursery'
+  const said = viewer.nurseryCapture.value
   // Known to be only the camera, and a sound track is here. No promise that it
   // is heard: the browser may block it, or LiveKit may have just died.
-  if (viewer.nativeAudio ? viewer.nativeStatus.value?.state === 'connected' && !viewer.nativeStatus.value.alerting : viewer.soundAvailable.value) {
-    if (viewer.nurseryCapture.value === 'camera-blocked') return `${name}: the camera is blocked.`
-    if (viewer.nurseryCapture.value === 'camera') return `${name}: the camera stopped.`
+  if (soundArrives.value) {
+    if (said === 'camera-blocked') return `${name}: the camera is blocked.`
+    if (said === 'camera') return `${name}: the camera stopped.`
+    if (alarmOn.value && (said === 'ask' || said === 'blocked')) return `${name} needs camera permission.`
   }
+  if (alarmOn.value && (heard.value === 'none' || heard.value === 'silent')) return `No sound from ${name}`
   // The nursery says one of them has stopped, but not which: a frozen picture
   // and a silent track both still arrive here.
   return viewer.nativeAudio || viewer.soundAvailable.value ? `${name}: camera or microphone stopped. You may hear nothing.` : `No sound from ${name}`
@@ -489,6 +511,7 @@ onBeforeUnmount(() => {
         :video-available="viewer.videoAvailable.value"
         :picture="viewer.picture.value"
         :unavailable="viewer.nurseryUnavailable.value"
+        :unheard="alarmOn && heard !== 'live'"
         @switch="viewer.switchNursery"
       />
       </template>
@@ -527,6 +550,7 @@ onBeforeUnmount(() => {
       </div>
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
+        <RoomAlarm v-if="alarmOn" :key="viewer.nurseryId.value ?? ''" :viewer="viewer" @sound="value => { heard = value }" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">

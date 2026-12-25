@@ -1,13 +1,15 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
+import type { MediaTokenResponse } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import type { CaptureReport } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, quietListenContext, releaseListenContext } from '../utils/listenContext'
-import { createLiveKitSource, type RoomSource, type RoomTrack } from '../utils/roomSource'
-import type { SoundReceived } from '../utils/soundEvidence'
+import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
+import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
+import { peakAtHome, type SoundReceived } from '../utils/soundEvidence'
 import {
   createListenGraph,
   nativeBoostGain,
@@ -123,6 +125,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // flight from an earlier attempt can never overwrite a later state.
   let connectAttempt = 0
   let source: RoomSource | null = null
+  /** This room plays over the home Wi-Fi when it can (utils/direct). */
+  const homeStreaming = ref(false)
   let videoElement: HTMLVideoElement | null = null
   let audioElement: HTMLAudioElement | null = null
   let videoTrack: RoomTrack | null = null
@@ -379,7 +383,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // Closing its connection may have failed, and then nothing else would end it.
   watch(() => nurseries.list.value, list => {
     const id = live.value?.id
-    if (!list || !id || !['connected', 'reconnecting'].includes(state.value)) return
+    if (!list || !id || !['connected', 'switching', 'reconnecting'].includes(state.value)) return
     if (!list.nurseries.some(nursery => nursery.id === id)) void connect()
   })
 
@@ -411,6 +415,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       retryTimer = null
       void connect()
     }, Math.min(30_000, 1_000 * 2 ** attempt++))
+  }
+  // Direct is back as soon as the Wi-Fi is, so don't sit out the wait.
+  const handleOnline = (): void => {
+    if (!retryTimer || !homeStreaming.value) return
+    clearTimeout(retryTimer)
+    retryTimer = null
+    attempt = 0
+    void connect()
   }
 
   // Leaves the room at once and lets go of its tracks, so nothing from it can
@@ -554,37 +566,71 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (nativeAudio && !nativeStarted) void startNativeAudio(credential)
     let next: RoomSource | null = null
     try {
-      const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
-      if (stale()) return
-      // A server that ignores the choice (rolled back to before nurseries)
-      // would hand out the home room: never show that under this one's name.
-      if (wanted && media.nursery?.id !== wanted) throw new Error('Could not open that room')
-      live.value = media.nursery ?? null
-      nurseryCount.value = media.nurseryCount ?? 1
-      nurseryUnavailable.value = false
-      next = createLiveKitSource({
+      const askForToken = async (): Promise<MediaTokenResponse> => {
+        const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
+        if (stale()) return media
+        // A server that ignores the choice (rolled back to before nurseries)
+        // would hand out the home room: never show that under this one's name.
+        if (wanted && media.nursery?.id !== wanted) throw new Error('Could not open that room')
+        live.value = media.nursery ?? null
+        nurseryCount.value = media.nurseryCount ?? 1
+        nurseryUnavailable.value = false
+        rememberDirect(credential.deviceId, media.direct === true, wanted ? undefined : media.nursery)
+        return media
+      }
+      const liveKitSource = (media: MediaTokenResponse, events: RoomSourceEvents): RoomSource => createLiveKitSource({
         wsUrl: media.wsUrl,
         token: media.token,
         // Native owns audio on iOS; never play a web audio track there.
         pictureOnly: nativeAudio,
         pictureWanted,
         pixelDensity
-      }, {
+      }, events)
+      // Where direct streaming was on last time, it is tried first, and a token
+      // is asked for only if it is needed. The iPhone app's sound is LiveKit's.
+      const remembered = nativeAudio ? null : directRemembered(credential.deviceId)
+      const known = remembered && (target.value ?? remembered.home)
+      let media: MediaTokenResponse | null = known ? null : await askForToken()
+      if (stale()) return
+      const sourceEvents = {
         track: attachTrack,
         trackGone: detachTrack,
         reconnecting: () => { state.value = 'reconnecting' },
-        reconnected: () => { state.value = 'connected'; attempt = 0; recheckRoom() },
+        reconnected: () => { state.value = 'connected'; attempt = 0; if (!homeStreaming.value) recheckRoom() },
         lost: () => { videoAvailable.value = false; soundAvailable.value = false; scheduleRetry() },
         nurserySays: heardCapture,
         // It may be the nursery that left, and what it said with it. One still
         // here says it again within seconds.
         someoneLeft: () => heardCapture(null),
-        renamed: name => {
+        renamed: (name: string) => {
           if (!live.value || name === live.value.displayName) return
           live.value = { ...live.value, displayName: name }
           recheckRoom()
-        }
-      })
+        },
+        switching: () => { state.value = 'switching' }
+      }
+      const room = media ? media.nursery : known
+      if (room && !nativeAudio && (known || media?.direct)) {
+        next = openHomeRoom({
+          credential,
+          nurseryId: room.id,
+          pictureWanted,
+          liveKitNow: media !== null || remembered?.away === true,
+          liveKit: async events => {
+            const token = media ?? await askForToken()
+            // It lets one connection in; the next needs a new one.
+            media = null
+            return liveKitSource(token, events)
+          }
+        }, sourceEvents)
+      }
+      homeStreaming.value = next !== null
+      if (next && known) live.value = { id: known.id, displayName: known.displayName }
+      if (!next) {
+        media ??= await askForToken()
+        if (stale()) return
+        next = liveKitSource(media, sourceEvents)
+      }
       source = next
       await next.join()
       if (stale()) {
@@ -724,10 +770,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     // Phones pause the picture of a page that was away.
     if (pictureWanted()) resumePicture()
   }
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibility)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('online', handleOnline)
+  }
   onBeforeUnmount(() => {
     disposed = true
     document.removeEventListener('visibilitychange', handleVisibility)
+    window.removeEventListener('online', handleOnline)
     disconnect()
     listenContext = null
     if (!nativeAudio) releaseListenContext(listenHolder)
@@ -748,6 +798,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     picture: pictureWatch.picture,
     resumePicture,
     soundAvailable: readonly(soundAvailable),
+    homeStreaming: readonly(homeStreaming),
     nativeAudio,
     nativeStatus: readonly(nativeStatus),
     /** Why native audio failed to start, if it did. */
@@ -782,7 +833,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (bytes === null) return null
       // Measured in our own graph: WebRTC's figures read zero in Chrome while
       // the element is muted, which it always is next to the graph.
-      return { bytes, peak: listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null }
+      const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
+      if (!homeStreaming.value) return { bytes, peak }
+      return { bytes, peak: peakAtHome(peak, source?.microphoneLevel?.() ?? null) }
     }
   }
 }

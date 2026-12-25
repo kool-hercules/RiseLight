@@ -1,8 +1,13 @@
-import { onBeforeUnmount, readonly, ref } from 'vue'
+import { onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createSoundEvidence, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
 
 const LOOK_EVERY_MS = 1_000
+/** A loss this long is still told after the sound is back, for whoever wasn't looking. */
+const TOLD_AFTER_MS = 3_000
+const TOLD_FOR_MS = 20_000
+/** Looks further apart than this: the phone had stopped the page. */
+const STOPPED_AFTER_MS = 10_000
 
 /**
  * Checks once a second that one room's sound is still arriving, heard or not.
@@ -21,9 +26,37 @@ export const useRoomWatch = (room: {
   const lostSince = ref<Date | null>(null)
   /** It was received at some point since this view opened. */
   const everReceived = ref(false)
+  /** For how many seconds there has been no sound, from the first moment; null while there is, or before the first. */
+  const quietFor = ref<number | null>(null)
+  /** For how many seconds there was none, for a while after it is back. */
+  const wasQuietFor = ref<number | null>(null)
+  /** The latest gap worth keeping in a list: no sound, or a page that was stopped and couldn't tell. */
+  const gap = ref<{ kind: 'lost' | 'unchecked'; from: number; until: number | null } | null>(null)
+  let quietSince: number | null = null
+  let toldUntil = 0
   let lastReceived = Date.now()
+  let lastLook = Date.now()
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
+
+  const quiet = (now: number): void => {
+    if (!everReceived.value) return
+    quietSince ??= now
+    wasQuietFor.value = null
+    quietFor.value = Math.round((now - quietSince) / 1_000)
+    if (now - quietSince >= TOLD_AFTER_MS && gap.value?.from !== quietSince) gap.value = { kind: 'lost', from: quietSince, until: null }
+  }
+  const soundBack = (now: number): void => {
+    if (quietSince !== null && now - quietSince >= TOLD_AFTER_MS) {
+      wasQuietFor.value = Math.round((now - quietSince) / 1_000)
+      gap.value = { kind: 'lost', from: quietSince, until: now }
+      toldUntil = now + TOLD_FOR_MS
+    }
+    quietSince = quietFor.value = null
+    if (now >= toldUntil) wasQuietFor.value = null
+  }
+  // The connection knows before the next look does.
+  watch(() => room.state.value, state => { if (state !== 'connected') quiet(Date.now()) }, { flush: 'sync' })
 
   const look = async (): Promise<void> => {
     // Reading the numbers may fail or hang with the connection; the clock must not wait for it.
@@ -33,12 +66,18 @@ export const useRoomWatch = (room: {
     ])
     if (stopped) return
     const now = Date.now()
+    if (now - lastLook >= STOPPED_AFTER_MS) gap.value = { kind: 'unchecked', from: lastLook, until: now }
+    lastLook = now
     evidence.record(room.state.value === 'connected' ? sample : null, now)
     microphone.value = evidence.microphone(now)
     arriving.value = evidence.isArriving(now) && microphone.value !== 'dead'
     if (arriving.value) {
       lastReceived = now
       everReceived.value = true
+      soundBack(now)
+    } else {
+      quietSince ??= everReceived.value ? lastReceived : null
+      quiet(now)
     }
     if (now - lastReceived < WARN_AFTER_MS) lostSince.value = null
     else if (lostSince.value?.getTime() !== lastReceived) lostSince.value = new Date(lastReceived)
@@ -55,6 +94,9 @@ export const useRoomWatch = (room: {
     arriving: readonly(arriving),
     microphone: readonly(microphone),
     lostSince: readonly(lostSince),
-    everReceived: readonly(everReceived)
+    everReceived: readonly(everReceived),
+    quietFor: readonly(quietFor),
+    wasQuietFor: readonly(wasQuietFor),
+    gap: readonly(gap)
   }
 }

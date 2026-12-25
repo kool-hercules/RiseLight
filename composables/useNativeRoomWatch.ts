@@ -18,6 +18,9 @@ export const useNativeRoomWatch = (room: { nativeStatus: Readonly<{ value: Reado
     microphone: computed((): Microphone => arriving.value ? 'live' : status.value?.microphoneSilent ? 'dead' : 'unknown'),
     /** The alarm is on, and since when the room has been missed. */
     lostSince: computed(() => status.value?.alerting ? new Date(status.value.lostSince ?? Date.now()) : null),
-    everReceived
+    everReceived,
+    // Only the browser tells of short gaps, for a room on the home Wi-Fi.
+    quietFor: ref<number | null>(null),
+    wasQuietFor: ref<number | null>(null)
   }
 }

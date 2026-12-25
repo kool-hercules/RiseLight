@@ -18,6 +18,16 @@ export const WARN_AFTER_MS = 30_000
  */
 export const MICROPHONE_FLOOR = 0.5 / 32767
 
+/**
+ * The peak of a room on the home Wi-Fi. Encoded, the zeros of a dead microphone
+ * come out as a constant 1/32767, which would pass for a very quiet room, so
+ * what the iPad `said` of its microphone counts for more than what was decoded.
+ */
+export const peakAtHome = (decoded: number | null, said: number | null): number | null => {
+  if (said !== null) return said > 0 ? 1 : 0
+  return decoded !== null && decoded < 1.5 / 32767 ? 0 : decoded
+}
+
 export interface SoundReceived {
   /** Bytes of encoded sound so far. */
   bytes: number

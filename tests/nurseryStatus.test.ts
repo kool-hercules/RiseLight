@@ -35,8 +35,20 @@ describe('what a nursery says about itself', () => {
     const refused = { capture: 'blocked', cameraRefused: true } as const
     expect(say({ ...refused, viewerCount: 1 })).toEqual({ tone: 'attention', title: 'Camera blocked', detail: 'Parents have sound, but no picture. Tap, then tap Allow camera and microphone.' })
     expect(say(refused).detail).not.toContain('Parents have')
+    // Only while the sound really reaches someone: over LiveKit, or directly without the internet.
+    for (const gone of [{ failed: true, cameraOnly: true }, refused]) {
+      const lost = { ...gone, viewerCount: 1, connection: 'reconnecting', direct: true } as const
+      expect(say(lost).detail).not.toContain('Parents have')
+      expect(say({ ...lost, directSound: true }).detail).toContain('Parents have sound, but no picture.')
+      expect(say({ ...lost, connection: 'offline', directSound: true }).detail).toContain('Parents have sound, but no picture.')
+    }
     expect(presenceLabel({ online: true, lastSeenAt: null, capture: 'camera-blocked' })).toBe('On · sound only, camera blocked')
     expect(decodeCapture(encodeCapture('camera-blocked'))).toBe('camera-blocked')
+  })
+
+  it('knows that phones on the home Wi-Fi watch without internet', () => {
+    expect(say({ connection: 'offline', direct: true, publishing: true, viewerCount: 1 })).toMatchObject({ tone: 'live', detail: 'On the home Wi-Fi only · 1 watching' })
+    expect(say({ connection: 'offline', direct: false }).tone).toBe('attention')
   })
 
   it('says "not sure yet", not that something is wrong, while it cannot promise', () => {
