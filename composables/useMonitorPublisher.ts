@@ -337,7 +337,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       throw cause
     }
   }
-  const streams = useDirectStreams({ wanted: wantsDirect, openMedia: openForDirect })
+  const streams = useDirectStreams({ wanted: wantsDirect, openMedia: openForDirect, inLiveKit: () => room?.state === 'connected' })
 
   const stopPublishing = (): Promise<void> => serial(stopPublishingNow)
   const syncPublishing = (): Promise<void> => serial(syncPublishingNow)

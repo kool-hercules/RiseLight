@@ -175,6 +175,13 @@ export const getMediaToken = (
   method: 'POST', body: JSON.stringify({ purpose, nurseryId })
 }, credential)
 
+/** How this device connects to the connection service, if its family has it. A phone says for which nursery. */
+export const getConnectionTicket = (
+  credential: DeviceCredential, nurseryId?: string
+): Promise<{ enabled: false } | { enabled: true; url: string; ticket: string }> => request('/connection-ticket', {
+  method: 'POST', body: JSON.stringify(nurseryId ? { nurseryId, purpose: 'video' } : {})
+}, credential)
+
 /** Our server's word about this device's certificate, for a direct connection. */
 export const getDirectGrant = async (
   credential: DeviceCredential, fingerprint: string, nurseryId?: string

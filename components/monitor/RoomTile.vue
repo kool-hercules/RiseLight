@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { NurseryChoice } from '../../composables/useNurseries'
 import { useMonitorViewer } from '../../composables/useMonitorViewer'
+import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useRoomWatch } from '../../composables/useRoomWatch'
 import { roomStatus } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
@@ -22,6 +23,8 @@ const props = defineProps<{
   size: 'half' | 'large' | 'small'
   /** Rooms not on screen, to show here instead. */
   others: readonly NurseryChoice[]
+  /** Which of the two rooms this is, so their alarms sound different. */
+  place: number
 }>()
 const emit = defineEmits<{
   /** The picture was tapped. */
@@ -31,7 +34,7 @@ const emit = defineEmits<{
   dismiss: []
   /** This device lost access to the family. */
   refused: []
-  report: [value: { playing: boolean; checked: boolean; blocked: boolean; gone: boolean }]
+  report: [value: { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' }]
 }>()
 
 // 1: a picture this size needs no more than one pixel per CSS pixel to be
@@ -55,7 +58,13 @@ const status = computed(() => roomStatus({
   microphone: roomWatch.microphone.value,
   heardBefore: roomWatch.everReceived.value
 }))
-const warning = computed(() => roomWatch.lostSince.value && !gone.value
+// Playing over the home Wi-Fi: the alarm watches too, heard or not, through every retry.
+const alarmOn = ref(false)
+watch(viewer.homeStreaming, home => { if (home) alarmOn.value = true }, { immediate: true })
+const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
+const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
+const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.blocked.value ? 'blocked' : 'ready')
+const warning = computed(() => roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : null)
 
@@ -74,7 +83,7 @@ const soundLabel = computed(() => {
   if (!playing.value) return 'No sound'
   return checked.value ? 'Sound on' : 'Playing'
 })
-watch([playing, checked, blocked, gone], () => emit('report', { playing: playing.value, checked: checked.value, blocked: blocked.value, gone: gone.value }), { immediate: true })
+watch([playing, checked, blocked, gone, alarmReport], () => emit('report', { playing: playing.value, checked: checked.value, blocked: blocked.value, gone: gone.value, alarm: alarmReport.value }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
 
@@ -109,7 +118,12 @@ const tapPicture = (): void => {
   emit('resize')
 }
 
-defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() => undefined) })
+// Both straight from the tap, while the browser still counts it as one.
+const enableAudio = (): Promise<void> => {
+  alarm.unlock()
+  return viewer.enableAudio().catch(() => undefined)
+}
+defineExpose({ enableAudio })
 </script>
 
 <template>
@@ -148,11 +162,13 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 
     <div v-if="gone" class="room-tile__gone" role="alert">
       <p>{{ viewer.error.value }}</p>
+      <button v-if="alarm.ringing.value" class="room-tile__stop" @click="alarm.stop">Stop {{ name }} alarm</button>
       <button class="room-tile__button" @click="emit('dismiss')">OK, show one room</button>
     </div>
     <div v-else class="room-tile__notices">
       <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.resumePicture">{{ stuckLabel }}. <u>Try again</u></button>
       <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}</p>
+      <button v-if="alarm.ringing.value" class="room-tile__stop" @click="alarm.stop">Stop {{ name }} alarm</button>
     </div>
 
     <label v-if="others.length && size !== 'small'" class="room-tile__pick">
@@ -193,6 +209,7 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 .room-tile__video--stuck { opacity: .45; }
 .room-tile__notices { @apply absolute inset-x-2 bottom-2 flex flex-col items-center gap-1 pointer-events-none; }
 .room-tile__warning { @apply max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold; }
+.room-tile__stop { @apply max-w-full min-h-[2.75rem] truncate rounded-full bg-white px-5 text-sm font-semibold text-red-700 pointer-events-auto; touch-action: manipulation; }
 .room-tile__retry { @apply max-w-full min-h-[2.75rem] rounded-xl bg-red-600 px-3 text-sm font-semibold pointer-events-auto; touch-action: manipulation; }
 .room-tile__gone { @apply absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 pt-12 pb-2 text-center text-sm text-red-200; }
 .room-tile__button { @apply h-11 rounded-full bg-blue-600 px-4 text-sm text-white; }

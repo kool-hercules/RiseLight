@@ -16,7 +16,7 @@ import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composabl
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
-import SoundLostNotice from '../components/monitor/SoundLostNotice.vue'
+import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
@@ -38,6 +38,13 @@ const scanning = ref(false)
 const pairing = ref(false)
 const pairingError = ref<string | null>(null)
 const inviteText = ref('')
+// Rooms that play over the home Wi-Fi have an alarm (utils/roomAlarm.ts). It
+// stays through every retry, until the parent stops watching.
+const alarmOn = ref(false)
+watch([viewer.homeStreaming, viewer.state], ([home, state]) => {
+  if (state === 'disabled') alarmOn.value = false
+  else if (home) alarmOn.value = true
+})
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
 // watches one room, has none.
 const nurseries = useNurseries()
@@ -409,8 +416,6 @@ onBeforeUnmount(() => {
         <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
       </div>
 
-      <SoundLostNotice v-if="viewer.homeStreaming.value && !viewer.nurseryUnavailable.value" :viewer="viewer" />
-
       <NurserySwitcher
         :credential="viewer.credential.value"
         :current-id="viewer.nurseryId.value"
@@ -450,6 +455,7 @@ onBeforeUnmount(() => {
       </div>
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
+        <RoomAlarm v-if="alarmOn" :key="viewer.nurseryId.value ?? ''" :viewer="viewer" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">

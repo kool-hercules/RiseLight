@@ -15,6 +15,8 @@ import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
 export const useDirectStreams = (options: {
   /** Monitoring is on and this page is still open. */
   wanted: () => boolean
+  /** In the LiveKit room, where phones that can't be streamed to directly look for it. */
+  inLiveKit: () => boolean
   openMedia: (gone: () => void) => Promise<DirectMedia>
 }) => {
   /** The phones being streamed to, by device ID. */
@@ -69,7 +71,8 @@ export const useDirectStreams = (options: {
         sayReady(true)
         nursery?.recheck()
       },
-      accessChanged: () => nursery?.recheck()
+      accessChanged: () => nursery?.recheck(),
+      inLiveKit: options.inLiveKit
     })
     if (!signal) return
     const own: DirectNursery = createDirectNursery({

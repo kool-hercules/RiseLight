@@ -1,0 +1,175 @@
+import { MonitorApiError } from '../monitorApi'
+
+// One device's line to the connection service (services/connection): opened
+// with a ticket from our server, kept open, and opened again whenever it ends.
+// It knows nothing of what is said on it, so everything on this device that
+// needs the service can share it: a nursery may have only one.
+//
+// The names and numbers below are the service's own. Once
+// utils/connectionProtocol.ts is on main, import them from there.
+
+export const SOCKET_PROTOCOL = 'riselight.v1'
+export const TICKET_PROTOCOL_PREFIX = 'ticket.'
+export const PING = 'ping'
+export const PONG = 'pong'
+export const CLOSE = { replaced: 4001, renew: 4002, accessChanged: 4003, tooManyMessages: 4008, tooLarge: 1009 } as const
+
+/** The service calls a device gone after 45 seconds of silence. */
+export const PING_MS = 20_000
+export const ANSWER_LIMIT_MS = 10_000
+const FIRST_RETRY_MS = 1_000
+/** Each try asks our server for a ticket, which wakes its database. */
+export const LONGEST_RETRY_MS = 5 * 60_000
+/** Open this long, a connection counts as good, and the next failure starts from the shortest wait. */
+const GOOD_AFTER_MS = 30_000
+/** Another page of this device took over. Taking it back at once would go on for ever. */
+const REPLACED_RETRY_MS = 60_000
+/** Our server says this family doesn't have it (yet). */
+const DISABLED_RETRY_MS = 60 * 60_000
+
+export type Ticket = { enabled: false } | { enabled: true; url: string; ticket: string }
+export type ServiceMessage = { type: string } & Record<string, unknown>
+
+export interface ConnectionOptions {
+  ticket: () => Promise<Ticket>
+  /** The service's first word on every new socket. Whatever was sent before it is lost. */
+  welcome: (message: ServiceMessage) => void
+  message: (message: ServiceMessage) => void
+  /** Someone's access to this nursery changed; a new socket follows by itself. */
+  accessChanged: () => void
+  /** Our server refuses this device. Nothing more is tried. */
+  refused: () => void
+}
+
+export interface Connection {
+  /** False if it is not open now. */
+  send(message: object): boolean
+  close(): void
+}
+
+const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && [401, 403, 404, 410].includes(cause.status)
+
+export const createConnection = (options: ConnectionOptions): Connection => {
+  let closed = false
+  let socket: WebSocket | null = null
+  let welcomed = false
+  let failures = 0
+  /** Raised for each attempt, so an old one that finishes late changes nothing. */
+  let attempt = 0
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let retryAllowed = false
+  let answer: ReturnType<typeof setTimeout> | undefined
+  let good: ReturnType<typeof setTimeout> | undefined
+
+  const again = (wait: number, mayHurry = true): void => {
+    clearTimeout(retry)
+    retryAllowed = mayHurry
+    // Spread out, so a restarted service isn't met by everyone at once.
+    if (!closed) retry = setTimeout(() => { void open() }, wait * (0.75 + Math.random() / 2))
+  }
+  const backoff = (): number => Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** failures++)
+
+  /** Lets go of the socket without waiting for the network to agree. */
+  const drop = (): void => {
+    attempt++
+    clearTimeout(answer)
+    clearTimeout(good)
+    const dropped = socket
+    socket = null
+    welcomed = false
+    if (!dropped) return
+    dropped.onopen = dropped.onmessage = dropped.onclose = null
+    dropped.close()
+  }
+  const expectAnswer = (): void => {
+    clearTimeout(answer)
+    answer = setTimeout(() => {
+      drop()
+      again(backoff())
+    }, ANSWER_LIMIT_MS)
+  }
+
+  const ended = (code: number): void => {
+    drop()
+    if (code === CLOSE.accessChanged) options.accessChanged()
+    if (closed) return
+    if (code === CLOSE.renew || code === CLOSE.accessChanged) return again(FIRST_RETRY_MS / 4)
+    if (code === CLOSE.replaced) return again(REPLACED_RETRY_MS, false)
+    again(backoff())
+  }
+
+  const heard = (data: unknown): void => {
+    clearTimeout(answer)
+    if (typeof data !== 'string' || data === PONG) return
+    let message: ServiceMessage | null = null
+    try {
+      message = JSON.parse(data) as ServiceMessage | null
+    } catch {
+      return
+    }
+    if (typeof message?.type !== 'string') return
+    if (message.type !== 'welcome') return options.message(message)
+    welcomed = true
+    good = setTimeout(() => { failures = 0 }, GOOD_AFTER_MS)
+    options.welcome(message)
+  }
+
+  const open = async (): Promise<void> => {
+    clearTimeout(retry)
+    drop()
+    const current = attempt
+    try {
+      const ticket = await options.ticket()
+      if (closed || current !== attempt) return
+      if (!ticket.enabled) return again(DISABLED_RETRY_MS, false)
+      const opening = socket = new WebSocket(ticket.url, [SOCKET_PROTOCOL, `${TICKET_PROTOCOL_PREFIX}${ticket.ticket}`])
+      opening.onmessage = ({ data }) => heard(data)
+      opening.onclose = ({ code }) => ended(code)
+      expectAnswer()
+    } catch (cause) {
+      if (closed || current !== attempt) return
+      if (isRefusal(cause)) {
+        close()
+        return options.refused()
+      }
+      again(backoff())
+    }
+  }
+
+  const ping = (): void => {
+    if (!welcomed || socket?.readyState !== 1) return
+    socket.send(PING)
+    expectAnswer()
+  }
+  const pingTimer = setInterval(ping, PING_MS)
+  // Back from sleep, or on a network again: don't sit out the wait.
+  const hurry = (): void => {
+    if (document.visibilityState !== 'visible') return
+    if (socket) return ping()
+    if (retryAllowed && failures > 0) {
+      retryAllowed = false
+      void open()
+    }
+  }
+  window.addEventListener('online', hurry)
+  document.addEventListener('visibilitychange', hurry)
+
+  const close = (): void => {
+    closed = true
+    clearTimeout(retry)
+    clearInterval(pingTimer)
+    window.removeEventListener('online', hurry)
+    document.removeEventListener('visibilitychange', hurry)
+    drop()
+  }
+
+  void open()
+  return {
+    send: message => {
+      if (!welcomed || socket?.readyState !== 1) return false
+      socket.send(JSON.stringify(message))
+      return true
+    },
+    close
+  }
+}

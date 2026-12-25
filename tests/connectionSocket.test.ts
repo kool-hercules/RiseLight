@@ -1,0 +1,205 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ANSWER_LIMIT_MS, CLOSE, createConnection, LONGEST_RETRY_MS, PING_MS, type Connection, type Ticket } from '../utils/connection/socket'
+import { openNurserySignal, openPhoneSignal } from '../utils/direct/signal'
+import { MonitorApiError } from '../utils/monitorApi'
+
+const api = vi.hoisted(() => ({ ticket: vi.fn() }))
+vi.mock('../utils/monitorApi', async original => ({
+  ...await original<typeof import('../utils/monitorApi')>(), getConnectionTicket: api.ticket
+}))
+
+class FakeSocket {
+  static all: FakeSocket[] = []
+  static get last() { return FakeSocket.all.at(-1)! }
+  readyState = 0
+  sent: string[] = []
+  closed = false
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onclose: ((event: { code: number }) => void) | null = null
+  constructor(readonly url: string, readonly protocols: string[]) { FakeSocket.all.push(this) }
+  send(data: string) { this.sent.push(data) }
+  close() { this.closed = true; this.readyState = 3 }
+  hear(message: unknown) { this.onmessage?.({ data: typeof message === 'string' ? message : JSON.stringify(message) }) }
+  welcome(more = {}) { this.readyState = 1; this.hear({ type: 'welcome', ...more }) }
+  end(code = 1006) { this.readyState = 3; this.onclose?.({ code }) }
+  said() { return this.sent.filter(text => text !== 'ping').map(text => JSON.parse(text)) }
+}
+
+const good: Ticket = { enabled: true, url: 'wss://service.test/v1/nurseries/maya/socket', ticket: 'abc.def' }
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+/** Keeps the line answering pings for a while. */
+const answered = async (ms: number) => {
+  for (let waited = 0; waited < ms; waited += 1_000) {
+    await pass(1_000)
+    if (FakeSocket.last.sent.at(-1) === 'ping') FakeSocket.last.hear('pong')
+  }
+}
+let open: { close(): void } | null = null
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  vi.stubGlobal('WebSocket', FakeSocket)
+  FakeSocket.all = []
+  api.ticket.mockReset().mockResolvedValue(good)
+})
+afterEach(() => {
+  open?.close()
+  open = null
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('the line to the connection service', () => {
+  const connect = async () => {
+    const events = { ticket: vi.fn(async (): Promise<Ticket> => good), welcome: vi.fn(), message: vi.fn(), accessChanged: vi.fn(), refused: vi.fn() }
+    const connection: Connection = open = createConnection(events)
+    await pass(0)
+    return { events, connection }
+  }
+
+  it('opens with its ticket as a subprotocol, and sends only once welcomed', async () => {
+    const { connection, events } = await connect()
+    expect(FakeSocket.last).toMatchObject({ url: good.enabled && good.url, protocols: ['riselight.v1', 'ticket.abc.def'] })
+    expect(connection.send({ type: 'awake' })).toBe(false)
+    FakeSocket.last.welcome({ wakeId: 'w' })
+    expect(events.welcome).toHaveBeenCalledWith({ type: 'welcome', wakeId: 'w' })
+    expect(connection.send({ type: 'awake' })).toBe(true)
+    for (const junk of ['{', 'null', '5', '{}']) FakeSocket.last.hear(junk)
+    expect(events.message).not.toHaveBeenCalled()
+  })
+
+  it('notices a line that has gone dead, and opens another with a new ticket', async () => {
+    const { events } = await connect()
+    FakeSocket.last.welcome()
+    await answered(5 * 60_000)
+    expect(FakeSocket.all).toHaveLength(1)
+    await pass(PING_MS + ANSWER_LIMIT_MS + 1_500)
+    expect(FakeSocket.all[0]!.closed).toBe(true)
+    expect(FakeSocket.all).toHaveLength(2)
+    expect(events.ticket).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up on a socket that never opens', async () => {
+    await connect()
+    await pass(ANSWER_LIMIT_MS + 1_500)
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  it('asks less and less often while the service is away, and at once when back on a network', async () => {
+    const { events } = await connect()
+    for (let minute = 0; minute < 120; minute++) {
+      if (FakeSocket.last.readyState !== 3) FakeSocket.last.end()
+      await pass(60_000)
+    }
+    expect(events.ticket.mock.calls.length).toBeLessThan(2 * 60 * 60_000 / LONGEST_RETRY_MS + 12)
+    if (FakeSocket.last.readyState !== 3) FakeSocket.last.end()
+    const before = FakeSocket.all.length
+    window.dispatchEvent(new Event('online'))
+    await pass(0)
+    expect(FakeSocket.all).toHaveLength(before + 1)
+  })
+
+  it('comes straight back when told to renew or that access changed', async () => {
+    const { events } = await connect()
+    for (const code of [CLOSE.renew, CLOSE.accessChanged]) {
+      const before = FakeSocket.all.length
+      FakeSocket.last.welcome()
+      FakeSocket.last.end(code)
+      await pass(500)
+      expect(FakeSocket.all).toHaveLength(before + 1)
+    }
+    expect(events.accessChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fight another page of the same device', async () => {
+    await connect()
+    FakeSocket.last.welcome()
+    FakeSocket.last.end(CLOSE.replaced)
+    window.dispatchEvent(new Event('online'))
+    await pass(40_000)
+    expect(FakeSocket.all).toHaveLength(1)
+  })
+
+  it('stops for good when our server refuses the device, but not when it is away', async () => {
+    const { events } = await connect()
+    events.ticket.mockRejectedValueOnce(new TypeError('offline')).mockRejectedValue(new MonitorApiError(401, 'no'))
+    FakeSocket.last.end()
+    await pass(1_500)
+    expect(events.refused).not.toHaveBeenCalled()
+    await pass(24 * 60 * 60_000)
+    expect(events.refused).toHaveBeenCalledTimes(1)
+    expect(events.ticket).toHaveBeenCalledTimes(3)
+  })
+
+  it('opens nothing for a family without it, and nothing after closing', async () => {
+    const { events, connection } = await connect()
+    events.ticket.mockResolvedValue({ enabled: false })
+    FakeSocket.last.end()
+    await pass(30 * 60_000)
+    expect(FakeSocket.all).toHaveLength(1)
+    connection.close()
+    await pass(24 * 60 * 60_000)
+    expect(events.ticket).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('direct streaming over that line', () => {
+  const credential = { deviceId: 'one', secret: 's' } as never
+  const offer = (session: string) => ({ type: 'offer' as const, session, sdp: 'v=0', grant: 'g' })
+
+  it("holds a phone's newest offer until the line is open", async () => {
+    const signal = open = openPhoneSignal(credential, 'maya')
+    await pass(0)
+    expect(api.ticket).toHaveBeenCalledWith(credential, 'maya')
+    signal.send(offer('a'))
+    signal.send(offer('a'))
+    signal.send({ type: 'bye', session: 'a' })
+    signal.send(offer('b'))
+    signal.send({ type: 'need-livekit' })
+    signal.send({ type: 'need-livekit' })
+    FakeSocket.last.welcome()
+    expect(FakeSocket.last.said()).toEqual([offer('b'), { type: 'need-livekit' }])
+    const heard = vi.fn()
+    signal.listen(heard)
+    FakeSocket.last.hear({ type: 'answer', session: 'b', sdp: 'x', grant: 'y' })
+    FakeSocket.last.hear({ type: 'presence', nursery: true })
+    expect(heard).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes who an offer is from only from the service', async () => {
+    const events = { welcome: vi.fn(), accessChanged: vi.fn(), inLiveKit: () => true }
+    const signal = open = openNurserySignal(credential, 'maya', events)
+    const heard = vi.fn()
+    signal.listen(heard)
+    await pass(0)
+    FakeSocket.last.welcome()
+    expect(events.welcome).toHaveBeenCalledTimes(1)
+    FakeSocket.last.hear(offer('a'))
+    expect(heard).not.toHaveBeenCalled()
+    FakeSocket.last.hear({ ...offer('a'), from: 'phone' })
+    expect(heard).toHaveBeenCalledWith({ ...offer('a'), from: 'phone' }, 'phone')
+  })
+
+  it('answers a call to LiveKit only once it is there', async () => {
+    let there = false
+    const signal = open = openNurserySignal(credential, 'maya', { welcome: vi.fn(), accessChanged: vi.fn(), inLiveKit: () => there })
+    expect(signal).toBeTruthy()
+    await pass(0)
+    FakeSocket.last.welcome({ wakeId: 'w' })
+    expect(FakeSocket.last.said()).toEqual([])
+    there = true
+    FakeSocket.last.hear({ type: 'wake', wakeId: 'w' })
+    expect(FakeSocket.last.said()).toEqual([{ type: 'awake', wakeId: 'w' }])
+  })
+
+  it('has the streams checked when the iPad itself is refused', async () => {
+    api.ticket.mockRejectedValue(new MonitorApiError(401, 'no'))
+    const accessChanged = vi.fn()
+    open = openNurserySignal(credential, 'maya', { welcome: vi.fn(), accessChanged, inLiveKit: () => true })
+    await pass(0)
+    expect(accessChanged).toHaveBeenCalledTimes(1)
+  })
+})
