@@ -290,6 +290,10 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       const phone = await addMember(home, 'sitter', [home.rooms[1]])
       expect((await list(phone)).accessEndsInSeconds).toBeNull()
       await pool.query("update members set access_expires_at = now() + interval '1 hour' where id = $1", [phone.memberId])
+      // Less than a second left, on any clock: the database's, which decides, may be behind this one.
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 7_200_000)
+      expect((await list(phone)).accessEndsInSeconds).toBe(1)
+      now.mockRestore()
       const sitter = await list(phone)
       expect(sitter.accessEndsInSeconds).toBeGreaterThan(3590)
       expect(sitter.accessEndsInSeconds).toBeLessThanOrEqual(3600)

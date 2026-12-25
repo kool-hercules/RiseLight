@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, readonly, ref, shallowRef, watch } from 'vue'
 import type { DeviceCredential, Nursery, NurseryList, RemovedNursery } from '../types/monitor'
 import { getNurseries, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
+import type { Staleness } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
 
 // The family's nurseries, and which one this phone last chose. Which room is
@@ -12,8 +13,11 @@ export type NurseryChoice = Pick<Nursery, 'id' | 'displayName'>
 export const NURSERY_CHOICE_STORAGE_KEY = 'riselight-monitor-nursery-v1'
 
 const list = ref<NurseryList | null>(null)
-/** The last look failed or is too long ago, so on or off may have changed since. */
-const stale = ref(false)
+/**
+ * The last look failed or is too long ago, so on or off may have changed since.
+ * 'checking' while the first look after a pause is on its way.
+ */
+const stale = ref<Staleness>(false)
 /** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
 const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
@@ -22,17 +26,50 @@ let latestRefresh = 0
 export const REFRESH_MS = 60_000
 /** An answer older than this is no longer shown as how things are. */
 export const FRESH_FOR_MS = 90_000
+/** After a failed look, ask again this soon, once. If that fails too, it is back to the usual pace. */
+export const RETRY_MS = 30_000
+/** A look that takes longer than this is no longer just "Checking…". */
+export const SLOW_LOOK_MS = 10_000
 let answeredAt = 0
+let failures = 0
+let failedAt = 0
+/** It has said that it can't check, and says so until there is an answer. */
+let warned = false
+let slowLook: ReturnType<typeof setTimeout> | null = null
 let aging: ReturnType<typeof setTimeout> | null = null
 /** When this person's access runs out (a babysitter's), by this phone's clock. */
 let accessEndsAt: number | null = null
 
+const stopSlowLook = (): void => {
+  if (slowLook) clearTimeout(slowLook)
+  slowLook = null
+}
+const cannotCheck = (): void => {
+  stopSlowLook()
+  warned = true
+  stale.value = true
+}
+/** Nothing known is current any more, but an answer is on its way. */
+const checkingAgain = (): void => {
+  if (warned) return
+  stale.value = 'checking'
+  slowLook ??= setTimeout(cannotCheck, SLOW_LOOK_MS)
+}
+
 const heardList = (next: NurseryList): void => {
   answeredAt = Date.now()
+  failures = 0
+  warned = false
+  stopSlowLook()
   stale.value = false
   if (aging) clearTimeout(aging)
-  aging = setTimeout(() => { stale.value = true }, FRESH_FOR_MS)
-  accessEndsAt = typeof next.accessEndsInSeconds === 'number' ? answeredAt + next.accessEndsInSeconds * 1000 : null
+  aging = setTimeout(() => {
+    if (stale.value === 'checking') return
+    // Nobody sees a hidden page: coming back to it starts with "Checking…".
+    if (watchers.size && document.visibilityState === 'visible' && lookedAt > answeredAt) cannotCheck()
+    else stale.value = true
+  }, FRESH_FOR_MS)
+  accessEndsAt = typeof next.accessEndsInSeconds === 'number' ? answeredAt + Math.max(1, next.accessEndsInSeconds) * 1000 : null
   schedule()
 }
 
@@ -91,7 +128,7 @@ const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError 
 const ask = async (credential: DeviceCredential): Promise<void> => {
   const current = ++latestRefresh
   const next = await getNurseries(credential).catch(cause => {
-    if (current === latestRefresh) stale.value = true
+    if (current === latestRefresh) cannotCheck()
     throw cause
   })
   if (current === latestRefresh) heardList(next)
@@ -113,6 +150,9 @@ const refresh = async (credential: DeviceCredential | null): Promise<void> => {
   try {
     await ask(credential)
   } catch (cause) {
+    failures++
+    failedAt = Date.now()
+    schedule()
     if (isRefusal(cause)) confirmRefusal(credential)
     throw cause
   }
@@ -137,6 +177,9 @@ const forget = (): void => {
   stale.value = false
   refusal.value = null
   accessEndsAt = null
+  failures = 0
+  warned = false
+  stopSlowLook()
   if (aging) clearTimeout(aging)
   aging = null
   if (confirming) clearTimeout(confirming)
@@ -160,10 +203,14 @@ const watchers = new Set<Watcher>()
 let timer: ReturnType<typeof setTimeout> | null = null
 let lookedAt = 0
 
-const look = (): void => {
+const look = (onTimer = false): void => {
+  const unanswered = lookedAt > answeredAt
   lookedAt = Date.now()
   // Timers stand still while a phone sleeps, so the answer may have aged unnoticed.
-  if (list.value && lookedAt - answeredAt >= FRESH_FOR_MS) stale.value = true
+  if (list.value && lookedAt - answeredAt >= FRESH_FOR_MS) {
+    if (onTimer && unanswered) cannotCheck()
+    else checkingAgain()
+  }
   const credential = [...watchers].map(watcher => watcher.credential()).find(Boolean) ?? null
   // Best effort: the connection itself says when a room is gone.
   void refresh(credential).catch(() => undefined)
@@ -175,18 +222,21 @@ const schedule = (): void => {
   timer = null
   const wanted = [...watchers].map(watcher => watcher.every()).filter(every => every !== null)
   if (!wanted.length || document.visibilityState !== 'visible') return
-  const every = Math.min(...wanted)
+  const usual = Math.min(...wanted)
   const now = Date.now()
   // Asked for the moment access runs out too, so that it ends then and not up to a minute later.
   const ends = accessEndsAt !== null && accessEndsAt > lookedAt ? accessEndsAt : Infinity
   // The clock was set back: don't wait for it to catch up.
-  const due = lookedAt > now ? now : Math.min(lookedAt + every, ends)
-  timer = setTimeout(look, Math.max(0, due - now))
+  const next = failures === 1 ? Math.min(lookedAt + usual, failedAt + RETRY_MS)
+    : lookedAt + (failures ? Math.max(usual, REFRESH_MS) : usual)
+  const due = lookedAt > now ? now : Math.min(next, ends)
+  timer = setTimeout(() => look(true), Math.max(0, due - now))
 }
 
 const onVisibility = (): void => {
-  if (document.visibilityState === 'visible') look()
-  else schedule()
+  if (document.visibilityState === 'visible') return look()
+  stopSlowLook()
+  schedule()
 }
 
 /**

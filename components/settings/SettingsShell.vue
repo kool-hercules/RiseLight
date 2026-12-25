@@ -104,7 +104,8 @@ onMounted(async () => {
   poll = setInterval(() => {
     const inviteOpen = Boolean(family.invite.value && !family.inviteExpired.value)
     if (document.visibilityState !== 'visible' || !(inviteOpen || family.pending.value.length > 0)) return
-    if (!inviteOpen && Date.now() - askedAt < pollDelay(waitingSince, 0)) return
+    // Either way: the clock may have been set back.
+    if (!inviteOpen && Math.abs(Date.now() - askedAt) < pollDelay(waitingSince, 0)) return
     askedAt = Date.now()
     void family.refresh()
   }, 5000)

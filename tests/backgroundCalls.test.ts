@@ -16,6 +16,7 @@ import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFam
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseries, useNurseriesRefresh } from '../composables/useNurseries'
 import { MonitorApiError } from '../utils/monitorApi'
+import { presenceLabel } from '../utils/nurseryStatus'
 import { createDefaultSettings } from '../utils/settings'
 
 enableAutoUnmount(afterEach)
@@ -101,7 +102,7 @@ describe('the list of nurseries', () => {
     let answer!: (value: unknown) => void
     api.getNurseries.mockImplementation(() => new Promise(resolve => { answer = resolve }))
     await show(true)
-    expect(stale.value).toBe(true)
+    expect(stale.value).toBe('checking')
     answer(list())
     await flushPromises()
     expect(stale.value).toBe(false)
@@ -123,8 +124,105 @@ describe('the list of nurseries', () => {
     // Asked at once, and once more 5 seconds later.
     await pass(6_500)
     expect(useNurseries().refusal.value).toEqual({ deviceId: 'd' })
-    expect(await callsIn(api.getNurseries, 40_000)).toBe(0)
+    expect(await callsIn(api.getNurseries, 20_000)).toBe(0)
   })
+})
+
+describe('a check of the list that fails', () => {
+  const failing = () => api.getNurseries.mockRejectedValue(new TypeError('no network'))
+  beforeEach(async () => { await using(() => { useNurseriesRefresh(() => phone) }) })
+
+  it('is repeated within 30 seconds, then no more often than usual', async () => {
+    failing()
+    await pass(MINUTE)
+    expect(useNurseries().stale.value).toBe(true)
+    expect(await callsIn(api.getNurseries, 30_000)).toBe(1)
+    expect(await callsIn(api.getNurseries, 59_000)).toBe(0)
+    expect(await callsIn(api.getNurseries, HOUR)).toBe(60)
+    api.getNurseries.mockImplementation(async () => list())
+    await pass(MINUTE)
+    expect(useNurseries().stale.value).toBe(false)
+    // Once there was an answer, the next failure gets its early repeat again.
+    failing()
+    expect(await callsIn(api.getNurseries, MINUTE)).toBe(2)
+  })
+
+  it('delays losing access by half a minute, not a whole one', async () => {
+    api.getNurseries.mockRejectedValueOnce(new TypeError('no network')).mockRejectedValue(new MonitorApiError(401, 'no'))
+    await pass(94_000)
+    expect(useNurseries().refusal.value).toBeNull()
+    await pass(1_500)
+    expect(useNurseries().refusal.value).toEqual({ deviceId: 'd' })
+  })
+})
+
+describe('coming back to the page', () => {
+  const label = () => presenceLabel(useNurseries().list.value!.nurseries[0], useNurseries().stale.value)
+  const comeBack = async () => {
+    await show(false)
+    await pass(HOUR)
+    await show(true)
+  }
+  let other: Awaited<ReturnType<typeof using>>
+  beforeEach(async () => { other = await using(() => { useNurseriesRefresh(() => phone) }) })
+
+  it('says Checking… until the answer is here', async () => {
+    let answer!: (value: unknown) => void
+    api.getNurseries.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    await comeBack()
+    expect(label()).toBe('Checking…')
+    await pass(9_000)
+    expect(label()).toBe('Checking…')
+    answer(list())
+    await flushPromises()
+    expect(label()).toBe('On')
+    await pass(20_000)
+    expect(label()).toBe('On')
+  })
+
+  it('says it too when the list is needed again after a while without it', async () => {
+    other.unmount()
+    const every = ref<number | null>(null)
+    const wrapper = await using(() => { useNurseriesRefresh(() => phone, () => every.value) })
+    await pass(HOUR)
+    api.getNurseries.mockImplementation(() => new Promise(() => undefined))
+    every.value = MINUTE
+    await pass(1)
+    expect(label()).toBe('Checking…')
+    wrapper.unmount()
+  })
+
+  it('warns when that takes too long, and doesn\'t go back to Checking…', async () => {
+    api.getNurseries.mockImplementation(() => new Promise(() => undefined))
+    await comeBack()
+    await pass(10_000)
+    expect(label()).toBe('Can’t check right now')
+    await pass(MINUTE)
+    expect(label()).toBe('Can’t check right now')
+    await show(true)
+    expect(label()).toBe('Can’t check right now')
+  })
+
+  it('warns at once when it fails', async () => {
+    api.getNurseries.mockRejectedValue(new TypeError('no network'))
+    await comeBack()
+    expect(label()).toBe('Can’t check right now')
+  })
+
+  it('gives each return its own time to answer', async () => {
+    api.getNurseries.mockImplementation(() => new Promise(() => undefined))
+    await comeBack()
+    await pass(9_000)
+    await comeBack()
+    await pass(9_000)
+    expect(label()).toBe('Checking…')
+  })
+})
+
+it('a server that keeps saying no time is left is asked at most once a second', async () => {
+  api.getNurseries.mockImplementation(async () => list({ accessEndsInSeconds: 0 }))
+  await using(() => { useNurseriesRefresh(() => phone) })
+  expect(await callsIn(api.getNurseries, 3_000)).toBe(3)
 })
 
 describe('family invites', () => {
@@ -167,6 +265,9 @@ it('settings slow down for a request that waits all day, and rest while hidden',
   expect(await callsIn(api.getFamilyDevices, 4 * MINUTE)).toBe(48)
   await pass(2 * MINUTE)
   expect(await callsIn(api.getFamilyDevices, HOUR)).toBe(60)
+  // The clock is set back.
+  vi.setSystemTime(Date.now() - 2 * HOUR)
+  expect(await callsIn(api.getFamilyDevices, 10 * MINUTE)).toBeGreaterThanOrEqual(10)
   await show(false)
   expect(await callsIn(api.getFamilyDevices, HOUR)).toBe(0)
 })

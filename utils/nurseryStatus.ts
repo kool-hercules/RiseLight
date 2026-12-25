@@ -126,18 +126,21 @@ const ON_BUT: Record<Exclude<CaptureReport, 'ready'>, string> = {
   'camera-blocked': 'On · sound only, camera blocked'
 }
 
+/** What is known may be over: true if it couldn't be checked, 'checking' while the answer is on its way. */
+export type Staleness = boolean | 'checking'
+
 /**
  * Whether a nursery's device is on, as a phone shows it. Only "Ready" suggests
- * that it will stream, and only its own device can say that. `stale`: the last
- * check failed, so what is known may be over.
+ * that it will stream, and only its own device can say that.
  */
-export const presenceLabel = (nursery: Pick<Nursery, 'online' | 'lastSeenAt' | 'capture'>, stale = false, now = Date.now()): string => {
+export const presenceLabel = (nursery: Pick<Nursery, 'online' | 'lastSeenAt' | 'capture'>, stale: Staleness = false, now = Date.now()): string => {
+  if (stale === 'checking') return 'Checking…'
   if (stale || nursery.online === null) return 'Can’t check right now'
   if (nursery.online) return !nursery.capture ? 'On' : nursery.capture === 'ready' ? 'Ready' : ON_BUT[nursery.capture]
   return nursery.lastSeenAt ? `Off · last seen ${timeAgo(nursery.lastSeenAt, now)}` : 'Off'
 }
 /** Nothing is known to be wrong, but it can't promise either. */
-export const isUnsure = (nursery: Pick<Nursery, 'online' | 'capture'>, stale = false): boolean =>
+export const isUnsure = (nursery: Pick<Nursery, 'online' | 'capture'>, stale: Staleness = false): boolean =>
   !stale && nursery.online === true && nursery.capture === 'unsure'
-export const isReady = (nursery: Pick<Nursery, 'online' | 'capture'>, stale = false): boolean =>
+export const isReady = (nursery: Pick<Nursery, 'online' | 'capture'>, stale: Staleness = false): boolean =>
   !stale && nursery.online === true && nursery.capture === 'ready'
