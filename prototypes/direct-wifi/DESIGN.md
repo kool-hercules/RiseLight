@@ -151,6 +151,24 @@ The third direct phone was held to a smaller picture. This Mac encoded in softwa
 
 The iPhone was measured from decoded sound with its volume at zero, so nothing here shows sound coming out of a speaker, or a locked screen. The simulators' first sound took 9 to 21 seconds on the overloaded Mac, which says nothing about a phone. Chromium and Safari's engine also streamed sound and video directly in every combination tried.
 
+## First test on real devices
+
+December 24, 2026: a real iPad (Safari 18.5) sending to a real iPhone (Safari 27.2) over a home router, with the [Safari test](README.md#test-with-a-real-ipad-and-iphone). About two and a half minutes, shorter than planned.
+
+| | Result |
+|---|---|
+| Connected directly over the home Wi-Fi | yes, six times out of six |
+| First sound / first picture | 0.6 to 0.9 s / 0.6 to 0.8 s |
+| Round trip | 8 ms (worst 62); no lost sound packets |
+| Picture | up to 1280x720, about 14 frames a second |
+| Permissions beyond camera and microphone | none on either device |
+| Phone off the Wi-Fi for 24 s and 11 s | sound and picture came back by themselves, 0.8 s after the first attempt that got through |
+| Page hidden for 5 s | nothing missed |
+
+The iPad took 15 seconds to call the connection failed, so it can't be the one to notice that a phone has left.
+
+**Still open:** a phone locked for a minute or more, the alarm (Wi-Fi came back before its 30 seconds), holding for many minutes, the far end of the home, LiveKit taking over, and the native iPhone app.
+
 ## What only real devices can prove
 
 - Sound out of a locked iPhone's speaker for a whole night on the direct path, with calls, Siri and AirPods.
