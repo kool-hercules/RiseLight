@@ -1,6 +1,6 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
-import { accessChanged, wakeWaiting } from './_lib/connection'
+import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -26,7 +26,10 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 //     when the nursery was left behind in an old room;
 //   - every 15 minutes while any phone is connected, for a revoked phone whose
 //     room could not be closed at the time;
-//   - once a day regardless, to tidy up.
+//   - once a day regardless, to tidy up;
+//   - once an hour if any family uses the connection service, to tell it who
+//     may use each nursery, in case it missed a change. Not on every run, for
+//     the same reason.
 
 const EVERY_MINUTES = 5
 const CHECK_PHONES_MINUTES = 15
@@ -156,11 +159,10 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   const current = wrong.filter(({ nursery_id }) => nursery_id)
   if (current.length) await query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)])
   // Their connections to the connection service end too. That is not checked:
-  // the service was told when access was taken away, and what a sitter has from
-  // us ends by itself.
+  // sendAccess() repeats it.
   const [closed] = await Promise.all([
     closeRooms(closing),
-    ...current.map(({ nursery_id, household_id }) => accessChanged([household_id!], [nursery_id!])),
+    ...current.map(({ nursery_id, household_id }) => accessChanged({ households: [household_id!], nurseries: [nursery_id!] })),
     // An iPad that left LiveKit is called when a phone joins. If phones are
     // still without it, that call may never have arrived.
     wakeWaiting(roomsOf(connected).waiting.filter(room => !closing.has(room))).catch(error => {
@@ -171,12 +173,18 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   return { expired, closed: closing.size }
 }
 
-export default async (): Promise<void> => {
-  try {
-    await expireSitters()
-  } catch (error) {
-    console.error('Expiring sitters failed', error instanceof Error ? error.message : 'Unknown error')
-  }
+const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
+  console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
+})
+
+/** Neither part waits for the other, or fails with it. */
+export const runScheduled = async (now = new Date()): Promise<void> => {
+  await Promise.all([
+    logged('Expiring sitters', expireSitters(now)),
+    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined
+  ])
 }
+
+export default (): Promise<void> => runScheduled()
 
 export const config: Config = { schedule: '*/5 * * * *' }

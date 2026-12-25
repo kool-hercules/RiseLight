@@ -34,7 +34,7 @@ import dns from 'node:dns'
 import net from 'node:net'
 import { syncBuiltinESMExports } from 'node:module'
 import { record } from './record.mjs'
-// What goes wrong: what write, remove and read answer, and what is stored in place of what was asked.
+// What goes wrong: what write, remove and read answer, what is stored in place of what was asked, and a scope it misses out.
 const wrong = JSON.parse(process.env.TEST_NETLIFY ?? '{}')
 const stored = new Map(wrong.exists ? [['CONNECTION_SIGNING_KEY', {}], ['CONNECTION_SERVICE_URL', {}]] : [])
 const answer = (kind, body) => {
@@ -57,6 +57,8 @@ globalThis.fetch = async (url, { method, headers, body, redirect }) => {
     return new Response(null, { status: 204 })
   }
   const sent = [JSON.parse(body)].flat()[0]
+  if (wrong.spelling) sent.scopes = sent.scopes.map(scope => scope === 'post_processing' ? wrong.spelling : scope)
+  sent.scopes = sent.scopes.filter(scope => scope !== wrong.misses)
   if (typeof wrong.write !== 'number') stored.set(sent.key, { ...sent, ...(sent.is_secret && wrong.stores) })
   return wrong.write ? answer(wrong.write, body) : Response.json(sent)
 }
@@ -138,6 +140,29 @@ const failing = (netlify, args = []) => {
   return { ...result, removed: result.entries.some(({ request }) => request?.startsWith('DELETE')) }
 }
 
+test('warns not to deploy when a stop may have cost the site the key or address it was using', () => {
+  const warning = /Run this script again BEFORE any deploy/
+  for (const netlify of [{ write: 422 }, { write: 'unreachable' }, { stores: { scopes: ['builds'] } }]) {
+    assert.match(failing({ ...netlify, exists: true }).output, warning)
+    assert.doesNotMatch(failing(netlify).output, warning)
+  }
+})
+
+test('accepts either way Netlify spells its scopes', () => {
+  const { status, output } = send(['a-site', address], { netlify: { spelling: 'post-processing' } })
+  assert.equal(status, 0, output)
+})
+
+test('removes a value again if Netlify stored it for less than was asked', () => {
+  const stopped = (name, misses, args) => {
+    const { output, entries } = failing({ misses }, args)
+    assert.deepEqual(entries.filter(({ request }) => request?.startsWith('DELETE')).map(({ request }) => /env\/(\w+)/.exec(request)[1]), [name])
+    assert.match(output, new RegExp(`${name}: .*everywhere it is needed.*is not stored on Netlify`))
+  }
+  for (const scope of ['builds', 'runtime', 'post_processing']) stopped('CONNECTION_SERVICE_URL', scope)
+  for (const scope of ['builds', 'functions', 'runtime']) stopped('CONNECTION_SIGNING_KEY', scope, ['--also-builds'])
+})
+
 test('stops if Netlify will not keep the key out of builds, unless told that is fine', () => {
   const refused = failing({ write: 422 })
   assert.match(refused.output, /--also-builds.*not stored/s)
@@ -194,7 +219,7 @@ test('sends nothing to Netlify if Cloudflare fails, or with wrong arguments or n
     writeFileSync(join(signIn, 'config.json'), content)
     const result = send(['a-site', address])
     sentNothing(result)
-    assert.match(result.output, /keychain/)
+    assert.match(result.output, /NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login/)
     assert.ok(!result.output.includes(SIGN_IN) && !result.output.includes('SyntaxError'))
   }
   rmSync(signIn, { recursive: true })

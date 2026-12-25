@@ -52,7 +52,7 @@ export default endpoint(async (request, context) => {
     // costs the ones not concerned only a reconnection.
     const closed = await Promise.all([
       closeRooms(previousRooms),
-      accessChanged([current.household_id], () => nurseriesOf(current.household_id), context)
+      accessChanged({ households: [current.household_id], nurseries: () => nurseriesOf(current.household_id) }, context)
     ])
     return json({ revoked: true, disconnected: closed.every(Boolean) })
   }

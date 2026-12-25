@@ -7,9 +7,15 @@ also needs it in `DIRECT_HOUSEHOLDS`. That comes later, with its own steps; don'
 add either yet.
 
 It needs a free Cloudflare account with two-factor sign-in, and a Mac where the
-Netlify command line tool is signed in. A step below checks that. Don't use
-`netlify status` for it: it can offer to move the sign-in to the Mac's keychain,
-where the key script can't read it. If Netlify ever offers that, say no.
+Netlify command line tool is signed in **in its settings file**. By default it now
+keeps the sign-in in the Mac's keychain, where the key script can't read it. So
+sign in once with:
+
+```
+NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login
+```
+
+A step below checks that this worked.
 
 ## The owner's part
 
@@ -75,6 +81,11 @@ If it stops, read its last lines. If they say the key **may still be stored**, r
 the command they give before anything else, and check in Netlify's site settings
 that `CONNECTION_SIGNING_KEY` is gone. Then `send-keys` can be run again.
 
+If the site **was already using** a key or address, a stop can leave it with none.
+Nothing changes until its next deploy, so run `send-keys` again, and until it
+finishes **don't deploy the site or merge to `main`**. If a deploy does happen, the
+service is off and iPads use LiveKit until it is run again and deployed.
+
 Netlify may allow "Functions only" just on paid plans. If it refuses, the script
 stops and says so. The owner can then choose to add `--also-builds` to the end of
 the command. That lets production builds read the key too, and adds what Netlify
@@ -124,19 +135,28 @@ listed in [README.md](README.md#what-it-adds-in-netlify-calls).
 
 ## Switching a family off
 
-1. Open the live view on a phone and leave it open. This calls the iPad back to
+In two stages, so that nobody's access is changed unnoticed while a direct stream
+is still going. Netlify only uses a changed setting from its next production
+deploy.
+
+**First, direct streaming:**
+
+1. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` **only**, and start a
+   production deploy.
+2. Once it is live, reload RiseLight on the iPad. This ends any direct stream at
+   once. Without the reload one can go on for up to 12 hours: then wait that long
+   before the second stage.
+
+This is all it takes to switch off only direct streaming.
+
+**Then, the service:**
+
+3. Open the live view on a phone and leave it open. This calls the iPad back to
    LiveKit. Wait until there is picture and sound.
-2. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` and
-   `CONNECTION_HOUSEHOLDS`, and start a production deploy. Nothing changes before
-   that deploy is live.
-3. Once it is live, reload RiseLight on the iPad. This ends its connection to the
-   service and any direct stream. Then check picture and sound on the phone.
-
-Don't skip the reload. Without it a direct stream can go on for up to 12 hours,
-and removing someone from the family would not end theirs.
-
-To switch off only direct streaming, take the family out of `DIRECT_HOUSEHOLDS`
-alone and follow the same steps.
+4. Take the family out of `CONNECTION_HOUSEHOLDS` too, and start a production
+   deploy.
+5. Once it is live, reload RiseLight on the iPad, which ends its connection to the
+   service. Then check picture and sound on the phone.
 
 ## Going back to an earlier version
 
@@ -154,7 +174,8 @@ Families can stay switched on. The service accepts every public half it has, so
 the old and the new key both work during the change:
 
 1. Sign in as above, and run `send-keys` again. It gives the service the new half
-   first, then Netlify. The site goes on using the old one.
+   first, then Netlify. The site goes on using the old one. If it stops, run it
+   again before any deploy.
 2. Start a production deploy of the site. From then on it uses the new one. Direct
    streams may use LiveKit for a while, and iPads that are out of LiveKit go back
    to it once.
