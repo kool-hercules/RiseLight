@@ -166,6 +166,21 @@ final class SoundEvidenceTests: XCTestCase {
         XCTAssertFalse(night.evidence.isMicrophoneSilent(now: night.now))
     }
 
+    /// During a call sound still arrives, but nothing is decoded.
+    func testAMicrophoneIsNotCalledSilentWhileNothingIsDecoded() {
+        var night = Night()
+        night.run(20, bytes: 100, dBFS: quietRoom)
+        for _ in 0 ..< 60 {
+            night.run(1, bytes: 100, dBFS: nil)
+            XCTAssertFalse(night.evidence.isMicrophoneSilent(now: night.now))
+        }
+        // Afterwards it is judged afresh.
+        night.run(5, bytes: 100, dBFS: deadMicrophone)
+        XCTAssertFalse(night.evidence.isMicrophoneSilent(now: night.now))
+        night.run(6, bytes: 100, dBFS: deadMicrophone)
+        XCTAssertTrue(night.evidence.isMicrophoneSilent(now: night.now))
+    }
+
     /// Each room has its own evidence and timer, so a live one can't stand in
     /// for a dead one, nor its recovery end the other's alarm.
     func testTwoRoomsAreJudgedApart() {

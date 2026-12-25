@@ -222,16 +222,27 @@ final class NurseryAudioController: NSObject {
         end(room)
     }
 
-    private func end(_ room: RoomMonitor) {
+    private func end(_ room: RoomMonitor, reports: Bool = true) {
         guard rooms.contains(where: { $0 === room }) else { return }
         if rooms.count == 1 {
-            teardown()
+            teardown(reports: reports)
             return
         }
         rooms.removeAll { $0 === room }
         room.end()?.leave()
         stopAlarm(for: room)
         renameWatchdog()
+        if reports { reportStopped(room) }
+    }
+
+    /// Nobody listens to this room any more, whoever asked for that: the app
+    /// must not go on showing it as heard.
+    private func reportStopped(_ room: RoomMonitor) {
+        guard room.isAlongside else { return }
+        onStatus?(RoomStatus(
+            muted: room.status.muted, notificationsAllowed: room.status.notificationsAllowed,
+            nurseryId: room.nurseryId, nurseryName: room.name, sound: .init()
+        ))
     }
 
     /// The app has reason to think the room was removed: leave it and ask the
@@ -425,10 +436,11 @@ final class NurseryAudioController: NSObject {
         if isAlarming, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
         // Backs off on its own: rejoining cannot fix an engine that can't run,
         // and the drop alarm already tells the parent.
-        let playing = rooms.filter(\.needsPlayout)
-        if playoutRestarts.update(expected: !playing.isEmpty, running: playout.isRunning, now: now) {
+        if playoutRestarts.update(expected: rooms.contains(where: \.needsPlayout), running: playout.isRunning, now: now) {
             activatePlaybackSession()
-            playing.forEach { $0.connect() }
+            // Also one that is reconnecting: what it still holds would keep the
+            // stopped engine from being replaced.
+            rooms.forEach { $0.connect() }
             return
         }
         rooms.forEach { $0.rejoinIfNothingArrives(interrupted: false) }
@@ -661,7 +673,8 @@ final class NurseryAudioController: NSObject {
     /// other apps) and leaves it in the light-sound category; `start` skips it
     /// because it takes the session again right away. A no-op when nothing is
     /// running, so a repeated stop cannot cancel a release still in progress.
-    private func teardown(restoreSession: Bool = true) {
+    /// `reports: false` is for callers that say more about the rooms themselves.
+    private func teardown(restoreSession: Bool = true, reports: Bool = true) {
         guard account != nil else { return }
         idle = status
         generation += 1
@@ -690,6 +703,7 @@ final class NurseryAudioController: NSObject {
         } else {
             old.forEach { $0.leave() }
         }
+        if reports { ended.forEach(reportStopped) }
     }
 }
 
@@ -719,7 +733,7 @@ extension NurseryAudioController: RoomMonitorHost {
         UserDefaults.standard.removeObject(forKey: Self.knownRoomsKey)
         let last = status
         let ended = rooms
-        teardown()
+        teardown(reports: false)
         let refused = RoomStatus(muted: last.muted, accessRemoved: true, notificationsAllowed: last.notificationsAllowed)
         if ended.contains(where: \.isAlongside) { idle = refused } else { setIdle(refused) }
         for room in ended where room.isAlongside {
@@ -749,7 +763,7 @@ extension NurseryAudioController: RoomMonitorHost {
         UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)
         let last = room.status
         let name = name ?? (room.isAlongside ? room.name : nil)
-        end(room)
+        end(room, reports: false)
         let removed = RoomStatus(
             muted: last.muted, nurseryRemoved: true, notificationsAllowed: last.notificationsAllowed,
             nurseryId: removedId, nurseryName: name, sound: room.isAlongside ? .init() : nil

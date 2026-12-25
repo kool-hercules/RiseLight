@@ -26,9 +26,10 @@ public struct SoundEvidence: Equatable {
     /// Bytes at the last look, by stream. Kept for streams that went away: one
     /// that returns with the count it left with has delivered nothing.
     private var received: [String: UInt64] = [:]
-    private var firstArrival: TimeInterval?
     private var lastArrival: TimeInterval?
     private var lastLiveSound: TimeInterval?
+    /// Since when everything that arrived was decoded, and was digital silence.
+    private var silentSince: TimeInterval?
 
     public init() {}
 
@@ -41,14 +42,21 @@ public struct SoundEvidence: Equatable {
     ///     volume or mute on this phone; nil if nothing was decoded.
     public mutating func record(received: [String: UInt64], level: Double?, now: TimeInterval) {
         for (stream, bytes) in received {
-            if bytes > self.received[stream, default: 0] {
-                lastArrival = now
-                if firstArrival == nil { firstArrival = now }
-            }
+            if bytes > self.received[stream, default: 0] { lastArrival = now }
             self.received[stream] = bytes
         }
         // Without arriving audio the level is only what the decoder made up.
-        if let level, level > Self.microphoneFloor, isArriving(now: now) { lastLiveSound = now }
+        // And without decoding (a call stops it) nothing is known of the microphone.
+        guard let level, isArriving(now: now) else {
+            silentSince = nil
+            return
+        }
+        if level > Self.microphoneFloor {
+            lastLiveSound = now
+            silentSince = nil
+        } else if silentSince == nil {
+            silentSince = now
+        }
     }
 
     public func isArriving(now: TimeInterval) -> Bool {
@@ -59,11 +67,11 @@ public struct SoundEvidence: Equatable {
         lastLiveSound.map { now - $0 <= Self.microphoneWindow } ?? false
     }
 
-    /// Sound arrives, but it has been long enough to say that the microphone is
-    /// dead. Unlike `isMicrophoneAlive`, not true of one that is still unknown.
+    /// Only digital silence has arrived for long enough to call the microphone
+    /// dead. Unlike `!isMicrophoneAlive`, not true of one that is unknown.
     public func isMicrophoneSilent(now: TimeInterval) -> Bool {
-        guard isArriving(now: now), !isMicrophoneAlive(now: now), let firstArrival else { return false }
-        return now - firstArrival > Self.microphoneWindow
+        guard isArriving(now: now), !isMicrophoneAlive(now: now), let silentSince else { return false }
+        return now - silentSince >= Self.microphoneWindow
     }
 
     /// A new connection has to prove itself afresh.

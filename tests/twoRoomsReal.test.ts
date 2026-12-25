@@ -72,8 +72,9 @@ vi.mock('../utils/monitorApi', async original => ({
 
 const phone = { deviceId: 'phone', secret: 's', role: 'member', monitorId: 'm', householdId: 'h', displayName: 'Phone' }
 const credential = ref<typeof phone | null>(phone)
+const clearCredential = vi.fn()
 vi.mock('../composables/useMonitorCredential', () => ({
-  useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined, save: vi.fn(), clear: vi.fn() })
+  useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined, save: vi.fn(), clear: clearCredential })
 }))
 vi.mock('../composables/useMonitorFamily', () => ({
   useMonitorFamily: () => ({ busy: ref(false), pending: ref([]), devices: ref([]), error: ref(null), refresh: vi.fn(), forget: vi.fn() })
@@ -430,6 +431,50 @@ describe('two rooms with real viewers', () => {
       expect(tile(page, 'Leo').get('[role=alert]').text()).toContain('Leo was removed')
       expect(status(page, 'Maya')).toBe('Live')
       expect(native.stop).not.toHaveBeenCalledWith({ nurseryId: 'maya' })
+    })
+
+    describe('leaving the family', () => {
+      const leave = async (page: Page) => {
+        await press(page, 'Leave this family')
+        await press(page, 'Leave')
+      }
+      // As native does: everything ends, and each room says so.
+      const endAll = async (options?: { nurseryId: string }) => {
+        for (const id of options ? [options.nurseryId] : ['maya', 'leo']) native.emit(about(id, { state: 'stopped', heard: false, nurseryPresent: false }))
+      }
+      beforeEach(() => { native.stop.mockImplementation(endAll as never) })
+      afterEach(() => { native.stop.mockImplementation(async () => undefined); clearCredential.mockReset() })
+
+      it('that fails starts both rooms again, as they were', async () => {
+        const page = await openBoth()
+        await press(page, 'Leo')
+        let fail = (_: Error): void => undefined
+        clearCredential.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+        native.start.mockClear()
+        await leave(page)
+        // Nothing listens while the phone is still trying.
+        for (const name of ['Maya', 'Leo']) expect(tile(page, name).get('[role=alert]').text()).toBe(`${name}: not listening`)
+        expect(starts()).toEqual([])
+        fail(new Error('keychain busy'))
+        await pass(500)
+        expect(page.text()).toContain('Could not leave this family')
+        expect(starts()).toEqual([
+          expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }),
+          expect.objectContaining({ nurseryId: 'leo', alongside: true, muted: false })
+        ])
+        for (const name of ['Maya', 'Leo']) expect(tile(page, name).find('[role=alert]').exists()).toBe(false)
+        expect(summary(page)).toBe('Hearing Leo only')
+      })
+
+      it('that works leaves nothing playing', async () => {
+        const page = await openBoth()
+        clearCredential.mockImplementationOnce(async () => { credential.value = null })
+        native.start.mockClear()
+        await leave(page)
+        await pass(5_000)
+        expect(page.find('.room-tile').exists()).toBe(false)
+        expect(native.start).not.toHaveBeenCalled()
+      })
     })
 
     it('has native look again at the one room the server says is gone', async () => {

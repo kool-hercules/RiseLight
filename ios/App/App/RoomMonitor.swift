@@ -418,7 +418,8 @@ final class RoomMonitor {
         }
         if var sound = status.sound {
             sound.isHeard = heard
-            sound.isMicrophoneSilent = snapshot != nil && evidence.isMicrophoneSilent(now: now)
+            // Nor can its microphone be judged then.
+            sound.isMicrophoneSilent = snapshot != nil && !host.isInterrupted && evidence.isMicrophoneSilent(now: now)
             if heard { sound.wasHeardBefore = true }
             status.sound = sound
         }

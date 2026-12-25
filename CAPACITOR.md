@@ -110,7 +110,9 @@ native apps are an additional target that reuses 100% of it.
   warnings about the whole phone name every room. `stop`, `recheck` and
   `setMuted` take a `nurseryId` to mean one room, `statusChange` reports each room
   with `alongside` and its `nurseryId`, and `start` without `alongside` goes back to
-  a single room, which works as it always did. A room's sound comes from a
+  a single room, which works as it always did. A room that is no longer listened
+  to, for whatever reason, is reported once more as `stopped`, so that its tile
+  can't go on saying Live. A room's sound comes from a
   `RoomSoundSource` (`RoomSoundSource.swift`), today always LiveKit;
   `RoomMonitor.makeSource` is the only place that picks one.
 - **Background sound** (a toggle in the parent's bottom toolbar, native iOS
@@ -327,7 +329,7 @@ but it plays through the Mac, so locked audio and calls need a real phone.
 ### Checking the alarm
 
 `ios/alarm-check` runs the real app in a simulator of its own against a local
-LiveKit server and a made-up nursery (`brew install livekit`, and `npx
+LiveKit server for each room and made-up nurseries (`brew install livekit`, and `npx
 playwright install chromium`; a VPN on the Mac is fine). The alarm plays on the
 Mac's speakers for a second.
 
@@ -347,11 +349,11 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
 | `rules` | Mute, switching, naming, nursery mute, Background sound off, removal |
 | `two-rooms` | One of two dies, then the other; one returns; choosing what to hear; removal. Checks each room's alarm, the sound and the notifications, and that the live room is heard without a break |
-| `two-rooms-changes` | Closing and opening one of two, a room that is off, back to one room |
-| `two-rooms-shared` | What rooms share: the network, the audio engine, calls |
+| `two-rooms-changes` | Closing and opening one of two, a room that is off, back to one room. Checks that every room that ends is reported as stopped |
+| `two-rooms-shared` | What rooms share: the network, the audio engine (also while one room is reconnecting), calls |
 | `two-rooms-background` | Both alarms with the app in the background, and Background sound off |
 | `two-rooms-quiet 36` | Two silent rooms, half of the time in the background, then one is lost |
-| `two-rooms-page` | The real monitor page with two rooms. Needs `WEB`, below |
+| `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
 
 `two-rooms-page` needs a web build that talks to the check's own server:
 

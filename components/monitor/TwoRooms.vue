@@ -56,6 +56,8 @@ const summary = computed(() => hearingSummary(report.value))
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
 // Straight from the tap, while the browser still counts it as one.
 const enableAudio = (): void => { for (const tile of tiles.value) void tile.enableAudio() }
+// Native sound was stopped for every room, and is wanted after all.
+defineExpose({ listenAgain: enableAudio })
 const choose = (choice: SoundChoice): void => {
   sound.value = choice
   enableAudio()

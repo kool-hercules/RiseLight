@@ -42,6 +42,7 @@ const inviteText = ref('')
 // watches one room, has none.
 const nurseries = useNurseries()
 const twoRooms = useTwoRooms()
+const twoRoomsView = ref<InstanceType<typeof TwoRooms> | null>(null)
 const roomCount = computed(() => nurseries.list.value?.nurseries.length ?? 0)
 const canSeeTwo = computed(() => twoRoomsAvailable() && roomCount.value > 1)
 const seeTwo = (): void => {
@@ -267,6 +268,9 @@ const leaveFamily = async (): Promise<void> => {
     // The stored secret could not be removed, so this device is still in the
     // family. Say so where the user asked to leave, for another try.
     leaveError.value = 'Could not leave this family. Try again.'
+    // Leaving stopped native sound for every room. `viewer` sees to its own;
+    // two rooms on screen each have to start theirs again.
+    if (viewer.nativeAudio) twoRoomsView.value?.listenAgain()
     return
   }
   twoRooms.forget()
@@ -384,6 +388,7 @@ onBeforeUnmount(() => {
         </filter>
       </svg>
       <TwoRooms
+        ref="twoRoomsView"
         v-if="twoRooms.rooms.value"
         :credential="viewer.credential.value"
         :rooms="twoRooms.rooms.value"

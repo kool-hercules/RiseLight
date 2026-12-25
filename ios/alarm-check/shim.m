@@ -3,6 +3,7 @@
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
+#import <netinet/in.h>
 #import <objc/runtime.h>
 #import <sys/socket.h>
 #import <unistd.h>
@@ -11,14 +12,25 @@
 // vanish. ICE, DTLS, RTCP and signaling still get through, so everything stays
 // connected and subscribed. While the same name with "-udp" exists, everything
 // over UDP vanishes: a network that lets nothing but signaling through. TCP is
-// read with recv(), which this leaves alone.
+// read with recv(), which this leaves alone. With "-udp-<port>", only what comes
+// from that port: each room's LiveKit server has its own.
 static const char *dropFlag, *udpFlag;
 
-static BOOL dropped(int fd, const uint8_t *packet, ssize_t length) {
+static int portOf(const struct sockaddr *from) {
+    if (!from) return 0;
+    if (from->sa_family == AF_INET) return ntohs(((const struct sockaddr_in *)from)->sin_port);
+    if (from->sa_family == AF_INET6) return ntohs(((const struct sockaddr_in6 *)from)->sin6_port);
+    return 0;
+}
+
+static BOOL dropped(int fd, const uint8_t *packet, ssize_t length, const struct sockaddr *from) {
     int type = 0;
     socklen_t size = sizeof type;
     if (!dropFlag || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_DGRAM) return NO;
     if (access(udpFlag, F_OK) == 0) return YES;
+    char room[1024];
+    snprintf(room, sizeof room, "%s-%d", udpFlag, portOf(from));
+    if (access(room, F_OK) == 0) return YES;
     // RTP version 2 and not RTCP (RFC 5761).
     if (length < 12 || packet[0] >> 6 != 2 || (packet[1] >= 192 && packet[1] <= 223)) return NO;
     return access(dropFlag, F_OK) == 0;
@@ -38,7 +50,7 @@ static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
         message->msg_namelen = nameLength;
         message->msg_controllen = controlLength;
         ssize_t length = recvmsg(fd, message, flags);
-        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length)) return length;
+        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length, message->msg_name)) return length;
     }
 }
 
