@@ -12,7 +12,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
-  captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS
+  canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS
 } from '../utils/capturePermission'
 
 const SAFARI = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
@@ -142,4 +142,22 @@ it('asks iOS itself in the app, whatever worked before', async () => {
   expect(await capturePermission()).toBe('blocked')
   native.answer = { camera: 'granted', microphone: 'prompt' }
   expect(await capturePermission()).toBe('ask')
+})
+
+it('knows of each device by itself whether trying again can ask anything', async () => {
+  const each = (camera: string, microphone: string) => vi.spyOn(navigator.permissions, 'query')
+    .mockImplementation(async ({ name }) => ({ state: name === 'camera' as PermissionName ? camera : microphone }) as PermissionStatus)
+  const quiet = async () => [await canOpenQuietly('video'), await canOpenQuietly('audio')]
+  browser(CHROME)
+  each('denied', 'granted')
+  expect(await quiet()).toEqual([false, true])
+  each('granted', 'prompt')
+  expect(await quiet()).toEqual([true, false])
+  // Safari says granted when it would ask.
+  browser(SAFARI)
+  each('granted', 'granted')
+  expect(await quiet()).toEqual([false, false])
+  native.platform = 'ios'
+  native.answer = { camera: 'denied', microphone: 'granted' }
+  expect(await quiet()).toEqual([false, true])
 })

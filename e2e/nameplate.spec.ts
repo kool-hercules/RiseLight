@@ -14,6 +14,7 @@ const STATUSES = ([
   {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null }, { phones: 0 }, { setUp: false },
   { connection: 'offline' }, { connection: 'reconnecting' }, { connection: 'connecting' }, { capture: 'ask' }, { viewerCount: 1 },
   { asking: true }, { capture: 'blocked' }, { failed: true }, { failed: true, viewerCount: 1 },
+  { failed: true, cameraOnly: true, viewerCount: 1 }, { capture: 'blocked', cameraRefused: true, viewerCount: 1 },
   { connection: 'error', error: 'This device no longer has access to the monitor' }
 ] as Partial<NurseryStatusInput>[]).map(change => nurseryStatus({ ...working, ...change }))
 

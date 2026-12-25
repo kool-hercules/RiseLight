@@ -144,7 +144,7 @@ export interface Nursery {
   /** When its device last proved it was there. Absent from older servers. */
   lastSeenAt?: string | null
   /** What its device says about its camera and microphone; null when it doesn't say. */
-  capture?: 'ready' | 'unsure' | 'ask' | 'blocked' | 'failed' | null
+  capture?: 'ready' | 'unsure' | 'ask' | 'blocked' | 'failed' | 'camera' | 'camera-blocked' | null
 }
 
 /** POST /nurseries/:id { identify } */

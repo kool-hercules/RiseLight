@@ -157,6 +157,11 @@ watch([silent, () => viewer.nurseryId.value], ([isSilent]) => {
 const soundNotice = computed(() => {
   if (!noSound.value) return nativeAudioNotice.value
   const name = viewer.nurseryName.value ?? 'the nursery'
+  // Known to be only the camera, and the sound does arrive here.
+  if (viewer.nativeAudio ? viewer.nativeStatus.value?.state === 'connected' && !viewer.nativeStatus.value.alerting : viewer.soundAvailable.value) {
+    if (viewer.nurseryCapture.value === 'camera-blocked') return `${name}: the camera is blocked. The sound goes on.`
+    if (viewer.nurseryCapture.value === 'camera') return `${name}: the camera stopped. The sound goes on.`
+  }
   // The nursery says one of them has stopped, but not which: a frozen picture
   // and a silent track both still arrive here.
   return viewer.nativeAudio || viewer.soundAvailable.value ? `${name}: camera or microphone stopped. You may hear nothing.` : `No sound from ${name}`

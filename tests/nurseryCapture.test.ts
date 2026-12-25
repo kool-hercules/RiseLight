@@ -373,6 +373,7 @@ describe('the nursery with direct streaming on', () => {
     room.emit('join')
     await vi.waitFor(() => expect(publisher.capture.value).toBe('blocked'))
     expect(publisher.failed.value).toBe(false)
-    expect(hardware.on()).toEqual([])
+    // The microphone is still wanted: the room is heard.
+    expect(hardware.on()).toEqual(['audio'])
   })
 })

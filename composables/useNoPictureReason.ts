@@ -34,6 +34,12 @@ export const useNoPictureReason = (room: {
     if (room.nurseryCapture.value === 'ask' || room.nurseryCapture.value === 'blocked') {
       return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
     }
+    if (room.nurseryCapture.value === 'camera-blocked') {
+      return { title: `No picture from ${name}`, detail: 'Its camera is blocked, but its microphone is working. On that device, tap the screen, then tap Allow camera and microphone.' }
+    }
+    if (room.nurseryCapture.value === 'camera') {
+      return { title: `No picture from ${name}`, detail: "Its camera isn't working, but its microphone is. Check that device." }
+    }
     if (room.nurseryCapture.value === 'failed') {
       return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
     }

@@ -6,9 +6,10 @@ import type { FamilyDevice, MonitorConnectionState, Nursery } from '../types/mon
  * has to tap Allow first, 'blocked' they were refused.
  */
 export type CapturePermission = 'ready' | 'unsure' | 'ask' | 'blocked'
-/** What a waiting phone is told: also 'failed', for one that is busy, broken or being retried. */
-export type CaptureReport = CapturePermission | 'failed'
-const REPORTS: readonly unknown[] = ['ready', 'unsure', 'ask', 'blocked', 'failed'] satisfies CaptureReport[]
+/** What a waiting phone is told: also 'failed', for one that is busy, broken or being retried. 'camera' and
+ * 'camera-blocked': only the camera failed, or was refused, and the sound goes on. */
+export type CaptureReport = CapturePermission | 'failed' | 'camera' | 'camera-blocked'
+const REPORTS: readonly unknown[] = ['ready', 'unsure', 'ask', 'blocked', 'failed', 'camera', 'camera-blocked'] satisfies CaptureReport[]
 export const captureReport = (value: unknown): CaptureReport | null => REPORTS.includes(value) ? value as CaptureReport : null
 
 /** What a nursery device says of itself to the server, in its LiveKit attributes. */
@@ -44,6 +45,10 @@ export interface NurseryStatusInput {
   asking?: boolean
   /** They would not open the last time, or stopped, for another reason than permission. */
   failed?: boolean
+  /** That was only the camera: the microphone goes on. */
+  cameraOnly?: boolean
+  /** Only the camera was refused: the microphone goes on. */
+  cameraRefused?: boolean
   /** Phones that can watch it; null until known. */
   phones: number | null
   /** What went wrong, from the publisher. */
@@ -69,7 +74,12 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
   if (connection === 'offline') return attention('No internet', 'Nobody can watch until it is back.')
   if (input.asking) return attention('Tap Allow', 'The camera or microphone is waiting for an answer on this screen.')
+  const soundOnly = viewerCount > 0 ? 'Parents have sound, but no picture. ' : ''
+  if (input.capture === 'blocked' && input.cameraRefused) return attention('Camera blocked', `${soundOnly}Tap, then tap Allow camera and microphone.`)
   if (input.capture === 'blocked') return attention('Camera or microphone blocked', 'Tap, then tap Allow camera and microphone.')
+  if (input.failed && input.cameraOnly) {
+    return attention('Camera failed', `${soundOnly}Tap, then tap Try camera and microphone.`)
+  }
   if (input.failed) {
     return attention('Camera or microphone failed', `${viewerCount > 0 ? 'A parent may have no picture or sound. ' : ''}Tap, then tap Try camera and microphone.`)
   }
@@ -111,7 +121,9 @@ const ON_BUT: Record<Exclude<CaptureReport, 'ready'>, string> = {
   unsure: 'On · camera not confirmed yet',
   ask: 'On · needs camera permission',
   blocked: 'On · needs camera permission',
-  failed: 'On · camera or microphone failed'
+  failed: 'On · camera or microphone failed',
+  camera: 'On · sound only, camera failed',
+  'camera-blocked': 'On · sound only, camera blocked'
 }
 
 /**

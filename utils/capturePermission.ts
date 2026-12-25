@@ -132,7 +132,20 @@ export const capturePermission = async (now = Date.now()): Promise<CapturePermis
  * earlier refusal doesn't matter here: where the permission really lasts, it
  * was a passing one.
  */
-export const canOpenQuietly = async (): Promise<boolean> => await askBrowser(Date.now()) === 'ready'
+export const canOpenQuietly = async (kind?: 'audio' | 'video'): Promise<boolean> => {
+  const both = await askBrowser(Date.now()) === 'ready'
+  if (both || !kind) return both
+  // The other one may be refused while this one is fine.
+  const name = kind === 'video' ? 'camera' : 'microphone'
+  try {
+    if (usesNativeMonitorAudio()) return (await MonitorAudio.getCapturePermission())[name] === 'granted'
+    if (Capacitor.isNativePlatform()) return false
+    const { state } = await navigator.permissions.query({ name: name as PermissionName })
+    return state === 'granted' && (!isWebKit() || recall().lasting)
+  } catch {
+    return false
+  }
+}
 
 const isStandalone = (): boolean =>
   (navigator as { standalone?: boolean }).standalone === true || window.matchMedia?.('(display-mode: standalone)').matches === true

@@ -34,6 +34,8 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   // It knows better than this phone can guess. Any sound still arriving is
   // shown next to this, not instead of it.
   if (facts.capture === 'ask' || facts.capture === 'blocked') return { label: 'Needs camera permission', tone: 'bad' }
+  if (facts.capture === 'camera-blocked') return { label: 'Camera blocked', tone: 'bad' }
+  if (facts.capture === 'camera') return { label: 'Camera failed', tone: 'bad' }
   if (facts.capture === 'failed') return { label: 'Camera or microphone failed', tone: 'bad' }
   if (facts.sound) {
     if (facts.picture === 'frozen') return { label: 'Picture frozen', tone: 'bad' }

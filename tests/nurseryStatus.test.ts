@@ -22,6 +22,19 @@ describe('what a nursery says about itself', () => {
     }
   })
 
+  it('names the camera alone while the room is still heard', () => {
+    expect(say({ failed: true, cameraOnly: true, viewerCount: 1 })).toMatchObject({ tone: 'attention', title: 'Camera failed' })
+    expect(say({ failed: true, cameraOnly: true, viewerCount: 1 }).detail).toContain('Parents have sound')
+    expect(say({ failed: true, viewerCount: 1 }).title).toBe('Camera or microphone failed')
+    expect(presenceLabel({ online: true, lastSeenAt: null, capture: 'camera' })).toBe('On · sound only, camera failed')
+    expect(decodeCapture(encodeCapture('camera'))).toBe('camera')
+    const refused = { capture: 'blocked', cameraRefused: true } as const
+    expect(say({ ...refused, viewerCount: 1 })).toEqual({ tone: 'attention', title: 'Camera blocked', detail: 'Parents have sound, but no picture. Tap, then tap Allow camera and microphone.' })
+    expect(say(refused).detail).not.toContain('Parents have')
+    expect(presenceLabel({ online: true, lastSeenAt: null, capture: 'camera-blocked' })).toBe('On · sound only, camera blocked')
+    expect(decodeCapture(encodeCapture('camera-blocked'))).toBe('camera-blocked')
+  })
+
   it('says "not sure yet", not that something is wrong, while it cannot promise', () => {
     for (const unknown of [{ capture: 'unsure' }, { phones: null }] as Partial<NurseryStatusInput>[]) expect(say(unknown).tone).toBe('unsure')
     expect(say({ capture: 'unsure' }).title).toBe('Camera not confirmed yet')
