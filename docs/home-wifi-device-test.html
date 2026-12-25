@@ -35,6 +35,8 @@ const YES = ['Yes', 'No']
 const core = [
   { title: 'Get ready', minutes: 0, todo: [
     'Keep watching the baby another way during this test.',
+    'VPN off on the phone and the iPad. With a VPN on, they may never find each other on the Wi-Fi.',
+    'If the iPad has mobile data, turn it off. Otherwise the step without the internet proves nothing.',
     'iPad: plugged in, on the home Wi-Fi, RiseLight open with the nursery monitor on.',
     'Put a radio or a talking video beside the iPad, so silence is easy to notice.',
     'iPhone: home Wi-Fi and mobile data on. In Safari open RiseLight, choose the room and turn the sound on. Leave the page open once, close it, and open it again.',
@@ -63,7 +65,7 @@ const core = [
     'Press Start, then turn on Airplane Mode and make sure Wi-Fi is off too. Go back to RiseLight and wait. Do not stop the alarm yet.'
   ], ask: [['The alarm rang after about', ['30 s', '40 to 60 s', 'Longer', 'It never rang'], ['Longer', 'It never rang']], ['Would it wake you?', YES, ['No']]] },
   { title: 'The alarm ends', minutes: 2, todo: ['Press Start, then turn Airplane Mode off and Wi-Fi on. Do not touch the alarm.'],
-    ask: [['The alarm stopped by itself once the nursery could be heard', ['Yes', 'Stopped too early', 'Went on'], ['Stopped too early']], ['That took', ['Under 15 s', '15 to 60 s', 'Longer']]] },
+    ask: [['Did the sound of the room come back?', YES, ['No']], ['The alarm stopped by itself once the nursery could be heard', ['Yes', 'Stopped too early', 'Went on'], ['Stopped too early', 'Went on']], ['That took', ['Under 15 s', '15 to 60 s', 'Longer']]] },
   { title: 'The camera goes off', minutes: 1, todo: ['Make sure nobody else is watching. Press Start, then close the RiseLight page on the phone.', 'Watch the green or orange dot at the top of the iPad screen.'],
     ask: [['The dot went out', ['Within 15 s', 'Later', 'Still on'], ['Still on']]] }
 ]
@@ -105,7 +107,7 @@ const more = [
 ]
 const steps = [...core, ...more]
 
-const KEY = 'riselight-home-wifi-test-2'
+const KEY = 'riselight-home-wifi-test-3'
 const fresh = () => ({ at: 0, begun: null, runs: steps.map(() => ({ restarts: 0, answers: [], note: '', started: null, ended: null, done: false })) })
 let state = fresh()
 try { state = JSON.parse(localStorage.getItem(KEY)) || state } catch { /* Then it lasts until the page closes. */ }
