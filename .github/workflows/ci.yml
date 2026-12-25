@@ -134,7 +134,7 @@ jobs:
         run: npm run test:live
 
       - name: Bundles without an account
-        run: npx wrangler deploy --dry-run
+        run: npm run wrangler -- deploy --dry-run
 
   # Pure Swift logic behind the iOS parent's native audio (drop alarm timer,
   # reconnect backoff, media-token handling). The runner image ships Swift.

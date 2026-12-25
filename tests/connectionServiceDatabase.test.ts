@@ -2,6 +2,9 @@
 // monitorDatabase.test.ts) and a stand-in for the service. The service has its
 // own tests in services/connection.
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useQueryForTests, type Query } from '../netlify/functions/_lib/db'
@@ -26,6 +29,7 @@ interface Device { id: string; secret: string; household: string; nursery: strin
 
 let pool: pg.Pool
 let ip = 0
+const realFetch = globalThis.fetch
 const queries = vi.fn<(text: string) => void>()
 const service = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
 
@@ -203,23 +207,34 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     expect(service).not.toHaveBeenCalled()
   })
 
-  it.each<[string, () => Promise<Response>, number]>([
-    ['answers with an error', async () => new Response(null, { status: 500 }), 500],
-    ['refuses the connection', async () => { throw new Error('refused') }, 500],
-    ['never answers', () => new Promise(() => undefined), 2600]
-  ])('still gives the phone its token when the service %s, after trying twice', async (_, behave, limit) => {
+  // A real server and the real fetch, so only our own time limit can end a call that hangs.
+  it.each<[string, (reply: ServerResponse) => unknown, number, number]>([
+    ['answers with an error', reply => reply.writeHead(500).end(), 0, 500],
+    ['drops the connection', reply => reply.destroy(), 0, 500],
+    ['never answers', () => undefined, 1900, 2600],
+    ['starts its answer and never finishes', reply => reply.writeHead(200, { 'content-type': 'application/json' }).write('{"connectedDevice":'), 1900, 2600]
+  ])('still gives the phone its token when the service %s, after trying twice', async (_, behave, least, most) => {
     const nursery = await newNursery()
     const phone = await newPhone(nursery)
     switchOn(nursery.household)
-    service.mockImplementation((_url, { signal }) => Promise.race([behave(), new Promise<never>((_resolve, reject) => {
-      signal!.addEventListener('abort', () => reject(signal!.reason))
-    })]))
-    const started = performance.now()
-    const response = await call(mediaToken, '/media-token', {}, phone)
-    expect(performance.now() - started).toBeLessThan(limit)
-    expect(response.status).toBe(200)
-    expect(await response.json()).toHaveProperty('token')
-    expect(service).toHaveBeenCalledTimes(2)
+    let calls = 0
+    const server = createServer((_request, reply) => { calls++; behave(reply) }).listen(0, '127.0.0.1')
+    try {
+      await once(server, 'listening')
+      vi.stubEnv('CONNECTION_SERVICE_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+      vi.stubGlobal('fetch', realFetch)
+      const started = performance.now()
+      const response = await call(mediaToken, '/media-token', {}, phone)
+      const took = performance.now() - started
+      expect(took).toBeGreaterThanOrEqual(least)
+      expect(took).toBeLessThan(most)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toHaveProperty('token')
+      expect(calls).toBe(2)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
   })
 
   it('still gives the phone its token when the settings are wrong', async () => {

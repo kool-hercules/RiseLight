@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "wrangler": "node node_modules/wrangler/bin/wrangler.js",
     "keys": "node scripts/keys.mjs",
     "send-keys": "node scripts/send-keys.mjs",
     "test": "vitest run",

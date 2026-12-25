@@ -37,15 +37,18 @@ right Node, because Wrangler does not start on Node 23:
 npx -y -p node@22 -p npm@11 -c "zsh -f"
 cd services/connection
 npm ci
-npx wrangler login --use-keyring --scopes account:read user:read workers_scripts:write
-npx wrangler whoami
-npx wrangler deploy
+npm run wrangler -- login --use-keyring --scopes account:read user:read workers_scripts:write
+npm run wrangler -- whoami
+npm run wrangler -- deploy
 ```
+
+`npm run wrangler --` always uses this package's own Wrangler. Plain `wrangler`
+could be another version, and `npx` does not work inside this shell.
 
 - `login` opens the approval page. `--use-keyring` keeps the sign-in in the Mac's
   keychain instead of a plain file. It replaces any older Wrangler sign-in.
 - `whoami` must list only the intended account. If not, stop and run
-  `npx wrangler logout`.
+  `npm run wrangler -- logout`.
 - `deploy` asks, on a new account, to register a **workers.dev** name. It is
   public, so don't use a family name. It then prints the service address, like
   `https://riselight-connection.NAME.workers.dev`.
@@ -58,10 +61,14 @@ npm run send-keys -- SITE-NAME https://riselight-connection.NAME.workers.dev
 
 This makes a new key pair and hands the public half to Cloudflare, and the
 private half and the address to Netlify, for **production only** (deploy previews
-use the real database). It prints only "done" or "failed". The private key is
-never shown or saved here, and Netlify stores it as a secret nobody can read
-back. For a moment it is visible to other programs running on this Mac, because
-Netlify's tool takes it as an argument.
+use the real database). The private key goes straight to Netlify in one request.
+It is not shown, saved here or passed to another program. Netlify stores it as a
+secret that can't be read back, for Functions only.
+
+Netlify may allow "Functions only" just on paid plans. If it refuses, the script
+stops without storing the key and says so. The owner can then choose to add
+`--also-builds` to the end of the command, which lets production builds read the
+key too.
 
 Check the service:
 
@@ -75,7 +82,7 @@ public key; run `send-keys` again. A new address can take a few minutes.
 Finish by removing the Cloudflare sign-in from this Mac. The service keeps running:
 
 ```
-npx wrangler logout
+npm run wrangler -- logout
 ```
 
 Netlify uses the new values from its next production deploy, so the next merge to
@@ -96,9 +103,12 @@ While no family is switched on, in any order:
 ```
 netlify env:unset CONNECTION_SERVICE_URL --site SITE-NAME
 netlify env:unset CONNECTION_SIGNING_KEY --site SITE-NAME
-npx wrangler delete      # after signing in as above; removes the service and what it stored
-npx wrangler logout
+npm run wrangler -- delete
+npm run wrangler -- logout
 ```
+
+The two `npm` commands run in the same shell and folder as above, after signing
+in again. `delete` removes the service and everything it stored.
 
 Netlify forgets the values at its next deploy. Without the service, the site
 behaves as it did before. The Cloudflare account can stay, unused, or its owner
