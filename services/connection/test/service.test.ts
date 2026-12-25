@@ -6,7 +6,7 @@ import {
   CHECKS_PER_MINUTE, KEEP_MS, MESSAGE_LIMIT_BYTES, MESSAGES_PER_MINUTE, SOCKET_LIFETIME_MS, WAKE_REPEAT_FOR_MS, WAKE_REPEAT_MS
 } from '../src/nurseryConnection'
 import {
-  connect, connected, device, key, later, newerKey, nursery, objectOf, open, origin, phoneConnected, server, settle, status, ticket, wake, wakeIdOf, worker
+  connect, connected, device, key, later, newerKey, nursery, objectOf, open, origin, phoneConnected, phoneTicket, server, settle, status, ticket, wake, wakeIdOf, worker
 } from './helpers'
 
 describe('tickets', () => {
@@ -179,17 +179,103 @@ describe('sleep and wake', () => {
 })
 
 describe('checks', () => {
-  it('are limited, and never use up what the iPad may say', async () => {
-    const pad = await connected()
+  it('are limited for each iPad, connected or not, and across a restart', async () => {
+    const other = crypto.randomUUID()
     for (let index = 0; index < CHECKS_PER_MINUTE; index++) expect((await server('check')).status).toBe(200)
     expect((await server('check')).status).toBe(429)
-    await settle()
-    expect(pad.received.splice(0)).toHaveLength(CHECKS_PER_MINUTE)
-    pad.send({ type: 'sleep' })
-    expect(await pad.next()).toEqual({ type: 'sleep-ok' })
-    later(61_000)
+    const pad = await connected()
+    await evictDurableObject(objectOf())
+    expect((await server('check')).status).toBe(429)
+    // Another iPad's old pass has a limit of its own, and never uses up this one's.
+    for (let index = 0; index < CHECKS_PER_MINUTE; index++) expect((await server('check', { asking: other })).status).toBe(200)
+    expect((await server('check', { asking: other })).status).toBe(429)
+    later(60_000)
     expect((await server('check')).status).toBe(200)
     expect(await pad.next()).toEqual({ type: 'checked' })
+    await settle()
+    expect(pad.received).toEqual([])
+  })
+
+  it('must say which iPad they are for', async () => {
+    expect((await server('check', { asking: '' })).status).toBe(400)
+  })
+})
+
+describe('the regular list of who has access', () => {
+  const access = async (devices: string[], at?: number) => {
+    const response = await server('access', { devices, at })
+    expect(response.status).toBe(200)
+  }
+
+  it('closes whoever is not on it, and refuses what they were given before', async () => {
+    const [pad, stays, goes] = [await connected(), await phoneConnected(), await phoneConnected()]
+    later(1000)
+    const [theirs, ours] = [await phoneTicket(goes.id), await phoneTicket(stays.id)]
+    later(1000)
+    await access([device, stays.id])
+    await vi.waitFor(() => expect([goes.closed, pad.closed]).toEqual([[CLOSE.accessChanged], [CLOSE.accessChanged]]))
+    expect(stays.closed).toEqual([])
+    expect((await open(theirs)).status).toBe(401)
+    expect((await open(ours)).status).toBe(101)
+    // Let in again since: our server checked that after the list was made.
+    later(1000)
+    expect((await open(await phoneTicket(goes.id))).status).toBe(101)
+  })
+
+  it('leaves everyone connected while nobody is taken off it', async () => {
+    await access([device])
+    later(1000)
+    const [pad, phone] = [await connected(), await phoneConnected()]
+    later(1000)
+    await access([phone.id, device])
+    later(1000)
+    await access([device, phone.id, crypto.randomUUID()])
+    await settle()
+    expect([pad.closed, phone.closed]).toEqual([[], []])
+  })
+
+  it('makes the iPad ask again when someone was taken off it who is not connected here', async () => {
+    const phone = crypto.randomUUID()
+    await access([device, phone])
+    later(1000)
+    const pad = await connected()
+    later(1000)
+    await access([device])
+    await vi.waitFor(() => expect(pad.closed).toEqual([CLOSE.accessChanged]))
+  })
+
+  it('makes the iPad ask again the first time, when nobody knows who was on it before', async () => {
+    const pad = await connected()
+    later(1000)
+    await access([device])
+    await vi.waitFor(() => expect(pad.closed).toEqual([CLOSE.accessChanged]))
+  })
+
+  it('ends everything at a nursery that is for nobody any more', async () => {
+    const [pad, phone] = [await connected(), await phoneConnected()]
+    later(1000)
+    await access([])
+    await vi.waitFor(() => expect([pad.closed, phone.closed]).toEqual([[CLOSE.accessChanged], [CLOSE.accessChanged]]))
+  })
+
+  it('is ignored when it is older than the last, or older than a connection', async () => {
+    const at = Date.now()
+    later(1000)
+    await access([device])
+    later(1000)
+    const pad = await connected()
+    await access([], at + 1500)
+    await settle()
+    expect(pad.closed).toEqual([])
+    // Nor does the older one take the place of the newer.
+    const held = await ticket({ at: at + 500 })
+    await access([], at)
+    expect(await runInDurableObject(objectOf(), (_, state) => state.storage.get('access'))).toEqual({ at: at + 1500, devices: [] })
+    expect((await open(held)).status).toBe(401)
+  })
+
+  it('refuses a call without one', async () => {
+    expect((await server('access')).status).toBe(400)
   })
 })
 

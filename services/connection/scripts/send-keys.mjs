@@ -39,7 +39,7 @@ if (!/^[a-z0-9-]+$/i.test(site ?? '') || (onlyCheck ? address : !/^https:\/\/[^/
   stop('Usage: npm run send-keys -- <Netlify site name> <service address, starting https:// and with no / at the end>\n   or: npm run send-keys -- --check <Netlify site name>')
 }
 
-/** Where Netlify's tool keeps its sign-in, unless it was told to use the Mac's keychain. */
+/** Where Netlify's tool keeps its sign-in, if it was told not to use the Mac's keychain. */
 const netlifySignIn = () => {
   try {
     const { userId, users } = JSON.parse(readFileSync(join(homedir(), 'Library/Preferences/netlify/config.json'), 'utf8'))
@@ -51,7 +51,7 @@ const netlifySignIn = () => {
 }
 const token = netlifySignIn()
 if (!token) {
-  stop('No Netlify sign-in was found in its settings file on this Mac. Run `netlify logout`, then `netlify login`, then this again. If Netlify offers to keep the sign-in in the keychain, say no: this script can\'t read it there.')
+  stop('No Netlify sign-in was found in its settings file on this Mac. Netlify now keeps it in the keychain, where this script can\'t read it. Run this, then try again:\n  NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login')
 }
 
 /** Netlify's answer: its status, and its content if that could be read. Status 0 if there was no answer. */
@@ -82,11 +82,13 @@ if (onlyCheck) {
 }
 
 /** Stops, saying whether the value is still there as far as Netlify will tell. */
-const giveUp = async (key, why) => {
+const giveUp = async (key, why, replacing) => {
   const { status } = await netlify('GET', variable(key))
   stop(`${key}: ${why} ${status === 404
     ? 'It is not stored on Netlify.'
-    : `It MAY STILL BE STORED on Netlify. Remove it with:\n  netlify env:unset ${key} --site ${site}\nand check in Netlify's site settings, under environment variables, that it is gone.`}`)
+    : `It MAY STILL BE STORED on Netlify. Remove it with:\n  netlify env:unset ${key} --site ${site}\nand check in Netlify's site settings, under environment variables, that it is gone.`}${replacing
+    ? '\nThe site was already using an earlier value, which may be gone. Until its next deploy nothing changes. Run this script again BEFORE any deploy, or the service will be off for every family after it.'
+    : ''}`)
 }
 
 /** Production only: deploy previews use the real database. */
@@ -96,16 +98,17 @@ const setOnNetlify = async (key, value, scopes, secret) => {
   if (before.status !== 404 && !before.content) stop(`${key}: ${said(before.status)}. It was not sent.`)
   const { status } = before.content ? await netlify('PUT', variable(key), body) : await netlify('POST', variable(), [body])
   if (status < 200 || status > 299) {
-    await giveUp(key, `${said(status)}.${secret && !alsoBuilds && status >= 400 && status < 500 ? ` ${NEEDS_BUILDS}` : ''}`)
+    await giveUp(key, `${said(status)}.${secret && !alsoBuilds && status >= 400 && status < 500 ? ` ${NEEDS_BUILDS}` : ''}`, Boolean(before.content))
   }
-  // Believe what Netlify says it stored, not what was asked for.
+  // Believe what Netlify says it stored, not what was asked for. It spells
+  // post_processing in two ways.
   const { content } = await netlify('GET', variable(key))
-  const right = Array.isArray(content?.scopes) && content.scopes.length > 0 && content.scopes.every(scope => scopes.includes(scope)) &&
+  const right = Array.isArray(content?.scopes) && content.scopes.length > 0 && content.scopes.every(scope => scopes.includes(String(scope).replace('-', '_'))) &&
     (!secret || content.is_secret === true) &&
     Array.isArray(content.values) && content.values.length > 0 && content.values.every(({ context }) => context === 'production')
   if (!right) {
     await netlify('DELETE', variable(key))
-    await giveUp(key, `Netlify did not confirm that it is stored ${secret ? 'as a secret, ' : ''}for production and only where asked, so it was to be removed again.${secret && !alsoBuilds ? ` ${NEEDS_BUILDS}` : ''}`)
+    await giveUp(key, `Netlify did not confirm that it is stored ${secret ? 'as a secret, ' : ''}for production and only where asked, so it was to be removed again.${secret && !alsoBuilds ? ` ${NEEDS_BUILDS}` : ''}`, Boolean(before.content))
   }
   console.log(`${key} on Netlify: done`)
 }

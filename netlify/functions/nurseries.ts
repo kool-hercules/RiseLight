@@ -51,7 +51,7 @@ export default endpoint(async (request, context) => {
     // it. If that fails, say so; expire-sitters.ts keeps trying.
     const closed = await Promise.all([
       closeRooms(result.previousRooms),
-      accessChanged([device.household_id], [nurseryId], context)
+      accessChanged({ households: [device.household_id], nurseries: [nurseryId] }, context)
     ])
     return json({
       removed: { id: nurseryId, displayName: result.nurseryName },

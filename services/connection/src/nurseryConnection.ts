@@ -32,10 +32,9 @@ interface Session {
   /** It ends because a sitter's access does, not because it is old. */
   accessEnds: boolean
   heardAt: number
-  /** The minute being counted against MESSAGES_PER_MINUTE and CHECKS_PER_MINUTE. */
+  /** The minute being counted against MESSAGES_PER_MINUTE. */
   countedFrom: number
   count: number
-  checks: number
   /** An iPad out of LiveKit. */
   asleep: boolean
   /** An iPad that can stream directly. */
@@ -53,6 +52,18 @@ interface Wake {
   over: boolean
 }
 
+/** Who may use this nursery, as our server last said, and when. */
+interface Access {
+  at: number
+  devices: string[]
+}
+
+/** The minute being counted against CHECKS_PER_MINUTE, for one iPad. */
+interface Checks {
+  from: number
+  count: number
+}
+
 type Message = { type?: unknown } & Record<string, unknown>
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -62,7 +73,7 @@ const sessionOf = (socket: WebSocket): Session => socket.deserializeAttachment()
 const change = (socket: WebSocket, changes: Partial<Session>): void => socket.serializeAttachment({ ...sessionOf(socket), ...changes })
 
 const countingFrom = (session: Session, now: number): Session =>
-  now - session.countedFrom >= 60_000 ? { ...session, countedFrom: now, count: 0, checks: 0 } : session
+  now - session.countedFrom >= 60_000 ? { ...session, countedFrom: now, count: 0 } : session
 
 const parse = (data: string | ArrayBuffer): Message => {
   try {
@@ -97,14 +108,14 @@ export class NurseryConnection extends DurableObject<Env> {
     // Refuses a ticket from before the last access change, one already used,
     // and one overtaken by a newer connection. Any of them can ask again.
     const last = ticket.kind === 'nursery' ? 'last:nursery' : `last:${ticket.device}:${ticket.purpose}`
-    if (until <= now || ticket.at <= Math.max(await this.accessChangedAt(), await this.ctx.storage.get<number>(last) ?? 0)) {
+    if (until <= now || ticket.at <= (await this.ctx.storage.get<number>(last) ?? 0) || !await this.isCurrent(ticket)) {
       return new Response(null, { status: 401 })
     }
     const same = this.open(ticket.kind).filter(socket =>
       ticket.kind === 'nursery' || (sessionOf(socket).device === ticket.device && sessionOf(socket).purpose === ticket.purpose))
     if (ticket.kind === 'member' && this.open('member').length - same.length >= PHONE_SOCKETS) return new Response(null, { status: 503 })
     await this.ctx.storage.put(last, ticket.at)
-    await this.forgetOldTickets(now)
+    await this.forgetOld(now)
 
     for (const socket of same) socket.close(CLOSE.replaced, 'connected again')
     const { 0: client, 1: server } = new WebSocketPair()
@@ -112,7 +123,7 @@ export class NurseryConnection extends DurableObject<Env> {
     server.serializeAttachment({
       kind: ticket.kind, device: ticket.device, ...(ticket.kind === 'member' && { purpose: ticket.purpose }),
       issuedAt: ticket.at, endsAt: Math.min(now + SOCKET_LIFETIME_MS, until), accessEnds: until <= now + SOCKET_LIFETIME_MS,
-      heardAt: now, countedFrom: now, count: 0, checks: 0, asleep: false, direct: false, sessions: []
+      heardAt: now, countedFrom: now, count: 0, asleep: false, direct: false, sessions: []
     } satisfies Session)
     if (ticket.kind === 'nursery') {
       this.toNursery({ type: 'welcome', ...await this.repeatWake(now) })
@@ -167,15 +178,20 @@ export class NurseryConnection extends DurableObject<Env> {
     return status
   }
 
-  /** Our server asking on the iPad's behalf whether a wake would get through. Null if it asks too often. */
-  async check(): Promise<NurseryStatus | null> {
+  /**
+   * Our server asking on this iPad's behalf whether a wake would get through.
+   * Null if it asks too often, connected or not. Only that iPad hears it.
+   */
+  async check(device: string): Promise<NurseryStatus | null> {
     const now = Date.now()
-    for (const socket of this.open('nursery')) {
-      const session = countingFrom(sessionOf(socket), now)
-      if (session.checks >= CHECKS_PER_MINUTE) return null
-      socket.serializeAttachment({ ...session, checks: session.checks + 1 })
-    }
-    this.toNursery({ type: 'checked', ...await this.repeatWake(now) })
+    const name = `checks:${device}`
+    const known = await this.ctx.storage.get<Checks>(name)
+    const { from, count } = known && now - known.from < 60_000 ? known : { from: now, count: 0 }
+    if (count >= CHECKS_PER_MINUTE) return null
+    await this.forgetOld(now)
+    await this.ctx.storage.put<Checks>(name, { from, count: count + 1 })
+    const iPad = this.open('nursery').find(socket => sessionOf(socket).device === device)
+    if (iPad) this.send(iPad, { type: 'checked', ...await this.repeatWake(now) })
     await this.setTimer()
     return this.status()
   }
@@ -188,6 +204,27 @@ export class NurseryConnection extends DurableObject<Env> {
     await this.ctx.storage.put('accessChangedAt', Math.max(at, await this.accessChangedAt()))
     for (const socket of this.open()) {
       if (sessionOf(socket).issuedAt <= at) socket.close(CLOSE.accessChanged, 'access changed')
+    }
+    await this.setTimer()
+    return this.status()
+  }
+
+  /**
+   * Everyone who may use this nursery, sent regularly in case `access-changed`
+   * never arrived. Whoever is not on the list loses their connection, and what
+   * they were given before `at` is refused. If anyone was taken off it, the iPad
+   * asks for a new ticket, which tells it whose direct stream to end.
+   */
+  async access(at: number, devices: string[]): Promise<NurseryStatus> {
+    const before = await this.ctx.storage.get<Access>('access')
+    if (before && at <= before.at) return this.status()
+    await this.ctx.storage.put<Access>('access', { at, devices })
+    const outdated = this.open().filter(socket => sessionOf(socket).issuedAt <= at)
+    const gone = outdated.filter(socket => !devices.includes(sessionOf(socket).device))
+    // Without an earlier list there is no telling whom the iPad still streams to.
+    const removed = gone.length > 0 || !before || before.devices.some(device => !devices.includes(device))
+    for (const socket of outdated) {
+      if (gone.includes(socket) || (removed && sessionOf(socket).kind === 'nursery')) socket.close(CLOSE.accessChanged, 'access changed')
     }
     await this.setTimer()
     return this.status()
@@ -274,13 +311,12 @@ export class NurseryConnection extends DurableObject<Env> {
   private async mayOffer(socket: WebSocket, session: string, text: string): Promise<boolean> {
     const grant = await readStatement(await publicKeys(this.env), text, 'stream')
     // Last, because access may change while the signature is being checked.
-    const accessChangedAt = await this.accessChangedAt()
+    const current = grant !== null && await this.isCurrent(grant)
     const phone = this.phoneOf(session)
     const { device } = sessionOf(socket)
-    return grant !== null && grant.kind === 'member' && grant.device === device &&
+    return grant !== null && current && grant.kind === 'member' && grant.device === device &&
       this.env.NURSERIES.idFromName(grant.nursery).equals(this.ctx.id) &&
       (grant.session === undefined || grant.session === session) &&
-      grant.at > accessChangedAt &&
       // Or this phone would be sent the other's answer.
       (!phone || sessionOf(phone).device === device)
   }
@@ -306,10 +342,20 @@ export class NurseryConnection extends DurableObject<Env> {
     return await this.ctx.storage.get<number>('accessChangedAt') ?? 0
   }
 
-  /** A used ticket only has to be remembered until it would have expired anyway. */
-  private async forgetOldTickets(now: number): Promise<void> {
+  /** Whether a ticket or grant is from after its device last lost access, as far as we were told. */
+  private async isCurrent({ at, device }: { at: number; device: string }): Promise<boolean> {
+    const access = await this.ctx.storage.get<Access>('access')
+    return at > await this.accessChangedAt() && (!access || at > access.at || access.devices.includes(device))
+  }
+
+  /** A used ticket only has to be remembered until it would have expired anyway, and checks for their minute. */
+  private async forgetOld(now: number): Promise<void> {
     const used = await this.ctx.storage.list<number>({ prefix: 'last:' })
-    const old = [...used].filter(([, at]) => at + TICKET_LIFETIME_MS < now).map(([name]) => name)
+    const checks = await this.ctx.storage.list<Checks>({ prefix: 'checks:' })
+    const old = [
+      ...[...used].filter(([, at]) => at + TICKET_LIFETIME_MS < now).map(([name]) => name),
+      ...[...checks].filter(([, { from }]) => from + 60_000 <= now).map(([name]) => name)
+    ]
     if (old.length) await this.ctx.storage.delete(old)
   }
 
@@ -335,7 +381,11 @@ export class NurseryConnection extends DurableObject<Env> {
   private async forgetInTime(): Promise<void> {
     const wake = await this.ctx.storage.get<Wake>('wake')
     const used = await this.ctx.storage.list<number>({ prefix: 'last:' })
-    const newest = Math.max(await this.accessChangedAt(), wake?.sentAt ?? 0, ...used.values())
+    const checks = await this.ctx.storage.list<Checks>({ prefix: 'checks:' })
+    const access = await this.ctx.storage.get<Access>('access')
+    const newest = Math.max(
+      await this.accessChangedAt(), access?.at ?? 0, wake?.sentAt ?? 0, ...used.values(), ...[...checks.values()].map(({ from }) => from)
+    )
     if (Date.now() < newest + KEEP_MS) return this.ctx.storage.setAlarm(newest + KEEP_MS)
     await this.ctx.storage.deleteAlarm()
     await this.ctx.storage.deleteAll()

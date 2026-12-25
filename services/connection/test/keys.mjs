@@ -57,6 +57,7 @@ globalThis.fetch = async (url, { method, headers, body, redirect }) => {
     return new Response(null, { status: 204 })
   }
   const sent = [JSON.parse(body)].flat()[0]
+  if (wrong.spelling) sent.scopes = sent.scopes.map(scope => scope === 'post_processing' ? wrong.spelling : scope)
   if (typeof wrong.write !== 'number') stored.set(sent.key, { ...sent, ...(sent.is_secret && wrong.stores) })
   return wrong.write ? answer(wrong.write, body) : Response.json(sent)
 }
@@ -138,6 +139,19 @@ const failing = (netlify, args = []) => {
   return { ...result, removed: result.entries.some(({ request }) => request?.startsWith('DELETE')) }
 }
 
+test('warns not to deploy when a stop may have cost the site the key or address it was using', () => {
+  const warning = /Run this script again BEFORE any deploy/
+  for (const netlify of [{ write: 422 }, { write: 'unreachable' }, { stores: { scopes: ['builds'] } }]) {
+    assert.match(failing({ ...netlify, exists: true }).output, warning)
+    assert.doesNotMatch(failing(netlify).output, warning)
+  }
+})
+
+test('accepts either way Netlify spells its scopes', () => {
+  const { status, output } = send(['a-site', address], { netlify: { spelling: 'post-processing' } })
+  assert.equal(status, 0, output)
+})
+
 test('stops if Netlify will not keep the key out of builds, unless told that is fine', () => {
   const refused = failing({ write: 422 })
   assert.match(refused.output, /--also-builds.*not stored/s)
@@ -194,7 +208,7 @@ test('sends nothing to Netlify if Cloudflare fails, or with wrong arguments or n
     writeFileSync(join(signIn, 'config.json'), content)
     const result = send(['a-site', address])
     sentNothing(result)
-    assert.match(result.output, /keychain/)
+    assert.match(result.output, /NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login/)
     assert.ok(!result.output.includes(SIGN_IN) && !result.output.includes('SyntaxError'))
   }
   rmSync(signIn, { recursive: true })

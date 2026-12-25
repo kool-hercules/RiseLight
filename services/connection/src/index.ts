@@ -6,7 +6,7 @@ import { TICKET_HEADER } from './nurseryConnection'
 
 export { NurseryConnection } from './nurseryConnection'
 
-const ROUTE = /^\/v1\/nurseries\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/(socket|wake|check|access-changed))?$/
+const ROUTE = /^\/v1\/nurseries\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/(socket|wake|check|access-changed|access))?$/
 
 const answer = (status: number, body: unknown = {}): Response =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -49,10 +49,14 @@ export default {
     switch (action) {
       case 'wake': return answer(200, await connection.wake())
       case 'check': {
-        const status = await connection.check()
+        if (!call.device) return answer(400)
+        const status = await connection.check(call.device)
         return answer(status ? 200 : 429, status ?? {})
       }
       case 'access-changed': return answer(200, await connection.accessChanged(call.at))
+      case 'access':
+        if (!Array.isArray(call.devices)) return answer(400)
+        return answer(200, await connection.access(call.at, call.devices))
       default: return answer(200, await connection.status())
     }
   }

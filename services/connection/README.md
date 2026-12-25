@@ -20,8 +20,9 @@ service can reach it.** On any doubt it joins LiveKit by itself.
 |---|---|---|
 | `GET /v1/nurseries/:id/socket` | iPad or phone, with a ticket | Opens its socket |
 | `POST /v1/nurseries/:id/wake` | Our server | Calls the iPad to LiveKit; repeated until it answers |
-| `POST /v1/nurseries/:id/check` | Our server | Sends the iPad `checked`, proving a wake would arrive |
+| `POST /v1/nurseries/:id/check` | Our server | Sends the iPad that asked `checked`, proving a wake would arrive. 10 a minute for each iPad |
 | `POST /v1/nurseries/:id/access-changed` | Our server | Closes the sockets, refuses older tickets and grants |
+| `POST /v1/nurseries/:id/access` | Our server, hourly | Everyone who may use this nursery. Closes anyone else's socket, in case a change was missed |
 | `GET /v1/nurseries/:id` | Our server | `{ connectedDevice, asleep }`, about the iPad only |
 
 Every message is in `connectionProtocol.ts`. The service names each sender from
@@ -33,7 +34,8 @@ one device and its certificate, and the phone and the iPad each check the
 other's. The service turns away offers whose grant can't be right.
 
 **What is kept:** nursery and device IDs with each open socket; the open wake; the
-time of the last access change; used tickets, for two minutes. 13 hours after the
+time of the last access change; the last list of devices with access; used
+tickets, for two minutes; the number of checks, for one. 13 hours after the
 last of these, with nobody connected, all of it is deleted. No names, session
 descriptions or grants are stored, and nothing is logged.
 
@@ -50,6 +52,7 @@ Per hour, for a family that is switched on. For any other family it adds none.
 | `/connection-check` | 30 while the iPad is out of LiveKit (every 2 minutes), otherwise none |
 | `need-livekit`, offers, answers | None: they go through the service |
 | Retried wakes, access changes | None: made by calls that happen anyway, after their response |
+| Hourly list of who has access | None: part of the job that runs every 5 minutes anyway. It asks the database once an hour |
 
 An iPad that sleeps all day and night therefore costs about 22,000 calls in 30
 days, nearly all of them checks. The limit on Netlify's free plan is 125,000 for
