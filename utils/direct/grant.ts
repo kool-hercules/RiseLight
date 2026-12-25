@@ -92,16 +92,27 @@ export interface Identity {
   now: () => number
 }
 
+/** After a grant was turned down: the wait before asking for the third, fourth, and so on. The second comes at once. */
+const FIRST_NEW_GRANT_MS = 10_000
+const LONGEST_NEW_GRANT_MS = 5 * 60_000
+
 export type AskForGrant = (fingerprint: string) => Promise<{ grant: string; publicKey: string }>
 
 /**
  * One certificate for as long as the page is open. Its grant is asked for
  * again once it is `freshFor` old; if that fails, one that still holds is used.
+ * After `outdated()` the old one is never used again, and get() fails until
+ * there is a new one.
  */
 export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
   let certificate: Promise<{ certificate: RTCCertificate; fingerprint: string }> | null = null
   let known: (Identity & { at: number; until: number }) | null = null
   let asking: Promise<Identity> | null = null
+  /** Grants asked for before this no longer count. */
+  let since = 0
+  let outdatedBefore = 0
+  let turnedDown = 0
+  let mayAskAt = 0
 
   const create = async () => {
     const made = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' } as EcKeyGenParams)
@@ -118,11 +129,14 @@ export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
   }
 
   const renew = async (): Promise<Identity> => {
+    const asked = ++since
     certificate ??= create()
     certificate.catch(() => { certificate = null })
     const own = await certificate
     const { grant, publicKey } = await ask(own.fingerprint)
     const { at, exp } = JSON.parse(new TextDecoder().decode(decode(grant.split('.')[0] ?? ''))) as Grant
+    // Our server may have signed it just before access changed.
+    if (asked <= outdatedBefore) throw new Error('This grant was outdated before it came')
     known = { ...own, grant, publicKey, now: serverClock(at), at, until: exp }
     return known
   }
@@ -131,12 +145,30 @@ export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
     get: async (): Promise<Identity> => {
       const now = known?.now() ?? 0
       if (known && now - known.at < freshFor && now < known.until) return known
-      asking ??= renew().finally(() => { asking = null })
+      if (!asking) {
+        if (!known && performance.now() < mayAskAt) throw new Error('Too soon to ask for another grant')
+        const mine = asking = renew().finally(() => { if (asking === mine) asking = null })
+      }
       return asking.catch(cause => {
         const refused = [401, 403, 404, 409, 410].includes((cause as { status?: number }).status ?? 0)
         if (known && !refused && known.now() < known.until) return known
         throw cause
       })
-    }
+    },
+    /**
+     * Someone's access changed, or the grant was turned down: the service takes
+     * no older ones. A phone that is turned down every time asks less and less.
+     */
+    outdated: (): void => {
+      // Several signs of one change come together; they cost one new grant.
+      if (!known && !asking) return
+      known = null
+      asking = null
+      outdatedBefore = since
+      mayAskAt = turnedDown ? performance.now() + Math.min(LONGEST_NEW_GRANT_MS, FIRST_NEW_GRANT_MS * 3 ** (turnedDown - 1)) : 0
+      turnedDown++
+    },
+    /** It was accepted. */
+    accepted: (): void => { turnedDown = 0 }
   }
 }

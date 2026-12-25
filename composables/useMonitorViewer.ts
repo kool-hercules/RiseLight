@@ -389,7 +389,15 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     retryTimer = setTimeout(() => {
       retryTimer = null
       void connect()
-    }, Math.min(30_000, 1_000 * 2 ** attempt++))
+    }, Math.min(homeStreaming.value ? 10_000 : 30_000, 1_000 * 2 ** attempt++))
+  }
+  // Direct is back as soon as the Wi-Fi is, so don't sit out the wait.
+  const handleOnline = (): void => {
+    if (!retryTimer || !homeStreaming.value) return
+    clearTimeout(retryTimer)
+    retryTimer = null
+    attempt = 0
+    void connect()
   }
 
   // Leaves the room at once and lets go of its tracks, so nothing from it can
@@ -725,10 +733,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     // Phones pause the picture of a page that was away.
     if (pictureWanted()) resumePicture()
   }
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibility)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('online', handleOnline)
+  }
   onBeforeUnmount(() => {
     disposed = true
     document.removeEventListener('visibilitychange', handleVisibility)
+    window.removeEventListener('online', handleOnline)
     disconnect()
     listenContext = null
     if (!nativeAudio) releaseListenContext(listenHolder)

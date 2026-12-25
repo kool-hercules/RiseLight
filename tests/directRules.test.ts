@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { signGrant } from '../netlify/functions/_lib/direct'
-import { checkGrant, fingerprintOf, GRANT_LIFETIME_MS, serverClock } from '../utils/direct/grant'
+import { checkGrant, createIdentity, fingerprintOf, GRANT_LIFETIME_MS, serverClock } from '../utils/direct/grant'
 import { hasAddress, isHomeAddress, onlyHomeAddresses, staysHome } from '../utils/direct/localNetwork'
 import { createArrival, createTrust, FIRST_HOLD_MS, FORGIVE_MS, LONGEST_HOLD_MS, STALE_MS } from '../utils/direct/soundPath'
 
@@ -10,6 +10,60 @@ const newKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateK
 const fingerprint = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':')
 const other = fingerprint.replace(/^00/, 'FF')
 const sdp = (print = fingerprint) => `v=0\r\na=fingerprint:sha-256 ${print}\r\n`
+
+describe("a phone's grant after access changed", () => {
+  const begin = 1_800_000_000_000
+  const setUp = () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('RTCPeerConnection', class {
+      static generateCertificate = async () => ({})
+      createDataChannel() {}
+      createOffer = async () => ({ sdp: sdp() })
+      close() {}
+    })
+    const key = newKey()
+    let at = begin
+    const ask = vi.fn(async () => signGrant(key, { kind: 'member', nursery: 'maya', device: 'phone', fingerprint, at: at++, accessEndsAt: null }))
+    return { ask, identity: createIdentity(ask) }
+  }
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+  it('is a new one at once, and never the old one when our server cannot be reached', async () => {
+    const { ask, identity } = setUp()
+    const first = (await identity.get()).grant
+    expect((await identity.get()).grant).toBe(first)
+    identity.outdated()
+    ask.mockRejectedValueOnce(new TypeError('offline'))
+    await expect(identity.get()).rejects.toThrow('offline')
+    expect((await identity.get()).grant).not.toBe(first)
+    expect(ask).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not count when it was asked for before the change', async () => {
+    const { identity } = setUp()
+    const asking = identity.get()
+    identity.outdated()
+    await expect(asking).rejects.toThrow()
+    expect((await identity.get()).grant).toBeTruthy()
+  })
+
+  it('is asked for less and less by a phone that is always turned down, until one is accepted', async () => {
+    const { ask, identity } = setUp()
+    for (let second = 0; second < 60 * 60; second++) {
+      await identity.get().then(identity.outdated, () => undefined)
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    // Two at once, then after 10, 30, 90, 270 and 300 seconds.
+    expect(ask.mock.calls.length).toBeLessThan(18)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await identity.get()
+    identity.accepted()
+    const before = ask.mock.calls.length
+    identity.outdated()
+    await identity.get()
+    expect(ask).toHaveBeenCalledTimes(before + 1)
+  })
+})
 
 describe('a grant to stream', () => {
   const key = newKey()

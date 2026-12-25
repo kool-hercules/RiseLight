@@ -29,6 +29,8 @@ export interface Signal<Out, In> {
   send(message: Out): boolean
   /** Returns how to stop listening. */
   listen(heard: (message: In, from: string) => void): () => void
+  /** The network may have changed: make sure the line still works, now. */
+  check?(): void
 }
 
 /** On the direct connection itself, once a second and whenever something changes. */

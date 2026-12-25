@@ -66,7 +66,10 @@ const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended,
 const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.blocked.value ? 'blocked' : 'ready')
 const warning = computed(() => roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
-  : null)
+  : alarmOn.value && !ended.value && roomWatch.quietFor.value !== null
+    ? `${name.value}: no sound`
+    : null)
+const soundBack = computed(() => alarmOn.value && !warning.value ? roomWatch.wasQuietFor.value : null)
 
 // Old, or never came although the track did. A tap may start it again.
 const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
@@ -167,7 +170,8 @@ defineExpose({ enableAudio })
     </div>
     <div v-else class="room-tile__notices">
       <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.resumePicture">{{ stuckLabel }}. <u>Try again</u></button>
-      <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}</p>
+      <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}<span v-if="!roomWatch.lostSince.value" aria-hidden="true"> for {{ roomWatch.quietFor.value }} s</span></p>
+      <p v-else-if="soundBack" class="room-tile__back" role="status">{{ name }}: sound is back after {{ soundBack }} s</p>
       <button v-if="alarm.ringing.value" class="room-tile__stop" @click="alarm.stop">Stop {{ name }} alarm</button>
     </div>
 
@@ -209,6 +213,7 @@ defineExpose({ enableAudio })
 .room-tile__video--stuck { opacity: .45; }
 .room-tile__notices { @apply absolute inset-x-2 bottom-2 flex flex-col items-center gap-1 pointer-events-none; }
 .room-tile__warning { @apply max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold; }
+.room-tile__back { @apply max-w-full rounded-xl bg-amber-400 px-3 py-1.5 text-center text-sm font-semibold text-gray-900; }
 .room-tile__stop { @apply max-w-full min-h-[2.75rem] truncate rounded-full bg-white px-5 text-sm font-semibold text-red-700 pointer-events-auto; touch-action: manipulation; }
 .room-tile__retry { @apply max-w-full min-h-[2.75rem] rounded-xl bg-red-600 px-3 text-sm font-semibold pointer-events-auto; touch-action: manipulation; }
 .room-tile__gone { @apply absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 pt-12 pb-2 text-center text-sm text-red-200; }

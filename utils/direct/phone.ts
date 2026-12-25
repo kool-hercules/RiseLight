@@ -129,9 +129,12 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     const sdp = onlyHomeAddresses(await gathered(opened))
     if (over) return
     if (!hasAddress(sdp)) return end('unreachable')
-    const offer = (): void => { signal.send({ type: 'offer', session, sdp, grant: own.grant }) }
-    offer()
-    timers.offer = setInterval(offer, REPEAT_OFFER_MS)
+    // Each with the grant that holds now: access may change while we ask.
+    const offer = (grant: string): void => { signal.send({ type: 'offer', session, sdp, grant }) }
+    offer(own.grant)
+    timers.offer = setInterval(() => {
+      void options.identity().then(({ grant }) => { if (!over && !answered) offer(grant) }).catch(() => undefined)
+    }, REPEAT_OFFER_MS)
   }
   timers.limit = setTimeout(() => end('unreachable'), LINK_LIMIT_MS)
   void start().catch(cause => end('unreachable', cause))

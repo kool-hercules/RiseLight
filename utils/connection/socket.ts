@@ -17,6 +17,8 @@ export const CLOSE = { replaced: 4001, renew: 4002, accessChanged: 4003, tooMany
 /** The service calls a device gone after 45 seconds of silence. */
 export const PING_MS = 20_000
 export const ANSWER_LIMIT_MS = 10_000
+/** When there is reason to doubt the line. */
+export const CHECK_LIMIT_MS = 2_000
 const FIRST_RETRY_MS = 1_000
 /** Each try asks our server for a ticket, which wakes its database. */
 export const LONGEST_RETRY_MS = 5 * 60_000
@@ -44,6 +46,8 @@ export interface ConnectionOptions {
 export interface Connection {
   /** False if it is not open now. */
   send(message: object): boolean
+  /** The network may have changed: find out now whether this line still works, and don't sit out a wait. */
+  check(): void
   close(): void
 }
 
@@ -81,12 +85,14 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     dropped.onopen = dropped.onmessage = dropped.onclose = null
     dropped.close()
   }
-  const expectAnswer = (): void => {
+  const expectAnswer = (limit = ANSWER_LIMIT_MS): void => {
     clearTimeout(answer)
     answer = setTimeout(() => {
       drop()
-      again(backoff())
-    }, ANSWER_LIMIT_MS)
+      // Doubted, and rightly: the next one may well work.
+      if (limit === CHECK_LIMIT_MS) void open()
+      else again(backoff())
+    }, limit)
   }
 
   const ended = (code: number): void => {
@@ -136,30 +142,40 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     }
   }
 
-  const ping = (): void => {
+  const ping = (limit?: number): void => {
     if (!welcomed || socket?.readyState !== 1) return
     socket.send(PING)
-    expectAnswer()
+    expectAnswer(limit)
   }
-  const pingTimer = setInterval(ping, PING_MS)
+  const pingTimer = setInterval(() => ping(), PING_MS)
   // Back from sleep, or on a network again: don't sit out the wait.
   const hurry = (): void => {
-    if (document.visibilityState !== 'visible') return
-    if (socket) return ping()
+    if (socket) return ping(CHECK_LIMIT_MS)
     if (retryAllowed && failures > 0) {
       retryAllowed = false
       void open()
     }
   }
-  window.addEventListener('online', hurry)
-  document.addEventListener('visibilitychange', hurry)
+  // A line from before the network went is not worth testing.
+  let wentOffline = false
+  const offline = (): void => { wentOffline = true }
+  const online = (): void => {
+    if (wentOffline && socket) void open()
+    else hurry()
+    wentOffline = false
+  }
+  const visible = (): void => { if (document.visibilityState === 'visible') hurry() }
+  window.addEventListener('offline', offline)
+  window.addEventListener('online', online)
+  document.addEventListener('visibilitychange', visible)
 
   const close = (): void => {
     closed = true
     clearTimeout(retry)
     clearInterval(pingTimer)
-    window.removeEventListener('online', hurry)
-    document.removeEventListener('visibilitychange', hurry)
+    window.removeEventListener('offline', offline)
+    window.removeEventListener('online', online)
+    document.removeEventListener('visibilitychange', visible)
     drop()
   }
 
@@ -170,6 +186,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
       socket.send(JSON.stringify(message))
       return true
     },
+    check: hurry,
     close
   }
 }

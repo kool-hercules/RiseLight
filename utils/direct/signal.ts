@@ -60,7 +60,9 @@ export const openNurserySignal = (
 }
 
 /** A phone's line to one nursery. */
-export const openPhoneSignal = (credential: DeviceCredential, nurseryId: string): OpenSignal<PhoneMessage, NurseryMessage> => {
+export const openPhoneSignal = (
+  credential: DeviceCredential, nurseryId: string, accessChanged: () => void
+): OpenSignal<PhoneMessage, NurseryMessage> => {
   const { tell, listen } = audience<NurseryMessage>()
   // The first offer is usually ready before the line is, and then goes out with it.
   const waiting = new Map<string, PhoneMessage>()
@@ -71,8 +73,12 @@ export const openPhoneSignal = (credential: DeviceCredential, nurseryId: string)
       waiting.clear()
     },
     message: message => tell(message, ''),
-    // What this phone may see is for the iPad and LiveKit to end.
-    accessChanged: () => undefined,
+    // What this phone may see is for the iPad and LiveKit to end. But offers
+    // made until now carry a grant the service no longer takes.
+    accessChanged: () => {
+      for (const [key, message] of waiting) if (message.type === 'offer') waiting.delete(key)
+      accessChanged()
+    },
     refused: () => undefined
   })
   return {
@@ -83,6 +89,7 @@ export const openPhoneSignal = (credential: DeviceCredential, nurseryId: string)
       return false
     },
     listen,
+    check: connection.check,
     close: connection.close
   }
 }

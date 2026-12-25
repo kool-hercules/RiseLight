@@ -1,0 +1,64 @@
+// @vitest-environment happy-dom
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { defineComponent, ref } from 'vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useRoomWatch } from '../composables/useRoomWatch'
+import type { MonitorConnectionState } from '../types/monitor'
+
+// A loss shows from its first moment, and is still told once it is over.
+
+enableAutoUnmount(afterEach)
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers() })
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+const watched = () => {
+  const state = ref<MonitorConnectionState>('connected')
+  const sound = { on: true, bytes: 0 }
+  let room!: ReturnType<typeof useRoomWatch>
+  mount(defineComponent({ setup() {
+    room = useRoomWatch({ state, soundReceived: async () => ({ bytes: sound.on ? sound.bytes += 100 : sound.bytes, peak: 0.1 }) })
+    return () => null
+  } }))
+  return { state, sound, room }
+}
+
+it('says nothing before the first sound, or while it arrives', async () => {
+  const { state, sound, room } = watched()
+  sound.on = false
+  state.value = 'reconnecting'
+  await pass(10_000)
+  expect(room.quietFor.value).toBeNull()
+  state.value = 'connected'
+  sound.on = true
+  await pass(60_000)
+  expect(room.quietFor.value).toBeNull()
+  expect(room.wasQuietFor.value).toBeNull()
+})
+
+it('counts from the moment the connection says so, and tells for a while how long it was', async () => {
+  const { state, sound, room } = watched()
+  await pass(5_000)
+  sound.on = false
+  state.value = 'switching'
+  expect(room.quietFor.value).toBe(0)
+  await pass(11_000)
+  expect(room.quietFor.value).toBeGreaterThanOrEqual(10)
+  expect(room.lostSince.value).toBeNull()
+  state.value = 'connected'
+  expect(room.quietFor.value).not.toBeNull()
+  sound.on = true
+  await pass(2_000)
+  expect(room.quietFor.value).toBeNull()
+  expect(room.wasQuietFor.value).toBeGreaterThanOrEqual(10)
+  await pass(25_000)
+  expect(room.wasQuietFor.value).toBeNull()
+})
+
+it('shows a stream that went silent while still connected', async () => {
+  const { sound, room } = watched()
+  await pass(5_000)
+  sound.on = false
+  await pass(4_500)
+  expect(room.quietFor.value).toBeGreaterThanOrEqual(1)
+})

@@ -28,10 +28,12 @@ const room = (liveKitNow = false) => {
   const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
+  const grant = vi.fn()
+  const check = vi.fn()
   const sent: string[] = []
   const source = createHomeSource({
-    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: () => () => undefined },
-    identity: vi.fn(), trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed,
+    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: () => () => undefined, check },
+    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
       liveKit.events = told
@@ -44,7 +46,7 @@ const room = (liveKitNow = false) => {
   }, events)
   const joining = source.join()
   joining.catch(() => undefined)
-  return { source, events, liveKit, playing, closed, sent, joining }
+  return { source, events, liveKit, playing, closed, sent, joining, grant, check }
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const directSound = () => {
@@ -143,6 +145,66 @@ describe('a room that plays directly when it can', () => {
     expect(heard(home.events)).toBe('direct')
     await pass(5_000)
     expect(home.liveKit.left).toBe(1)
+  })
+
+  it('tries direct again the moment the network returns, not after the wait', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    home.liveKit.fails = new TypeError('offline')
+    link.sound = false
+    await pass(25_000)
+    const before = links.length
+    window.dispatchEvent(new Event('online'))
+    expect(links).toHaveLength(before + 1)
+    expect(link.closed).toBe(true)
+    // One return of the network, however many signs of it.
+    window.dispatchEvent(new Event('online'))
+    expect(links).toHaveLength(before + 1)
+    directSound()
+    await pass(300)
+    expect(home.events.reconnected).toHaveBeenCalled()
+  })
+
+  it('tries direct when LiveKit has moved to another network, and leaves a working direct stream alone', async () => {
+    home = room(true)
+    await pass(1_000)
+    // Refused until the waits are long.
+    for (let i = 0; i < 6; i++) { links.at(-1)!.options.ended('unreachable'); await pass(70_000) }
+    links.at(-1)!.options.ended('unreachable')
+    await pass(500)
+    const before = links.length
+    home.liveKit.events!.reconnected()
+    expect(links).toHaveLength(before + 1)
+    const link = directSound()
+    await pass(10_000)
+    window.dispatchEvent(new Event('online'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(1_000)
+    expect(links.at(-1)).toBe(link)
+    expect(link.closed).toBe(false)
+  })
+
+  it('keeps trying direct at least once a minute', async () => {
+    home = room(true)
+    for (let i = 0; i < 12; i++) {
+      const before = links.length
+      links.at(-1)!.options.ended('unreachable')
+      await pass(61_000)
+      expect(links.length).toBeGreaterThan(before)
+    }
+  })
+
+  it('checks its line to the service when direct stops, and tells how the grant fared', async () => {
+    home = room()
+    const link = directSound()
+    expect(home.grant).toHaveBeenLastCalledWith(true)
+    await pass(2_000)
+    link.sound = false
+    await pass(650)
+    expect(home.check).toHaveBeenCalledTimes(1)
+    link.options.ended('grant')
+    expect(home.grant).toHaveBeenLastCalledWith(false)
   })
 
   it('ends when our server says this phone may not watch', async () => {

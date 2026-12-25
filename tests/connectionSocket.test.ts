@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ANSWER_LIMIT_MS, CLOSE, createConnection, LONGEST_RETRY_MS, PING_MS, type Connection, type Ticket } from '../utils/connection/socket'
+import { ANSWER_LIMIT_MS, CHECK_LIMIT_MS, CLOSE, createConnection, LONGEST_RETRY_MS, PING_MS, type Connection, type Ticket } from '../utils/connection/socket'
 import { openNurserySignal, openPhoneSignal } from '../utils/direct/signal'
 import { MonitorApiError } from '../utils/monitorApi'
 
@@ -102,6 +102,23 @@ describe('the line to the connection service', () => {
     expect(FakeSocket.all).toHaveLength(before + 1)
   })
 
+  it('replaces a line from before the network went at once, and one in doubt within two seconds', async () => {
+    const { connection } = await connect()
+    FakeSocket.last.welcome()
+    window.dispatchEvent(new Event('offline'))
+    window.dispatchEvent(new Event('online'))
+    await pass(0)
+    expect(FakeSocket.all).toHaveLength(2)
+    FakeSocket.last.welcome()
+    connection.check()
+    FakeSocket.last.hear('pong')
+    await pass(CHECK_LIMIT_MS + 100)
+    expect(FakeSocket.all).toHaveLength(2)
+    connection.check()
+    await pass(CHECK_LIMIT_MS + 100)
+    expect(FakeSocket.all).toHaveLength(3)
+  })
+
   it('comes straight back when told to renew or that access changed', async () => {
     const { events } = await connect()
     for (const code of [CLOSE.renew, CLOSE.accessChanged]) {
@@ -151,7 +168,7 @@ describe('direct streaming over that line', () => {
   const offer = (session: string) => ({ type: 'offer' as const, session, sdp: 'v=0', grant: 'g' })
 
   it("holds a phone's newest offer until the line is open", async () => {
-    const signal = open = openPhoneSignal(credential, 'maya')
+    const signal = open = openPhoneSignal(credential, 'maya', () => undefined)
     await pass(0)
     expect(api.ticket).toHaveBeenCalledWith(credential, 'maya')
     signal.send(offer('a'))
@@ -167,6 +184,19 @@ describe('direct streaming over that line', () => {
     FakeSocket.last.hear({ type: 'answer', session: 'b', sdp: 'x', grant: 'y' })
     FakeSocket.last.hear({ type: 'presence', nursery: true })
     expect(heard).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not send an offer from before access changed', async () => {
+    const changed = vi.fn()
+    const signal = open = openPhoneSignal(credential, 'maya', changed)
+    await pass(0)
+    signal.send(offer('a'))
+    signal.send({ type: 'need-livekit' })
+    FakeSocket.last.end(CLOSE.accessChanged)
+    expect(changed).toHaveBeenCalledTimes(1)
+    await pass(500)
+    FakeSocket.last.welcome()
+    expect(FakeSocket.last.said()).toEqual([{ type: 'need-livekit' }])
   })
 
   it('takes who an offer is from only from the service', async () => {

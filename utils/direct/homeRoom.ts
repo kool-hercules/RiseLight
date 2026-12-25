@@ -78,13 +78,13 @@ export const openHomeRoom = (options: {
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
-  const signal = openPhoneSignal(options.credential, options.nurseryId)
-  if (!signal) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.outdated)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,
     identity: identity.get,
+    grant: accepted => accepted ? identity.accepted() : identity.outdated(),
     trust,
     pictureWanted: options.pictureWanted,
     liveKitNow: options.liveKitNow,
