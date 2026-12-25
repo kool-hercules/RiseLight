@@ -13,6 +13,7 @@ import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
+import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -135,7 +136,8 @@ const statusLabel = computed(() => {
 // iOS plays nursery audio natively; surface its state next to the video's.
 const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value
-  if (!viewer.nativeAudio || !status || viewer.state.value === 'error') return null
+  // Each of two rooms says this for itself.
+  if (!viewer.nativeAudio || !status || viewer.state.value === 'error' || twoRooms.rooms.value) return null
   const room = viewer.severalNurseries.value ? viewer.nurseryName.value : null
   // Should never last: the sound and the picture are from different rooms.
   if (room && status.nurseryId && status.nurseryId !== viewer.nurseryId.value) return `Audio is from ${status.nurseryName ?? 'another room'}`
@@ -153,7 +155,7 @@ const nativeAudioNotice = computed(() => {
 const notificationsOffNotice = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
   viewer.nativeStatus.value?.notificationsAllowed === false
-    ? "RiseLight's notifications are off, hidden from the Lock Screen, or not Time Sensitive, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
+    ? NOTIFICATIONS_OFF
     : null
 )
 
@@ -386,6 +388,8 @@ onBeforeUnmount(() => {
         :credential="viewer.credential.value"
         :rooms="twoRooms.rooms.value"
         :boost="viewer.listenBoost.value"
+        :native-audio="viewer.nativeAudio"
+        :background-sound="viewer.backgroundSound.value"
         :picture-filter="nightView.filter.value"
         :screen-may-sleep="screenMaySleep"
         @replace="replaceRoom"
@@ -394,6 +398,9 @@ onBeforeUnmount(() => {
       >
         <button @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
         <button :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
+        <button v-if="viewer.nativeAudio" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)">
+          Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
+        </button>
       </TwoRooms>
       <template v-else>
       <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :class="{ 'monitor-video--stuck': pictureStuck }" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />

@@ -32,7 +32,23 @@ export interface NativeMonitorAudioStatus {
   /** The room native audio is on, once the server confirmed it. */
   nurseryId?: string
   nurseryName?: string
+  /**
+   * About a room started with `alongside`: `nurseryId` always says which, and
+   * the fields below say what is really coming from it.
+   */
+  alongside?: boolean
+  /** Its sound arrives from a live microphone and plays, unless muted here. False during a call. */
+  heard?: boolean
+  /** Sound arrives, but only digital silence. */
+  microphoneSilent?: boolean
+  /** It was heard at some point since it was started. */
+  heardBefore?: boolean
+  /** While `alerting`: when it was last heard, or began to be expected (ms since 1970). */
+  lostSince?: number
 }
+
+/** What to tell a parent whose settings keep the monitor's warnings from a locked phone. */
+export const NOTIFICATIONS_OFF = "RiseLight's notifications are off, hidden from the Lock Screen, or not Time Sensitive, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
 
 export interface MonitorAudioPlugin {
   /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */
@@ -43,14 +59,20 @@ export interface MonitorAudioPlugin {
    * one while running switches to it, and the old room goes silent at once. `nurseryName` goes into alerts; pass it only
    * when the family has more than one nursery. `muted` replaces the current
    * mute state (omitted: kept).
+   *
+   * `alongside` (needs `nurseryId`): adds the room to the others started this
+   * way, each with a connection, alarm and status of its own. Without it, the
+   * room is the only one from here on.
    */
-  start(options: { apiBase: string; deviceId: string; secret: string; nurseryId?: string; nurseryName?: string; muted?: boolean }): Promise<NativeMonitorAudioStatus>
+  start(options: { apiBase: string; deviceId: string; secret: string; nurseryId?: string; nurseryName?: string; muted?: boolean; alongside?: boolean }): Promise<NativeMonitorAudioStatus>
   /** Renames the room in alerts, if `nurseryId` is the one playing. null goes back to the unnamed wording. */
   setNurseryName(options: { nurseryId: string; name: string | null }): Promise<void>
-  stop(): Promise<void>
-  /** Leaves the room and asks the server for it again, for when it may have been removed. */
-  recheck(): Promise<void>
-  setMuted(options: { muted: boolean }): Promise<void>
+  /** Everything, or just one room that was started alongside. */
+  stop(options?: { nurseryId: string }): Promise<void>
+  /** Leaves the room (every one, if none is named) and asks the server for it again, for when it may have been removed. */
+  recheck(options?: { nurseryId: string }): Promise<void>
+  /** Without `nurseryId`: every room. It changes only what is heard, never what is checked. */
+  setMuted(options: { muted: boolean; nurseryId?: string }): Promise<void>
   /**
    * Background sound. On: audio keeps playing when the app is in the background
    * or the phone is locked. Off: it plays only while the app is open (it
@@ -62,6 +84,7 @@ export interface MonitorAudioPlugin {
    * (+20 dB). Native backs it off whenever a loud sound would clip.
    */
   setBoost(options: { gain: number }): Promise<void>
+  /** Of the only room; rooms next to each other are reported by `statusChange`. */
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */
   setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>

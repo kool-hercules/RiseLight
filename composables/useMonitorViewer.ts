@@ -73,6 +73,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
   const nativeError = ref<string | null>(null)
+  // Next to another room, native keeps this one apart by its ID. On its own,
+  // calls name no room, and mean everything that plays.
+  const onlyThis = fixed ? { nurseryId: fixed.id } : undefined
   // iOS: keep playing with the app in the background or the phone locked.
   const backgroundSound = ref(readBackgroundSound())
   // How much louder than the nursery sends. Web: Web Audio gain + leveller +
@@ -215,7 +218,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
 
   const stopNativeAudio = (): void => {
     nativeAttempt++
-    if (nativeAudio) void MonitorAudio.stop().catch(() => undefined)
+    if (nativeAudio) void MonitorAudio.stop(onlyThis).catch(() => undefined)
   }
 
   // A revoked or unknown device will never succeed; stop everything, no retries.
@@ -257,15 +260,19 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const recheckNativeAudio = (): void => {
     if (!nativeAudio || !nativeStarted) return
     try {
-      void MonitorAudio.recheck().catch(stopNativeAudio)
+      void MonitorAudio.recheck(onlyThis).catch(stopNativeAudio)
     } catch {
       stopNativeAudio()
     }
   }
 
   const applyNativeStatus = (status: NativeMonitorAudioStatus): void => {
+    // Rooms next to each other are all reported to every listener.
+    if (fixed ? status.nurseryId !== fixed.id : status.alongside) return
     nativeStatus.value = status
-    muted.value = status.muted
+    // Of two rooms, the page alone decides which is heard: a report from before
+    // the last tap must not undo it.
+    if (!fixed) muted.value = status.muted
     if (status.accessRemoved && state.value !== 'error') accessRemoved()
     // Not a late word about a room that has been switched away from.
     if (status.nurseryRemoved && !removedNursery.value && state.value !== 'disabled' &&
@@ -311,13 +318,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         secret: credential.secret,
         nurseryId: chosen,
         nurseryName: alertName.value ?? undefined,
-        muted: nativeUnmute ? false : undefined
+        muted: fixed ? muted.value : nativeUnmute ? false : undefined,
+        ...(fixed ? { alongside: true } : {})
       }))
       if (current === nativeAttempt) nativeUnmute = false
     } catch (cause) {
       // A session for the room before a switch may still be playing: silence
       // it rather than leave the wrong room's sound under this one's name.
-      if (current === nativeAttempt) void MonitorAudio.stop().catch(() => undefined)
+      if (current === nativeAttempt) void MonitorAudio.stop(onlyThis).catch(() => undefined)
       // Show the failure (and the Listen button to retry) instead of leaving
       // the parent watching silent video.
       nativeStarted = false
@@ -339,8 +347,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     return `${removedNursery.value.name ?? 'This nursery'} was removed, so this phone is not monitoring it.${
       others ? ' Choose another room.' : others === 0 ? ' You have no nursery to watch. Ask the family for a new invitation.' : ''}`
   })
-  /** The room's name for native alerts, only when there is more than one to tell apart. */
-  const alertName = computed(() => severalNurseries.value ? nurseryName.value : null)
+  /** The room's name for native alerts, only when there is more than one to tell apart (always, next to another). */
+  const alertName = computed(() => fixed || severalNurseries.value ? nurseryName.value : null)
 
   // A rename, or a second nursery joining, while native audio runs.
   watch([nurseryId, alertName], ([id, name]) => {
@@ -364,6 +372,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // connection does that the phone's access has ended.
   watch(() => nurseries.refusal.value, refusal => {
     if (!refusal || refusal.deviceId !== credentials.credential.value?.deviceId) return
+    // Two rooms are on screen instead: they see to it.
+    if (nativeAudio && state.value === 'disabled') return
     // While native audio runs, it asks for itself: only it can post the
     // notification a locked phone needs. If it is refused too, it says so.
     if (nativeStarted && nativeStatus.value?.state !== 'stopped' && !isRefused(refusal.deviceId)) recheckNativeAudio()
@@ -644,7 +654,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const setMuted = (value: boolean): void => {
     muted.value = value
     if (nativeAudio) {
-      void MonitorAudio.setMuted({ muted: value }).catch(() => undefined)
+      void MonitorAudio.setMuted({ muted: value, ...onlyThis }).catch(() => undefined)
       return
     }
     if (listenGraph) {
