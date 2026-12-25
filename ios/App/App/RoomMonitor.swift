@@ -1,0 +1,478 @@
+import Foundation
+import MonitorCore
+import os
+
+/// What the app shows about the sound of one room (utils/nativeMonitorAudio.ts).
+struct RoomStatus: Equatable {
+    enum State: String {
+        /// `paused`: Background sound is off and the app is in the background,
+        /// so nothing plays and the drop alarm is off until the app is opened.
+        case stopped, connecting, connected, reconnecting, offline, paused
+    }
+
+    /// What is really coming from a room that is next to another on screen.
+    struct Sound: Equatable {
+        /// Arriving from a live microphone and playing, unless muted here. Not
+        /// during a call.
+        var isHeard = false
+        /// It arrives, but only as digital silence.
+        var isMicrophoneSilent = false
+        var wasHeardBefore = false
+        /// While the alarm is on: when the room was last heard, or was expected to be.
+        var lostSince: Date?
+    }
+
+    var state: State = .stopped
+    var muted = false
+    var nurseryPresent = false
+    var alerting = false
+    var accessRemoved = false
+    /// `nurseryId` was removed from the family; stopped, with no alarm.
+    var nurseryRemoved = false
+    /// False when the parent turned off RiseLight's notifications: a drop,
+    /// a removal or iOS stopping the app can then only be heard, not seen.
+    var notificationsAllowed = true
+    /// The room this is about, once the server confirmed it (from the start for
+    /// a room next to another).
+    var nurseryId: String?
+    var nurseryName: String?
+    /// Only for a room started next to another.
+    var sound: Sound?
+
+    var dictionary: [String: Any] {
+        var values: [String: Any] = [
+            "state": state.rawValue, "muted": muted, "nurseryPresent": nurseryPresent,
+            "alerting": alerting, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
+            "notificationsAllowed": notificationsAllowed
+        ]
+        values["nurseryId"] = nurseryId
+        values["nurseryName"] = nurseryName
+        if let sound {
+            values["alongside"] = true
+            values["heard"] = sound.isHeard
+            values["microphoneSilent"] = sound.isMicrophoneSilent
+            values["heardBefore"] = sound.wasHeardBefore
+            values["lostSince"] = sound.lostSince.map { ($0.timeIntervalSince1970 * 1000).rounded() }
+        }
+        return values
+    }
+}
+
+/// This phone's place in the family, the same for every room.
+struct MonitorAccount: Equatable {
+    let apiBase: URL
+    let deviceId: String
+    let secret: String
+}
+
+/// What every room shares: the audio engine, the audio session, calls, the
+/// network and the alarm's sound.
+@MainActor
+protocol RoomMonitorHost: AnyObject {
+    /// Monitoring, not suspended for the background.
+    var isRunning: Bool { get }
+    var isNetworkAvailable: Bool { get }
+    /// A phone call or Siri holds the audio session.
+    var isInterrupted: Bool { get }
+    var isPlayoutRunning: Bool { get }
+    func statusChanged(of room: RoomMonitor)
+    /// The parent has heard this room, so from now on its silence alarms from the start.
+    func remember(_ nurseryId: String?)
+    func alarmStarted(in room: RoomMonitor)
+    func alarmCleared(in room: RoomMonitor)
+    /// The server refused this phone.
+    func accessRemoved()
+    /// The family removed the room.
+    func nurseryRemoved(_ room: RoomMonitor, name: String?)
+}
+
+/// Listens to one room: its connection, the proof that its sound arrives, its
+/// alarm and its status. Nothing here is shared, so whatever happens to one room
+/// can neither hide nor silence what happens to another.
+@MainActor
+final class RoomMonitor {
+    /// The room asked for; nil is the device's home nursery.
+    let nurseryId: String?
+    /// Started next to another room, not as the only one.
+    let isAlongside: Bool
+    /// The room's name for alerts; nil while the family has only one nursery.
+    private(set) var name: String?
+    private(set) var status: RoomStatus {
+        didSet {
+            guard status != oldValue else { return }
+            host?.statusChanged(of: self)
+        }
+    }
+
+    private let account: MonitorAccount
+    private weak var host: RoomMonitorHost?
+    /// Stopped for good: whatever is still on its way no longer counts.
+    private var hasEnded = false
+    private var source: RoomSoundSource?
+    /// Bumped on every connect/stop so a stale async connect cannot win.
+    private var generation = 0
+    private var backoff = ReconnectBackoff()
+    private var retryTask: Task<Void, Never>?
+    private let drop = DropAlertTimer(threshold: 30)
+    private var absence = AbsentNurseryCheck()
+    /// Whether the nursery's sound really arrives on the current connection.
+    private var evidence = SoundEvidence()
+    /// Rejoins because a subscribed microphone delivers nothing. With
+    /// `SoundEvidence.arrivalWindow`, the first is 10s after sound stopped.
+    private var arrivalRestarts = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
+    /// Listening boost: watches the nursery's level and picks a gain that
+    /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
+    private let meter = BoostMeter()
+    private var lastSubscribeAttempt = Date.distantPast
+    /// Ticks in a row the nursery's microphone stayed unsubscribed.
+    private var subscribeFailures = 0
+    /// When it was last heard, or began to be expected.
+    private var lastHeard = Date()
+    private let log = Logger(subsystem: "com.riselight.app", category: "monitor")
+
+    init(account: MonitorAccount, nurseryId: String?, name: String?, isAlongside: Bool, status: RoomStatus, boost: Double, host: RoomMonitorHost) {
+        self.account = account
+        self.nurseryId = nurseryId
+        self.name = name
+        self.isAlongside = isAlongside
+        self.status = status
+        self.host = host
+        meter.setBoost(boost)
+        // At most one apply is queued at a time (each sets the track volume,
+        // which blocks on WebRTC's signaling thread); it applies the latest gain.
+        meter.onChange = { [weak self] in
+            Task { @MainActor in self?.applyVolume(meterChange: true) }
+        }
+    }
+
+    // MARK: - Commands
+
+    /// Its silence must alarm, even if it is never heard.
+    func arm() { drop.arm() }
+
+    /// Whether an app call that names `nurseryId` is about this room.
+    func isRoom(_ nurseryId: String) -> Bool { nurseryId == status.nurseryId ?? self.nurseryId }
+
+    func rename(_ name: String?) {
+        self.name = name
+        status.nurseryName = name
+    }
+
+    func setMuted(_ muted: Bool) {
+        status.muted = muted
+        applyVolume()
+    }
+
+    func setBoost(_ gain: Double) {
+        meter.setBoost(gain)
+        applyVolume()
+    }
+
+    func setNotificationsAllowed(_ allowed: Bool) { status.notificationsAllowed = allowed }
+
+    /// Leaves the room but keeps everything needed to `resume`. The alarm can't
+    /// sound meanwhile (leaving on purpose is not a drop) but stays armed for it.
+    func suspend() -> RoomSoundSource? {
+        let old = letGo()
+        drop.restart()
+        subscribeFailures = 0
+        var next = RoomStatus(
+            state: .paused, muted: status.muted, notificationsAllowed: status.notificationsAllowed,
+            nurseryId: status.nurseryId, nurseryName: status.nurseryName
+        )
+        if let sound = status.sound { next.sound = RoomStatus.Sound(wasHeardBefore: sound.wasHeardBefore) }
+        status = next
+        return old
+    }
+
+    /// Rejoins from scratch. Still armed: a nursery that went away meanwhile alarms.
+    func resume() {
+        drop.restart()
+        backoff.reset()
+        arrivalRestarts.reset()
+        meter.reset()
+        lastHeard = Date()
+        connect()
+    }
+
+    /// Stops for good, silent at once. Returns the source to leave, whose
+    /// leaving takes a moment. The status is left as it was.
+    func end() -> RoomSoundSource? {
+        hasEnded = true
+        let old = letGo()
+        old?.silence()
+        drop.reset()
+        return old
+    }
+
+    private func letGo() -> RoomSoundSource? {
+        generation += 1
+        retryTask?.cancel()
+        retryTask = nil
+        let old = source
+        source = nil
+        return old
+    }
+
+    // MARK: - Connection
+
+    func connect() {
+        guard !hasEnded, let host else { return }
+        letGo()?.leave()
+        let attempt = generation
+        evidence.reset()
+        _ = meter.takeLevel()
+        status.state = [.stopped, .connecting, .paused].contains(status.state) ? .connecting : (host.isNetworkAvailable ? .reconnecting : .offline)
+        evaluate()
+
+        Task { @MainActor in
+            let result = await fetchToken()
+            // A refusal counts even if a newer attempt has started: it must not
+            // be hidden by that attempt.
+            guard !hasEnded else { return }
+            if result == .accessRemoved {
+                self.host?.accessRemoved()
+                return
+            }
+            if case let .nurseryRemoved(name) = result {
+                self.host?.nurseryRemoved(self, name: name)
+                return
+            }
+            guard attempt == generation else { return }
+            guard case let .token(token, wsUrl, nursery) = result else {
+                scheduleRetry()
+                return
+            }
+            if let nursery {
+                name = nursery.isOnlyOne && !isAlongside ? nil : nursery.name
+                status.nurseryId = nursery.id
+                status.nurseryName = name
+            }
+            let next = makeSource(url: wsUrl, token: token)
+            source = next
+            do {
+                try await next.join()
+                guard attempt == generation else {
+                    next.leave()
+                    return
+                }
+                backoff.reset()
+                status.state = .connected
+                subscribe()
+                evaluate()
+            } catch {
+                guard attempt == generation else { return }
+                source = nil
+                await next.leave().value
+                scheduleRetry()
+            }
+        }
+    }
+
+    /// The one place that knows how a room's sound is carried.
+    private func makeSource(url: String, token: String) -> RoomSoundSource {
+        let next = LiveKitSoundSource(url: url, token: token, meter: meter)
+        next.onEvent = { [weak self, weak next] event in
+            guard let self, next != nil, next === self.source else { return }
+            self.sourceReported(event)
+        }
+        return next
+    }
+
+    private func sourceReported(_ event: SoundSourceEvent) {
+        switch event {
+        case .connected:
+            status.state = .connected
+            evaluate()
+        case .reconnecting:
+            status.state = host?.isNetworkAvailable == false ? .offline : .reconnecting
+            evaluate()
+        case .lost:
+            // A fresh token decides what this was: a new room, or "access removed".
+            source = nil
+            scheduleRetry()
+        case .changed:
+            subscribe()
+            evaluate()
+        }
+    }
+
+    private func fetchToken() async -> MediaTokenResult {
+        var request = URLRequest(url: account.apiBase.appendingPathComponent("media-token"), timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("Device \(account.deviceId).\(account.secret)", forHTTPHeaderField: "authorization")
+        // Same client tag as utils/monitorApi.ts, so the server stops counting
+        // this device as a legacy client.
+        request.setValue("riselight-ios; api=2", forHTTPHeaderField: "x-riselight-client")
+        request.httpBody = mediaTokenRequestBody(nurseryId: nurseryId)
+        do {
+            let (body, response) = try await URLSession.shared.data(for: request)
+            return MediaTokenResult(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: body, expecting: nurseryId)
+        } catch {
+            return .retry
+        }
+    }
+
+    private func scheduleRetry() {
+        guard !hasEnded, let host, host.isRunning else { return }
+        status.state = host.isNetworkAvailable ? .reconnecting : .offline
+        evaluate()
+        let delay = backoff.nextDelay()
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.connect()
+        }
+    }
+
+    func networkChanged(available: Bool, regained: Bool) {
+        if status.state == .reconnecting || status.state == .offline {
+            status.state = available ? .reconnecting : .offline
+        }
+        // Back online: try now instead of waiting out the backoff.
+        if regained, retryTask != nil {
+            backoff.reset()
+            connect()
+        }
+    }
+
+    // MARK: - Nursery audio
+
+    private func subscribe() {
+        guard let source, source.reading.nurseryPresent else { return }
+        source.subscribe()
+        applyVolume()
+    }
+
+    /// A subscription that failed is asked for again; after three tries the
+    /// room is rejoined.
+    private func retryFailedSubscriptions() {
+        guard status.state == .connected, let source else { return }
+        let reading = source.reading
+        guard reading.nurseryPresent else { return }
+        guard reading.hasUnsubscribed else {
+            subscribeFailures = 0
+            return
+        }
+        guard Date().timeIntervalSince(lastSubscribeAttempt) > 5 else { return }
+        lastSubscribeAttempt = Date()
+        subscribeFailures += 1
+        if subscribeFailures > 3 {
+            subscribeFailures = 0
+            connect()
+            return
+        }
+        source.resubscribe()
+    }
+
+    /// `meterChange`: called for the meter's queued onChange, which this
+    /// consumes, so the next change can queue another.
+    private func applyVolume(meterChange: Bool = false) {
+        let gain = meter.takeGain(consumingChange: meterChange)
+        source?.play(gain: gain, muted: status.muted)
+    }
+
+    /// Looks at what has arrived since the last tick, whether or not the parent
+    /// chose to hear this room.
+    private func recordSound() {
+        let level = meter.takeLevel()
+        guard status.state == .connected, let source else { return }
+        let reading = source.reading
+        guard reading.nurseryPresent else { return }
+        evidence.record(received: reading.received, level: level, now: ProcessInfo.processInfo.systemUptime)
+        // The level comes only through the meter, so a track that somehow lost it
+        // must not read as a dead microphone. Adding it twice does nothing.
+        if level == nil { source.reattachMeter() }
+    }
+
+    /// Healthy means the nursery's sound is arriving from a live microphone and
+    /// being played (`ListeningSnapshot`). A publication or a subscription alone
+    /// is not enough: either can be there while nothing is heard.
+    private func evaluate() {
+        guard let host else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var snapshot: ListeningSnapshot?
+        if status.state == .connected, let reading = source?.reading, reading.nurseryPresent {
+            snapshot = ListeningSnapshot(
+                connected: true,
+                microphonePublished: reading.microphonePublished,
+                microphoneSubscribed: reading.microphoneSubscribed,
+                microphoneMuted: reading.microphoneMuted,
+                soundArriving: evidence.isArriving(now: now),
+                microphoneAlive: evidence.isMicrophoneAlive(now: now),
+                playoutRunning: host.isPlayoutRunning,
+                interrupted: host.isInterrupted
+            )
+        }
+        let present = snapshot?.isHearingNursery ?? false
+        status.nurseryPresent = present
+        // During a call nothing is heard, so it doesn't count as having been.
+        let heard = present && !host.isInterrupted
+        if heard {
+            lastHeard = Date()
+            host.remember(nurseryId)
+            if let nurseryId = status.nurseryId { host.remember(nurseryId) }
+        }
+        if var sound = status.sound {
+            sound.isHeard = heard
+            sound.isMicrophoneSilent = snapshot != nil && evidence.isMicrophoneSilent(now: now)
+            if heard { sound.wasHeardBefore = true }
+            status.sound = sound
+        }
+        guard host.isRunning else { return }
+        if snapshot?.expectsSound == true { drop.arm() }
+        switch drop.update(healthy: present, now: now) {
+        case .alarmStarted:
+            // Says which part failed, for a parent reporting a false alarm.
+            let which = isAlongside ? "room \(nurseryId ?? "home"), " : ""
+            log.notice("Drop alarm: \(which, privacy: .public)\(snapshot.map { String(describing: $0) } ?? "not connected to the nursery", privacy: .public)")
+            setAlerting(true)
+            host.alarmStarted(in: self)
+        case .alarmCleared:
+            setAlerting(false)
+            host.alarmCleared(in: self)
+        case nil:
+            break
+        }
+    }
+
+    /// In one change, so the app never hears one half without the other.
+    private func setAlerting(_ alerting: Bool) {
+        var next = status
+        next.alerting = alerting
+        next.sound?.lostSince = alerting ? lastHeard : nil
+        status = next
+    }
+
+    // MARK: - Once a second
+
+    func look() {
+        retryFailedSubscriptions()
+        recordSound()
+        evaluate()
+    }
+
+    /// The nursery's microphone is subscribed, so the audio engine has reason to run.
+    var needsPlayout: Bool { status.state == .connected && source?.reading.microphoneSubscribed == true }
+
+    /// Connected and subscribed, but nothing arrives: a fresh connection brings
+    /// the sound back. The alarm goes on until it does.
+    func rejoinIfNothingArrives(interrupted: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let expected = !interrupted && status.state == .connected && source?.reading.canArrive == true
+        guard arrivalRestarts.update(expected: expected, running: evidence.isArriving(now: now), now: now) else { return }
+        log.notice("Rejoining: subscribed, but no audio arrives")
+        connect()
+    }
+
+    func askAgainIfNurseryIsAbsent() {
+        guard absence.update(
+            connected: status.state == .connected, nurseryInRoom: source?.reading.nurseryPresent == true,
+            now: ProcessInfo.processInfo.systemUptime
+        ) else { return }
+        connect()
+    }
+}

@@ -77,9 +77,10 @@ describe('iOS time-sensitive notifications', () => {
     const controller = read('ios/App/App/NurseryAudioController.swift')
     // One place builds notification content, and it sets the level.
     expect(controller.match(/UNMutableNotificationContent\(\)/g)).toHaveLength(1)
+    expect(read('ios/App/App/RoomMonitor.swift')).not.toContain('UNMutableNotificationContent')
     expect(controller).toContain('content.interruptionLevel = .timeSensitive')
     // The whole call, up to the `)` that closes it on its own line.
-    const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: Self\\.${id}[\\s\\S]*?\\n\\s*\\)`))?.[0]
+    const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: (?:notificationId\\()?Self\\.${id}[\\s\\S]*?\\n\\s*\\)`))?.[0]
     for (const id of ['dropNotificationId', 'pausedNotificationId', 'removedNotificationId', 'stoppedNotificationId']) {
       expect(call(id), id).toBeTruthy()
       expect(call(id), id).not.toContain('sound: false')
@@ -108,23 +109,33 @@ describe('iOS invitation links', () => {
 
 describe('iOS drop alarm for a room the parent chose', () => {
   const controller = read('ios/App/App/NurseryAudioController.swift')
-  const start = controller.slice(controller.indexOf('func start(apiBase'), controller.indexOf('func stop()'))
+  const part = (from: string, to: string): string => {
+    const start = controller.indexOf(from)
+    expect(start, from).toBeGreaterThan(-1)
+    return controller.slice(start, controller.indexOf(to, start))
+  }
+  const start = part('func start(_ account', 'func startAlongside(')
+  const alongside = part('func startAlongside(', 'private func begin(')
 
   it('is armed by the room itself, not by what was playing before it', () => {
-    expect(start).toMatch(/if knownRooms\?\.armsFromStart\(nurseryId\) == true \{[^}]*drop\.arm\(\)/)
-    // After the last disarm, or it would be undone.
-    expect(start.lastIndexOf('drop.arm()')).toBeGreaterThan(start.lastIndexOf('drop.reset()'))
+    expect(part('func armIfKnown(', 'private func alongside(')).toMatch(/knownRooms\?\.armsFromStart\(room\.nurseryId\) == true else \{ return \}[\s\S]*room\.arm\(\)/)
+    // Once the rooms this phone knows are loaded, and before it connects.
+    for (const way of [start, alongside]) {
+      expect(way.indexOf('begin(account)')).toBeGreaterThan(-1)
+      expect(way.indexOf('armIfKnown(room)')).toBeGreaterThan(way.indexOf('begin(account)'))
+      expect(way.indexOf('room.connect()')).toBeGreaterThan(way.indexOf('armIfKnown(room)'))
+    }
   })
 
   it('is armed without a break in sound when the home nursery playing is the one chosen', () => {
-    expect(start).toMatch(/nurseryId == status\.nurseryId,[^{]*\{\s*remember\(nurseryId\)\s*drop\.arm\(\)/)
+    expect(start).toMatch(/nurseryId == current\.status\.nurseryId \{\s*remember\(nurseryId\)\s*current\.arm\(\)/)
   })
 })
 
 describe('iOS native media token request', () => {
   it('sends the same client tag as the web API client, so it is not counted as a legacy client', async () => {
     const { CLIENT_API_LEVEL } = await import('../utils/monitorApi')
-    const controller = read('ios/App/App/NurseryAudioController.swift')
+    const controller = read('ios/App/App/RoomMonitor.swift')
     expect(controller).toContain(`request.setValue("riselight-ios; api=${CLIENT_API_LEVEL}", forHTTPHeaderField: "x-riselight-client")`)
   })
 })

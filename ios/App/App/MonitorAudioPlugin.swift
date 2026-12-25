@@ -49,26 +49,34 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let nurseryId = call.getString("nurseryId")
         let nurseryName = call.getString("nurseryName")
         let muted = call.getBool("muted")
+        let account = MonitorAccount(apiBase: apiBase, deviceId: deviceId, secret: secret)
+        guard call.getBool("alongside") == true else {
+            onMain { [self] in
+                call.resolve(sharedController().start(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted).dictionary)
+            }
+            return
+        }
+        guard let nurseryId else {
+            call.reject("nurseryId is required alongside another room")
+            return
+        }
         onMain { [self] in
-            let controller = sharedController()
-            controller.start(
-                apiBase: apiBase, deviceId: deviceId, secret: secret,
-                nurseryId: nurseryId, nurseryName: nurseryName, muted: muted
-            )
-            call.resolve(controller.status.dictionary)
+            call.resolve(sharedController().startAlongside(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted ?? false).dictionary)
         }
     }
 
     @objc func stop(_ call: CAPPluginCall) {
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            controller?.stop()
+            if let nurseryId { controller?.stopAlongside(nurseryId) } else { controller?.stop() }
             call.resolve()
         }
     }
 
     @objc func recheck(_ call: CAPPluginCall) {
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            controller?.recheck()
+            controller?.recheck(nurseryId)
             call.resolve()
         }
     }
@@ -87,8 +95,9 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func setMuted(_ call: CAPPluginCall) {
         let muted = call.getBool("muted") ?? false
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            sharedController().setMuted(muted)
+            sharedController().setMuted(muted, for: nurseryId)
             call.resolve()
         }
     }

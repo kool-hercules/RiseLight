@@ -150,4 +150,36 @@ final class SoundEvidenceTests: XCTestCase {
         XCTAssertTrue(night.evidence.isArriving(now: night.now))
         XCTAssertFalse(night.evidence.isMicrophoneAlive(now: night.now))
     }
+
+    func testAMicrophoneIsOnlyCalledSilentOnceThatIsKnown() {
+        var night = Night()
+        night.run(5, bytes: 100, dBFS: deadMicrophone)
+        XCTAssertFalse(night.evidence.isMicrophoneSilent(now: night.now), "too early to say")
+        night.run(7, bytes: 100, dBFS: deadMicrophone)
+        XCTAssertTrue(night.evidence.isMicrophoneSilent(now: night.now))
+        night.run(1, bytes: 100, dBFS: quietRoom)
+        XCTAssertFalse(night.evidence.isMicrophoneSilent(now: night.now))
+        night.run(12, bytes: 100, dBFS: deadMicrophone)
+        XCTAssertTrue(night.evidence.isMicrophoneSilent(now: night.now))
+        // Nothing arriving is another fault.
+        night.run(5, bytes: 0, dBFS: deadMicrophone)
+        XCTAssertFalse(night.evidence.isMicrophoneSilent(now: night.now))
+    }
+
+    /// Each room has its own evidence and timer, so a live one can't stand in
+    /// for a dead one, nor its recovery end the other's alarm.
+    func testTwoRoomsAreJudgedApart() {
+        var live = Night(), dead = Night()
+        live.run(10, bytes: 100, dBFS: quietRoom)
+        dead.run(10, bytes: 100, dBFS: quietRoom)
+        live.run(60, bytes: 100, dBFS: quietRoom)
+        dead.run(60, bytes: 0, dBFS: nil)
+        XCTAssertTrue(live.alarms.isEmpty)
+        XCTAssertEqual(dead.alarms.count, 1)
+        live.run(40, bytes: 0, dBFS: nil)
+        live.run(5, bytes: 100, dBFS: quietRoom)
+        XCTAssertEqual(live.clears.count, 1)
+        XCTAssertTrue(dead.clears.isEmpty)
+        XCTAssertTrue(dead.timer.isAlerting)
+    }
 }

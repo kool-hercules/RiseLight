@@ -26,6 +26,7 @@ public struct SoundEvidence: Equatable {
     /// Bytes at the last look, by stream. Kept for streams that went away: one
     /// that returns with the count it left with has delivered nothing.
     private var received: [String: UInt64] = [:]
+    private var firstArrival: TimeInterval?
     private var lastArrival: TimeInterval?
     private var lastLiveSound: TimeInterval?
 
@@ -40,7 +41,10 @@ public struct SoundEvidence: Equatable {
     ///     volume or mute on this phone; nil if nothing was decoded.
     public mutating func record(received: [String: UInt64], level: Double?, now: TimeInterval) {
         for (stream, bytes) in received {
-            if bytes > self.received[stream, default: 0] { lastArrival = now }
+            if bytes > self.received[stream, default: 0] {
+                lastArrival = now
+                if firstArrival == nil { firstArrival = now }
+            }
             self.received[stream] = bytes
         }
         // Without arriving audio the level is only what the decoder made up.
@@ -53,6 +57,13 @@ public struct SoundEvidence: Equatable {
 
     public func isMicrophoneAlive(now: TimeInterval) -> Bool {
         lastLiveSound.map { now - $0 <= Self.microphoneWindow } ?? false
+    }
+
+    /// Sound arrives, but it has been long enough to say that the microphone is
+    /// dead. Unlike `isMicrophoneAlive`, not true of one that is still unknown.
+    public func isMicrophoneSilent(now: TimeInterval) -> Bool {
+        guard isArriving(now: now), !isMicrophoneAlive(now: now), let firstArrival else { return false }
+        return now - firstArrival > Self.microphoneWindow
     }
 
     /// A new connection has to prove itself afresh.
