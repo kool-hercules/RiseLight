@@ -48,7 +48,11 @@ for (const [device, [short, long]] of Object.entries(SCREENS)) {
           const painting = document.querySelector('.kid-scene__art')
           const shapes = [...document.querySelectorAll('.kid-scene__svg *')]
             .filter(shape => shape instanceof SVGGeometryElement && !shape.closest('defs'))
-          const picture = (painting ? [painting] : shapes).map(element => element.getBoundingClientRect())
+          const picture = (painting ? [painting] : shapes).map(element => {
+            const { x, y, width, height } = element.getBoundingClientRect()
+            // The ground fades to nothing at both ends.
+            return element.hasAttribute('mask') && width > height * 2 ? new DOMRect(x + width / 10, y, width * 0.8, height) : new DOMRect(x, y, width, height)
+          })
           const clock = document.querySelector('.time-display')!.getBoundingClientRect()
           const meet = (a: DOMRect, b: DOMRect): boolean => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
           const found: string[] = picture.length ? [] : ['no picture']
@@ -58,18 +62,19 @@ for (const [device, [short, long]] of Object.entries(SCREENS)) {
             }
             title.lastChild!.textContent = status.title
             detail.textContent = status.detail
-            // As far as it drifts.
-            for (const [x, y] of [[-6, -6], [6, -6], [-6, 6], [6, 6]]) {
+            // As far as it drifts, and in a system font with wider letters than this one.
+            for (const [x, y, spacing] of [[-6, -6, 0], [6, -6, 0], [-6, 6, 0], [6, 6, 0], [6, 6, 0.03], [6, -6, 0.03]]) {
+              plate.style.letterSpacing = `${spacing}em`
               plate.style.transform = `translate(${x}px, ${y}px)`
               // The name's box: what its line clamp hides is not on the screen.
               const text = [nameLine.getBoundingClientRect(), ...lines(title), ...lines(detail)]
               if (text.some(line => picture.some(shape => meet(line, shape)))) found.push(`over the picture: ${status.title}`)
               if (text.some(line => meet(line, clock))) found.push(`over the clock: ${status.title}`)
               if (text.some(line => line.left < 0 || line.top < 0 || line.right > innerWidth || line.bottom > innerHeight)) found.push(`off the screen: ${status.title}`)
-            }
-            for (const element of [title, detail]) {
-              if (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1) found.push(`cut: ${status.title}`)
-              if (parseFloat(getComputedStyle(element).fontSize) < 13.5) found.push(`too small: ${status.title}`)
+              for (const element of [title, detail]) {
+                if (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1) found.push(`cut: ${status.title}`)
+                if (parseFloat(getComputedStyle(element).fontSize) < 13.5) found.push(`too small: ${status.title}`)
+              }
             }
           }
           return [...new Set(found)]

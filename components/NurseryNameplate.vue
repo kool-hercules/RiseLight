@@ -66,7 +66,8 @@ defineProps<{
   overflow: hidden;
 }
 .nameplate__title { font-size: min(clamp(1.125rem, 3.4vmin, 2rem), var(--room) * 0.18); font-weight: 500; margin-top: 0.25rem; }
-.nameplate__title--attention { color: #fbbf24; font-size: min(clamp(1.25rem, 4.6vmin, 2.75rem), var(--room) * 0.18); }
+/* The longest warning fits on one line of a phone. */
+.nameplate__title--attention { color: #fbbf24; font-size: min(clamp(1.25rem, 4.6vmin, 2.75rem), var(--room) * 0.18, (100vw - 2 * var(--left)) / 19); }
 .nameplate__detail { font-size: min(clamp(0.875rem, 2.2vmin, 1.25rem), var(--room) * 0.125); margin-top: 0.125rem; }
 .nameplate__detail--attention { font-size: min(clamp(0.875rem, 3.2vmin, 1.875rem), var(--room) * 0.125); }
 .nameplate__dot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; margin-right: 0.4em; border: 2px solid currentColor; }
@@ -76,9 +77,16 @@ defineProps<{
 
 /* On its side: the strip to the left of the picture, as far down as it needs. */
 @media (orientation: landscape) {
-  .nameplate { max-width: calc((100vw - var(--picture)) / 2 - var(--left) - 0.75rem); }
+  .nameplate {
+    /* The line drawing (KidSceneLines.vue) is wider, with nothing in its first tenth or so. */
+    --drawing: min(78vw, 70vh * 4 / 3);
+    --strip: calc(min((100vw - var(--picture)) / 2, (100vw - var(--drawing)) / 2 + var(--drawing) * 0.095) - var(--left) - 0.75rem);
+    max-width: var(--strip);
+    overflow-wrap: anywhere;
+  }
   .nameplate__name { font-size: clamp(1.5rem, 4vmin, 2rem); -webkit-line-clamp: 4; }
-  .nameplate__title { font-size: clamp(1rem, 2.8vmin, 1.375rem); }
+  /* The longest single word, "Reconnecting…", fits on a line. */
+  .nameplate__title { font-size: min(clamp(1rem, 2.8vmin, 1.375rem), var(--strip) / 9); }
   .nameplate__detail { font-size: 1rem; }
 }
 @media (orientation: landscape) and (max-height: 500px) {
