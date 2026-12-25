@@ -1,27 +1,15 @@
+import type { NurseryMessage as ToService, PhoneServiceMessage } from '../connectionProtocol'
+
 // What a phone and a nursery iPad say to each other to set up a direct
 // connection, carried by the connection service. The service names the sender
 // from their ticket; nothing in a message says who it is from.
+// The messages themselves are in connectionProtocol.ts.
 
-export type PhoneMessage =
-  /** Repeated until answered. `grant` is our server's word that this phone may watch (grant.ts). */
-  | { type: 'offer'; session: string; sdp: string; grant: string }
-  | { type: 'bye'; session: string }
-  /** Direct has stopped: the iPad is needed in LiveKit. */
-  | { type: 'need-livekit' }
-
-export type NurseryMessage =
-  /** One per session, repeated if the offer is. `grant` vouches for the iPad's certificate. */
-  | { type: 'answer'; session: string; sdp: string; grant: string }
-  | { type: 'refused'; session: string; reason: Refusal }
-  | { type: 'bye'; session: string }
-  /** Whether this iPad can stream directly now. Said on connecting and at each change. */
-  | { type: 'direct'; ready: boolean }
-
+export type { PhoneMessage, Refusal } from '../connectionProtocol'
+/** Whatever an iPad says about direct streams, and not about LiveKit. */
+export type NurseryMessage = Exclude<ToService, { type: 'sleep' | 'awake' }>
 /** The service's own word: whether the iPad is connected to it and can stream directly. Only a hint. */
-export interface Presence { type: 'presence'; nursery: boolean; direct: boolean }
-
-/** `grant`: not allowed. `full`: enough phones already. `off`: monitoring is off. `camera`: it would not open. */
-export type Refusal = 'grant' | 'full' | 'off' | 'camera'
+export type Presence = Extract<PhoneServiceMessage, { type: 'presence' }>
 
 /** The other end, reached through the connection service. */
 export interface Signal<Out, In> {

@@ -1,25 +1,19 @@
 import { clientIp, endpoint, HttpError, json, only } from './_lib/http'
-import { query } from './_lib/db'
+import { directService, phonesAllowed } from './_lib/connection'
 import { requireNursery } from './_lib/nurseries'
 import { authenticate, enforceRateLimit } from './_lib/server'
 
-// GET /direct-access: a nursery iPad asks which phones may watch it now. It
+// GET /direct-access: a nursery iPad asks which phones may watch it now, and
 // ends its direct streams to any other: no LiveKit room of ours can be closed
-// under them.
+// under them. None where direct streaming is off, so switching it off ends
+// them too. connection-ticket gives the same list on every connection.
 export default endpoint(async (request, context) => {
   only(request, ['GET'])
   const auth = await authenticate(request)
-  if (auth.device.kind !== 'nursery') throw new HttpError(403, 'Only a nursery device can ask this')
-  await enforceRateLimit(`direct-access:${auth.device.id}:${clientIp(request, context)}`, 30, 60)
+  const { device } = auth
+  if (device.kind !== 'nursery') throw new HttpError(403, 'Only a nursery device can ask this')
+  if (!await directService(device.household_id)) return json({ devices: [] })
+  await enforceRateLimit(`direct-access:${device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth)
-  const rows = await query<{ id: string }>(
-    `select d.id
-       from devices d
-       join members m on m.id = d.member_id
-      where d.household_id = $1 and d.kind = 'member' and d.revoked_at is null
-        and m.removed_at is null and (m.access_expires_at is null or m.access_expires_at > now())
-        and $2::uuid in (select member_nursery_ids(m.id))`,
-    [auth.device.household_id, nursery.id]
-  )
-  return json({ devices: rows.map(({ id }) => id) })
+  return json({ devices: await phonesAllowed(device.household_id, nursery.id) })
 })

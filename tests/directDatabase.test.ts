@@ -20,7 +20,8 @@ import directAccess from '../netlify/functions/direct-access'
 import directGrant from '../netlify/functions/direct-grant'
 import mediaToken from '../netlify/functions/media-token'
 import { migrate } from '../scripts/lib/migrations.mjs'
-import { checkGrant, GRANT_LIFETIME_MS } from '../utils/direct/grant'
+import { GRANT_LIFETIME_MS } from '../utils/connectionProtocol'
+import { checkGrant } from '../utils/direct/grant'
 import { randomSecret } from '../utils/monitorSecurity'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
@@ -82,6 +83,9 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     ;[maya, leo] = [await room('Maya'), await room('Leo')]
     ipad = await device(maya, null)
     vi.stubEnv('CONNECTION_SIGNING_KEY', generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'))
+    // Nothing listens there: no phone may have to wait for the service.
+    vi.stubEnv('CONNECTION_SERVICE_URL', 'http://127.0.0.1:9')
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', household)
     vi.stubEnv('DIRECT_HOUSEHOLDS', household)
     vi.stubEnv('LIVEKIT_URL', 'wss://livekit.test')
     vi.stubEnv('LIVEKIT_API_KEY', 'key')

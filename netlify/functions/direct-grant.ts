@@ -1,31 +1,33 @@
 import { clientIp, endpoint, HttpError, json, only, readJson } from './_lib/http'
-import { directSigningKey, signGrant } from './_lib/direct'
+import { directService, streamGrant } from './_lib/connection'
+import { isFingerprint } from './_lib/direct'
 import { requireNursery } from './_lib/nurseries'
 import { authenticate, enforceRateLimit, isUuid } from './_lib/server'
 
-const FINGERPRINT = /^[0-9A-F]{2}(?::[0-9A-F]{2}){31}$/
-
-// POST /direct-grant { fingerprint, nurseryId? }: our server's word, for the
-// other end of a direct connection, that the device with this certificate may
-// watch this nursery, or is this nursery.
+// POST /direct-grant { fingerprint, nurseryId?, session? }: our server's word,
+// for the other end of a direct stream, that the device with this certificate
+// may watch this nursery, or is this nursery; and the public key to check the
+// other end's with. { enabled: false } where direct streaming is off. For
+// renewals: the first one can come with connection-ticket.
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
   const at = Date.now()
   const auth = await authenticate(request)
-  const { fingerprint, nurseryId } = await readJson<{ fingerprint?: unknown; nurseryId?: unknown } | null>(request) ?? {}
-  if (typeof fingerprint !== 'string' || !FINGERPRINT.test(fingerprint)) throw new HttpError(400, 'A certificate fingerprint is required')
+  const { device, member } = auth
+  const service = await directService(device.household_id)
+  if (!service) return json({ enabled: false })
+  const { fingerprint, nurseryId, session } =
+    await readJson<{ fingerprint?: unknown; nurseryId?: unknown; session?: unknown } | null>(request) ?? {}
+  if (!isFingerprint(fingerprint)) throw new HttpError(400, 'fingerprint must be a SHA-256 certificate fingerprint')
   if (nurseryId !== undefined && !isUuid(nurseryId)) throw new HttpError(400, 'nurseryId must be a nursery ID')
-  const signingKey = directSigningKey(auth.device.household_id)
-  if (!signingKey) return json({ enabled: false })
-  await enforceRateLimit(`direct:${auth.device.id}:${clientIp(request, context)}`, 30, 60)
+  // An iPad's grant is for every phone it answers.
+  if (session !== undefined && (!isUuid(session) || device.kind === 'nursery')) throw new HttpError(400, "session must be a phone's session ID")
+  await enforceRateLimit(`direct:${device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth, nurseryId)
-  const signed = signGrant(signingKey, {
-    kind: auth.device.kind,
-    nursery: nursery.id,
-    device: auth.device.id,
-    fingerprint,
-    at,
-    accessEndsAt: auth.member?.access_expires_at ?? null
+  return json({
+    enabled: true,
+    ...await streamGrant(service, {
+      kind: device.kind, nurseryId: nursery.id, deviceId: device.id, session, fingerprint, at, accessEndsAt: member?.access_expires_at ?? null
+    })
   })
-  return json({ enabled: true, ...signed })
 })

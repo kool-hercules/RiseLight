@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { signGrant } from '../netlify/functions/_lib/direct'
-import { checkGrant, createIdentity, fingerprintOf, GRANT_LIFETIME_MS, serverClock } from '../utils/direct/grant'
+import { signGrant } from './helpers/signGrant'
+import { GRANT_LIFETIME_MS } from '../utils/connectionProtocol'
+import { checkGrant, createIdentity, fingerprintOf, serverClock } from '../utils/direct/grant'
 import { hasAddress, isHomeAddress, onlyHomeAddresses, staysHome } from '../utils/direct/localNetwork'
 import { createArrival, createTrust, FIRST_HOLD_MS, FORGIVE_MS, LONGEST_HOLD_MS, STALE_MS } from '../utils/direct/soundPath'
 

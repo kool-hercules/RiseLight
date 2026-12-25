@@ -282,10 +282,11 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     try {
       void allow(await options.allowed(), asked)
     } catch (cause) {
-      // This iPad itself was removed.
-      if ([401, 403].includes((cause as { status?: number }).status ?? 0)) return dropAll()
-      // Offline: keep what was allowed, and ask until it is answered. Every
-      // stream still ends with its grant.
+      // This iPad itself was removed, or its nursery was.
+      if ([401, 403, 404, 410].includes((cause as { status?: number }).status ?? 0)) return dropAll()
+      // Offline, for example: home Wi-Fi goes on without internet, but not for
+      // ever. Ask until it is answered; a stream that isn't vouched for again
+      // ends with its grant, 12 hours at most after our server signed it.
       if (closed) return
       clearTimeout(retryTimer)
       retryTimer = setTimeout(() => { void recheck(Math.min(LONGEST_RETRY_MS, retryIn * 2)) }, retryIn)

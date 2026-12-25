@@ -13,6 +13,7 @@
     "send-keys": "node scripts/send-keys.mjs",
     "test": "vitest run",
     "test:live": "node --test test/live.mjs test/keys.mjs",
+    "test:browsers": "node --test test/browsers.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

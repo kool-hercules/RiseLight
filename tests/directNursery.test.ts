@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { signGrant } from '../netlify/functions/_lib/direct'
+import { signGrant } from './helpers/signGrant'
 import { createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD_AFTER_MS } from '../utils/direct/nursery'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
 
@@ -90,6 +90,7 @@ const nursery = () => {
 
 describe('who a nursery streams to directly', () => {
   let maya: ReturnType<typeof nursery>
+  const staying: ReturnType<typeof setInterval>[] = []
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] })
     vi.stubGlobal('RTCPeerConnection', FakePeer)
@@ -97,6 +98,7 @@ describe('who a nursery streams to directly', () => {
     maya = nursery()
   })
   afterEach(() => {
+    for (const timer of staying.splice(0)) clearInterval(timer)
     maya.direct.close()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -232,6 +234,38 @@ describe('who a nursery streams to directly', () => {
     maya.direct.allow([])
     expect(maya.phones()).toEqual([])
     expect(maya.options.allowed).not.toHaveBeenCalled()
+  })
+
+  // Nothing else ends them when direct streaming is switched off, or word of a removal never came.
+  it('ends every stream within the hour, without a hint, once our server names nobody', async () => {
+    for (const device of ['one', 'two']) {
+      const peer = await maya.join(device)
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000))
+    }
+    maya.options.allowed.mockResolvedValue([])
+    await vi.advanceTimersByTimeAsync(RECHECK_MS - 2_000)
+    expect(maya.phones()).toEqual(['one', 'two'])
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(maya.phones()).toEqual([])
+    expect(maya.devices()).toBe(0)
+    expect(RECHECK_MS).toBeLessThanOrEqual(60 * 60_000)
+  })
+
+  it('goes on without internet, but not past 12 hours, and checks as soon as it is back', async () => {
+    maya.options.allowed.mockRejectedValue(new TypeError('offline'))
+    const watch = async (device: string) => {
+      const peer = await maya.join(device)
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000))
+    }
+    await watch('one')
+    await vi.advanceTimersByTimeAsync(11 * 60 * 60_000)
+    expect(maya.phones()).toEqual(['one'])
+    await watch('two')
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(maya.phones()).toEqual(['two'])
+    maya.options.allowed.mockResolvedValue([])
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1_000)
+    expect(maya.phones()).toEqual([])
   })
 
   it('asks our server only rarely when nothing hints at a change', async () => {

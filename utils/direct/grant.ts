@@ -1,3 +1,5 @@
+import { GRANT_LIFETIME_MS, type Grant } from '../connectionProtocol'
+
 // A grant is our server's signed word about one device and one certificate:
 // this phone may watch this nursery, or this iPad is this nursery, until a set
 // time. Each side checks the other's by itself, so whoever carries the messages
@@ -5,22 +7,6 @@
 //
 // `<payload>.<signature>`, both base64url: JSON signed with ECDSA P-256, the
 // form every statement of ours has (utils/connectionProtocol.ts).
-
-export interface Grant {
-  aud: 'stream'
-  kind: 'member' | 'nursery'
-  nursery: string
-  device: string
-  /** The one connection a phone's grant is for, if it is for one. */
-  session?: string
-  /** SHA-256 of the certificate the device connects with. */
-  fingerprint: string
-  /** Our server's clock when it was signed, and when it ends. */
-  at: number
-  exp: number
-}
-
-export const GRANT_LIFETIME_MS = 12 * 60 * 60_000
 
 const ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' } as const
 const SIGNATURE = { name: 'ECDSA', hash: 'SHA-256' } as const

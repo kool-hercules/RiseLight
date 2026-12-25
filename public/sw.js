@@ -35,7 +35,7 @@ const OPTIONAL_SHELL_URLS = ['/monitor/']
 // The monitor API routes (netlify.toml redirects) and the functions behind
 // them. Keep in step with utils/monitorCache.ts; tests/serviceWorker.test.ts
 // checks both against netlify.toml.
-const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|family-invites|media-token|direct-grant|direct-access|connection-ticket|connection-check|nurseries|nursery-claims)(?:\/|$))/
+const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|family-invites|media-token|connection-ticket|connection-check|direct-grant|direct-access|nurseries|nursery-claims)(?:\/|$))/
 const SECRET_HEADERS = ['authorization', 'x-pairing-device-secret']
 const STATIC_PREFIXES = ['/_nuxt/', '/icons/', '/sounds/']
 const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/').concat(['/icon-maskable.svg', '/favicon.ico']))
