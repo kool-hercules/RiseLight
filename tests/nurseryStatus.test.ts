@@ -25,6 +25,10 @@ describe('what a nursery says about itself', () => {
   it('names the camera alone while the room is still heard', () => {
     expect(say({ failed: true, cameraOnly: true, viewerCount: 1 })).toMatchObject({ tone: 'attention', title: 'Camera failed' })
     expect(say({ failed: true, cameraOnly: true, viewerCount: 1 }).detail).toContain('Parents have sound')
+    for (const connection of ['reconnecting', 'connecting', 'error'] as const) {
+      expect(say({ failed: true, cameraOnly: true, viewerCount: 1, connection }).detail).not.toContain('Parents have')
+      expect(say({ capture: 'blocked', cameraRefused: true, viewerCount: 1, connection }).detail).not.toContain('Parents have')
+    }
     expect(say({ failed: true, viewerCount: 1 }).title).toBe('Camera or microphone failed')
     expect(presenceLabel({ online: true, lastSeenAt: null, capture: 'camera' })).toBe('On · sound only, camera failed')
     expect(decodeCapture(encodeCapture('camera'))).toBe('camera')

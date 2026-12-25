@@ -103,8 +103,8 @@ describe('a picture without sound', () => {
     for (const [silent, restored, text] of [
       [() => { viewing.audio.value = false }, () => { viewing.audio.value = true }, 'No sound from Nursery'],
       [() => { viewing.capture.value = 'failed' }, () => { viewing.capture.value = null }, 'Nursery: camera or microphone stopped. You may hear nothing.'],
-      [() => { viewing.capture.value = 'camera' }, () => { viewing.capture.value = null }, 'Nursery: the camera stopped. The sound goes on.'],
-      [() => { viewing.capture.value = 'camera-blocked' }, () => { viewing.capture.value = null }, 'Nursery: the camera is blocked. The sound goes on.'],
+      [() => { viewing.capture.value = 'camera' }, () => { viewing.capture.value = null }, 'Nursery: the camera stopped.'],
+      [() => { viewing.capture.value = 'camera-blocked' }, () => { viewing.capture.value = null }, 'Nursery: the camera is blocked.'],
       // What the nursery sends is no proof that it arrives here.
       [() => { viewing.capture.value = 'camera'; viewing.audio.value = false }, () => { viewing.capture.value = null; viewing.audio.value = true }, 'No sound from Nursery']
     ] as const) {

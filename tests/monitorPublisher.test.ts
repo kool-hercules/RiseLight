@@ -1682,6 +1682,65 @@ describe('a full LiveKit reconnect', () => {
       expect(light(publisher)).toBe('Camera failed')
     })
 
+    it('leaves the microphone on when the camera is tried again while only the signalling is down', async () => {
+      const { room } = await begin(true, 'granted')
+      openCamera.mockImplementation(busy)
+      join(room)
+      await pass(1_500)
+      const [microphone] = room.trackPublications.keys()
+      // LiveKit's name for it. The sound still arrives.
+      room.state = 'signalReconnecting'
+      await pass(40_000)
+      expect((microphone as FakeTrack).stop).not.toHaveBeenCalled()
+      room.state = 'connected'
+      room.emit('reconnected')
+      openCamera.mockImplementation(openedCamera)
+      await pass(41_000)
+      expect(sent()).toEqual(['audio', 'video'])
+      expect(openMicrophone).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['the last parent leaves', false], ['the last parent leaves', true], ['Monitor is switched off', false], ['Monitor is switched off', true]
+    ] as const)('leaves nothing on when %s while only the signalling is down (camera hanging: %s)', async (what, hanging) => {
+      const { room, settings } = await begin(true, 'granted')
+      if (hanging) openCamera.mockImplementation(never)
+      join(room)
+      await pass(1_500)
+      const tracks = [...room.trackPublications.keys()] as FakeTrack[]
+      expect(sent()).toEqual(hanging ? ['audio'] : ['audio', 'video'])
+      room.state = 'signalReconnecting'
+      await pass(3_000)
+      if (what === 'Monitor is switched off') settings.value = { monitorEnabled: false }
+      else {
+        // Heard of only once the signalling is back.
+        room.state = 'connected'
+        room.remoteParticipants.clear()
+        room.emit('reconnected')
+      }
+      await pass(11_000)
+      for (const track of tracks) expect(track.stop).toHaveBeenCalled()
+      const calls = [openCamera.mock.calls.length, openMicrophone.mock.calls.length]
+      await pass(120_000)
+      expect([openCamera.mock.calls.length, openMicrophone.mock.calls.length]).toEqual(calls)
+    })
+
+    it('sends a microphone that ended while the signalling was down, once it is back', async () => {
+      const { publisher, room } = await begin(true, 'granted')
+      join(room)
+      await pass(1_000)
+      const [microphone, camera] = [...room.trackPublications.keys()] as FakeTrack[]
+      room.state = 'signalReconnecting'
+      microphone.end()
+      await pass(5_000)
+      expect(camera.stop).not.toHaveBeenCalled()
+      room.state = 'connected'
+      room.emit('reconnected')
+      await pass(1_000)
+      expect(sent()).toEqual(['video', 'audio'])
+      expect(light(publisher)).toBe('Streaming')
+    })
+
     it('turns the microphone off, and stops trying the camera, once nobody is watching', async () => {
       const { room } = await begin(true, 'granted')
       openCamera.mockImplementation(never)

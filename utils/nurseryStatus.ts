@@ -74,7 +74,7 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
   if (connection === 'offline') return attention('No internet', 'Nobody can watch until it is back.')
   if (input.asking) return attention('Tap Allow', 'The camera or microphone is waiting for an answer on this screen.')
-  const soundOnly = viewerCount > 0 ? 'Parents have sound, but no picture. ' : ''
+  const soundOnly = viewerCount > 0 && connection === 'connected' ? 'Parents have sound, but no picture. ' : ''
   if (input.capture === 'blocked' && input.cameraRefused) return attention('Camera blocked', `${soundOnly}Tap, then tap Allow camera and microphone.`)
   if (input.capture === 'blocked') return attention('Camera or microphone blocked', 'Tap, then tap Allow camera and microphone.')
   if (input.failed && input.cameraOnly) {

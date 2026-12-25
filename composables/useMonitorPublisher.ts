@@ -451,6 +451,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         return
       }
     }
+    // Only the signalling is down: what is being sent still arrives. `Reconnected`
+    // brings us back here, to send whatever is missing.
+    if (target && target.state !== 'connected' && stillWantsPublishing(target)) return
     if (!target || !wantsPublishing(target)) {
       await stopPublishingNow()
       return
