@@ -25,6 +25,22 @@ RTCPeerConnection.prototype.addTransceiver = function (track, init = {}) {
   return addTransceiver.call(this, track, { ...init, sendEncodings: encodings })
 }
 
+/** A picture that moves: the room's name and the time. */
+const drawn = name => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 })
+  const context = canvas.getContext('2d')
+  setInterval(() => {
+    context.fillStyle = '#2b3448'
+    context.fillRect(0, 0, 1280, 720)
+    context.fillStyle = '#c9d3e6'
+    context.font = '80px sans-serif'
+    context.textAlign = 'center'
+    context.fillText(name, 640, 340)
+    context.fillText(new Date().toLocaleTimeString(), 640, 450)
+  }, 66)
+  return canvas.captureStream(15).getVideoTracks()[0]
+}
+
 let room
 // Not kept: LiveKit replaces the publication when it reconnects.
 const current = () => room.localParticipant.getTrackPublication(Track.Source.Microphone)
@@ -32,7 +48,7 @@ const current = () => room.localParticipant.getTrackPublication(Track.Source.Mic
 window.nursery = {
   // capture: the browser's (fake) microphone through its real audio processing,
   // with the app's constraints, instead of the worklet.
-  async start({ url, token, dtx, capture }) {
+  async start({ url, token, dtx, capture, video }) {
     let track
     if (capture) {
       track = await createLocalAudioTrack({ echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 })
@@ -50,6 +66,7 @@ window.nursery = {
     room = new Room({ adaptiveStream: true, dynacast: true })
     await room.connect(url, token, { autoSubscribe: false })
     await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone, dtx })
+    if (video) await room.localParticipant.publishTrack(drawn(video), { source: Track.Source.Camera })
   },
   /** dBFS RMS, or null for a dead microphone (zeros). */
   setLevel: dBFS => level.postMessage(dBFS === null ? 0 : 10 ** (dBFS / 20)),

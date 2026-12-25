@@ -2,6 +2,7 @@
 // unchanged.
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
+#import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #import <sys/socket.h>
 #import <unistd.h>
@@ -67,8 +68,72 @@ __attribute__((constructor)) static void simulateCalls(void) {
     dispatch_resume(timer);
 }
 
-// 3. With a VPN on the Mac,
-// WebRTC in a simulator offers nothing but the VPN's address, which can't reach
+// 3. Notifications posted and taken down, and the alarm's sound going on and off,
+// are written to the same name with "-log", one JSON object a line.
+static void note(NSDictionary *event) {
+    NSString *path = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-log"];
+    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:event options:0 error:nil] mutableCopy];
+    [line appendBytes:"\n" length:1];
+    FILE *file = fopen(path.fileSystemRepresentation, "a");
+    if (!file) return;
+    fwrite(line.bytes, 1, line.length, file);
+    fclose(file);
+}
+
+static void replace(Class class, SEL selector, id (^make)(IMP original)) {
+    Method method = class_getInstanceMethod(class, selector);
+    if (!method) { NSLog(@"alarm-check: no %@", NSStringFromSelector(selector)); return; }
+    method_setImplementation(method, imp_implementationWithBlock(make(method_getImplementation(method))));
+}
+
+static NSHashTable *engines;
+
+__attribute__((constructor)) static void follow(void) {
+    if (!getenv("ALARM_CHECK_DROP")) return;
+    Class center = UNUserNotificationCenter.class;
+    SEL add = @selector(addNotificationRequest:withCompletionHandler:);
+    replace(center, add, ^id(IMP original) { return (id)^(id self, UNNotificationRequest *request, id done) {
+        note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil)});
+        ((void (*)(id, SEL, id, id))original)(self, add, request, done);
+    }; });
+    SEL removal = @selector(removeDeliveredNotificationsWithIdentifiers:);
+    replace(center, removal, ^id(IMP original) { return (id)^(id self, NSArray *ids) {
+        for (NSString *name in ids) note(@{@"removed": name});
+        ((void (*)(id, SEL, id))original)(self, removal, ids);
+    }; });
+    // Its question would cover the app.
+    replace(center, @selector(requestAuthorizationWithOptions:completionHandler:), ^id(IMP original) { return (id)^(id self, NSUInteger options, void (^done)(BOOL, NSError *)) {
+        done(YES, nil);
+    }; });
+    // The other player loops one second of silence.
+    for (NSString *name in @[@"play", @"stop"]) {
+        SEL selector = NSSelectorFromString(name);
+        replace(AVAudioPlayer.class, selector, ^id(IMP original) { return (id)^BOOL(AVAudioPlayer *self) {
+            if (self.duration > 1.1) note(@{@"alarm": name});
+            return ((BOOL (*)(id, SEL))original)(self, selector);
+        }; });
+    }
+    // 4. The same name with "-engine" stops the engine that plays every room, once.
+    engines = [NSHashTable weakObjectsHashTable];
+    SEL start = @selector(startAndReturnError:);
+    replace(AVAudioEngine.class, start, ^id(IMP original) { return (id)^BOOL(id self, NSError **error) {
+        @synchronized (engines) { [engines addObject:self]; }
+        return ((BOOL (*)(id, SEL, NSError **))original)(self, start, error);
+    }; });
+    static dispatch_source_t timer;
+    NSString *flag = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-engine"];
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        if (unlink(flag.fileSystemRepresentation) != 0) return;
+        @synchronized (engines) {
+            for (AVAudioEngine *engine in engines) if (engine.isRunning) { [engine stop]; note(@{@"engine": @"stopped"}); }
+        }
+    });
+    dispatch_resume(timer);
+}
+
+// 5. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
 // a server on the same Mac. This tells it to leave the VPN out.
 
 @interface NSObject (FactoryOptions)
