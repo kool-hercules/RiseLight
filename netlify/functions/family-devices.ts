@@ -1,5 +1,6 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
+import { accessChanged, nurseriesOf } from './_lib/connection'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
@@ -9,7 +10,7 @@ import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../../types/monitor'
 
 const REMOTE_INVITES_API_LEVEL = 2
 
-export default endpoint(async request => {
+export default endpoint(async (request, context) => {
   only(request, ['GET', 'DELETE'])
   const { device: current, actor } = await authenticate(request, 'family.view_devices')
 
@@ -47,7 +48,13 @@ export default endpoint(async request => {
     // seconds; the revoked device's leftover media token only opens the
     // old, now empty room. If closing fails, the access is still revoked but a
     // view may still be open: say so, and expire-sitters.ts keeps trying.
-    return json({ revoked: true, disconnected: await closeRooms(previousRooms) })
+    // The connection service is told about every nursery of the family, which
+    // costs the ones not concerned only a reconnection.
+    const closed = await Promise.all([
+      closeRooms(previousRooms),
+      accessChanged([current.household_id], () => nurseriesOf(current.household_id), context)
+    ])
+    return json({ revoked: true, disconnected: closed.every(Boolean) })
   }
 
   const devices = await query<{

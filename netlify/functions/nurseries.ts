@@ -2,6 +2,7 @@ import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, validName } from './_lib/server'
+import { accessChanged } from './_lib/connection'
 import { accessibleNurseries } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -10,7 +11,7 @@ import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type RemovedNurser
 // GET    /nurseries      the rooms this device may watch (a nursery device: its own)
 // POST   /nurseries/:id  { displayName } renames one (owner or admin)
 // DELETE /nurseries/:id  removes one, with its device's access (owner or admin)
-export default endpoint(async request => {
+export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST', 'DELETE'])
 
   if (request.method === 'POST') {
@@ -48,9 +49,13 @@ export default endpoint(async request => {
     }
     // Everyone in the room, its device included, is only put out by closing
     // it. If that fails, say so; expire-sitters.ts keeps trying.
+    const closed = await Promise.all([
+      closeRooms(result.previousRooms),
+      accessChanged([device.household_id], [nurseryId], context)
+    ])
     return json({
       removed: { id: nurseryId, displayName: result.nurseryName },
-      disconnected: await closeRooms(result.previousRooms)
+      disconnected: closed.every(Boolean)
     } satisfies RemovedNursery)
   }
 

@@ -1,94 +1,225 @@
+import type { Context } from '@netlify/functions'
 import {
-  CHECK_PASS_LIFETIME_MS, importSigningKey, publicKeyOf, readStatement, SERVER_CALL_LIFETIME_MS, signStatement,
-  TICKET_LIFETIME_MS, type NurseryStatus
+  CHECK_PASS_LIFETIME_MS, exportPublicKey, GRANT_LIFETIME_MS, importSigningKey, publicKeyOf, readStatement,
+  SERVER_CALL_LIFETIME_MS, signStatement, TICKET_LIFETIME_MS, type Grant, type NurseryStatus, type PhoneTicket
 } from '../../../utils/connectionProtocol'
+import { query } from './db'
 
 // Our side of the connection service (services/connection), which a nursery
-// iPad stays connected to while it is out of LiveKit. Off unless both variables
-// below are set and the family is listed in CONNECTION_HOUSEHOLDS. Nothing here
-// may ever keep a phone from its media token.
+// iPad stays connected to while it is out of LiveKit, and which carries what an
+// iPad and a phone say to set up a direct stream. Off unless both variables
+// below are set and the family is listed in CONNECTION_HOUSEHOLDS; direct
+// streaming also needs it listed in DIRECT_HOUSEHOLDS. Nothing here may ever
+// keep a phone from its media token.
 
 const CALL_LIMIT_MS = 2_000
 const ATTEMPTS = 2
+// After the response, and well inside the minute Netlify lets a function run.
+const RETRY_EVERY_MS = 5_000
+const RETRY_FOR_MS = 40_000
 
-interface Service { url: string; signingKey: string }
+export interface Service { url: string; key: CryptoKey }
 
-/** The service, if it is set up and on for this family. */
-export const connectionService = (householdId: string): Service | null => {
+/** Netlify's: lets work go on after the response. A scheduled function has none. */
+type Later = Partial<Pick<Context, 'waitUntil'>>
+
+const isListed = (households: string | undefined, householdId: string): boolean =>
+  (households ?? '').toLowerCase().split(/[\s,]+/).includes(householdId.toLowerCase())
+
+const report = (what: string, error: unknown): void =>
+  // Never an address: it names the nursery.
+  console.error(`Connection service: ${what} failed`, error instanceof Error ? error.message : 'Unknown error')
+
+/** The service, if it is set up and on for this family. Settings that can't be read count as off, so the iPad stays in LiveKit. */
+export const connectionService = async (householdId: string): Promise<Service | null> => {
   const { CONNECTION_SERVICE_URL: url, CONNECTION_SIGNING_KEY: signingKey, CONNECTION_HOUSEHOLDS: households } = process.env
-  if (!url || !signingKey || !households) return null
-  const on = households.toLowerCase().split(/[\s,]+/).includes(householdId.toLowerCase())
-  return on ? { url: new URL(url).origin, signingKey } : null
+  if (!url || !signingKey || !isListed(households, householdId)) return null
+  try {
+    return { url: new URL(url).origin, key: await importSigningKey(signingKey) }
+  } catch {
+    // Not the error itself, which could repeat a setting.
+    report('reading its settings', new Error('CONNECTION_SERVICE_URL or CONNECTION_SIGNING_KEY is not valid'))
+    return null
+  }
 }
+
+/** The service, if this family's phones may also be streamed to directly. */
+export const directService = async (householdId: string): Promise<Service | null> =>
+  isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
 
 const nurseryPath = (nurseryId: string): string => `/v1/nurseries/${nurseryId.toLowerCase()}`
 
-/**
- * What an iPad needs to connect. `at` is when the request arrived, before its
- * access was checked: if that access ends in between, the ticket is older than
- * the change, and the service refuses it.
- */
-export const connectionTicket = async (
-  { url, signingKey }: Service, { householdId, nurseryId, deviceId, at }: { householdId: string; nurseryId: string; deviceId: string; at: number }
+interface Asking {
+  nurseryId: string
+  deviceId: string
+  /**
+   * When the request arrived, before the device's access was checked: if that
+   * access ends in between, what we sign is older than the change and refused.
+   */
+  at: number
+}
+
+const socketUrl = ({ url }: Service, nurseryId: string): string => `${url.replace(/^http/, 'ws')}${nurseryPath(nurseryId)}/socket`
+
+/** What an iPad needs to connect. */
+export const nurseryTicket = async (
+  service: Service, { householdId, nurseryId, deviceId, at }: Asking & { householdId: string }
 ): Promise<{ url: string; ticket: string; pass: string }> => {
-  const key = await importSigningKey(signingKey)
-  const nursery = nurseryId.toLowerCase()
+  const claims = { nursery: nurseryId.toLowerCase(), device: deviceId, at }
   const [ticket, pass] = await Promise.all([
-    signStatement(key, { aud: 'device', kind: 'nursery', nursery, device: deviceId, at, exp: at + TICKET_LIFETIME_MS }),
-    signStatement(key, { aud: 'check', household: householdId, nursery, at, exp: at + CHECK_PASS_LIFETIME_MS })
+    signStatement(service.key, { aud: 'device', kind: 'nursery', ...claims, exp: at + TICKET_LIFETIME_MS }),
+    signStatement(service.key, { aud: 'check', household: householdId, ...claims, exp: at + CHECK_PASS_LIFETIME_MS })
   ])
-  return { url: `${url.replace(/^http/, 'ws')}${nurseryPath(nurseryId)}/socket`, ticket, pass }
+  return { url: socketUrl(service, nurseryId), ticket, pass }
+}
+
+/** What a phone needs to connect. */
+export const phoneTicket = async (
+  service: Service, { nurseryId, deviceId, at, purpose, accessEndsAt }: Asking & { purpose: PhoneTicket['purpose']; accessEndsAt: string | null }
+): Promise<{ url: string; ticket: string }> => ({
+  url: socketUrl(service, nurseryId),
+  ticket: await signStatement(service.key, {
+    aud: 'device', kind: 'member', nursery: nurseryId.toLowerCase(), device: deviceId, purpose, at, exp: at + TICKET_LIFETIME_MS,
+    ...(accessEndsAt && { until: new Date(accessEndsAt).getTime() })
+  })
+})
+
+/** Our word about one device and its certificate, for the other end of a direct stream, and the key to check that end's with. */
+export const streamGrant = async (
+  { key }: Service, { nurseryId, deviceId, at, kind, session, fingerprint, accessEndsAt }:
+    Asking & Pick<Grant, 'kind' | 'session' | 'fingerprint'> & { accessEndsAt: string | null }
+): Promise<{ grant: string; publicKey: string }> => ({
+  grant: await signStatement(key, {
+    aud: 'stream', kind, nursery: nurseryId.toLowerCase(), device: deviceId, ...(session && { session }), fingerprint, at,
+    exp: Math.min(at + GRANT_LIFETIME_MS, accessEndsAt ? new Date(accessEndsAt).getTime() : Infinity)
+  }),
+  publicKey: await exportPublicKey(await publicKeyOf(key))
+})
+
+/** The phones that may watch this nursery now. */
+export const phonesAllowed = async (householdId: string, nurseryId: string): Promise<string[]> => (await query<{ id: string }>(
+  `select d.id
+     from devices d
+     join members m on m.id = d.member_id
+    where d.household_id = $1 and d.kind = 'member' and d.revoked_at is null
+      and m.removed_at is null and (m.access_expires_at is null or m.access_expires_at > now())
+      and $2::uuid in (select member_nursery_ids(m.id))`,
+  [householdId, nurseryId]
+)).map(({ id }) => id)
+
+type Action = 'wake' | 'check' | 'access-changed'
+
+/** One call. `at` is when what it reports happened. */
+const callOnce = async ({ url, key }: Service, nurseryId: string, action: Action, at = Date.now()): Promise<Response> => {
+  const path = `${nurseryPath(nurseryId)}/${action}`
+  const statement = await signStatement(key, { aud: 'server', method: 'POST', path, at, exp: Date.now() + SERVER_CALL_LIFETIME_MS })
+  const response = await fetch(`${url}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${statement}` },
+    signal: AbortSignal.timeout(CALL_LIMIT_MS / ATTEMPTS)
+  })
+  if (!response.ok && response.status !== 429) throw new Error(`Answered ${response.status}`)
+  return response
 }
 
 /** Calls the service, twice at most and two seconds in all. Every call may safely arrive twice. Null if it failed. */
-const call = async ({ url, signingKey }: Service, nurseryId: string, action: 'wake' | 'check'): Promise<NurseryStatus | null> => {
-  const path = `${nurseryPath(nurseryId)}/${action}`
+const call = async (service: Service, nurseryId: string, action: Action, at?: number): Promise<{ status: NurseryStatus | null } | null> => {
   let failure: unknown
-  try {
-    const key = await importSigningKey(signingKey)
-    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-      try {
-        const now = Date.now()
-        const statement = await signStatement(key, { aud: 'server', method: 'POST', path, at: now, exp: now + SERVER_CALL_LIFETIME_MS })
-        const response = await fetch(`${url}${path}`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${statement}` },
-          signal: AbortSignal.timeout(CALL_LIMIT_MS / ATTEMPTS)
-        })
-        if (response.ok) return await response.json() as NurseryStatus
-        failure = new Error(`Answered ${response.status}`)
-      } catch (error) {
-        failure = error
-      }
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    try {
+      const response = await callOnce(service, nurseryId, action, at)
+      return { status: response.status === 429 ? null : await response.json() as NurseryStatus }
+    } catch (error) {
+      failure = error
     }
-  } catch (error) {
-    failure = error
   }
-  // Not the address: it names the nursery.
-  console.error(`Connection service: ${action} failed`, failure instanceof Error ? failure.message : 'Unknown error')
+  report(action, failure)
   return null
 }
 
-/** Calls the family's iPad back to LiveKit, if it left. Takes two seconds at most and never throws. */
-export const wakeNursery = async (householdId: string, nurseryId: string): Promise<void> => {
-  try {
-    const service = connectionService(householdId)
-    if (service) await call(service, nurseryId, 'wake')
-  } catch (error) {
-    console.error('Connection service: wake failed', error instanceof Error ? error.message : 'Unknown error')
+/** Goes on after the response: a phone may be waiting in an empty room for this wake, or someone's access may still be open. */
+const keepTrying = async (service: Service, nurseryId: string, action: Action, at: number): Promise<void> => {
+  const stopAt = Date.now() + RETRY_FOR_MS
+  while (Date.now() < stopAt) {
+    await new Promise(resolve => { setTimeout(resolve, RETRY_EVERY_MS) })
+    try {
+      await callOnce(service, nurseryId, action, at)
+      return
+    } catch {
+      // Reported once already.
+    }
   }
+}
+
+/**
+ * Calls the family's iPad back to LiveKit, if it left. Takes two seconds at
+ * most and never throws. The service remembers a wake until it is answered, so
+ * getting through once is enough.
+ */
+export const wakeNursery = async (householdId: string, nurseryId: string, later: Later = {}): Promise<void> => {
+  try {
+    const service = await connectionService(householdId)
+    if (service && !await call(service, nurseryId, 'wake')) later.waitUntil?.(keepTrying(service, nurseryId, 'wake', Date.now()))
+  } catch (error) {
+    report('wake', error)
+  }
+}
+
+/**
+ * Someone may have lost access to these nurseries: whoever is connected to the
+ * service there must ask for a new ticket, and older ones are refused. Call it
+ * once the change is saved. The service is told if it is on for any of the
+ * families. False if a nursery may not have been told. Never throws.
+ */
+export const accessChanged = async (householdIds: string[], nurseryIds: string[] | (() => Promise<string[]>), later: Later = {}): Promise<boolean> => {
+  const at = Date.now()
+  try {
+    const service = (await Promise.all(householdIds.map(connectionService))).find(Boolean)
+    if (!service) return true
+    const nurseries = new Set(typeof nurseryIds === 'function' ? await nurseryIds() : nurseryIds)
+    return (await Promise.all(Array.from(nurseries, async nursery => {
+      if (await call(service, nursery, 'access-changed', at)) return true
+      later.waitUntil?.(keepTrying(service, nursery, 'access-changed', at))
+      return false
+    }))).every(Boolean)
+  } catch (error) {
+    report('access-changed', error)
+    return false
+  }
+}
+
+/** Every nursery a family has now. */
+export const nurseriesOf = async (householdId: string): Promise<string[]> => (await query<{ id: string }>(
+  'select id from monitors where household_id = $1 and removed_at is null', [householdId]
+)).map(({ id }) => id)
+
+/** Phones are in these LiveKit rooms without their iPad: calls it again, in case the first call never arrived. */
+export const wakeWaiting = async (rooms: string[]): Promise<void> => {
+  if (!rooms.length || !process.env.CONNECTION_HOUSEHOLDS) return
+  const nurseries = await query<{ id: string; household_id: string }>(
+    'select id, household_id from monitors where room_name = any($1::text[]) and removed_at is null', [rooms])
+  await Promise.all(nurseries.map(({ id, household_id }) => wakeNursery(household_id, id)))
 }
 
 /**
  * Sends word to the iPad the way a wake would go, so that hearing it proves the
- * whole path. False if it can't have arrived, or the family is switched off;
- * null for a pass we didn't sign or that ran out.
+ * whole path. False if it can't have arrived, this iPad is no longer the
+ * nursery's, or the family is switched off; 'limited' if asked too often; null
+ * for a pass we didn't sign or that ran out.
  */
-export const checkNursery = async (pass: string): Promise<boolean | null> => {
+export const checkNursery = async (pass: string): Promise<boolean | 'limited' | null> => {
   const { CONNECTION_SIGNING_KEY } = process.env
   if (!CONNECTION_SIGNING_KEY) return false
-  const statement = await readStatement(await publicKeyOf(await importSigningKey(CONNECTION_SIGNING_KEY)), pass, 'check')
+  let key: CryptoKey
+  try {
+    key = await publicKeyOf(await importSigningKey(CONNECTION_SIGNING_KEY))
+  } catch {
+    return false
+  }
+  const statement = await readStatement(key, pass, 'check')
   if (!statement) return null
-  const service = connectionService(statement.household)
-  return service ? Boolean((await call(service, statement.nursery, 'check'))?.connectedDevice) : false
+  const service = await connectionService(statement.household)
+  const answer = service && await call(service, statement.nursery, 'check')
+  if (!answer) return false
+  return answer.status ? answer.status.connectedDevice === statement.device : 'limited'
 }
