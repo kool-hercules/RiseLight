@@ -8,7 +8,7 @@ import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, quietListenContext, releaseListenContext } from '../utils/listenContext'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
-import type { SoundReceived } from '../utils/soundEvidence'
+import { peakAtHome, type SoundReceived } from '../utils/soundEvidence'
 import {
   createListenGraph,
   nativeBoostGain,
@@ -797,11 +797,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       // the element is muted, which it always is next to the graph.
       const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
       if (!homeStreaming.value) return { bytes, peak }
-      // The iPad's own word is better: encoded, the zeros of a dead microphone
-      // come out as a constant 1/32767, which passes for a very quiet room.
-      const said = source?.microphoneLevel?.() ?? null
-      const decoded = peak !== null && peak < 1.5 / 32767 ? 0 : peak
-      return { bytes, peak: said === null ? decoded : said > 0 ? 1 : 0 }
+      return { bytes, peak: peakAtHome(peak, source?.microphoneLevel?.() ?? null) }
     }
   }
 }

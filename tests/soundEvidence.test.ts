@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
+import { createSoundEvidence, MICROPHONE_WINDOW_MS, peakAtHome } from '../utils/soundEvidence'
 
 const QUIET = 4 / 32767
 
@@ -65,5 +65,23 @@ describe('proof that a room can be heard', () => {
     expect(evidence.microphone(20_000)).toBe('live')
     for (let s = 12; s <= 40; s++) evidence.record({ bytes: 1_200, peak: 0 }, s * 1_000)
     expect(evidence.microphone(40_000)).toBe('unknown')
+  })
+})
+
+describe('a room on the home Wi-Fi', () => {
+  const after = (decoded: number | null, said: number | null) => {
+    const evidence = createSoundEvidence()
+    for (let at = 0; at <= MICROPHONE_WINDOW_MS + 1_000; at += 1_000) evidence.record({ bytes: at + 1, peak: peakAtHome(decoded, said) }, at)
+    return evidence.microphone(MICROPHONE_WINDOW_MS + 1_000)
+  }
+  it('knows a dead microphone by what the iPad says, and by the constant its zeros decode to', () => {
+    expect(after(1 / 32767, 0)).toBe('dead')
+    expect(after(1 / 32767, null)).toBe('dead')
+    expect(after(null, 0)).toBe('dead')
+  })
+  it('takes the iPad\'s word for a very quiet room, and never calls one dead that it can\'t measure', () => {
+    expect(after(1 / 32767, 0.00001)).toBe('live')
+    expect(after(QUIET, null)).toBe('live')
+    expect(after(null, null)).toBe('unknown')
   })
 })

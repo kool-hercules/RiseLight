@@ -9,23 +9,31 @@ const nursery = vi.hoisted(() => ({ allow: vi.fn(), recheck: vi.fn(), close: vi.
 vi.mock('../utils/direct/signal', () => ({
   openNurserySignal: (_credential: unknown, _with: unknown, events: Events) => { line.events = events; return line }
 }))
-vi.mock('../utils/direct/nursery', () => ({ createDirectNursery: () => nursery }))
+const opened = vi.hoisted(() => ({ media: null as unknown as (kind: string, gone: () => void) => Promise<unknown> }))
+vi.mock('../utils/direct/nursery', () => ({
+  createDirectNursery: (options: { openMedia: typeof opened.media }) => { opened.media = options.openMedia; return nursery }
+}))
 vi.mock('../utils/direct/grant', async original => ({
   ...await original<typeof import('../utils/direct/grant')>(),
   createIdentity: () => ({ get: async () => ({}), with: vi.fn(), outdated: vi.fn(), accepted: vi.fn() })
 }))
 import { useDirectStreams } from '../composables/useDirectStreams'
 
+const broken = new Set<string>()
 const start = () => {
   const streams = useDirectStreams({
     wanted: () => true, inLiveKit: () => true, mayAskAgain: async () => true,
-    openMedia: async kind => ({ track: { kind } as MediaStreamTrack, giveBack: () => undefined })
+    openMedia: async kind => {
+      if (broken.has(kind)) throw new Error('in use')
+      return { track: { kind } as MediaStreamTrack, giveBack: () => undefined }
+    }
   })
   streams.start({ deviceId: 'ipad' } as never, 'maya')
   return streams
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  broken.clear()
   vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => ({}) })
 })
 afterEach(() => { vi.unstubAllGlobals() })
@@ -48,4 +56,19 @@ it('asks when the ticket named nobody either way, when it is refused, and when L
   streams.recheck()
   expect(nursery.recheck).toHaveBeenCalledTimes(3)
   expect(nursery.allow).not.toHaveBeenCalled()
+})
+
+it('tells phones not to wait for it only while the microphone fails, never for the camera', async () => {
+  start()
+  await vi.waitFor(() => expect(line.send).toHaveBeenLastCalledWith({ type: 'direct', ready: true }))
+  broken.add('video')
+  await expect(opened.media('video', () => undefined)).rejects.toThrow()
+  await new Promise(resolve => setTimeout(resolve))
+  expect(line.send).toHaveBeenCalledTimes(1)
+  broken.add('audio')
+  await expect(opened.media('audio', () => undefined)).rejects.toThrow()
+  await vi.waitFor(() => expect(line.send).toHaveBeenLastCalledWith({ type: 'direct', ready: false }))
+  broken.clear()
+  await opened.media('audio', () => undefined)
+  await vi.waitFor(() => expect(line.send).toHaveBeenLastCalledWith({ type: 'direct', ready: true }))
 })
