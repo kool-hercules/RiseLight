@@ -431,7 +431,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const own = <A extends unknown[]>(handler: (...args: A) => void) => (...args: A): void => {
         if (room === opened) handler(...args)
       }
-      opened.on(RoomEvent.ParticipantConnected, own(updateViewers))
+      opened.on(RoomEvent.ParticipantConnected, own(() => { updateViewers(); streams.online() }))
       opened.on(RoomEvent.ParticipantDisconnected, own(updateViewers))
       opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; streams.recheck() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
@@ -446,7 +446,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         clearTimeout(resending)
         resending = undefined
       })
-      opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers() }))
+      opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers(); streams.online() }))
       opened.on(RoomEvent.Disconnected, own(reason => {
         room = null
         viewerCount.value = 0
@@ -464,6 +464,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
+      streams.online()
       updateViewers()
     } catch (cause) {
       // Overtaken while failing: the newer attempt (or the switch-off) owns

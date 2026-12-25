@@ -14,11 +14,11 @@ export const ANSWER_LIMIT_MS = 10_000
 /** When there is reason to doubt the line. */
 export const CHECK_LIMIT_MS = 2_000
 const FIRST_RETRY_MS = 1_000
-/** Each try asks our server for a ticket, which wakes its database. */
-export const LONGEST_RETRY_MS = 5 * 60_000
+/** Each try asks our server for a ticket, which wakes its database and counts towards the site's monthly calls. */
+export const LONGEST_RETRY_MS = 15 * 60_000
 /** Open this long, a connection counts as good, and the next failure starts from the shortest wait. */
 const GOOD_AFTER_MS = 30_000
-/** Another page of this device took over. Taking it back at once would go on for ever. */
+/** Another page of this device took over. Taking it back at once would go on for ever; each time waits longer. */
 const REPLACED_RETRY_MS = 60_000
 /** Our server says this family doesn't have it (yet). */
 const DISABLED_RETRY_MS = 60 * 60_000
@@ -52,6 +52,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
   let socket: WebSocket | null = null
   let welcomed = false
   let failures = 0
+  let replaced = 0
   /** Raised for each attempt, so an old one that finishes late changes nothing. */
   let attempt = 0
   let retry: ReturnType<typeof setTimeout> | undefined
@@ -94,7 +95,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     if (code === CLOSE.accessChanged) options.accessChanged()
     if (closed) return
     if (code === CLOSE.renew || code === CLOSE.accessChanged) return again(FIRST_RETRY_MS / 4)
-    if (code === CLOSE.replaced) return again(REPLACED_RETRY_MS, false)
+    if (code === CLOSE.replaced) return again(Math.min(LONGEST_RETRY_MS, REPLACED_RETRY_MS * 2 ** replaced++), false)
     again(backoff())
   }
 

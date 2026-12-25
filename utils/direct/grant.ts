@@ -99,12 +99,12 @@ const LONGEST_NEW_GRANT_MS = 5 * 60_000
 export type AskForGrant = (fingerprint: string) => Promise<{ grant: string; publicKey: string }>
 
 /**
- * One certificate for as long as the page is open. Its grant is asked for
- * again once it is `freshFor` old; if that fails, one that still holds is used.
+ * One certificate for as long as the page is open. Its grant, good for 12
+ * hours, is asked for again once it is `freshFor` old; if that fails, one that still holds is used.
  * After `outdated()` the old one is never used again, and get() fails until
  * there is a new one.
  */
-export const createIdentity = (ask: AskForGrant, freshFor = 30 * 60_000) => {
+export const createIdentity = (ask: AskForGrant, freshFor = 4 * 60 * 60_000) => {
   let certificate: Promise<{ certificate: RTCCertificate; fingerprint: string }> | null = null
   let known: (Identity & { at: number; until: number }) | null = null
   let asking: Promise<Identity> | null = null

@@ -12,7 +12,8 @@ export const LINK_LIMIT_MS = 8_000
 /** The service takes 60 messages a minute from a phone. */
 const REPEAT_OFFER_MS = 1_000
 const HERE_MS = 1_000
-const RENEW_GRANT_MS = 30 * 60_000
+/** Sent again this often; our server is asked only once the grant is hours old (grant.ts). */
+const RENEW_GRANT_MS = 60 * 60_000
 
 export type LinkEnd = Refusal | 'unreachable' | 'ended' | 'untrusted'
 

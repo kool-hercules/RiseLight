@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RiseLight home Wi-Fi test</title>
+<style>
+  :root { color-scheme: light dark; font: 18px/1.5 system-ui, sans-serif; }
+  body { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.1rem; font-weight: 600; opacity: .7; } h2 { font-size: 1.7rem; line-height: 1.2; margin: .25rem 0 1rem; }
+  li { margin: .35rem 0; }
+  #clock { font-size: 4.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; margin: 1rem 0 .25rem; }
+  button { font: inherit; min-height: 3rem; padding: .5rem 1.25rem; border-radius: .75rem; border: 1px solid #8888; background: transparent; color: inherit; margin: .25rem .35rem .25rem 0; }
+  button.main { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; }
+  button[aria-pressed=true] { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button:disabled { opacity: .4; }
+  fieldset { border: 0; padding: 0; margin: 1.25rem 0; } legend { font-weight: 600; padding: 0; }
+  .quiet { opacity: .7; font-size: .9rem; } textarea { width: 100%; min-height: 16rem; font: 14px/1.45 ui-monospace, monospace; box-sizing: border-box; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: .6rem; border-radius: .5rem; border: 1px solid #8888; }
+</style>
+</head>
+<body>
+<h1 id="where"></h1>
+<main id="main"></main>
+<script>
+// The test that has to pass before direct streaming is switched on for a
+// family. Open this file on a computer beside you, not on the phone or iPad
+// under test. A step can't be finished before its time is up, and an
+// interrupted one starts again. Nothing leaves this page.
+const YES = ['Yes', 'No']
+const steps = [
+  { title: 'Get ready', minutes: 0, todo: [
+    'Keep watching the baby another way during this test.',
+    'iPad: plugged in, on the home Wi-Fi, RiseLight open with the nursery monitor on. Note its battery level.',
+    'Put a radio or a talking video beside the iPad, so silence is easy to notice.',
+    'iPhone: home Wi-Fi and mobile data on. In Safari open RiseLight, choose the room and turn the sound on. Leave the page open once, close it, and open it again.',
+    'This computer: opened this page, and will not go to sleep.'
+  ], ask: [['Does the phone say that an alarm rings if the sound is lost? (If not, direct streaming is off for this family: stop here.)', YES], ['How long until the first sound, the second time?', ['Under 2 s', '2 to 5 s', 'Longer']]] },
+  { title: 'Without the internet', minutes: 3, todo: [
+    "Press Start, then unplug the router's internet cable. Leave the Wi-Fi itself on.",
+    'Keep listening. When the time is up, plug it back in.'
+  ], why: 'Sound that goes on now can only be coming straight over your Wi-Fi.', ask: [['Did the sound go on the whole time?', ['Yes', 'Short gap', 'It stopped']]] },
+  { title: 'Phone locked', minutes: 3, todo: [
+    'Press Start, then lock the phone with its side button. Leave it locked until the time is up.',
+    'Listen whether the sound goes on. Then unlock it.'
+  ], why: 'A web page may be stopped while the phone is locked. This finds out what yours does.', ask: [
+    ['While it was locked, the sound', ['Went on', 'Stopped at once', 'Stopped later']],
+    ['After unlocking, sound was back', ['At once', 'Within 5 s', 'Later', 'Only after a tap']],
+    ['If it had stopped, did the screen say so?', ['Yes', 'No', 'It never stopped']]] },
+  { title: 'The far end of the home', minutes: 5, todo: [
+    'Press Start, take the phone to the farthest place you would ever listen from, and stay there for 3 minutes.',
+    'Then walk back slowly.'
+  ], ask: [['Sound at the far end', ['Steady', 'Short gaps', 'Long gaps', 'None']], ['Was every gap shown on the screen in red?', ['Yes', 'No', 'No gaps']], ['Longest gap', ['None', 'Under 5 s', '5 to 30 s', 'Longer']]] },
+  { title: 'LiveKit takes over', minutes: 4, todo: [
+    "Press Start, then turn the phone's Wi-Fi off in Settings (not in Control Center, which turns it on again). Mobile data stays on. Go straight back to RiseLight.",
+    'Keep listening until the time is up. Leave Wi-Fi off.'
+  ], ask: [['The screen turned red', ['At once', 'After a few seconds', 'Never']], ['Sound was back after', ['Under 5 s', '5 to 15 s', '15 to 30 s', 'Longer or never']]] },
+  { title: 'Back on the Wi-Fi', minutes: 4, todo: ['Press Start, turn Wi-Fi on again in Settings, and go back to RiseLight.', "After 2 minutes, unplug the router's internet cable for 1 minute, then plug it in."],
+    why: 'The cable shows whether the phone went back to the direct path by itself.', ask: [['Sound while returning', ['No gap', 'Short gap', 'Long gap']], ['Sound with the cable out', ['Went on', 'Stopped']]] },
+  { title: 'The alarm, silent switch on', minutes: 2, todo: [
+    "Set the phone's ring switch to silent and its volume as you have it at night. RiseLight stays open on the screen.",
+    'Press Start, then turn on Airplane Mode and make sure Wi-Fi is off too. Go back to RiseLight and wait. Do not stop the alarm yet.'
+  ], ask: [['The screen turned red', ['At once', 'After a few seconds', 'Never']], ['The alarm rang after about', ['30 s', '40 to 60 s', 'Longer', 'It never rang']], ['Would it wake you?', YES]] },
+  { title: 'The alarm ends', minutes: 2, todo: ['Press Start, then turn Airplane Mode off and Wi-Fi on. Do not touch the alarm.'],
+    ask: [['The alarm stopped by itself once the nursery could be heard', ['Yes', 'Stopped too early', 'Went on']], ['That took', ['Under 15 s', '15 to 60 s', 'Longer']]] },
+  { title: 'The iPad disappears', minutes: 2, todo: ['Press Start, then close RiseLight on the iPad completely (swipe it away).', 'When the alarm rings, press Stop alarm on the phone. It has to stay quiet.', 'When the time is up, open RiseLight on the iPad again and turn the monitor on.'],
+    ask: [['The alarm rang', YES], ['It stayed quiet after Stop', YES], ['The sound came back without touching the phone', YES]] },
+  { title: 'A whole night', minutes: 480, todo: [
+    'Do this on a night when the baby is also watched another way.',
+    'iPad and phone plugged in, RiseLight open on both, phone screen on. Feel the back of the iPad now.',
+    'Press Start at bedtime. Leave this computer plugged in; it may sleep, the time still counts.'
+  ], ask: [
+    ['In the morning, was the sound still on?', YES], ['Alarms or red screens in the night', ['None', 'One or two', 'More']],
+    ['The iPad feels', ['Cool', 'Warm', 'Hot']], ['The iPad showed a temperature warning, or dimmed', YES],
+    ["The iPad's battery, compared with bedtime", ['Same or higher', 'Lower']], ['The picture was', ['Smooth', 'Slow or frozen', 'Gone']]] }
+]
+
+const KEY = 'riselight-home-wifi-test'
+const fresh = () => ({ at: 0, begun: null, runs: steps.map(() => ({ restarts: 0, answers: [], note: '', started: null, ended: null })) })
+let state = fresh()
+try { state = JSON.parse(localStorage.getItem(KEY)) || state } catch { /* Then it lasts until the page closes. */ }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)) } catch { /* as above */ } }
+const make = (tag, text, more = {}) => Object.assign(document.createElement(tag), { textContent: text ?? '', ...more })
+const main = document.getElementById('main')
+const left = () => Math.max(0, state.begun + steps[state.at].minutes * 60_000 - Date.now())
+const clock = ms => { const s = Math.ceil(ms / 1000), h = Math.floor(s / 3600); return `${h ? `${h}:` : ''}${String(Math.floor(s % 3600 / 60)).padStart(h ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}` }
+
+const report = () => steps.map((step, i) => {
+  const run = state.runs[i]
+  const time = run.started ? `${new Date(run.started).toLocaleString()}, ${Math.round((run.ended - run.started) / 60_000)} min of ${step.minutes}` : 'no timer'
+  return [`${i + 1}. ${step.title} (${time}, interrupted ${run.restarts}x)`, ...step.ask.map(([question], q) => `   ${question} ${run.answers[q] ?? '-'}`), run.note && `   Note: ${run.note}`].filter(Boolean).join('\n')
+}).join('\n')
+
+const draw = () => {
+  main.replaceChildren()
+  if (state.at >= steps.length) {
+    document.getElementById('where').textContent = 'All steps done'
+    const text = make('textarea', '', { value: report(), readOnly: true })
+    main.append(make('h2', 'Copy this and send it back'), text)
+    main.append(make('button', 'Copy', { className: 'main', onclick: () => { text.select(); navigator.clipboard?.writeText(text.value).catch(() => {}) } }))
+    main.append(make('button', 'Start the whole test again', { onclick: () => { if (confirm('Erase these results?')) { state = fresh(); save(); draw() } } }))
+    return
+  }
+  const step = steps[state.at], run = state.runs[state.at]
+  document.getElementById('where').textContent = `Step ${state.at + 1} of ${steps.length}${step.minutes ? ` · ${step.minutes >= 60 ? `${step.minutes / 60} hours` : `${step.minutes} minutes`}` : ''}`
+  const list = make('ol')
+  for (const item of step.todo) list.append(make('li', item))
+  main.append(make('h2', step.title), list)
+  if (step.why) main.append(make('p', step.why, { className: 'quiet' }))
+  const again = make('button', 'Interrupted: start this step again', { onclick: () => { state.begun = run.ended = null; run.answers = []; run.restarts++; save(); draw() } })
+  if (step.minutes && !state.begun) {
+    main.append(make('button', 'Start', { className: 'main', onclick: () => { state.begun = run.started = Date.now(); save(); draw() } }))
+    return
+  }
+  if (step.minutes && left() > 0) {
+    const time = make('div', clock(left()), { id: 'clock' })
+    time.setAttribute('role', 'timer')
+    main.append(time, make('p', 'The questions come when the time is up.', { className: 'quiet' }))
+    main.append(again)
+    return
+  }
+  run.ended ??= Date.now()
+  const next = make('button', 'Next step', { className: 'main', onclick: () => { state.at++; state.begun = null; save(); draw(); scrollTo(0, 0) } })
+  const ready = () => { next.disabled = step.ask.some((_, q) => !run.answers[q]) }
+  step.ask.forEach(([question, choices], q) => {
+    const group = make('fieldset')
+    group.append(make('legend', question))
+    for (const choice of choices) {
+      const button = make('button', choice, { onclick: () => {
+        run.answers[q] = choice
+        for (const other of group.querySelectorAll('button')) other.setAttribute('aria-pressed', String(other === button))
+        save(); ready()
+      } })
+      button.setAttribute('aria-pressed', String(run.answers[q] === choice))
+      group.append(button)
+    }
+    main.append(group)
+  })
+  const note = make('input', '', { value: run.note, placeholder: 'Anything else you noticed', oninput: () => { run.note = note.value; save() } })
+  note.setAttribute('aria-label', 'Anything else you noticed')
+  main.append(note, make('p'), next)
+  if (step.minutes) main.append(again)
+  ready()
+}
+
+// Counted from when the step began, so a sleeping computer or a reload changes nothing.
+setInterval(() => {
+  const time = document.getElementById('clock')
+  if (!time) return
+  if (left() > 0) { time.textContent = clock(left()); return }
+  draw()
+  try {
+    const context = new AudioContext(), tone = context.createOscillator()
+    tone.connect(context.destination); tone.start(); tone.stop(context.currentTime + 0.6)
+    tone.onended = () => context.close()
+  } catch { /* The screen says it too. */ }
+}, 500)
+draw()
+</script>
+</body>
+</html>

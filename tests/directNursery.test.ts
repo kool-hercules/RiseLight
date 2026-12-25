@@ -199,6 +199,10 @@ describe('who a nursery streams to directly', () => {
     maya.options.allowed.mockResolvedValue([])
     await maya.offer('two', 'two-1', grantFor('two', { at: Date.now() - 3_600_000 }).grant)
     await vi.waitFor(() => expect(maya.phones()).toEqual([]))
+    // Away from home it keeps trying: that must not become a call each time.
+    await maya.offer('two', 'two-2', grantFor('two', { at: Date.now() - 3_600_000 }).grant)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(maya.options.allowed).toHaveBeenCalledTimes(1)
   })
 
   it('ends with the grant, unless a new one for the same certificate came in time', async () => {

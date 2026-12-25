@@ -97,6 +97,8 @@ export const useDirectStreams = (options: {
     /** The camera and microphone opened, or didn't, for whoever asked. */
     captureWorks,
     /** LiveKit closed the room or is reconnecting, which is how a removed phone looks from here. */
-    recheck: (): void => { running?.nursery.recheck() }
+    recheck: (): void => { running?.nursery.recheck() },
+    /** LiveKit works, so the internet does: don't sit out a long wait for the connection service. */
+    online: (): void => { running?.signal.check?.() }
   }
 }

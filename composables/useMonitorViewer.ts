@@ -389,7 +389,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     retryTimer = setTimeout(() => {
       retryTimer = null
       void connect()
-    }, Math.min(homeStreaming.value ? 10_000 : 30_000, 1_000 * 2 ** attempt++))
+    }, Math.min(30_000, 1_000 * 2 ** attempt++))
   }
   // Direct is back as soon as the Wi-Fi is, so don't sit out the wait.
   const handleOnline = (): void => {
@@ -568,7 +568,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         track: attachTrack,
         trackGone: detachTrack,
         reconnecting: () => { state.value = 'reconnecting' },
-        reconnected: () => { state.value = 'connected'; attempt = 0; recheckRoom() },
+        reconnected: () => { state.value = 'connected'; attempt = 0; if (!homeStreaming.value) recheckRoom() },
         lost: () => { videoAvailable.value = false; scheduleRetry() },
         switching: () => { state.value = 'switching' }
       }

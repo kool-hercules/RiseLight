@@ -27,8 +27,14 @@ const GIVE_UP_AFTER_MS = 30_000
 const SILENT_LIVEKIT_MS = 5_000
 const NEED_REPEAT_MS = 5_000
 const FIRST_RETRY_MS = 2_000
-/** One attempt costs a few short messages, and every minute away from direct costs LiveKit time. */
-const LONGEST_RETRY_MS = 60_000
+/**
+ * Doubling, so direct is back within twice as long as it was gone, and a phone
+ * away from home soon stops trying. Any sign of another network tries at once.
+ */
+export const LONGEST_RETRY_MS = 30 * 60_000
+/** Each try asks our server for a token, which counts towards the site's monthly calls. */
+const LONGEST_LIVEKIT_RETRY_MS = 60_000
+const GOOD_LIVEKIT_MS = 30_000
 /** Hints that the network is back come in bunches. */
 const HURRY_EVERY_MS = 2_000
 
@@ -95,6 +101,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   let liveKitAttempt = 0
   let liveKitFailures = 0
   let liveKitAt = 0
+  /** LiveKit ended for good and a new connection replaces it; this source goes on. */
+  let rejoining = false
   let leaveOtherAt: number | null = null
   let askedAt = -Infinity
   let startedAt = 0
@@ -117,6 +125,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   const play = (path: Path): void => {
     const from = playing
     playing = path
+    rejoining = false
     if (from !== path) {
       if (from) for (const track of tracks[from]) events.trackGone(track)
       for (const track of tracks[path]) events.track(track)
@@ -169,6 +178,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (moving) return
     trust.failed()
     moving = true
+    liveKitAt = liveKitFailures = 0
     events.switching()
     // The phone may have left the Wi-Fi, and its line to the service with it.
     signal.check?.()
@@ -176,6 +186,10 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   }
 
   // The network may be back: try both paths now instead of sitting out a wait.
+  const online = (): void => {
+    retryIn = FIRST_RETRY_MS
+    hurry()
+  }
   let hurriedAt = -Infinity
   const hurry = (): void => {
     const at = now()
@@ -186,18 +200,17 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (arrival.fresh(at)) return
     // One just begun may be about to work. An older one belongs to the network before.
     if (link && at - linkSince > HURRY_EVERY_MS) closeLink()
-    retryIn = FIRST_RETRY_MS
     retryAt = at
     if (!link) openLink()
   }
   // While the page was away nothing was looked at: look first, then judge.
-  const visible = (): void => { if (document.visibilityState === 'visible') setTimeout(hurry, LOOK_MS * 5) }
+  const visible = (): void => { if (document.visibilityState === 'visible') setTimeout(online, LOOK_MS * 5) }
 
   // --- LiveKit
   const needLiveKit = (): void => {
     if (left) return
     liveKitWanted = true
-    if (now() - askedAt >= NEED_REPEAT_MS && !liveKitJoined) {
+    if (now() - askedAt >= NEED_REPEAT_MS * 2 ** Math.min(liveKitFailures, 6) && !liveKitJoined) {
       askedAt = now()
       signal.send({ type: 'need-livekit' })
     }
@@ -213,6 +226,10 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     closing?.leave()
     for (const track of [...tracks.livekit]) gone('livekit', track)
     liveKitArrival = createArrival()
+  }
+  const liveKitFailed = (): void => {
+    liveKitFailures++
+    liveKitAt = now() + Math.min(LONGEST_LIVEKIT_RETRY_MS, 1_000 * 2 ** (liveKitFailures - 1))
   }
   let attempts = 0
   const joinLiveKit = async (): Promise<void> => {
@@ -243,7 +260,9 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       if (!current()) return opened.leave()
       liveKitJoined = true
       liveKitSince = now()
-      liveKitFailures = 0
+      // The internet works, so the service may too, and with it direct.
+      signal.check?.()
+      retryAt = Math.min(retryAt, now() + FIRST_RETRY_MS)
       // As with LiveKit alone, joined is joined: the iPad may be off.
       if (!playing) play('livekit')
     } catch (cause) {
@@ -251,22 +270,27 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       if (!current()) return
       liveKit = null
       liveKitAttempt = 0
-      liveKitFailures++
-      liveKitAt = now() + Math.min(30_000, 1_000 * 2 ** (liveKitFailures - 1))
-      // While a direct connection that has worked, or was begun because the
-      // network returned, may still come (back), keep both going.
-      const hopeful = link && (arrival.lastAt() !== null || now() - hurriedAt < LINK_LIMIT_MS)
-      if (refusalStatus(cause) || !hopeful) fail(cause)
+      liveKitFailed()
+      // Once it has played, keep trying both. A new source would only ask our
+      // server for more.
+      if (refusalStatus(cause) || !playing) fail(cause)
     }
   }
   const liveKitLost = (): void => {
+    // Joining only to be lost again must not turn into a stream of new tokens.
+    if (liveKitJoined && now() - liveKitSince >= GOOD_LIVEKIT_MS) liveKitFailures = 0
+    liveKitFailed()
     closeLiveKit()
     if (playing !== 'livekit') {
       liveKitWanted = moving
       return
     }
     if (arrival.fresh(now())) return play('direct')
-    fail(new Error('The connection to the nursery was lost'))
+    rejoining = true
+    liveKitWanted = true
+    if (moving) return
+    moving = true
+    events.reconnecting()
   }
 
   /** Neither path is left: whoever watches starts again with a new source. */
@@ -319,6 +343,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       play('direct')
     }
 
+    if (rejoining && playing === 'livekit' && liveKitJoined && (liveKitArrival.fresh(at) || at - liveKitSince >= SILENT_LIVEKIT_MS)) play('livekit')
+
     if (leaveOtherAt !== null && at >= leaveOtherAt) {
       leaveOtherAt = null
       if (playing === 'direct' && !moving) closeLiveKit()
@@ -348,7 +374,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   const leave = (): void => {
     if (left) return
     left = true
-    window.removeEventListener('online', hurry)
+    window.removeEventListener('online', online)
     document.removeEventListener('visibilitychange', visible)
     if (timer) clearTimeout(timer)
     settle?.resolve()
@@ -362,7 +388,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     join: () => new Promise<void>((resolve, reject) => {
       settle = { resolve, reject }
       startedAt = now()
-      window.addEventListener('online', hurry)
+      window.addEventListener('online', online)
       document.addEventListener('visibilitychange', visible)
       openLink()
       if (options.liveKitNow) needLiveKit()

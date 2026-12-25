@@ -185,15 +185,32 @@ describe('a room that plays directly when it can', () => {
     expect(link.closed).toBe(false)
   })
 
-  it('keeps trying direct at least once a minute', async () => {
+  it('soon stops trying direct while the phone is away from home', async () => {
     home = room(true)
-    for (let i = 0; i < 12; i++) {
-      const before = links.length
-      links.at(-1)!.options.ended('unreachable')
-      await pass(61_000)
-      expect(links.length).toBeGreaterThan(before)
+    const until = Date.now() + 2 * 60 * 60_000
+    while (Date.now() < until) {
+      if (!links.at(-1)!.closed) { links.at(-1)!.options.ended('unreachable'); links.at(-1)!.closed = true }
+      await pass(30_000)
     }
-  })
+    expect(links.length).toBeLessThan(20)
+    expect(home.liveKit.joined).toBe(1)
+  }, 60_000)
+
+  it('replaces a LiveKit connection that ended for good by itself, without starting over', async () => {
+    home = room(true)
+    await pass(60_000)
+    home.liveKit.events!.lost()
+    expect(home.events.reconnecting).toHaveBeenCalled()
+    expect(home.events.reconnected).not.toHaveBeenCalled()
+    await pass(3_000)
+    expect(home.events.reconnected).toHaveBeenCalled()
+    expect(home.liveKit.joined).toBe(2)
+    expect(home.events.lost).not.toHaveBeenCalled()
+    // One that is lost each time it is joined asks for fewer and fewer tokens.
+    const until = Date.now() + 20 * 60_000
+    while (Date.now() < until) { home.liveKit.events!.lost(); await pass(5_000) }
+    expect(home.liveKit.joined).toBeLessThan(30)
+  }, 60_000)
 
   it('checks its line to the service when direct stops, and tells how the grant fared', async () => {
     home = room()
@@ -202,7 +219,7 @@ describe('a room that plays directly when it can', () => {
     await pass(2_000)
     link.sound = false
     await pass(650)
-    expect(home.check).toHaveBeenCalledTimes(1)
+    expect(home.check).toHaveBeenCalled()
     link.options.ended('grant')
     expect(home.grant).toHaveBeenLastCalledWith(false)
   })

@@ -14,15 +14,15 @@ export const CONNECT_LIMIT_MS = 10_000
 export const GONE_AFTER_MS = 10_000
 /** Quiet this long, it makes room for another phone that is asking. */
 export const YIELD_AFTER_MS = 3_000
-/** An older permission may have been withdrawn since: our server is asked again. */
+/** An older permission may have been withdrawn since: our server is asked again, unless it was lately. */
 const RECENT_GRANT_MS = 60_000
 /**
  * How often our server is asked who may still watch, besides whenever something
  * hints at a change. Rarely: each time keeps its database awake for minutes.
  */
-export const RECHECK_MS = 30 * 60_000
+export const RECHECK_MS = 2 * 60 * 60_000
 const FIRST_RETRY_MS = 1_000
-const LONGEST_RETRY_MS = 30_000
+const LONGEST_RETRY_MS = 5 * 60_000
 /** Close to what LiveKit is sent at 720p. */
 const VIDEO = { maxBitrate: 1_700_000, maxFramerate: 15 }
 const AUDIO = { maxBitrate: 48_000 }
@@ -182,7 +182,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     sessions.set(session.id, session)
     grantedTo.set(session, grant.fingerprint)
     endWith(session, grant.exp, own.now())
-    if (own.now() - grant.at > RECENT_GRANT_MS) void recheck()
+    if (own.now() - grant.at > RECENT_GRANT_MS && performance.now() - recheckedAt > RECHECK_MS) void recheck()
     const here = (): boolean => sessions.get(session.id) === session
     try {
       // Before the answer: with the camera on, a browser gives its real address
@@ -260,6 +260,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   })
 
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let recheckedAt = -Infinity
   /** Someone may have lost access: keep only the phones our server still names. */
   const recheck = async (retryIn = FIRST_RETRY_MS): Promise<void> => {
     clearTimeout(retryTimer)
@@ -267,6 +268,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     if (closed || !asked.length) return
     try {
       const allowed = new Set(await options.allowed())
+      recheckedAt = performance.now()
       for (const session of asked) if (!allowed.has(session.device)) drop(session)
     } catch (cause) {
       // This iPad itself was removed.

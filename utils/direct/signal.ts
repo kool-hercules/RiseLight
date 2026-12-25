@@ -56,7 +56,7 @@ export const openNurserySignal = (
     accessChanged: events.accessChanged,
     refused: events.accessChanged
   })
-  return { send: message => connection.send(message), listen, close: connection.close }
+  return { send: message => connection.send(message), listen, check: connection.check, close: connection.close }
 }
 
 /** A phone's line to one nursery. */
