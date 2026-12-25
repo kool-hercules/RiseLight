@@ -62,3 +62,24 @@ it('shows a stream that went silent while still connected', async () => {
   await pass(4_500)
   expect(room.quietFor.value).toBeGreaterThanOrEqual(1)
 })
+
+it('keeps each gap with its times, and tells a stopped page from lost sound', async () => {
+  const { sound, room } = watched()
+  await pass(5_000)
+  expect(room.gap.value).toBeNull()
+  sound.on = false
+  await pass(12_000)
+  const { from } = room.gap.value!
+  expect(room.gap.value).toEqual({ kind: 'lost', from, until: null })
+  sound.on = true
+  await pass(1_500)
+  expect(room.gap.value).toMatchObject({ kind: 'lost', from })
+  expect(room.gap.value!.until! - from).toBeGreaterThanOrEqual(10_000)
+
+  await pass(30_000)
+  const before = Date.now()
+  vi.setSystemTime(before + 3_600_000)
+  await pass(1_500)
+  expect(room.gap.value!.kind).toBe('unchecked')
+  expect(room.gap.value!.until! - room.gap.value!.from).toBeGreaterThanOrEqual(3_600_000)
+})

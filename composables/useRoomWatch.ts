@@ -6,6 +6,8 @@ const LOOK_EVERY_MS = 1_000
 /** A loss this long is still told after the sound is back, for whoever wasn't looking. */
 const TOLD_AFTER_MS = 3_000
 const TOLD_FOR_MS = 20_000
+/** Looks further apart than this: the phone had stopped the page. */
+const STOPPED_AFTER_MS = 10_000
 
 /**
  * Checks once a second that one room's sound is still arriving, heard or not.
@@ -28,9 +30,12 @@ export const useRoomWatch = (room: {
   const quietFor = ref<number | null>(null)
   /** For how many seconds there was none, for a while after it is back. */
   const wasQuietFor = ref<number | null>(null)
+  /** The latest gap worth keeping in a list: no sound, or a page that was stopped and couldn't tell. */
+  const gap = ref<{ kind: 'lost' | 'unchecked'; from: number; until: number | null } | null>(null)
   let quietSince: number | null = null
   let toldUntil = 0
   let lastReceived = Date.now()
+  let lastLook = Date.now()
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
 
@@ -39,10 +44,12 @@ export const useRoomWatch = (room: {
     quietSince ??= now
     wasQuietFor.value = null
     quietFor.value = Math.round((now - quietSince) / 1_000)
+    if (now - quietSince >= TOLD_AFTER_MS && gap.value?.from !== quietSince) gap.value = { kind: 'lost', from: quietSince, until: null }
   }
   const soundBack = (now: number): void => {
     if (quietSince !== null && now - quietSince >= TOLD_AFTER_MS) {
       wasQuietFor.value = Math.round((now - quietSince) / 1_000)
+      gap.value = { kind: 'lost', from: quietSince, until: now }
       toldUntil = now + TOLD_FOR_MS
     }
     quietSince = quietFor.value = null
@@ -59,6 +66,8 @@ export const useRoomWatch = (room: {
     ])
     if (stopped) return
     const now = Date.now()
+    if (now - lastLook >= STOPPED_AFTER_MS) gap.value = { kind: 'unchecked', from: lastLook, until: now }
+    lastLook = now
     evidence.record(room.state.value === 'connected' ? sample : null, now)
     microphone.value = evidence.microphone(now)
     arriving.value = evidence.isArriving(now) && microphone.value !== 'dead'
@@ -87,6 +96,7 @@ export const useRoomWatch = (room: {
     lostSince: readonly(lostSince),
     everReceived: readonly(everReceived),
     quietFor: readonly(quietFor),
-    wasQuietFor: readonly(wasQuietFor)
+    wasQuietFor: readonly(wasQuietFor),
+    gap: readonly(gap)
   }
 }
