@@ -215,6 +215,26 @@ describe('a room that plays directly when it can', () => {
     expect(home.liveKit.joined).toBeLessThan(30)
   }, 60_000)
 
+  it('plays direct at once when LiveKit is lost while direct already brings sound', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    link.sound = false
+    await pass(1_050)
+    link.sound = true
+    await pass(3_000)
+    // Not trusted long enough to move by itself.
+    expect(heard(home.events)).toBe('livekit')
+    home.liveKit.fails = new TypeError('offline')
+    home.liveKit.events.lost()
+    expect(heard(home.events)).toBe('direct')
+    expect(home.playing).toHaveBeenLastCalledWith('direct')
+    expect(home.events.reconnecting).not.toHaveBeenCalled()
+    await pass(5_000)
+    expect(heard(home.events)).toBe('direct')
+    expect(home.events.lost).not.toHaveBeenCalled()
+  })
+
   it('checks its line to the service when direct stops, and tells how the grant fared', async () => {
     home = room()
     const link = directSound()

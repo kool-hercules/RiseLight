@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { signGrant } from './helpers/signGrant'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
-import { createDirectLink } from '../utils/direct/phone'
+import { createDirectLink, LINK_LIMIT_MS } from '../utils/direct/phone'
 
 // What a phone accepts as the iPad's end of a direct connection.
 
@@ -111,6 +111,34 @@ describe("a phone's direct connection", () => {
     peer.connect()
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(ended.mock.calls.map(([why]) => why)).toEqual(ends ? ['unreachable'] : [])
+  })
+
+  it.each([['never answers', false], ['answers but never connects', true]])('gives up in 8 seconds on an iPad that %s', async (_, answers) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      const { answer, peer, ended } = await started()
+      if (answers) {
+        answer()
+        await vi.waitFor(() => expect(peer.remote).not.toBeNull())
+      }
+      await vi.advanceTimersByTimeAsync(LINK_LIMIT_MS - 1_000)
+      expect(ended).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(ended.mock.calls).toEqual([['unreachable', undefined]])
+      expect(peer.closed).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('stays past those 8 seconds once connected', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      const { answer, peer, ended } = await started()
+      answer()
+      await vi.waitFor(() => expect(peer.remote).not.toBeNull())
+      peer.connect()
+      await vi.advanceTimersByTimeAsync(LINK_LIMIT_MS * 2)
+      expect(ended).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   })
 
   it("knows the iPad's microphone only while it is told", async () => {

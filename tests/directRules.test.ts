@@ -121,6 +121,16 @@ describe('a grant to stream', () => {
     }
   })
 
+  it('does not hold for longer than 12 hours, even signed by our server', async () => {
+    const lasting = (ms: number) => {
+      const payload = Buffer.from(JSON.stringify({ aud: 'stream', kind: 'member', nursery: 'maya', device: 'phone', fingerprint, at, exp: at + ms })).toString('base64url')
+      const signature = sign('sha256', Buffer.from(payload), { key: createPrivateKey({ key: Buffer.from(key, 'base64url'), format: 'der', type: 'pkcs8' }), dsaEncoding: 'ieee-p1363' }).toString('base64url')
+      return `${payload}.${signature}`
+    }
+    expect(await checkGrant(lasting(12 * 60 * 60_000), check)).not.toBeNull()
+    expect(await checkGrant(lasting(12 * 60 * 60_000 + 1), check)).toBeNull()
+  })
+
   it("ends with a sitter's access", async () => {
     const ends = new Date(at + 60_000)
     const sitter = signGrant(key, { ...claims, accessEndsAt: ends.toISOString() })

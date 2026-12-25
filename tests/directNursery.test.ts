@@ -318,6 +318,23 @@ describe('who a nursery streams to directly', () => {
     expect(sending(peer)).toEqual(['audio', 'video'])
   })
 
+  it.each(['audio', 'video'] as const)('leaves everything off when it is switched off while %s is opening', async kind => {
+    const opening = maya.options.openMedia.getMockImplementation()!
+    let letThrough!: () => void
+    maya.options.openMedia.mockImplementation(async (which, gone) => {
+      if (which === kind) await new Promise<void>(resolve => { letThrough = resolve })
+      return opening(which, gone)
+    })
+    const offered = maya.offer('one').catch(() => undefined)
+    await vi.waitFor(() => expect(letThrough).toBeTypeOf('function'))
+    maya.options.on = false
+    letThrough()
+    await vi.waitFor(() => expect(maya.sent.at(-1)).toMatchObject({ type: 'bye' }))
+    await offered
+    expect(maya.devices()).toBe(0)
+    expect(maya.phones()).toEqual([])
+  })
+
   it('refuses a phone when the microphone will not open', async () => {
     maya.options.broken.audio = new Error('busy')
     expect(await maya.offer('one')).toMatchObject({ type: 'refused', reason: 'camera' })
