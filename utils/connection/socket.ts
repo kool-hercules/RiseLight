@@ -1,18 +1,12 @@
+import { CLOSE, PING, PONG, SOCKET_PROTOCOL, TICKET_PROTOCOL_PREFIX } from '../connectionProtocol'
 import { MonitorApiError } from '../monitorApi'
 
 // One device's line to the connection service (services/connection): opened
 // with a ticket from our server, kept open, and opened again whenever it ends.
 // It knows nothing of what is said on it, so everything on this device that
 // needs the service can share it: a nursery may have only one.
-//
-// The names and numbers below are the service's own. Once
-// utils/connectionProtocol.ts is on main, import them from there.
 
-export const SOCKET_PROTOCOL = 'riselight.v1'
-export const TICKET_PROTOCOL_PREFIX = 'ticket.'
-export const PING = 'ping'
-export const PONG = 'pong'
-export const CLOSE = { replaced: 4001, renew: 4002, accessChanged: 4003, tooManyMessages: 4008, tooLarge: 1009 } as const
+export { CLOSE }
 
 /** The service calls a device gone after 45 seconds of silence. */
 export const PING_MS = 20_000

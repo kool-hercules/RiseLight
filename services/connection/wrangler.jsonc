@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "riselight-connection",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "NURSERIES", "class_name": "NurseryConnection" }]
+  },
+  // The free plan includes only SQLite-backed objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NurseryConnection"] }],
+  // Requests carry nursery IDs in their paths; errors are enough.
+  "observability": { "enabled": false }
+}
