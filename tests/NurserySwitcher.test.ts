@@ -52,7 +52,7 @@ describe('nursery switcher', () => {
     const [first, second] = wrapper.findAll('button')
     expect(first.text()).toMatch(/Maya\s*Live/)
     expect(first.attributes('aria-pressed')).toBe('true')
-    expect(second.text()).toMatch(/Leo\s*Camera off/)
+    expect(second.text()).toMatch(/Leo\s*Off/)
     expect(second.attributes('aria-pressed')).toBe('false')
     await second.trigger('click')
     expect(wrapper.emitted('switch')).toEqual([[{ id: 'leo', displayName: 'Leo' }]])

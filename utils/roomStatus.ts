@@ -1,4 +1,5 @@
 import type { MonitorConnectionState } from '../types/monitor'
+import { timeAgo, type CaptureReport } from './nurseryStatus'
 import type { PictureState } from './pictureEvidence'
 import type { Microphone } from './soundEvidence'
 
@@ -6,6 +7,10 @@ export interface RoomFacts {
   state: MonitorConnectionState
   /** Its iPad is known not to be connected. */
   off: boolean
+  /** When it was last there, if it is off. */
+  lastSeenAt?: string | null
+  /** Why it sends no picture or sound, when it says so itself. */
+  capture?: CaptureReport | null
   picture: PictureState | 'none'
   /** Sound is arriving. */
   sound: boolean
@@ -26,6 +31,12 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.state === 'reconnecting') return { label: 'Reconnecting', tone: 'bad' }
   if (facts.state !== 'connected') return { label: 'Connecting', tone: 'waiting' }
   if (facts.microphone === 'dead') return { label: 'Microphone is silent', tone: 'bad' }
+  // It knows better than this phone can guess. Any sound still arriving is
+  // shown next to this, not instead of it.
+  if (facts.capture === 'ask' || facts.capture === 'blocked') return { label: 'Needs camera permission', tone: 'bad' }
+  if (facts.capture === 'camera-blocked') return { label: 'Camera blocked', tone: 'bad' }
+  if (facts.capture === 'camera') return { label: 'Camera failed', tone: 'bad' }
+  if (facts.capture === 'failed') return { label: 'Camera or microphone failed', tone: 'bad' }
   if (facts.sound) {
     if (facts.picture === 'frozen') return { label: 'Picture frozen', tone: 'bad' }
     if (facts.picture === 'waiting') return { label: 'Waiting for picture', tone: 'waiting' }
@@ -37,7 +48,7 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   }
   const seen = facts.picture === 'moving' || facts.picture === 'unchecked'
   // The list is checked every half minute, so something still arriving outranks it.
-  if (facts.off && !seen) return { label: 'Off', tone: 'bad' }
+  if (facts.off && !seen) return { label: facts.lastSeenAt ? `Off · last seen ${timeAgo(facts.lastSeenAt)}` : 'Off', tone: 'bad' }
   return facts.heardBefore ? { label: 'No sound arriving', tone: 'bad' } : { label: seen ? 'Waiting for sound' : 'Waiting for the iPad', tone: 'waiting' }
 }
 

@@ -42,7 +42,9 @@ export default defineNuxtConfig({
     }
   },
   typescript: {
-    typeCheck: true
+    typeCheck: true,
+    // The connection service is its own package with its own tools and types.
+    tsConfig: { exclude: ['../services'] }
   },
   tailwindcss: {
     cssPath: '~/assets/css/main.css'

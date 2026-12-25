@@ -1,0 +1,207 @@
+# Hosting the connection service
+
+Expected cost: $0 (see "Cost"). These steps put the service online and give the site its
+address and key. They **turn it on for nobody**: every family's monitor works as
+before until a family is listed in `CONNECTION_HOUSEHOLDS`, and direct streaming
+also needs it in `DIRECT_HOUSEHOLDS`. That comes later, with its own steps; don't
+add either yet.
+
+It needs a free Cloudflare account with two-factor sign-in, and a Mac where the
+Netlify command line tool is signed in **in its settings file**. By default it now
+keeps the sign-in in the Mac's keychain, where the key script can't read it. So
+sign in once with:
+
+```
+NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login
+```
+
+A step below checks that this worked.
+
+## The owner's part
+
+Two things, about five minutes, at the Mac:
+
+1. **Check the plan.** In the [Cloudflare dashboard](https://dash.cloudflare.com),
+   open **Manage Account**, **Billing**. There should be no paid subscription and
+   no payment method. Add neither.
+2. **Approve one page.** Stay signed in to that same account in the Mac's default
+   browser. Whoever does the rest runs the sign-in command below, and Cloudflare's
+   page for **Wrangler**, its own command line tool, opens. Check that it names the
+   right account, then approve. The command waits **2 minutes**, so be at the Mac;
+   if it runs out, nothing has changed and it can be run again.
+
+The page asks for the least that should work: see the account, see the user's
+name and email, and change Workers scripts, plus staying signed in until the end
+of these steps. It does not ask for billing, domains or anything else.
+
+Everything else can be done by someone else at the same Mac, without seeing or
+passing on a secret.
+
+## The rest
+
+From an up-to-date `main`, one at a time. The first line opens a shell with the
+right Node, because Wrangler does not start on Node 23:
+
+```
+npx -y -p node@22 -p npm@11 -c "zsh -f"
+cd services/connection
+npm ci
+npm run send-keys -- --check SITE-NAME
+npm run wrangler -- login --use-keyring --scopes account:read user:read workers_scripts:write
+npm run wrangler -- whoami
+npm run wrangler -- deploy
+```
+
+`npm run wrangler --` always uses this package's own Wrangler. Plain `wrangler`
+could be another version, and `npx` does not work inside this shell.
+
+- `send-keys -- --check` changes nothing. It says whether Netlify is signed in and
+  knows the site. If not, it says what to do.
+- `login` opens the approval page. `--use-keyring` keeps the sign-in in the Mac's
+  keychain instead of a plain file. It replaces any older Wrangler sign-in.
+- `whoami` must list only the intended account. If not, stop and run
+  `npm run wrangler -- logout`.
+- `deploy` asks, on a new account, to register a **workers.dev** name. It is
+  public, so don't use a family name. It then prints the service address, like
+  `https://riselight-connection.NAME.workers.dev`.
+
+Then give each side its key, with the Netlify site's name and that address:
+
+```
+npm run send-keys -- SITE-NAME https://riselight-connection.NAME.workers.dev
+```
+
+This makes a new key pair and hands the public half to Cloudflare, then the
+private half and the address to Netlify, for **production only** (deploy previews
+use the real database). The private key goes straight to Netlify in one request.
+It is not shown, saved here or passed to another program. Netlify stores it as a
+secret that can't be read back, for Functions only, and the script checks that.
+
+If it stops, read its last lines. If they say the key **may still be stored**, run
+the command they give before anything else, and check in Netlify's site settings
+that `CONNECTION_SIGNING_KEY` is gone. Then `send-keys` can be run again.
+
+If the site **was already using** a key or address, a stop can leave it with none.
+Nothing changes until its next deploy, so run `send-keys` again, and until it
+finishes **don't deploy the site or merge to `main`**. If a deploy does happen, the
+service is off and iPads use LiveKit until it is run again and deployed.
+
+Netlify may allow "Functions only" just on paid plans. If it refuses, the script
+stops and says so. The owner can then choose to add `--also-builds` to the end of
+the command. That lets production builds read the key too, and adds what Netlify
+calls the `runtime` scope as well.
+
+Check the service:
+
+```
+curl -i https://riselight-connection.NAME.workers.dev/v1/nurseries/00000000-0000-0000-0000-000000000000
+```
+
+**401** is right: it runs, and turns strangers away. **503** means it has no
+public key; run `send-keys` again. A new address can take a few minutes.
+
+Finish by removing the Cloudflare sign-in from this Mac. The service keeps running:
+
+```
+npm run wrangler -- logout
+```
+
+Netlify uses the new values from its next production deploy, so the next merge to
+`main` is enough. After it, check picture and sound on a phone as usual.
+
+## Cost
+
+Cloudflare's free plan has daily limits (100,000 requests) that start again at
+midnight UTC. Past them it refuses requests instead of charging. Buying anything
+needs a payment method, so an account without one has nothing to charge. The
+service uses the kind of storage the free plan includes. One family uses a small
+part of this.
+
+**What is not proven:** Cloudflare doesn't say what happens to connections that
+are already open when a limit is reached. They might stay open while nothing new
+gets through. That is why an iPad may only trust word that came the whole way
+from our server, asked for just before it leaves LiveKit and every 2 minutes
+after that, and not merely an open connection. Without it, it goes back to
+LiveKit, which costs LiveKit minutes and not monitoring.
+
+Anyone who learns the service's address could use up the daily limit with
+requests that are refused. The effect is the same: LiveKit until midnight UTC. An
+**optional later step** is a domain of our own on Cloudflare, about $10 to $15 a
+year, where a rule can block such requests. Cloudflare doesn't say whether
+blocked requests stay out of the daily count, so this is not proven to help.
+
+Netlify counts every call to the site's functions. What the service adds is
+listed in [README.md](README.md#what-it-adds-in-netlify-calls).
+
+## Switching a family off
+
+In two stages, so that nobody's access is changed unnoticed while a direct stream
+is still going. Netlify only uses a changed setting from its next production
+deploy.
+
+**First, direct streaming:**
+
+1. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` **only**, and start a
+   production deploy.
+2. Once it is live, reload RiseLight on the iPad. This ends any direct stream at
+   once. Without the reload one can go on for up to 12 hours: then wait that long
+   before the second stage.
+
+This is all it takes to switch off only direct streaming.
+
+**Then, the service:**
+
+3. Open the live view on a phone and leave it open. This calls the iPad back to
+   LiveKit. Wait until there is picture and sound.
+4. Take the family out of `CONNECTION_HOUSEHOLDS` too, and start a production
+   deploy.
+5. Once it is live, reload RiseLight on the iPad, which ends its connection to the
+   service. Then check picture and sound on the phone.
+
+## Going back to an earlier version
+
+**The site:** switch every family off first, as above, then go back. An earlier
+version may not tell the service when someone loses access. If it can't wait, go
+back at once and then reload RiseLight on every iPad.
+
+**The service:** switch every family off first too, check out the earlier commit
+and run `npm run wrangler -- deploy` from it. Don't use `wrangler rollback`: a
+version includes its keys, so it could bring back ones that were deleted.
+
+## Changing the keys
+
+Families can stay switched on. The service accepts every public half it has, so
+the old and the new key both work during the change:
+
+1. Sign in as above, and run `send-keys` again. It gives the service the new half
+   first, then Netlify. The site goes on using the old one. If it stops, run it
+   again before any deploy.
+2. Start a production deploy of the site. From then on it uses the new one. Direct
+   streams may use LiveKit for a while, and iPads that are out of LiveKit go back
+   to it once.
+3. At least 12 hours later, delete the old public half with the command that
+   `send-keys` printed. `npm run wrangler -- secret list` shows what is there; the
+   names end in the date and time they were made.
+4. Check picture and sound, then `npm run wrangler -- logout`.
+
+**If the private key may have been seen,** don't wait: do steps 1 and 3 at once,
+then step 2. Until the deploy is live, iPads use LiveKit. Afterwards, reload
+RiseLight on every iPad and phone.
+
+## Undoing all of it
+
+Switch every family off first, as above. Then, in any order:
+
+```
+netlify env:unset CONNECTION_SERVICE_URL --site SITE-NAME
+netlify env:unset CONNECTION_SIGNING_KEY --site SITE-NAME
+npm run wrangler -- delete
+npm run wrangler -- logout
+```
+
+The two `npm` commands run in the same shell and folder as above, after signing
+in again. `delete` removes the service and everything it stored.
+
+Netlify forgets the values at its next deploy. Without the service, the site
+behaves as it did before. The Cloudflare account can stay, unused, or its owner
+can delete it from the dashboard.

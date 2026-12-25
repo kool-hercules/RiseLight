@@ -1,5 +1,6 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
+import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -25,7 +26,10 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 //     when the nursery was left behind in an old room;
 //   - every 15 minutes while any phone is connected, for a revoked phone whose
 //     room could not be closed at the time;
-//   - once a day regardless, to tidy up.
+//   - once a day regardless, to tidy up;
+//   - once an hour if any family uses the connection service, to tell it who
+//     may use each nursery, in case it missed a change. Not on every run, for
+//     the same reason.
 
 const EVERY_MINUTES = 5
 const CHECK_PHONES_MINUTES = 15
@@ -41,15 +45,20 @@ const metadataOf = (participant: Participant): { role?: unknown; accessExpiresAt
   }
 }
 
-const needsChecking = (connected: Participant[], now: Date): boolean => {
+const roomsOf = (connected: Participant[]): { withPhones: Set<string>; waiting: string[] } => {
   const withNursery = new Set<string>()
   const withPhones = new Set<string>()
-  for (const participant of connected) {
-    const { role, accessExpiresAt } = metadataOf(participant)
-    if (typeof accessExpiresAt === 'string' && Date.parse(accessExpiresAt) <= now.getTime()) return true
-    ;(role === 'monitor' ? withNursery : withPhones).add(participant.room)
-  }
-  if ([...withPhones].some(room => !withNursery.has(room))) return true
+  for (const participant of connected) (metadataOf(participant).role === 'monitor' ? withNursery : withPhones).add(participant.room)
+  return { withPhones, waiting: [...withPhones].filter(room => !withNursery.has(room)) }
+}
+
+const needsChecking = (connected: Participant[], now: Date): boolean => {
+  if (connected.some(participant => {
+    const { accessExpiresAt } = metadataOf(participant)
+    return typeof accessExpiresAt === 'string' && Date.parse(accessExpiresAt) <= now.getTime()
+  })) return true
+  const { withPhones, waiting } = roomsOf(connected)
+  if (waiting.length) return true
   return withPhones.size > 0 && now.getUTCMinutes() % CHECK_PHONES_MINUTES < EVERY_MINUTES
 }
 
@@ -88,7 +97,7 @@ const RETIRE_EXPIRED = `
 // nursery's, and rooms holding someone who may not be in that one. Devices this database
 // doesn't know are ignored: they belong to another environment.
 const WRONG_ROOMS = `
-  select distinct seen.room, n.id as nursery_id
+  select distinct seen.room, n.id as nursery_id, n.household_id
     from unnest($1::text[], $2::uuid[]) as seen(room, device_id)
     join devices d on d.id = seen.device_id
     left join monitors n on n.room_name = seen.room and n.household_id = d.household_id and n.removed_at is null
@@ -140,7 +149,7 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
     .map(({ room, identity }) => ({ room, deviceId: deviceIdFromIdentity(identity) }))
     .filter(({ deviceId }) => isUuid(deviceId))
   if (!phones.length) return { expired, closed: 0 }
-  const wrong = await query<{ room: string; nursery_id: string | null }>(
+  const wrong = await query<{ room: string; nursery_id: string | null; household_id: string | null }>(
     WRONG_ROOMS,
     [phones.map(({ room }) => room), phones.map(({ deviceId }) => deviceId)]
   )
@@ -149,16 +158,33 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   // first, or the token LiveKit last renewed for them would let them back in.
   const current = wrong.filter(({ nursery_id }) => nursery_id)
   if (current.length) await query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)])
-  if (!await closeRooms(closing)) throw new Error('A room that should be closed is still open; trying again next run')
+  // Their connections to the connection service end too. That is not checked:
+  // sendAccess() repeats it.
+  const [closed] = await Promise.all([
+    closeRooms(closing),
+    ...current.map(({ nursery_id, household_id }) => accessChanged({ households: [household_id!], nurseries: [nursery_id!] })),
+    // An iPad that left LiveKit is called when a phone joins. If phones are
+    // still without it, that call may never have arrived.
+    wakeWaiting(roomsOf(connected).waiting.filter(room => !closing.has(room))).catch(error => {
+      console.error('Waking nurseries failed', error instanceof Error ? error.message : 'Unknown error')
+    })
+  ])
+  if (!closed) throw new Error('A room that should be closed is still open; trying again next run')
   return { expired, closed: closing.size }
 }
 
-export default async (): Promise<void> => {
-  try {
-    await expireSitters()
-  } catch (error) {
-    console.error('Expiring sitters failed', error instanceof Error ? error.message : 'Unknown error')
-  }
+const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
+  console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
+})
+
+/** Neither part waits for the other, or fails with it. */
+export const runScheduled = async (now = new Date()): Promise<void> => {
+  await Promise.all([
+    logged('Expiring sitters', expireSitters(now)),
+    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined
+  ])
 }
+
+export default (): Promise<void> => runScheduled()
 
 export const config: Config = { schedule: '*/5 * * * *' }

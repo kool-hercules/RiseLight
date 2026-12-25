@@ -115,17 +115,45 @@ count against Netlify's limits.
    The native apps load from the device, so they need the deployed address;
    the build refuses to run without it.
 
+Optional, and off by default: `services/connection` is a small Cloudflare Worker
+that will let a nursery iPad leave LiveKit while nobody watches, and let phones
+set up a direct stream with it on the home Wi-Fi. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
+
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
 rejoin. If the room can't be closed at that moment, the app says so and
 `expire-sitters` closes it within 15 minutes.
 
-The nursery device enables **Baby monitor** in Settings > Nurseries, then
-invites and approves parents in Settings > People & invites. The first approved
+The nursery device enables **Baby monitor** in Settings > Nurseries, says
+whether it is a new nursery or one the family already has, allows the camera and
+microphone, then invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
 parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
 for the displayed fingerprint to be approved.
+
+A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
+name and state on the light: ready, streaming, or what needs attention. The
+camera and microphone stay off until a parent opens the live view. If they can't
+start, both the light and the waiting phone say so.
+
+**Ready** means a parent can start the camera without anybody touching the
+device. How long a permission lasts depends on how RiseLight is opened on the
+iPad, best first:
+
+- **The iPad app** keeps its setup and is asked once. If Camera or Microphone is
+  later turned off in iOS Settings, the light says so.
+- **Safari** asks again soon after the camera closes, unless Camera and
+  Microphone are set to **Allow** in Website Settings (the page button beside
+  the address). The light says "Camera not confirmed yet" until the permission has
+  outlasted Safari's short memory, about 11 minutes with RiseLight
+  open and on screen throughout. Safari can
+  also erase the setup after
+  [seven days without a tap](https://webkit.org/tracking-prevention/).
+- **The Home Screen version** is safe from that erasure, but some iOS versions
+  ask for the camera again. Trust it only while the light says **Ready**.
+
+A browser that can't report its permissions never says Ready.
 
 A family can have several nurseries, each with its own device:
 
@@ -147,14 +175,18 @@ A family can have several nurseries, each with its own device:
 - **Switch.** With more than one nursery, the monitor shows a button for each,
   and the picture, sound and alerts all follow the one chosen. Everyone in the
   family sees a new nursery, except members limited to certain nurseries.
-  Owners and admins rename nurseries under **•••**.
+  Owners and admins rename nurseries under **•••**, which also shows which are
+  on or when they were last seen. **Which iPad is this?** makes that device show
+  its name large for ten seconds.
 - **See two at once.** In a browser or the iPhone app, **See both rooms** (or **See two rooms**,
   with a choice of which) shows two pictures together: stacked in portrait, side
   by side in landscape. Tap one to enlarge it, and drag it to see the edges. You
   hear both unless you pick one, and the page says which rooms are really being
   heard. Each room has its own connection and is checked every second, heard or
-  not; after 30 seconds without sound it is outlined in red with its name. In a
-  browser that warning is only on the screen, and only while the page is open.
+  not; after 30 seconds without sound it is outlined in red with its name. A room
+  with no picture says why: it needs permission, its camera failed, or it is off
+  and when it was last seen. In a
+  browser the 30-second warning is only on the screen, and only while the page is open.
   In the iPhone app each room also has the drop alarm and a notification with
   its name, with the phone locked too. The Android app doesn't offer this, because
   nothing there would watch the rooms with the screen off (`TWO_ROOMS_IN_APPS`
@@ -181,7 +213,7 @@ Phones on a build from before nurseries could be switched only know the room
 they were paired in. If that room is removed, the server refuses them and they
 stop monitoring until RiseLight is updated; they are never moved to another room.
 
-A family with one nursery sees no buttons and no room names in alerts.
+A family with one nursery sees no buttons to switch and no room names in alerts.
 
 ### Inviting someone from your phone
 

@@ -1,5 +1,7 @@
+import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson, routeId, clientIp } from './_lib/http'
 import { query } from './_lib/db'
+import { accessChanged } from './_lib/connection'
 import { closeRooms } from './_lib/rooms'
 import {
   authenticate, credentialHash, databaseRule, enforceRateLimit, fingerprint, isSecret, isUuid,
@@ -209,7 +211,21 @@ const claimStatus = async (request: Request, requestId: string): Promise<Respons
   return json({ status: claim.status } satisfies NurseryClaimStatus)
 }
 
-const decide = async (request: Request, requestId: string): Promise<Response> => {
+/**
+ * On the connection service, both nurseries changed hands: the one this device
+ * was, in the family it left, and the one it is now.
+ */
+const endConnections = (requestId: string, householdId: string, context: Context): Promise<boolean> => accessChanged(async () => {
+  const [claim] = await query<{ household_id: string; monitor_id: string; replaces_monitor_id: string | null }>(
+    'select household_id, monitor_id, replaces_monitor_id from pairing_requests where id = $1', [requestId])
+  if (!claim) throw new Error('The request is gone')
+  return {
+    households: [householdId, claim.household_id],
+    nurseries: [claim.monitor_id, claim.replaces_monitor_id].filter(id => id !== null)
+  }
+}, context)
+
+const decide = async (request: Request, requestId: string, context: Context): Promise<Response> => {
   // claim_nursery checks who may do which: the nursery itself approves, and
   // only the phone that scanned its code confirms.
   const auth = await authenticate(request)
@@ -232,17 +248,17 @@ const decide = async (request: Request, requestId: string): Promise<Response> =>
       'not authorized': new HttpError(403, 'This device cannot approve that request')
     })
   }
+  if (result.status !== 'approved') return json({ status: result.status } satisfies NurseryClaimDecision)
   // The rooms were renamed, so an old media token only opens an empty one. If
   // closing fails the nursery has still joined, but whoever is in the old room
   // stays there, perhaps watching the replaced device: say so, and
   // expire-sitters.ts keeps trying.
-  return json((result.status === 'approved'
-    ? {
-        status: 'approved',
-        nursery: { id: result.monitorId!, displayName: result.nurseryName! },
-        disconnected: await closeRooms(result.previousRooms ?? [])
-      }
-    : { status: result.status }) satisfies NurseryClaimDecision)
+  const closed = await Promise.all([closeRooms(result.previousRooms ?? []), endConnections(requestId, result.householdId!, context)])
+  return json({
+    status: 'approved',
+    nursery: { id: result.monitorId!, displayName: result.nurseryName! },
+    disconnected: closed.every(Boolean)
+  } satisfies NurseryClaimDecision)
 }
 
 export default endpoint(async (request, context) => {
@@ -251,5 +267,5 @@ export default endpoint(async (request, context) => {
   if (id === null) return request.method === 'POST' ? createClaim(request) : claimState(request)
   if (id === 'redeem' && request.method === 'POST') return redeem(request, clientIp(request, context))
   if (!isUuid(id)) throw new HttpError(400, 'Nursery request ID required')
-  return request.method === 'POST' ? decide(request, id) : claimStatus(request, id)
+  return request.method === 'POST' ? decide(request, id, context) : claimStatus(request, id)
 })

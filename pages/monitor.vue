@@ -7,6 +7,8 @@ import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
+import { nurseryNameIn } from '../utils/nurseryNames'
+import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { usePendingJoin } from '../composables/usePendingJoin'
 import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
@@ -84,6 +86,12 @@ const approving = ref(false)
 const showFamily = ref(false)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
+// Which nursery that invitation says it is from. Null from an older nursery.
+const invitedBy = ref<string | null>(null)
+/** Just approved: says which nursery, for a moment. */
+const justLinked = ref(false)
+const LINKED_MS = 8000
+let linkedTimer: ReturnType<typeof setTimeout> | null = null
 // Set when it was opened from the code a new nursery device shows.
 const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
@@ -133,6 +141,33 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
+})
+
+const waitingReason = useNoPictureReason(viewer)
+// A picture without sound looks fine at a glance, so it is said out loud. The
+// microphone opens just after the camera: give it a moment first.
+const NO_SOUND_MS = 5000
+const silent = computed(() => viewer.state.value === 'connected' && viewer.videoAvailable.value &&
+  (Boolean(viewer.nurseryCapture.value) || (!viewer.nativeAudio && !viewer.soundAvailable.value)))
+const noSound = ref(false)
+let silentTimer: ReturnType<typeof setTimeout> | null = null
+watch([silent, () => viewer.nurseryId.value], ([isSilent]) => {
+  if (silentTimer) clearTimeout(silentTimer)
+  noSound.value = false
+  silentTimer = isSilent ? setTimeout(() => { noSound.value = true }, NO_SOUND_MS) : null
+}, { immediate: true })
+const soundNotice = computed(() => {
+  if (!noSound.value) return nativeAudioNotice.value
+  const name = viewer.nurseryName.value ?? 'the nursery'
+  // Known to be only the camera, and a sound track is here. No promise that it
+  // is heard: the browser may block it, or LiveKit may have just died.
+  if (viewer.nativeAudio ? viewer.nativeStatus.value?.state === 'connected' && !viewer.nativeStatus.value.alerting : viewer.soundAvailable.value) {
+    if (viewer.nurseryCapture.value === 'camera-blocked') return `${name}: the camera is blocked.`
+    if (viewer.nurseryCapture.value === 'camera') return `${name}: the camera stopped.`
+  }
+  // The nursery says one of them has stopped, but not which: a frozen picture
+  // and a silent track both still arrive here.
+  return viewer.nativeAudio || viewer.soundAvailable.value ? `${name}: camera or microphone stopped. You may hear nothing.` : `No sound from ${name}`
 })
 // iOS plays nursery audio natively; surface its state next to the video's.
 const nativeAudioNotice = computed(() => {
@@ -184,6 +219,14 @@ const submitInvite = async (payload: string): Promise<void> => {
     return
   }
   stopScan()
+  // It says which nursery it is from: ask before linking, by name.
+  const name = nurseryNameIn(payload)
+  if (name) {
+    invitedBy.value = name
+    linkInvite.value = invite
+    pairingError.value = null
+    return
+  }
   cancelPairing()
   const attempt = pairingAttempt
   pairing.value = true
@@ -207,6 +250,8 @@ const submitInvite = async (payload: string): Promise<void> => {
         if (!stillWanted()) return
         pairing.value = false
         fingerprint.value = null
+        justLinked.value = true
+        linkedTimer = setTimeout(() => { justLinked.value = false }, LINKED_MS)
         await viewer.connect()
       },
       onRejected: () => {
@@ -235,6 +280,7 @@ const startOver = (): void => {
   fingerprint.value = null
   pairingError.value = null
   linkInvite.value = null
+  invitedBy.value = null
 }
 
 const handlePairingError = (cause: unknown): void => {
@@ -278,6 +324,7 @@ const leaveFamily = async (): Promise<void> => {
   familyInvites.forget()
   confirmingLeave.value = false
   linkInvite.value = null
+  invitedBy.value = null
   pairingError.value = null
   pairing.value = false
   fingerprint.value = null
@@ -295,7 +342,9 @@ onMounted(async () => {
   const invited = url.searchParams.get('invite')
   if (invited) {
     // Keep the one-time code out of browser history and screenshots of the URL.
+    invitedBy.value = nurseryNameIn(url.href)
     url.searchParams.delete('invite')
+    url.hash = ''
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
     linkInvite.value = parsePairingPayload(invited)
     if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
@@ -317,6 +366,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopScan()
   cancelPairing()
+  if (silentTimer) clearTimeout(silentTimer)
+  if (linkedTimer) clearTimeout(linkedTimer)
 })
 </script>
 
@@ -336,17 +387,20 @@ onBeforeUnmount(() => {
 
     <template v-else-if="!viewer.credential.value">
       <div class="monitor-card pairing-card">
-        <h1 class="text-2xl font-semibold mb-2">{{ linkInvite ? 'Watch the nursery' : 'Join family monitor' }}</h1>
+        <h1 class="text-2xl font-semibold mb-2 break-words">{{ linkInvite ? invitedBy ? `Link to ${invitedBy}?` : 'Watch the nursery' : 'Join family monitor' }}</h1>
         <p class="text-sm text-white/65 mb-5">
           {{ linkInvite
-            ? 'Name this device, then approve it on the nursery screen.'
+            ? invitedBy
+              ? 'Check that this is the name on the nursery screen in front of you. Then approve this device there.'
+              : 'Name this device, then approve it on the nursery screen.'
             : 'The nursery or family owner must create and approve a one-time invitation.' }}
         </p>
 
         <label class="block text-sm mb-2" for="device-name">Name this device</label>
         <input id="device-name" v-model="deviceName" maxlength="40" class="monitor-input mb-4" autocomplete="off">
 
-        <button v-if="linkInvite && !pairing" class="control-button w-full" :disabled="pairing" @click="submitInvite(linkInvite)">Join</button>
+        <button v-if="linkInvite && !pairing" class="control-button w-full" :disabled="pairing" @click="submitInvite(linkInvite)">{{ invitedBy ? `Link to ${invitedBy}` : 'Join' }}</button>
+        <button v-if="linkInvite && invitedBy && !pairing" class="block mx-auto mt-3 min-h-[44px] text-sm text-blue-300" @click="startOver">Not this one</button>
 
         <template v-if="!linkInvite">
         <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
@@ -362,7 +416,7 @@ onBeforeUnmount(() => {
         </template>
 
         <div v-if="pairing" class="mt-5 rounded-xl bg-white/10 p-4 text-center" role="status">
-          <p class="text-sm text-white/70">Confirm this fingerprint on the approving device:</p>
+          <p class="text-sm text-white/70">{{ invitedBy ? `Approve on ${invitedBy} if it shows this same code:` : 'Confirm this fingerprint on the approving device:' }}</p>
           <p class="font-mono text-3xl tracking-widest mt-2">{{ fingerprint }}</p>
           <button v-if="!approving" class="monitor-round-button mt-4" @click="startOver">Cancel</button>
         </div>
@@ -413,8 +467,12 @@ onBeforeUnmount(() => {
 
       <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
         <div v-if="!viewer.nurseryUnavailable.value" class="pulse-ring" />
-        <p v-if="viewer.severalNurseries.value && !viewer.nurseryRemoved.value" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
-        <p class="mt-5 capitalize">{{ statusLabel }}</p>
+        <p v-if="viewer.nurseryName.value && !viewer.nurseryRemoved.value && !waitingReason" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
+        <template v-if="waitingReason">
+          <p class="mt-5 max-w-sm px-6 text-center text-xl font-semibold text-amber-300 break-words" role="alert">{{ waitingReason.title }}</p>
+          <p class="mt-2 max-w-sm px-6 text-center">{{ waitingReason.detail }}</p>
+        </template>
+        <p v-else class="mt-5 capitalize">{{ statusLabel }}</p>
         <p v-if="viewer.error.value" class="max-w-sm px-6 text-center text-sm text-red-300 mt-2" role="alert">{{ viewer.error.value }}</p>
         <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
         <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
@@ -435,7 +493,13 @@ onBeforeUnmount(() => {
         {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
       </p>
 
-      <p v-if="nativeAudioNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value }" role="status">{{ nativeAudioNotice }}</p>
+      <!-- About the one room; each of two says its own. -->
+      <template v-if="!twoRooms.rooms.value">
+      <p v-if="justLinked && viewer.nurseryName.value" class="monitor-room monitor-room--linked" role="status">Linked to {{ viewer.nurseryName.value }}</p>
+      <p v-else-if="!viewer.severalNurseries.value && viewer.videoAvailable.value && viewer.nurseryName.value" class="monitor-room" data-testid="room-name">{{ viewer.nurseryName.value }}</p>
+
+      <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--below-rooms': viewer.severalNurseries.value || viewer.nurseryName.value }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
+      </template>
 
       <header class="monitor-toolbar monitor-toolbar--top">
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
@@ -511,6 +575,8 @@ onBeforeUnmount(() => {
 .monitor-toolbar--bottom { bottom: max(1rem, env(safe-area-inset-bottom)); @apply flex-wrap justify-center gap-3; }
 .monitor-hint { @apply order-first basis-full max-w-sm mx-auto rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white/80; }
 .monitor-hint--warning { @apply bg-amber-600/85 text-white; }
+.monitor-room { @apply absolute z-10 left-1/2 -translate-x-1/2 max-w-[80vw] truncate rounded-full bg-black/55 px-4 py-1.5 text-sm font-semibold pointer-events-none; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
+.monitor-room--linked { @apply z-20 bg-green-700; }
 .monitor-audio-notice { @apply absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-red-600/85 px-4 py-1.5 text-sm; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
 .monitor-audio-notice--below-rooms { top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
 .monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }

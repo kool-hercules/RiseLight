@@ -1,0 +1,27 @@
+{
+  "name": "riselight-connection",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "wrangler": "node node_modules/wrangler/bin/wrangler.js",
+    "keys": "node scripts/keys.mjs",
+    "send-keys": "node scripts/send-keys.mjs",
+    "test": "vitest run",
+    "test:live": "node --test test/live.mjs test/keys.mjs",
+    "test:browsers": "node --test test/browsers.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
+  }
+}
