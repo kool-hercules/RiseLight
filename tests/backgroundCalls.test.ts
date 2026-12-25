@@ -219,10 +219,26 @@ describe('coming back to the page', () => {
   })
 })
 
-it('a server that keeps saying no time is left is asked at most once a second', async () => {
-  api.getNurseries.mockImplementation(async () => list({ accessEndsInSeconds: 0 }))
-  await using(() => { useNurseriesRefresh(() => phone) })
-  expect(await callsIn(api.getNurseries, 3_000)).toBe(3)
+describe('two checks that fail together', () => {
+  it('count as one failure, so the next is still early', async () => {
+    await using(() => { useNurseriesRefresh(() => phone) })
+    await pass(MINUTE)
+    // The first is lost with the page hidden for a while; the second starts on coming back. Both fail at once.
+    const failures: (() => void)[] = []
+    api.getNurseries.mockImplementation(() => new Promise((_, reject) => { failures.push(() => reject(new TypeError('no network'))) }))
+    void useNurseries().refreshNow(phone).catch(() => undefined)
+    await pass(1_000)
+    await show(false)
+    await pass(10_000)
+    await show(true)
+    expect(failures).toHaveLength(2)
+    failures.forEach(fail => fail())
+    await flushPromises()
+    api.getNurseries.mockImplementation(async () => list())
+    expect(await callsIn(api.getNurseries, 29_000)).toBe(0)
+    expect(await callsIn(api.getNurseries, 1_100)).toBe(1)
+    expect(useNurseries().stale.value).toBe(false)
+  })
 })
 
 describe('family invites', () => {

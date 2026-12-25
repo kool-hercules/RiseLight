@@ -4,6 +4,7 @@ import type { Settings } from '../../types'
 import type { MonitorConnectionState } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { DEFAULT_SECTION, SETTINGS_SECTIONS, sectionSummaries, type SettingsSectionId } from '../../utils/settingsSections'
+import { createCallGate } from '../../utils/callGate'
 import { pollDelay } from '../../utils/pollPace'
 import type { NurseryStatus } from '../../utils/nurseryStatus'
 import SettingsIcon from './SettingsIcon.vue'
@@ -93,25 +94,35 @@ const onEscape = (event: KeyboardEvent): void => {
 // on screen or a request awaits approval. Otherwise every tick would wake the
 // database and query LiveKit for nothing.
 // A request from an invite sent by phone can wait all day: slow down after a while.
-let poll: ReturnType<typeof setInterval> | null = null
+const POLL_MS = 5000
+const gate = createCallGate(70)
+let poll: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 let askedAt = 0
 let waitingSince = Date.now()
 watch(() => family.pending.value.map(request => request.id).join(), () => { waitingSince = Date.now() })
+const isDue = (): boolean => {
+  const inviteOpen = Boolean(family.invite.value && !family.inviteExpired.value)
+  if (document.visibilityState !== 'visible' || !(inviteOpen || family.pending.value.length > 0)) return false
+  // Either way: the clock may have been set back.
+  return inviteOpen || Math.abs(Date.now() - askedAt) >= pollDelay(waitingSince, 0)
+}
+const ask = async (): Promise<void> => {
+  if (isDue() && !gate.wait()) {
+    askedAt = Date.now()
+    await gate.run(() => family.refresh()).catch(() => undefined)
+  }
+  if (!disposed) poll = setTimeout(ask, POLL_MS)
+}
 onMounted(async () => {
   shell.value?.focus({ preventScroll: true })
   await family.loadCredential()
   await family.refresh()
-  poll = setInterval(() => {
-    const inviteOpen = Boolean(family.invite.value && !family.inviteExpired.value)
-    if (document.visibilityState !== 'visible' || !(inviteOpen || family.pending.value.length > 0)) return
-    // Either way: the clock may have been set back.
-    if (!inviteOpen && Math.abs(Date.now() - askedAt) < pollDelay(waitingSince, 0)) return
-    askedAt = Date.now()
-    void family.refresh()
-  }, 5000)
+  if (!disposed) poll = setTimeout(ask, POLL_MS)
 })
 onBeforeUnmount(() => {
-  if (poll) clearInterval(poll)
+  disposed = true
+  if (poll) clearTimeout(poll)
 })
 </script>
 

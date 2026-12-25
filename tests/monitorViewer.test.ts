@@ -1066,16 +1066,16 @@ describe('switching nurseries', () => {
       const { viewer } = await watching()
       const room = liveKit.FakeRoom.last!
       api.getNurseries.mockResolvedValue(list(maya, leo))
-      await useNurseries().refresh(credential.value as never)
+      await useNurseries().refreshNow(credential.value as never)
       expect(room.disconnect).not.toHaveBeenCalled()
       api.getMediaToken.mockRejectedValue(removed())
       api.getNurseries.mockResolvedValue(list(maya))
-      await useNurseries().refresh(credential.value as never)
+      await useNurseries().refreshNow(credential.value as never)
       await vi.waitFor(() => expect(viewer.nurseryRemoved.value).toBe(true))
       expect(room.disconnect).toHaveBeenCalled()
     })
 
-    it('looks at the list again once connected: the room may have been removed while joining it', async () => {
+    it('looks at the list again once connected: the room may have been removed while joining it', { timeout: 15_000 }, async () => {
       // Read before the removal, or just after it while still connecting: neither ends the connection.
       api.getNurseries.mockImplementation(async () => list(maya))
       const mounted = mountViewer()
@@ -1085,22 +1085,23 @@ describe('switching nurseries', () => {
       api.getMediaToken.mockImplementationOnce((() => new Promise(resolve => { join = () => resolve(tokenFor(leo)) })) as never)
       const switching = mounted.viewer.switchNursery(leo)
       await vi.waitFor(() => expect(mounted.viewer.state.value).toBe('connecting'))
-      await useNurseries().refresh(credential.value as never)
+      await useNurseries().refreshNow(credential.value as never)
       expect(mounted.viewer.nurseryRemoved.value).toBe(false)
       api.getMediaToken.mockRejectedValue(removed())
       join()
       await switching
-      await vi.waitFor(() => expect(mounted.viewer.nurseryRemoved.value).toBe(true))
+      // The gate may hold it back for 5 seconds.
+      await vi.waitFor(() => expect(mounted.viewer.nurseryRemoved.value).toBe(true), 7_000)
       expect(mounted.viewer.error.value).toContain('Leo was removed')
     })
 
-    it('looks again after the connection comes back by itself', async () => {
+    it('looks again after the connection comes back by itself', { timeout: 15_000 }, async () => {
       const { viewer } = await watching(list(maya, leo))
       api.getMediaToken.mockRejectedValue(removed())
       api.getNurseries.mockResolvedValue(list(maya))
       liveKit.FakeRoom.last!.emit('reconnecting')
       liveKit.FakeRoom.last!.emit('reconnected')
-      await vi.waitFor(() => expect(viewer.nurseryRemoved.value).toBe(true))
+      await vi.waitFor(() => expect(viewer.nurseryRemoved.value).toBe(true), 7_000)
     })
 
     it('never has native open the home nursery when the chosen room is removed as it starts', async () => {

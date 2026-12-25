@@ -149,7 +149,8 @@ describe('two rooms with real viewers', () => {
   const roomOf = (id: string) => rooms().find(room => room.token === id)!
   const openPage = async () => {
     const page = mount(MonitorPage, { global: { stubs: { NuxtLink: true } } })
-    await pass(100)
+    // Opening asks for the list more than once; the gate spreads that over 5 seconds.
+    await pass(5_100)
     return page
   }
   type Page = Awaited<ReturnType<typeof openPage>>
@@ -160,6 +161,7 @@ describe('two rooms with real viewers', () => {
   const openTwo = async () => {
     const page = await openPage()
     await press(page, 'See both rooms')
+    await pass(5_000)
     return page
   }
   const tile = (page: Page, name: string) => page.get(`section[aria-label="${name}"]`)

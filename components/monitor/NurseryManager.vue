@@ -100,11 +100,11 @@ const remove = async (): Promise<void> => {
     // Somebody else removed the other one a moment ago.
     if (cause instanceof MonitorApiError && cause.message === LAST_NURSERY) {
       isLast.value = true
-      await nurseries.refresh(credential).catch(() => undefined)
+      await nurseries.refreshNow(credential).catch(() => undefined)
       return
     }
     // Already removed, or it was and the answer got lost: the list knows.
-    const known = await nurseries.refresh(credential).then(() => true, () => false)
+    const known = await nurseries.refreshNow(credential).then(() => true, () => false)
     if (known && !rooms.value.some(({ id }) => id === room.id)) return done(false)
     error.value = cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500 && cause.message !== NURSERY_NOT_FOUND
       ? cause.message

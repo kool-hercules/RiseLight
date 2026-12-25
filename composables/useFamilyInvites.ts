@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, readonly, ref, watch } from 'vue'
 import type { CreatedFamilyInvite, CreateFamilyInvite, FamilyInvitesResponse } from '../types/monitor'
 import { cancelFamilyInvite, createFamilyInvite, decidePairing, getFamilyInvites, MonitorApiError } from '../utils/monitorApi'
+import { createCallGate } from '../utils/callGate'
 import { pollDelay } from '../utils/pollPace'
 import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -15,9 +16,12 @@ const error = ref<string | null>(null)
 const working = reactive(new Set<string>())
 // Bumped by forget(), so an answer for a family this phone just left is dropped.
 let generation = 0
+/** Every timed look goes through this, however many components keep the list fresh. */
+const gate = createCallGate(50)
 
 const forget = (): void => {
   generation += 1
+  gate.reset()
   data.value = null
   created.value = null
   creating.value = false
@@ -144,19 +148,31 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
     stop()
     if (disposed || document.visibilityState !== 'visible') return
     timer = setTimeout(() => {
-      if (options.open || invites.hasOpenInvite.value) void look()
+      if (options.open || invites.hasOpenInvite.value) void look(false)
       else next()
-    }, options.open ? pollDelay(quickSince, OPEN_POLL_MS) : BACKGROUND_POLL_MS)
+    }, Math.max(gate.wait(), options.open ? pollDelay(quickSince, OPEN_POLL_MS) : BACKGROUND_POLL_MS))
   }
-  const look = async (): Promise<void> => {
+  // `now`: somebody opened this or came back to it.
+  const look = async (now = true): Promise<void> => {
     stop()
-    await invites.refresh()
+    const wait = gate.wait(now ? 'event' : 'timer')
+    if (!wait) await gate.run(invites.refresh).catch(() => undefined)
+    // One that has just started, for another component, answers this too.
+    else if (now && !gate.isBusy() && !disposed && document.visibilityState === 'visible') {
+      timer = setTimeout(() => { void look() }, wait)
+      return
+    }
     next()
   }
   const onVisibility = (): void => {
     quickSince = Date.now()
-    if (document.visibilityState === 'visible') void look()
-    else stop()
+    if (document.visibilityState === 'visible') {
+      gate.show()
+      void look()
+    } else {
+      gate.hide()
+      stop()
+    }
   }
   // An invite was just made, and whoever it is for may answer at once.
   watch(invites.created, invite => {
