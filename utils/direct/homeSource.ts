@@ -214,10 +214,13 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   // An iPad that can't stream directly isn't worth waiting for; once it can, try at once.
   let iPadReady = true
   const stopListening = signal.listen(message => {
-    if (message.type !== 'presence' || message.direct === iPadReady) return
+    if (message.type !== 'presence') return
+    const before = iPadReady
     iPadReady = message.direct
-    if (iPadReady) online()
-    else if (!playing) needLiveKit()
+    // It is also the first word on a new line to the service: with the old one
+    // gone, no offer arrived, so a long wait since then means nothing.
+    if (iPadReady && (!before || playing === 'livekit')) online()
+    else if (!iPadReady && !playing) needLiveKit()
   })
   // While the page was away nothing was looked at: look first, then judge.
   const visible = (): void => { if (document.visibilityState === 'visible') setTimeout(online, LOOK_MS * 5) }

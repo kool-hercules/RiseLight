@@ -259,6 +259,14 @@ describe('a room that plays directly when it can', () => {
     expect(links).toHaveLength(before)
     home.presence(true)
     expect(links).toHaveLength(before + 1)
+    // The phone's own line to the service was gone, and is back.
+    for (let tries = 0; tries < 6; tries++) {
+      links.at(-1)!.options.ended('unreachable')
+      await pass(3_000)
+    }
+    const waiting = links.length
+    home.presence(true)
+    expect(links).toHaveLength(waiting + 1)
   }, 30_000)
 
   it('leaves both paths, and says nothing more, when left', async () => {
