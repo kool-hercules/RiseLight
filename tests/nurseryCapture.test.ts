@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref, watch } from 'vue'
+import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describeAs, FakePeer, print } from './helpers/fakePeer'
+import { signGrant } from './helpers/signGrant'
 
 // A device stays on until every track made from it has stopped, as in a browser.
 const hardware = vi.hoisted(() => {
@@ -90,7 +93,8 @@ vi.mock('livekit-client', () => liveKit.module)
 const directPhone = vi.hoisted(() => ({
   open: null as unknown as (kind: 'audio' | 'video', gone: () => void) => Promise<{ track: MediaStreamTrack; giveBack(): void }>,
   phones: null as unknown as { value: string[] }, complete: null as unknown as { value: boolean }, sound: null as unknown as { value: boolean }, tell: vi.fn(),
-  start: vi.fn(), stop: vi.fn(), works: vi.fn(), recheck: vi.fn(),
+  start: vi.fn(), stop: vi.fn(), works: vi.fn(), recheck: vi.fn(), opened: vi.fn(),
+  mayAskAgain: null as unknown as (kind: 'audio' | 'video') => Promise<boolean>,
   openMedia: async (gone: () => void) => {
     const video = await directPhone.open('video', gone)
     const audio = await directPhone.open('audio', gone)
@@ -98,12 +102,13 @@ const directPhone = vi.hoisted(() => ({
   }
 }))
 vi.mock('../composables/useDirectStreams', () => ({
-  useDirectStreams: (options: { openMedia: typeof directPhone.open }) => {
+  useDirectStreams: (options: { openMedia: typeof directPhone.open; mayAskAgain: typeof directPhone.mayAskAgain }) => {
     directPhone.open = options.openMedia
+    directPhone.mayAskAgain = options.mayAskAgain
     directPhone.phones = ref([])
     directPhone.complete = ref(false)
     directPhone.sound = ref(false)
-    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), captureWorks: directPhone.works }
+    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), captureWorks: directPhone.works, opened: directPhone.opened }
   }
 }))
 const silent = vi.hoisted(() => ({ now: false }))
@@ -132,6 +137,8 @@ vi.mock('../utils/monitorApi', async original => ({
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
+import type { PhoneMessage } from '../utils/direct/messages'
+import { createDirectNursery } from '../utils/direct/nursery'
 import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS, type CaptureKind } from '../utils/nurseryCapture'
 
 enableAutoUnmount(afterEach)
@@ -778,6 +785,65 @@ describe('the nursery with direct streaming on', () => {
       expect((await waiting).track.readyState).toBe('live')
       expect(hardware.opened.filter(device => device.kind === kind)).toHaveLength(1)
       expect(hardware.on()).toEqual([kind])
+    })
+
+    // A real session on the iPad, with a phone whose connection always works.
+    const session = async () => {
+      vi.stubGlobal('RTCPeerConnection', FakePeer)
+      vi.stubGlobal('navigator', Object.create(navigator, { permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+      const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
+      const { grant, publicKey } = signGrant(key, { kind: 'member', nursery: 'maya', device: 'one', fingerprint: print('BB'), at: Date.now(), accessEndsAt: null })
+      let hear!: (message: PhoneMessage, from: string) => void
+      const nursery = createDirectNursery({
+        nurseryId: 'maya', openMedia: directPhone.open, mayAskAgain: directPhone.mayAskAgain, wanted: () => true,
+        signal: { send: () => true, listen: listener => { hear = listener; return () => undefined } },
+        identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey, now: () => Date.now() }),
+        allowed: async () => ['one'], onPhones: () => undefined
+      })
+      directPhone.opened.mockImplementation(kind => nursery.opened(kind))
+      FakePeer.all = []
+      hear({ type: 'offer', session: 'one-1', sdp: describeAs(print('BB')), grant }, 'one')
+      await vi.waitFor(() => expect(hardware.on()).toEqual(['audio', 'video']))
+      const peer = FakePeer.all[0]!
+      peer.connect()
+      return { nursery, sent: (kind: 'audio' | 'video') => peer.transceivers[kind === 'audio' ? 0 : 1]!.sender.track as MediaStreamTrack | null }
+    }
+
+    it.each(['refused', 'hanging'])('brings the picture back on a direct phone after a %s camera and Allow, without a gap in the sound', async how => {
+      const { publisher } = await idle()
+      const { nursery, sent } = await session()
+      try {
+        await vi.waitFor(() => expect(sent('video')?.readyState).toBe('live'))
+        const [sound, picture] = [sent('audio')!, sent('video')!]
+        const camera = liveKit.module.createLocalVideoTrack
+        const works = camera.getMockImplementation()!
+        vi.useFakeTimers()
+        camera.mockClear()
+        if (how === 'refused') broken('NotAllowedError')
+        else camera.mockImplementation(() => new Promise<never>(() => undefined))
+        hardware.FakeTrack.fail(hardware.opened.find(({ kind }) => kind === 'video')!)
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(sent('video')).toBeNull()
+        // Asked once, when it ended, and not again by itself.
+        expect(camera).toHaveBeenCalledTimes(1)
+        camera.mockImplementation(works)
+        const allowed = publisher.allowCapture()
+        await vi.advanceTimersByTimeAsync(100)
+        await allowed
+        expect(sent('video')?.readyState).toBe('live')
+        expect(sent('video')).not.toBe(picture)
+        // One tap opens it once: a second request could be a second prompt.
+        expect(camera).toHaveBeenCalledTimes(2)
+        expect(sent('audio')).toBe(sound)
+        expect(sound.readyState).toBe('live')
+        expect(hardware.opened.filter(({ kind }) => kind === 'audio')).toHaveLength(1)
+      } finally {
+        nursery.close()
+        directPhone.opened.mockReset()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+      expect(hardware.on()).toEqual([])
     })
 
     it('does not call it only the camera when the microphone fails too', async () => {

@@ -198,6 +198,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     for (const [prompt, asked] of prompts) if (asked === kind) prompts.delete(prompt)
     for (const [opening, asked] of unanswered) if (asked === kind) unanswered.delete(opening)
     captureOpened()
+    streams.opened(kind)
     if (kind === 'audio') streams.captureWorks(true)
   }
   const captureFailed = (kind: CaptureKind, cause: unknown): void => {

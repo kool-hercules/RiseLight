@@ -1,50 +1,13 @@
 // @vitest-environment happy-dom
 import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describeAs, FakePeer, print } from './helpers/fakePeer'
 import { signGrant } from './helpers/signGrant'
 import { CONNECT_LIMIT_MS, createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD_AFTER_MS } from '../utils/direct/nursery'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
 import type { CaptureKind } from '../utils/nurseryCapture'
 
 // The iPad's rules for who is streamed to, with connections that always work.
-
-const print = (first: string) => `${first}${':0A'.repeat(31)}`
-const describeAs = (fingerprint: string) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\nm=audio 9 x\r\na=candidate:1 1 udp 1 192.168.1.20 5000 typ host\r\n`
-
-class FakePeer extends EventTarget {
-  static all: FakePeer[] = []
-  iceGatheringState = 'complete'
-  connectionState = 'new'
-  localDescription = { sdp: describeAs(print('AA')) }
-  onconnectionstatechange: (() => void) | null = null
-  ondatachannel: ((event: { channel: FakeChannel }) => void) | null = null
-  remote: string | null = null
-  channel = new FakeChannel()
-  transceivers = (['audio', 'video'] as const).map(kind => ({
-    receiver: { track: { kind } }, direction: 'recvonly',
-    sender: { track: null as unknown, replaceTrack: vi.fn(async function (this: { track: unknown }, track: unknown) { this.track = track }), getParameters: () => ({ encodings: [{}] }), setParameters: async () => undefined }
-  }))
-  constructor() { super(); FakePeer.all.push(this) }
-  getTransceivers() { return this.transceivers }
-  async setRemoteDescription({ sdp }: { sdp: string }) { this.remote = sdp }
-  async setLocalDescription() {}
-  stats = new Map<string, Record<string, unknown>>()
-  async getStats() { return this.stats }
-  close() { this.connectionState = 'closed' }
-  connect() {
-    this.connectionState = 'connected'
-    this.onconnectionstatechange?.()
-    this.ondatachannel?.({ channel: this.channel })
-  }
-}
-class FakeChannel {
-  label = 'link'
-  readyState = 'open'
-  sent: unknown[] = []
-  onmessage: ((event: { data: string }) => void) | null = null
-  send(data: string) { this.sent.push(JSON.parse(data)) }
-  hear(message: unknown) { this.onmessage?.({ data: JSON.stringify(message) }) }
-}
 
 const signingKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
 const grantFor = (device: string, change: Partial<Parameters<typeof signGrant>[1]> = {}) => signGrant(signingKey, {
@@ -62,6 +25,7 @@ const nursery = () => {
     /** Devices that won't open, and why. */
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
+    asking: () => {},
     openMedia: vi.fn(async (kind: CaptureKind, gone: () => void) => {
       if (options.broken[kind]) throw options.broken[kind]
       on.push(kind)
@@ -77,7 +41,7 @@ const nursery = () => {
     identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() }),
     wanted: () => options.on,
     openMedia: options.openMedia,
-    mayAskAgain: async () => options.mayAsk,
+    mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
     onPhones: (now, _, hearing) => { phones = now; sound = hearing }
   })
@@ -363,6 +327,76 @@ describe('who a nursery streams to directly', () => {
     expect(opens(kind)).toBe(2)
     // Without the sound there is nothing to stay for; the phone goes to LiveKit.
     expect(maya.phones()).toEqual(kind === 'audio' ? [] : ['one'])
+  })
+
+  const refused = Object.assign(new Error('no'), { name: 'NotAllowedError' })
+  it('waits with a refused camera until it opens for anyone, and never for the microphone', async () => {
+    const peer = await maya.join('one')
+    stay(peer)
+    await vi.waitFor(() => expect(maya.devices()).toBe(2))
+    maya.options.broken.video = refused
+    maya.goneOf.video()
+    await vi.advanceTimersByTimeAsync(60_000)
+    // The microphone opening says nothing about the camera: asking could put up a prompt.
+    maya.direct.opened('audio')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(opens('video')).toBe(2)
+    delete maya.options.broken.video
+    maya.direct.opened('video')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opens('video')).toBe(3)
+    expect(sending(peer)).toEqual(['audio', 'video'])
+    expect(opens('audio')).toBe(1)
+  })
+
+  it('does not miss a camera that opens while it still finds out whether it may ask', async () => {
+    const peer = await maya.join('one')
+    stay(peer)
+    await vi.waitFor(() => expect(maya.devices()).toBe(2))
+    maya.options.broken.video = refused
+    maya.options.asking = () => { delete maya.options.broken.video; maya.direct.opened('video') }
+    maya.goneOf.video()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sending(peer)).toEqual(['audio', 'video'])
+  })
+
+  it('tries at once, not after its wait, when a camera that hung opens', async () => {
+    const peer = await maya.join('one')
+    stay(peer)
+    await vi.waitFor(() => expect(maya.devices()).toBe(2))
+    maya.options.broken.video = new Error('waiting for permission')
+    maya.goneOf.video()
+    await vi.advanceTimersByTimeAsync(16_000)
+    const before = opens('video')
+    delete maya.options.broken.video
+    maya.direct.opened('video')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opens('video')).toBe(before + 1)
+    expect(sending(peer)).toEqual(['audio', 'video'])
+    // The wait that was cut short doesn't open another.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(opens('video')).toBe(before + 1)
+  })
+
+  it.each([
+    ['its phone leaves', refused], ['its phone leaves', new Error('busy')], ['Monitor is switched off', refused], ['Monitor is switched off', new Error('busy')]
+  ])('stops waiting for the camera when %s (%s)', async (what, cause) => {
+    stay(await maya.join('one'))
+    await vi.waitFor(() => expect(maya.devices()).toBe(2))
+    maya.options.broken.video = cause
+    maya.goneOf.video()
+    await vi.advanceTimersByTimeAsync(5_000)
+    if (what === 'its phone leaves') maya.bye('one', 'one-1')
+    else {
+      maya.options.on = false
+      maya.direct.close()
+    }
+    const before = opens('video')
+    delete maya.options.broken.video
+    maya.direct.opened('video')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(opens('video')).toBe(before)
+    expect(maya.on).toEqual([])
   })
 
   it('goes on asking for it where that is sure to stay quiet', async () => {

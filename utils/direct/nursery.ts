@@ -56,6 +56,8 @@ interface Session {
   peer: RTCPeerConnection
   /** Each comes and goes by itself: trouble with the camera must never cost the sound. */
   media: Record<CaptureKind, Copy | null>
+  /** Ends the wait before a device is tried again. */
+  wake: Partial<Record<CaptureKind, () => void>>
   energy: AudioEnergy | null
   link: RTCDataChannel | null
   answer: NurseryMessage | null
@@ -98,6 +100,8 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       session.media[kind] = null
     }
     session.peer.close()
+    // Whatever still waits to open one finds the session gone, and stops.
+    for (const wake of Object.values(session.wake)) wake()
     report()
   }
 
@@ -138,10 +142,13 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     return true
   }
 
+  const timesOpened: Record<CaptureKind, number> = { audio: 0, video: 0 }
+
   // Without the microphone the phone hears nothing meanwhile, and moves to
   // LiveKit by itself. Without the camera it still hears the room.
   const reopen = async (session: Session, kind: CaptureKind): Promise<void> => {
     for (let wait = FIRST_RETRY_MS; sessions.get(session.id) === session; wait = Math.min(LONGEST_REOPEN_MS, wait * 2)) {
+      const before = timesOpened[kind]
       try {
         if (await openMedia(session, kind)) {
           await sendTracks(session).catch(() => undefined)
@@ -152,8 +159,19 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
         if (!options.wanted()) return drop(session)
         // Asking again after a refusal could put a prompt up in the night.
         const refused = ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null)?.name))
-        if (refused && !await options.mayAskAgain(kind)) return kind === 'audio' ? drop(session) : undefined
-        await new Promise(resolve => setTimeout(resolve, wait))
+        const mayRetry = !refused || await options.mayAskAgain(kind)
+        if (!mayRetry && kind === 'audio') return drop(session)
+        // Gone, or opened for someone else, while that was being found out.
+        if (sessions.get(session.id) !== session) return
+        if (!mayRetry && timesOpened[kind] !== before) continue
+        // Until it opens for anyone, after a tap on Allow for example.
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await new Promise<void>(resolve => {
+          session.wake[kind] = resolve
+          if (mayRetry) timer = setTimeout(resolve, wait)
+        })
+        clearTimeout(timer)
+        delete session.wake[kind]
       }
     }
   }
@@ -198,7 +216,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
     const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', certificates: [own.certificate] })
     const session: Session = {
-      id: offer.session, device, peer, media: { audio: null, video: null }, energy: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
+      id: offer.session, device, peer, media: { audio: null, video: null }, wake: {}, energy: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
     }
     sessions.set(session.id, session)
     grantedTo.set(session, grant.fingerprint)
@@ -335,6 +353,11 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const dropAll = (): void => { for (const session of [...sessions.values()]) drop(session) }
 
   return {
+    /** This device opened, for whoever asked: phones waiting for it try again now. */
+    opened: (kind: CaptureKind): void => {
+      timesOpened[kind]++
+      for (const { wake } of [...sessions.values()]) wake[kind]?.()
+    },
     recheck: (): void => { void recheck() },
     /** Our server named the phones that may watch now, without being asked. */
     allow: (devices: string[]): void => { void allow(devices) },

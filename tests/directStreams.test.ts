@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 type Events = { allowed(devices?: string[]): void; refused(): void; welcome(): void }
 const line = vi.hoisted(() => ({ events: null as unknown as Events, send: vi.fn(() => true), check: vi.fn(), close: vi.fn() }))
-const nursery = vi.hoisted(() => ({ allow: vi.fn(), recheck: vi.fn(), close: vi.fn() }))
+const nursery = vi.hoisted(() => ({ allow: vi.fn(), recheck: vi.fn(), close: vi.fn(), opened: vi.fn() }))
 vi.mock('../utils/direct/signal', () => ({
   openNurserySignal: (_credential: unknown, _with: unknown, events: Events) => { line.events = events; return line }
 }))
@@ -76,4 +76,13 @@ it('tells phones not to wait for it only while the microphone fails, never for t
   broken.clear()
   await opened.media('audio', () => undefined)
   await vi.waitFor(() => expect(line.send).toHaveBeenLastCalledWith({ type: 'direct', ready: true }))
+})
+
+it('tells the phones that wait which device opened', () => {
+  const streams = start()
+  streams.opened('video')
+  expect(nursery.opened.mock.calls).toEqual([['video']])
+  streams.stop()
+  streams.opened('video')
+  expect(nursery.opened).toHaveBeenCalledTimes(1)
 })
