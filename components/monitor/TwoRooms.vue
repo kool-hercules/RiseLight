@@ -36,7 +36,7 @@ const sizeOf = (room: NurseryChoice) => !large.value ? 'half' : large.value === 
 
 // Not kept across reloads: a room silenced yesterday must not look quiet today.
 const sound = ref<SoundChoice>('both')
-const heard = reactive<Record<string, { playing: boolean; checked: boolean; blocked: boolean; gone: boolean }>>({})
+const heard = reactive<Record<string, { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' }>>({})
 const report = computed(() => props.rooms.map(room => ({
   name: nameOf(room),
   chosen: isChosen(sound.value, room.id),
@@ -45,6 +45,8 @@ const report = computed(() => props.rooms.map(room => ({
   blocked: heard[room.id]?.blocked ?? false
 })))
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked))
+const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
+const alarmBlocked = computed(() => alarms.value.includes('blocked'))
 const summary = computed(() => hearingSummary(report.value))
 
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
@@ -82,7 +84,7 @@ useNurseriesRefresh(() => props.credential)
   <div class="two-rooms">
     <div class="two-rooms__tiles">
       <RoomTile
-        v-for="room in rooms"
+        v-for="(room, place) in rooms"
         :key="room.id"
         ref="tiles"
         :nursery="room"
@@ -93,6 +95,7 @@ useNurseriesRefresh(() => props.credential)
         :picture-filter="pictureFilter"
         :size="sizeOf(room)"
         :others="others"
+        :place="place"
         @resize="large = large === room.id ? null : room.id"
         @replace="next => emit('replace', room.id, next)"
         @dismiss="dismiss(room)"
@@ -102,6 +105,7 @@ useNurseriesRefresh(() => props.credential)
     </div>
     <div class="two-rooms__controls">
       <button v-if="blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
+      <button v-else-if="alarmBlocked" class="two-rooms__unblock" @click="enableAudio">The alarm can't sound yet. Tap to turn it on</button>
       <p v-else class="two-rooms__summary" role="status">{{ summary }}</p>
       <div class="two-rooms__sound" role="group" aria-label="Which room to hear">
         <button v-for="room in rooms" :key="room.id" :aria-pressed="sound === room.id" @click="choose(room.id)">{{ nameOf(room) }}</button>
@@ -113,6 +117,7 @@ useNurseriesRefresh(() => props.credential)
       </div>
       <p class="two-rooms__note">
         Both rooms are watched only while this page is open on your screen.
+        <template v-if="alarms.some(alarm => alarm !== 'off')">The alarm can ring only then, and does for a room you aren't hearing too.</template>
         <strong v-if="screenMaySleep">This phone may turn its screen off by itself.</strong>
       </p>
     </div>

@@ -1,0 +1,348 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DirectLinkOptions } from '../utils/direct/phone'
+import type { RoomSourceEvents } from '../utils/roomSource'
+
+// Which path a room plays on, with both paths played by the test.
+
+const links = vi.hoisted(() => [] as { options: DirectLinkOptions; sound: boolean; packets: number; closed: boolean }[])
+vi.mock('../utils/direct/phone', () => ({
+  LINK_LIMIT_MS: 8_000,
+  createDirectLink: (options: DirectLinkOptions) => {
+    const link = { options, sound: false, packets: 0, closed: false }
+    links.push(link)
+    return {
+      arrived: async () => (link.sound ? { packets: ++link.packets, samples: link.packets * 960 } : { packets: link.packets, samples: link.packets * 960 }),
+      soundBytes: async () => link.packets * 100, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
+    }
+  }
+}))
+import { createHomeSource, DIRECT_FIRST_MS } from '../utils/direct/homeSource'
+import { createTrust } from '../utils/direct/soundPath'
+
+const track = (id: string) => ({ kind: 'audio', id }) as unknown as MediaStreamTrack
+vi.stubGlobal('MediaStream', class { })
+
+const room = (liveKitNow = false) => {
+  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
+  const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
+  const playing = vi.fn()
+  const closed = vi.fn()
+  const grant = vi.fn()
+  const check = vi.fn()
+  const line = { open: false }
+  const off = vi.fn()
+  let say: (message: { type: 'presence'; nursery: boolean; direct: boolean }) => void = () => undefined
+  const sent: string[] = []
+  const source = createHomeSource({
+    nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check, open: () => line.open },
+    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed, off,
+    liveKit: async told => {
+      if (liveKit.fails) throw liveKit.fails
+      liveKit.events = told
+      return {
+        join: async () => { liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
+        leave: () => { liveKit.left++ }, startAudio: async () => undefined, setPictureWanted: vi.fn(),
+        soundBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes)
+      }
+    }
+  }, events)
+  const joining = source.join()
+  joining.catch(() => undefined)
+  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, line, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
+}
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+const directSound = () => {
+  const link = links.at(-1)!
+  link.options.track(track('direct'))
+  link.sound = true
+  return link
+}
+it('passes on what the iPad says of its camera, by either path', async () => {
+  vi.useFakeTimers()
+  const { events, liveKit, source } = room(true)
+  await pass(500)
+  links.at(-1)!.options.nurserySays!('camera')
+  expect(events.nurserySays).toHaveBeenLastCalledWith('camera')
+  liveKit.events.nurserySays('blocked')
+  expect(events.nurserySays).toHaveBeenLastCalledWith('blocked')
+  liveKit.events.renamed('Leo')
+  expect(events.renamed).toHaveBeenCalledWith('Leo')
+  source.leave()
+})
+const heard = (events: ReturnType<typeof room>['events']) => (events.track.mock.lastCall?.[0].mediaStreamTrack as { id?: string } | undefined)?.id
+
+describe('a room that plays directly when it can', () => {
+  let home: ReturnType<typeof room>
+  beforeEach(() => { vi.useFakeTimers(); links.length = 0 })
+  afterEach(() => { home.source.leave(); vi.useRealTimers() })
+
+  it('plays directly without ever asking LiveKit', async () => {
+    home = room()
+    directSound()
+    await pass(60_000)
+    await home.joining
+    expect(heard(home.events)).toBe('direct')
+    expect(home.liveKit.joined).toBe(0)
+    expect(home.sent).not.toContain('need-livekit')
+    expect(home.playing.mock.calls).toEqual([['direct']])
+  })
+
+  it('uses LiveKit when direct brings nothing, at once if told to', async () => {
+    home = room()
+    await pass(DIRECT_FIRST_MS - 200)
+    expect(home.liveKit.joined).toBe(0)
+    await pass(400)
+    expect(heard(home.events)).toBe('livekit')
+    home.source.leave()
+    home = room(true)
+    await pass(200)
+    expect(heard(home.events)).toBe('livekit')
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  })
+
+  it('says Switching within about half a second, moves to LiveKit, and comes back once steady', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    link.sound = false
+    await pass(650)
+    expect(home.events.switching).toHaveBeenCalledTimes(1)
+    await pass(400)
+    expect(heard(home.events)).toBe('livekit')
+    expect(home.events.reconnected).toHaveBeenCalled()
+    link.sound = true
+    await pass(3_000)
+    expect(heard(home.events)).toBe('livekit')
+    await pass(3_500)
+    expect(heard(home.events)).toBe('direct')
+    await pass(1_500)
+    expect(home.liveKit.left).toBe(1)
+  })
+
+  it('does not call it playing while LiveKit is there but brings no sound', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    home.liveKit.sound = false
+    link.sound = false
+    await pass(3_000)
+    expect(home.events.switching).toHaveBeenCalledTimes(1)
+    expect(home.events.reconnected).not.toHaveBeenCalled()
+  })
+
+  it('keeps trying both when the internet and the Wi-Fi are gone, and plays whichever returns', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    home.liveKit.fails = new TypeError('offline')
+    link.sound = false
+    await pass(10_000)
+    expect(home.events.lost).not.toHaveBeenCalled()
+    link.sound = true
+    await pass(700)
+    expect(home.events.reconnected).toHaveBeenCalled()
+    expect(heard(home.events)).toBe('direct')
+  })
+
+  it('has LiveKit ready while direct has only just come back, and leaves it once steady', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    home.liveKit.fails = new TypeError('slow')
+    link.sound = false
+    await pass(700)
+    link.sound = true
+    await pass(300)
+    home.liveKit.fails = null
+    await pass(2_500)
+    expect(home.liveKit).toMatchObject({ joined: 1, left: 0 })
+    expect(heard(home.events)).toBe('direct')
+    await pass(5_000)
+    expect(home.liveKit.left).toBe(1)
+  })
+
+  it('tries direct again the moment the network returns, not after the wait', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    home.liveKit.fails = new TypeError('offline')
+    link.sound = false
+    await pass(25_000)
+    const before = links.length
+    window.dispatchEvent(new Event('online'))
+    expect(links).toHaveLength(before + 1)
+    expect(link.closed).toBe(true)
+    // One return of the network, however many signs of it.
+    window.dispatchEvent(new Event('online'))
+    expect(links).toHaveLength(before + 1)
+    directSound()
+    await pass(300)
+    expect(home.events.reconnected).toHaveBeenCalled()
+  })
+
+  it('tries direct when LiveKit has moved to another network, and leaves a working direct stream alone', async () => {
+    home = room(true)
+    await pass(1_000)
+    // Refused until the waits are long.
+    for (let i = 0; i < 6; i++) { links.at(-1)!.options.ended('unreachable'); await pass(70_000) }
+    links.at(-1)!.options.ended('unreachable')
+    await pass(500)
+    const before = links.length
+    home.liveKit.events!.reconnected()
+    expect(links).toHaveLength(before + 1)
+    const link = directSound()
+    await pass(10_000)
+    window.dispatchEvent(new Event('online'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(1_000)
+    expect(links.at(-1)).toBe(link)
+    expect(link.closed).toBe(false)
+  })
+
+  it('soon stops trying direct while the phone is away from home', async () => {
+    home = room(true)
+    const until = Date.now() + 2 * 60 * 60_000
+    while (Date.now() < until) {
+      if (!links.at(-1)!.closed) { links.at(-1)!.options.ended('unreachable'); links.at(-1)!.closed = true }
+      await pass(30_000)
+    }
+    expect(links.length).toBeLessThan(20)
+    expect(home.liveKit.joined).toBe(1)
+  }, 60_000)
+
+  it('replaces a LiveKit connection that ended for good by itself, without starting over', async () => {
+    home = room(true)
+    await pass(60_000)
+    home.liveKit.events!.lost()
+    expect(home.events.reconnecting).toHaveBeenCalled()
+    expect(home.events.reconnected).not.toHaveBeenCalled()
+    await pass(3_000)
+    expect(home.events.reconnected).toHaveBeenCalled()
+    expect(home.liveKit.joined).toBe(2)
+    expect(home.events.lost).not.toHaveBeenCalled()
+    // One that is lost each time it is joined asks for fewer and fewer tokens.
+    const until = Date.now() + 20 * 60_000
+    while (Date.now() < until) { home.liveKit.events!.lost(); await pass(5_000) }
+    expect(home.liveKit.joined).toBeLessThan(30)
+  }, 60_000)
+
+  it('plays direct at once when LiveKit is lost while direct already brings sound', async () => {
+    home = room()
+    const link = directSound()
+    await pass(2_000)
+    link.sound = false
+    await pass(1_050)
+    link.sound = true
+    await pass(3_000)
+    // Not trusted long enough to move by itself.
+    expect(heard(home.events)).toBe('livekit')
+    home.liveKit.fails = new TypeError('offline')
+    home.liveKit.events.lost()
+    expect(heard(home.events)).toBe('direct')
+    expect(home.playing).toHaveBeenLastCalledWith('direct')
+    expect(home.events.reconnecting).not.toHaveBeenCalled()
+    await pass(5_000)
+    expect(heard(home.events)).toBe('direct')
+    expect(home.events.lost).not.toHaveBeenCalled()
+  })
+
+  it('checks its line to the service when direct stops, and tells how the grant fared', async () => {
+    home = room()
+    const link = directSound()
+    expect(home.grant).toHaveBeenLastCalledWith(true)
+    await pass(2_000)
+    link.sound = false
+    await pass(650)
+    expect(home.check).toHaveBeenCalled()
+    link.options.ended('grant')
+    expect(home.grant).toHaveBeenLastCalledWith(false)
+  })
+
+  it('ends when our server says this phone may not watch', async () => {
+    home = room()
+    home.liveKit.fails = Object.assign(new Error('removed'), { status: 401 })
+    links[0]!.options.ended('grant')
+    await expect(home.joining).rejects.toThrow('removed')
+    expect(home.closed).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops trying direct once our server says it is off, and plays through LiveKit', async () => {
+    home = room()
+    links[0]!.options.ended('unreachable', Object.assign(new Error('off'), { status: 409 }))
+    await home.joining
+    expect(home.off).toHaveBeenCalledTimes(1)
+    await pass(5 * 60_000)
+    window.dispatchEvent(new Event('online'))
+    await pass(5_000)
+    expect(links).toHaveLength(1)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  }, 30_000)
+
+  it("doesn't wait for an iPad that can't stream directly, and tries it as soon as it can", async () => {
+    home = room()
+    home.presence(false)
+    await pass(100)
+    expect(home.liveKit.joined).toBe(1)
+    links[0]!.options.ended('unreachable')
+    await pass(20 * 60_000)
+    links.at(-1)!.options.ended('unreachable')
+    const before = links.length
+    await pass(1_000)
+    expect(links).toHaveLength(before)
+    home.presence(true)
+    expect(links).toHaveLength(before + 1)
+    // The phone's own line to the service was gone, and is back.
+    for (let tries = 0; tries < 6; tries++) {
+      links.at(-1)!.options.ended('unreachable')
+      await pass(3_000)
+    }
+    const waiting = links.length
+    home.presence(true)
+    expect(links).toHaveLength(waiting + 1)
+  }, 30_000)
+
+  it.each([[true, 4_000], [false, 30_000]])('with LiveKit unavailable, replaces a direct stream gone silent (service line open: %s) after %i ms', async (open, after) => {
+    home = room()
+    home.line.open = open
+    directSound()
+    await pass(2_000)
+    home.liveKit.fails = new Error('down')
+    links[0]!.sound = false
+    await pass(after - 300)
+    expect(links[0]!.closed).toBe(false)
+    expect(links).toHaveLength(1)
+    await pass(1_000)
+    expect(links[0]!.closed).toBe(true)
+    expect(links).toHaveLength(2)
+    directSound()
+    await pass(500)
+    expect(home.events.reconnected).toHaveBeenCalled()
+  })
+
+  it("passes on the iPad's word about its microphone only while direct plays", async () => {
+    home = room()
+    expect(home.source.microphoneLevel!()).toBeNull()
+    directSound()
+    await pass(500)
+    expect(home.source.microphoneLevel!()).toBe(0.25)
+    links[0]!.sound = false
+    await pass(3_000)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+    expect(home.source.microphoneLevel!()).toBeNull()
+  })
+
+  it('leaves both paths, and says nothing more, when left', async () => {
+    home = room(true)
+    const link = directSound()
+    await pass(300)
+    home.source.leave()
+    home.events.track.mockClear()
+    expect(link.closed).toBe(true)
+    expect(home.liveKit.left).toBe(1)
+    await pass(60_000)
+    expect(links).toHaveLength(1)
+    expect(home.events.track).not.toHaveBeenCalled()
+    expect(home.events.lost).not.toHaveBeenCalled()
+  })
+})

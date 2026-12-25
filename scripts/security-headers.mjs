@@ -98,6 +98,21 @@ export const apiOrigins = apiBase => {
   return [url.origin]
 }
 
+/**
+ * The connection service's origin (services/connection), which nursery iPads
+ * and phones keep a WebSocket to; [] when CONNECTION_SERVICE_URL is unset.
+ */
+export const connectionOrigins = serviceUrl => {
+  if (!serviceUrl) return []
+  let url
+  try {
+    url = new URL(serviceUrl)
+  } catch {
+    throw new Error(`CONNECTION_SERVICE_URL is not a valid URL: ${serviceUrl}`)
+  }
+  return [url.origin.replace(/^http/, 'ws')]
+}
+
 // Deploy previews and branch deploys get Netlify's review Drawer: its loader
 // is same-origin (/.netlify/scripts/cdp) and it mounts an iframe from here.
 export const NETLIFY_DRAWER_ORIGIN = 'https://app.netlify.com'
@@ -178,7 +193,8 @@ const htmlFiles = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry
 
 /**
  * Reads the build in `publicDir` and writes its `_headers`. `env` is the build
- * environment: LIVEKIT_URL and NUXT_PUBLIC_MONITOR_API_BASE widen connect-src,
+ * environment: LIVEKIT_URL, NUXT_PUBLIC_MONITOR_API_BASE and
+ * CONNECTION_SERVICE_URL (which needs the Builds scope too) widen connect-src,
  * and Netlify's CONTEXT lets previews frame the review Drawer.
  */
 export const writeSecurityHeaders = (publicDir, env = process.env) => {
@@ -193,7 +209,7 @@ export const writeSecurityHeaders = (publicDir, env = process.env) => {
   const files = htmlFiles(publicDir)
   if (files.length === 0) throw new Error(`No HTML found in ${publicDir}; run \`nuxt generate\` first.`)
   const scriptHashes = [...new Set(files.flatMap(file => inlineScripts(readFileSync(file, 'utf8')).map(scriptHash)))].sort()
-  const connectOrigins = [...new Set([...liveKitOrigins(env.LIVEKIT_URL), ...apiOrigins(env.NUXT_PUBLIC_MONITOR_API_BASE)])]
+  const connectOrigins = [...new Set([...liveKitOrigins(env.LIVEKIT_URL), ...apiOrigins(env.NUXT_PUBLIC_MONITOR_API_BASE), ...connectionOrigins(env.CONNECTION_SERVICE_URL)])]
   const frameOrigins = REVIEW_CONTEXTS.has(env.CONTEXT) ? [NETLIFY_DRAWER_ORIGIN] : []
   const headers = securityHeaders({ scriptHashes, connectOrigins, frameOrigins })
   writeFileSync(join(publicDir, '_headers'), headersFile(headers))

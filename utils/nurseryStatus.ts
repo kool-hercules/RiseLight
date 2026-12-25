@@ -49,6 +49,10 @@ export interface NurseryStatusInput {
   cameraOnly?: boolean
   /** Only the camera was refused: the microphone goes on. */
   cameraRefused?: boolean
+  /** Phones are watching over the home Wi-Fi, which needs no internet. */
+  direct?: boolean
+  /** At least one of them is connected and sent the microphone. */
+  directSound?: boolean
   /** Phones that can watch it; null until known. */
   phones: number | null
   /** What went wrong, from the publisher. */
@@ -72,9 +76,9 @@ const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'at
 export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   const { connection, viewerCount } = input
   if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
-  if (connection === 'offline') return attention('No internet', 'Nobody can watch until it is back.')
+  if (connection === 'offline' && !input.direct) return attention('No internet', 'Nobody can watch until it is back.')
   if (input.asking) return attention('Tap Allow', 'The camera or microphone is waiting for an answer on this screen.')
-  const soundOnly = viewerCount > 0 && connection === 'connected' ? 'Parents have sound, but no picture. ' : ''
+  const soundOnly = viewerCount > 0 && (connection === 'connected' || input.directSound) ? 'Parents have sound, but no picture. ' : ''
   if (input.capture === 'blocked' && input.cameraRefused) return attention('Camera blocked', `${soundOnly}Tap, then tap Allow camera and microphone.`)
   if (input.capture === 'blocked') return attention('Camera or microphone blocked', 'Tap, then tap Allow camera and microphone.')
   if (input.failed && input.cameraOnly) {
@@ -83,11 +87,13 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (input.failed) {
     return attention('Camera or microphone failed', `${viewerCount > 0 ? 'A parent may have no picture or sound. ' : ''}Tap, then tap Try camera and microphone.`)
   }
-  if (connection === 'error') return attention('Not working', input.error ?? 'Nobody can watch. Open Settings > Nurseries.')
-  if (connection === 'reconnecting') return attention('Reconnecting…', 'Nobody can watch until it is back.')
-  if (connection !== 'connected') return attention('Connecting…', 'Nobody can watch yet.')
+  if (!input.direct) {
+    if (connection === 'error') return attention('Not working', input.error ?? 'Nobody can watch. Open Settings > Nurseries.')
+    if (connection === 'reconnecting') return attention('Reconnecting…', 'Nobody can watch until it is back.')
+    if (connection !== 'connected') return attention('Connecting…', 'Nobody can watch yet.')
+  }
   if (input.publishing && viewerCount > 0) {
-    return { tone: 'live', title: 'Streaming', detail: `Camera and microphone on · ${viewerCount} watching` }
+    return { tone: 'live', title: 'Streaming', detail: `${connection === 'connected' ? 'Camera and microphone on' : 'On the home Wi-Fi only'} · ${viewerCount} watching` }
   }
   if (input.phones === 0) return attention('No phone linked', 'Nobody can watch. Tap, then open Settings > People & invites.')
   if (input.capture === 'ask') return attention('Camera not allowed yet', 'Tap, then tap Allow camera and microphone.')

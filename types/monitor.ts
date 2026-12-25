@@ -1,5 +1,6 @@
 export type MonitorDeviceRole = 'monitor' | 'owner' | 'viewer'
-export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'error'
+/** `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
+export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'switching' | 'reconnecting' | 'offline' | 'error'
 
 export interface DeviceCredential {
   deviceId: string

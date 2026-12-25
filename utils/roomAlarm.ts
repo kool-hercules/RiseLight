@@ -1,0 +1,85 @@
+// When a room's alarm rings, and the sound it makes. A room is "lost" when no
+// real sound has arrived for half a minute (soundEvidence.ts), whichever path
+// it should have come by and whether or not the parent is hearing that room.
+
+/** Looks this far apart mean the page itself was stopped: hidden, or the device asleep. */
+const GAP_MS = 5_000
+/** After which the room gets this long to be heard again before it counts as lost. */
+export const GRACE_MS = 8_000
+
+/** Rings until real sound arrives or the parent stops it, and then not again before sound has been back. */
+export const createAlarmRule = (begin: number) => {
+  let looked = begin
+  let gapAt = -Infinity
+  let lostFrom: { at: number; afterGap: boolean } | null = null
+  let ringing = false
+  let stopped = false
+  return {
+    /** One look at the room, about every second. Returns whether the alarm rings. */
+    look(lost: boolean, now: number): boolean {
+      if (now - looked > GAP_MS) gapAt = now
+      looked = now
+      if (!lost) {
+        lostFrom = null
+        ringing = stopped = false
+        return false
+      }
+      lostFrom ??= { at: now, afterGap: now - gapAt < GAP_MS }
+      if (!stopped && (!lostFrom.afterGap || now - lostFrom.at >= GRACE_MS)) ringing = true
+      return ringing
+    },
+    /** The parent has heard it. */
+    stop(): void {
+      stopped = true
+      ringing = false
+    }
+  }
+}
+
+const LOOP_S = 1.6
+const BEEPS_S = [0, 0.22, 0.44]
+const BEEP_S = 0.16
+/** Two rooms ringing at once can be told apart. */
+const PITCHES_HZ = [880, 1175]
+const START_LEVEL = 0.25
+const FULL_LEVEL = 0.9
+const FULL_AFTER_S = 8
+
+/** Three beeps, over and over, louder for the first seconds. */
+export const alarmWave = (rate: number, pitch: number): Float32Array<ArrayBuffer> => {
+  const wave = new Float32Array(Math.round(LOOP_S * rate))
+  for (const from of BEEPS_S) {
+    for (let index = 0; index < BEEP_S * rate; index++) {
+      const time = index / rate
+      const edge = Math.min(1, time / 0.008, (BEEP_S - time) / 0.008)
+      // With overtones: a small speaker, and a sleeper, miss a pure tone.
+      const turn = 2 * Math.PI * pitch * time
+      wave[Math.round(from * rate) + index] = edge * (Math.sin(turn) + Math.sin(3 * turn) / 3 + Math.sin(5 * turn) / 5) * 0.8
+    }
+  }
+  return wave
+}
+
+/**
+ * Starts ringing; returns how to stop. One looping sound, so nothing has to run
+ * on time to keep it going. It goes past every room's volume and mute.
+ */
+export const ring = (context: AudioContext, room: number): (() => void) => {
+  const wave = alarmWave(context.sampleRate, PITCHES_HZ[room % PITCHES_HZ.length]!)
+  const buffer = context.createBuffer(1, wave.length, context.sampleRate)
+  buffer.copyToChannel(wave, 0)
+  const source = context.createBufferSource()
+  source.buffer = buffer
+  source.loop = true
+  const level = context.createGain()
+  level.gain.setValueAtTime(START_LEVEL, context.currentTime)
+  level.gain.linearRampToValueAtTime(FULL_LEVEL, context.currentTime + FULL_AFTER_S)
+  source.connect(level)
+  level.connect(context.destination)
+  source.start()
+  return () => {
+    source.stop()
+    source.disconnect()
+    level.disconnect()
+  }
+}

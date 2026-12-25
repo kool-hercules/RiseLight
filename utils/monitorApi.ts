@@ -1,3 +1,4 @@
+import { directIsOff } from './direct/grant'
 import type {
   CreatedFamilyInvite,
   CreateFamilyInvite,
@@ -175,6 +176,35 @@ export const getMediaToken = (
 ): Promise<MediaTokenResponse> => request('/media-token', {
   method: 'POST', body: JSON.stringify({ purpose, nurseryId })
 }, credential)
+
+/**
+ * `grant` and `publicKey` as from getDirectGrant, if a fingerprint was sent.
+ * `devices` as from getDirectAccess, for an iPad. Neither where direct is off.
+ */
+export type ConnectionTicket = { enabled: false } | {
+  enabled: true; url: string; ticket: string; grant?: string; publicKey?: string; devices?: string[]
+}
+
+/** How this device connects to the connection service, if its family has it. A phone says for which nursery. */
+export const getConnectionTicket = (
+  credential: DeviceCredential, nurseryId?: string, fingerprint?: string
+): Promise<ConnectionTicket> => request('/connection-ticket', {
+  method: 'POST', body: JSON.stringify({ ...(nurseryId && { nurseryId, purpose: 'video' }), fingerprint })
+}, credential)
+
+/** Our server's word about this device's certificate, for a direct connection. */
+export const getDirectGrant = async (
+  credential: DeviceCredential, fingerprint: string, nurseryId?: string
+): Promise<{ grant: string; publicKey: string }> => {
+  const answer = await request<{ enabled: false } | { enabled: true; grant: string; publicKey: string }>('/direct-grant', {
+    method: 'POST', body: JSON.stringify({ fingerprint, nurseryId })
+  }, credential)
+  if (!answer.enabled) throw directIsOff()
+  return answer
+}
+
+/** The phones that may watch this nursery now. */
+export const getDirectAccess = (credential: DeviceCredential): Promise<{ devices: string[] }> => request('/direct-access', {}, credential)
 
 export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
 
