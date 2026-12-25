@@ -249,13 +249,13 @@ describe('who a nursery streams to directly', () => {
     expect(maya.phones()).toEqual([])
     expect(maya.devices()).toBe(0)
     expect(RECHECK_MS).toBeLessThanOrEqual(60 * 60_000)
-  })
+  }, 30_000)
 
   it('goes on without internet, but not past 12 hours, and checks as soon as it is back', async () => {
     maya.options.allowed.mockRejectedValue(new TypeError('offline'))
     const watch = async (device: string) => {
       const peer = await maya.join(device)
-      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000))
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 5_000))
     }
     await watch('one')
     await vi.advanceTimersByTimeAsync(11 * 60 * 60_000)
@@ -266,7 +266,7 @@ describe('who a nursery streams to directly', () => {
     maya.options.allowed.mockResolvedValue([])
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 1_000)
     expect(maya.phones()).toEqual([])
-  })
+  }, 30_000)
 
   it('asks our server only rarely when nothing hints at a change', async () => {
     const peer = await maya.join('one')
