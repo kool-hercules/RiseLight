@@ -118,7 +118,7 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  if (check === 'two-rooms-page') {
+  if (['two-rooms-page', 'sound-only'].includes(check)) {
     if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
     rmSync(join(copy, 'public'), { recursive: true })
     cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
@@ -246,6 +246,16 @@ const saysStopped = async (what, ...rooms) => {
     expect(`${what}: ${NAMES[room]} is reported as stopped`, at !== null && !latest(room).heard && !latest(room).alerting, JSON.stringify(latest(room)))
   }
 }
+
+/** The real page shows this. */
+const shows = async (what, test, timeout = 60_000) => {
+  const from = Date.now()
+  while (!(pages.length && test(pages.at(-1))) && Date.now() - from < timeout) await wait(100)
+  const now = pages.at(-1)
+  const ok = Boolean(now && test(now))
+  expect(what, ok, `after ${seconds(Date.now() - from)}${ok ? '' : `: ${JSON.stringify(now)}`}`)
+}
+const tap = label => command('tap', label)
 
 const CHECKS = {
   async 'two-rooms'() {
@@ -474,14 +484,6 @@ const CHECKS = {
   // The real monitor page on top of the real native audio.
   async 'two-rooms-page'() {
     const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
-    const shows = async (what, test, timeout = 60_000) => {
-      const from = Date.now()
-      while (!(pages.length && test(pages.at(-1))) && Date.now() - from < timeout) await wait(100)
-      const now = pages.at(-1)
-      const ok = Boolean(now && test(now))
-      expect(what, ok, `after ${seconds(Date.now() - from)}${ok ? '' : `: ${JSON.stringify(now)}`}`)
-    }
-    const tap = label => command('tap', label)
     await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room')
     await shows('with moving pictures', page => page.rooms.every(room => room.status === 'Live'), 20_000)
     await wait(2000)
@@ -528,6 +530,61 @@ const CHECKS = {
     await wait(40_000)
     const drops = Object.keys(notifications()).filter(id => id.startsWith('riselight-monitor-drop'))
     expect('and its alarm works', alarmSounds() && drops.join() === 'riselight-monitor-drop', drops.join())
+  },
+  // Nurseries whose camera fails go on with the sound alone.
+  async 'sound-only'() {
+    const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND, { video: true }) }
+    const silent = async what => {
+      await alarmsUp(what)
+      expect(`${what}: never alarmed, never rejoined`, !alarmLog() && !events().some(event => event.alarm === 'play') && joinsOf[FIRST] === joined, `${alarmLog()} ${joinsOf[FIRST]} joins`)
+    }
+    await nursery[FIRST].call('say', 'camera')
+    const works = "Its camera isn't working, but its microphone is."
+    await shows('one without a camera: says so, and both are heard', page => page.rooms[0]?.status === 'Camera failed' && page.rooms[0].sound === 'Sound on' &&
+      page.rooms[1].status === 'Live' && page.summary === 'Hearing First room and Second room' && page.text.includes(works), 120_000)
+    let joined = joinsOf[FIRST]
+    await wait(2000)
+    screenshot('two')
+    await wait(60_000)
+    await silent('two rooms, a minute of sound only')
+    await nursery[FIRST].call('say', 'camera-blocked')
+    await shows('a refused camera', page => page.rooms[0].status === 'Camera blocked' && page.rooms[0].sound === 'Sound on' && page.text.includes('Its camera is blocked, but its microphone is working.'), 10_000)
+    await nursery[SECOND].call('showPicture', null)
+    await nursery[SECOND].call('say', 'camera')
+    await shows('the other loses its camera too', page => page.rooms[1].status === 'Camera failed' && page.summary === 'Hearing First room and Second room', 10_000)
+    await nursery[FIRST].call('showPicture', NAMES[FIRST])
+    await nursery[FIRST].call('say', null)
+    await shows('a camera comes back', page => page.rooms[0].status === 'Live', 20_000)
+    await nursery[FIRST].call('showPicture', null)
+    await nursery[FIRST].call('say', 'camera')
+    await shows('and fails again', page => page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'Sound on', 10_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(60_000)
+    await silent('a minute in the background')
+    simctl('launch', device, BUNDLE)
+    await wait(5000)
+
+    await nursery[FIRST].call('setSending', false)
+    await wait(42_000)
+    await alarmsUp('its sound stops too', FIRST)
+    await shows('and the words say so', page => /^First room: no sound since/.test(page.rooms[0].alert ?? '') && page.text.includes("Its camera isn't working, and no sound arrives either.") && page.rooms[1].alert === null, 5000)
+    screenshot('two-lost')
+    await nursery[FIRST].call('setSending', true)
+    await shows('it is back', page => page.rooms[0].alert === null && page.text.includes(works), 60_000)
+
+    tap('One room')
+    await shows('one room, sound only', page => page.rooms.length === 0 && page.text.includes('No picture from First room') && page.text.includes(works) && !/audio/i.test(page.text.replace(/camera and microphone/gi, '')), 20_000)
+    const plays = events().filter(event => event.alarm === 'play').length
+    joined = joinsOf[FIRST]
+    await wait(2000)
+    screenshot('one')
+    await wait(60_000)
+    await alarmsUp('a minute of one room')
+    expect('one room: never alarmed, never rejoined', events().filter(event => event.alarm === 'play').length === plays && joinsOf[FIRST] === joined)
+    await nursery[FIRST].call('setSending', false)
+    await wait(42_000)
+    expect('one room, its sound stops: alarm', alarmSounds() && Boolean(notifications()['riselight-monitor-drop']))
+    await shows('and the words say so', page => /audio lost/i.test(page.text) && page.text.includes('and no sound arrives either.'), 5000)
   },
   async 'two-rooms-quiet'() {
     const nursery = await startBoth({ dtx: Boolean(process.env.DTX), level: -20 })

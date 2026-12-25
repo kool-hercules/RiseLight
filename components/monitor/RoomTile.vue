@@ -68,10 +68,10 @@ const status = computed(() => roomStatus({
   microphone: roomWatch.microphone.value,
   heardBefore: roomWatch.everReceived.value
 }))
-const noPicture = useNoPictureReason(viewer)
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && !gone.value
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : null)
+const noPicture = useNoPictureReason(viewer, computed(() => warning.value !== null))
 
 // Old, or never came although the track did. A tap may start it again.
 const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))

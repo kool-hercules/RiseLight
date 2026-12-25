@@ -465,6 +465,40 @@ describe('two rooms with real viewers', () => {
       expect(tile(page, 'Leo').find('[role=alert]').exists()).toBe(false)
     })
 
+    describe('a room that sends only sound', () => {
+      const says = (id: string, capture: string) => roomOf(id).emit('data', new TextEncoder().encode(JSON.stringify({ capture })), undefined, undefined, 'riselight-capture')
+
+      it.each([['camera', 'Camera failed', "Its camera isn't working"], ['camera-blocked', 'Camera blocked', 'Its camera is blocked']])('says so (%s), is heard, and warns only when its sound stops', async (capture, label, reason) => {
+        const page = await openTwo()
+        await arrive(page, 'Leo')
+        says('maya', capture)
+        await pass(1_500)
+        const maya = tile(page, 'Maya')
+        expect(status(page, 'Maya')).toBe(label)
+        expect(maya.get('.room-tile__sound').text()).toBe('Sound on')
+        expect(maya.get('.room-tile__reason').text()).toContain(`${reason}, but its microphone is`)
+        expect(maya.find('[role=alert]').exists()).toBe(false)
+        expect(summary(page)).toBe('Hearing Maya and Leo')
+        expect(status(page, 'Leo')).toBe('Live')
+        native.emit(about('maya', lost))
+        await pass(100)
+        expect(maya.get('[role=alert]').text()).toContain('Maya: no sound')
+        expect(maya.get('.room-tile__reason').text()).toContain(`${reason}, and no sound arrives either`)
+      })
+
+      it('says so on its own too', async () => {
+        const page = await openPage()
+        says('maya', 'camera')
+        await pass(6_000)
+        expect(page.text()).toContain("Its camera isn't working, but its microphone is.")
+        expect(page.find('.monitor-audio-notice').exists()).toBe(false)
+        native.emit({ ...native.playing, nurseryPresent: false, alerting: true })
+        await pass(100)
+        expect(page.text()).toContain("Its camera isn't working, and no sound arrives either.")
+        expect(page.get('.monitor-audio-notice').text()).toContain('audio lost')
+      })
+    })
+
     it('mutes one room only, and an older report does not undo it', async () => {
       const page = await openBoth()
       await press(page, 'Leo')

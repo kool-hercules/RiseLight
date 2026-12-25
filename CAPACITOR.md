@@ -354,8 +354,9 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `two-rooms-background` | Both alarms with the app in the background, and Background sound off |
 | `two-rooms-quiet 36` | Two silent rooms, half of the time in the background, then one is lost |
 | `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
+| `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
 
-`two-rooms-page` needs a web build that talks to the check's own server:
+`two-rooms-page` and `sound-only` need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

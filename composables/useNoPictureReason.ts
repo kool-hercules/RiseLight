@@ -8,6 +8,8 @@ const SLOW_CAMERA_MS = 10_000
 /**
  * Why one room shows no picture, by its name, and what to do about it. Null
  * while there is a picture or nothing is known. One per room on screen.
+ * `soundLost`: this phone warns that no sound arrives, whatever the nursery says
+ * of its microphone.
  */
 export const useNoPictureReason = (room: {
   state: Readonly<{ value: MonitorConnectionState }>
@@ -16,7 +18,7 @@ export const useNoPictureReason = (room: {
   nurseryId: Readonly<{ value: string | null }>
   nurseryName: Readonly<{ value: string | null }>
   nurseryCapture: Readonly<{ value: CaptureReport | null }>
-}) => {
+}, soundLost: Readonly<{ value: boolean }> = ref(false)) => {
   const nurseries = useNurseries()
   const waiting = computed(() => room.state.value === 'connected' && !room.videoAvailable.value && !room.nurseryUnavailable.value)
   const slow = ref(false)
@@ -35,10 +37,10 @@ export const useNoPictureReason = (room: {
       return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
     }
     if (room.nurseryCapture.value === 'camera-blocked') {
-      return { title: `No picture from ${name}`, detail: 'Its camera is blocked, but its microphone is working. On that device, tap the screen, then tap Allow camera and microphone.' }
+      return { title: `No picture from ${name}`, detail: `Its camera is blocked, ${soundLost.value ? 'and no sound arrives either' : 'but its microphone is working'}. On that device, tap the screen, then tap Allow camera and microphone.` }
     }
     if (room.nurseryCapture.value === 'camera') {
-      return { title: `No picture from ${name}`, detail: "Its camera isn't working, but its microphone is. Check that device." }
+      return { title: `No picture from ${name}`, detail: `Its camera isn't working, ${soundLost.value ? 'and no sound arrives either' : 'but its microphone is'}. Check that device.` }
     }
     if (room.nurseryCapture.value === 'failed') {
       return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
