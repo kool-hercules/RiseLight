@@ -12,6 +12,8 @@ export type NurseryChoice = Pick<Nursery, 'id' | 'displayName'>
 export const NURSERY_CHOICE_STORAGE_KEY = 'riselight-monitor-nursery-v1'
 
 const list = ref<NurseryList | null>(null)
+/** The last look failed, so on or off may have changed since. */
+const stale = ref(false)
 /** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
 const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
@@ -70,7 +72,11 @@ const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError 
 
 const ask = async (credential: DeviceCredential): Promise<void> => {
   const current = ++latestRefresh
-  const next = await getNurseries(credential)
+  const next = await getNurseries(credential).catch(cause => {
+    if (current === latestRefresh) stale.value = true
+    throw cause
+  })
+  if (current === latestRefresh) stale.value = false
   // A server from before nurseries answers with something else entirely.
   if (current === latestRefresh && Array.isArray(next.nurseries)) list.value = next
 }
@@ -110,6 +116,7 @@ const remove = async (id: string, credential: DeviceCredential): Promise<Removed
 const forget = (): void => {
   latestRefresh++
   list.value = null
+  stale.value = false
   refusal.value = null
   if (confirming) clearTimeout(confirming)
   confirming = null
@@ -120,4 +127,4 @@ const forget = (): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), refusal: readonly(refusal), refresh, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, rename, remove, forget })

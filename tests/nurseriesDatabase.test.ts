@@ -7,7 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const liveKit = vi.hoisted(() => ({
   deleteRoom: vi.fn(async () => undefined),
-  listParticipants: vi.fn(async (_room: string) => [] as { identity: string }[])
+  listParticipants: vi.fn(async (_room: string) => [] as { identity: string; joinedAt?: bigint; attributes?: Record<string, string> }[]),
+  updateRoomMetadata: vi.fn(async (_room: string, _metadata: string) => undefined)
 }))
 
 vi.mock('livekit-server-sdk', async original => ({
@@ -15,10 +16,11 @@ vi.mock('livekit-server-sdk', async original => ({
   RoomServiceClient: class {
     deleteRoom = liveKit.deleteRoom
     listParticipants = liveKit.listParticipants
+    updateRoomMetadata = liveKit.updateRoomMetadata
   }
 }))
 
-import { useQueryForTests } from '../netlify/functions/_lib/db'
+import { useQueryForTests, type Transaction } from '../netlify/functions/_lib/db'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import type { MemberRole } from '../netlify/functions/_lib/permissions'
 import family from '../netlify/functions/family-devices'
@@ -82,7 +84,24 @@ const token = async (device: Device, body: unknown = {}) => {
 }
 const list = async (device: Device): Promise<NurseryList> =>
   (await nurseries(new Request('https://riselight.test/nurseries', { headers: auth(device) }), context)).json() as Promise<NurseryList>
+const identify = (device: Device, id: string) => nurseries(post(`/nurseries/${id}`, { identify: true }, device), context)
 const rename = (device: Device, id: string, displayName: unknown) => nurseries(post(`/nurseries/${id}`, { displayName }, device), context)
+
+const inTransaction: Transaction = async statements => {
+  const client = await pool.connect()
+  try {
+    await client.query('begin')
+    const rows = []
+    for (const [text, params] of statements) rows.push((await client.query(text, params)).rows)
+    await client.query('commit')
+    return rows
+  } catch (error) {
+    await client.query('rollback')
+    throw error
+  } finally {
+    client.release()
+  }
+}
 
 describe.skipIf(!url)('nurseries on Postgres', () => {
   beforeAll(async () => {
@@ -97,7 +116,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, inTransaction)
   })
   afterAll(async () => {
     useQueryForTests(null)
@@ -186,7 +205,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
         })
         return () => expect(done).toBe(true)
       }
-      afterEach(() => useQueryForTests(async (text, params) => (await pool.query(text, params)).rows))
+      afterEach(() => useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, inTransaction))
 
       it('gives a revoked phone no token for the new room', async () => {
         const home = await newFamily('Maya')
@@ -237,7 +256,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       const home = await newFamily('Maya', 'Leo', 'Guest room')
       const parent = await addMember(home, 'owner')
       liveKit.listParticipants.mockImplementation(async room => {
-        if (room === home.rooms[0].roomName) return [{ identity: `${home.rooms[0].camera.deviceId}:video` }]
+        if (room === home.rooms[0].roomName) return [{ identity: `${home.rooms[0].camera.deviceId}:video`, attributes: { capture: 'blocked' } }]
         // Only a parent is in this room: its camera is off.
         if (room === home.rooms[1].roomName) return [{ identity: `${parent.deviceId}:audio` }]
         throw new Error('LiveKit is unavailable')
@@ -247,11 +266,22 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
         homeNurseryId: home.rooms[0].id,
         canManage: true,
         nurseries: [
-          { id: home.rooms[0].id, displayName: 'Maya', online: true },
-          { id: home.rooms[1].id, displayName: 'Leo', online: false },
-          { id: home.rooms[2].id, displayName: 'Guest room', online: null }
+          { id: home.rooms[0].id, displayName: 'Maya', online: true, lastSeenAt: expect.any(String), capture: 'blocked' },
+          { id: home.rooms[1].id, displayName: 'Leo', online: false, lastSeenAt: null, capture: null },
+          { id: home.rooms[2].id, displayName: 'Guest room', online: null, lastSeenAt: null, capture: null }
         ]
       })
+    })
+
+    it('remembers when a nursery that is now off was last on', async () => {
+      const home = await newFamily('Maya')
+      const parent = await addMember(home, 'owner')
+      liveKit.listParticipants.mockResolvedValue([{ identity: home.rooms[0].camera.deviceId }])
+      await list(parent)
+      liveKit.listParticipants.mockResolvedValue([])
+      const [maya] = (await list(parent)).nurseries
+      expect(maya.online).toBe(false)
+      expect(Date.now() - Date.parse(maya.lastSeenAt!)).toBeLessThan(60_000)
     })
 
     it('shows a scoped member only their rooms, and a nursery device only its own', async () => {
@@ -274,16 +304,60 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect(event).toEqual({ kind: 'nursery_renamed', detail: { nurseryId: home.rooms[0].id, from: 'owner room', to: 'admin room' } })
     })
 
-    it('refuses caregivers, the nursery device, other families and removed rooms', async () => {
-      const home = await newFamily('Maya')
+    it('refuses caregivers, another nursery\'s device, other families and removed rooms', async () => {
+      const home = await newFamily('Maya', 'Leo')
       const other = await newFamily('Theirs')
       expect((await rename(await addMember(home, 'caregiver'), home.rooms[0].id, 'X')).status).toBe(403)
-      expect((await rename(home.rooms[0].camera, home.rooms[0].id, 'X')).status).toBe(403)
+      expect((await rename(home.rooms[1].camera, home.rooms[0].id, 'X')).status).toBe(403)
       const owner = await addMember(home, 'owner')
       expect((await rename(owner, other.rooms[0].id, 'X')).status).toBe(404)
       expect((await rename(owner, home.rooms[0].id, '   ')).status).toBe(400)
       await pool.query('update monitors set removed_at = now() where id = $1', [home.rooms[0].id])
       expect((await one('select display_name from monitors where id = $1', [other.rooms[0].id])).display_name).toBe('Theirs')
+    })
+
+    it('lets a nursery device rename its own room, tells the live room, and logs it', async () => {
+      const home = await newFamily('Maya', 'Leo')
+      const { camera, id, roomName } = home.rooms[0]
+      expect((await rename(camera, id, 'leo')).status).toBe(409)
+      expect(liveKit.updateRoomMetadata).not.toHaveBeenCalled()
+      expect((await rename(camera, id, 'Zoe')).status).toBe(200)
+      expect(liveKit.updateRoomMetadata).toHaveBeenCalledWith(roomName, JSON.stringify({ displayName: 'Zoe' }))
+      const event = await one('select kind, detail from family_events where household_id = $1 order by id desc limit 1', [home.householdId])
+      expect(event).toEqual({ kind: 'nursery_renamed', detail: { nurseryId: id, from: 'Maya', to: 'Zoe' } })
+    })
+
+    it('lets only one of two nursery devices take a name at the same moment', async () => {
+      const home = await newFamily('One', 'Two')
+      const holder = await pool.connect()
+      try {
+        await holder.query('begin')
+        await holder.query('select 1 from households where id = $1 for update', [home.householdId])
+        const results = Promise.all(home.rooms.map(room => rename(room.camera, room.id, 'Leo')))
+        await vi.waitFor(async () => expect((await one(
+          "select count(*)::int as waiting from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and query like '%households%'")).waiting).toBe(2), 5000)
+        await holder.query('commit')
+        expect((await results).map(result => result.status).sort()).toEqual([200, 409])
+      } finally {
+        holder.release()
+      }
+    })
+
+    it('lets a device name itself only while the default name is untouched', async () => {
+      const nameItself = async (room: Room) => (await (await nurseries(
+        post(`/nurseries/${room.id}`, { displayName: 'Fox nursery', ifUnnamed: true }, room.camera), context)).json()).nursery.displayName
+      expect(await nameItself((await newFamily('Nursery')).rooms[0])).toBe('Fox nursery')
+      expect(await nameItself((await newFamily('Leo')).rooms[0])).toBe('Leo')
+      // A parent really wanted "Nursery".
+      const chosen = await newFamily('Leo')
+      await rename(await addMember(chosen, 'owner'), chosen.rooms[0].id, 'Nursery')
+      expect(await nameItself(chosen.rooms[0])).toBe('Nursery')
+      // This device took over a room, or was added as one, called that.
+      for (const kind of ['nursery_replaced', 'nursery_added']) {
+        const moved = await newFamily('Nursery')
+        await pool.query("insert into family_events (household_id, kind, detail) values ($1, $2, jsonb_build_object('nurseryId', $3::text))", [moved.householdId, kind, moved.rooms[0].id])
+        expect(await nameItself(moved.rooms[0])).toBe('Nursery')
+      }
     })
 
     it('keeps names unique within a family, ignoring case, but not across families', async () => {
@@ -314,6 +388,38 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       }
       const { rows } = await pool.query("select 1 from monitors where household_id = $1 and lower(display_name) = 'leo'", [home.householdId])
       expect(rows).toHaveLength(1)
+    })
+  })
+
+  describe('which iPad is this', () => {
+    it('asks a device that is on to show its name, for anyone who may watch it', async () => {
+      const home = await newFamily('Maya', 'Leo')
+      const sitter = await addMember(home, 'sitter', [home.rooms[1]])
+      liveKit.listParticipants.mockResolvedValue([{ identity: home.rooms[1].camera.deviceId, attributes: { capture: 'ready' } }])
+      expect(await (await identify(sitter, home.rooms[1].id)).json()).toEqual({ shown: true })
+      const [room, metadata] = liveKit.updateRoomMetadata.mock.calls[0]
+      expect(room).toBe(home.rooms[1].roomName)
+      expect(JSON.parse(metadata)).toEqual({ displayName: 'Leo', identify: expect.any(String) })
+      expect((await identify(sitter, home.rooms[0].id)).status).toBe(404)
+    })
+
+    it('says so when that device is off', async () => {
+      const home = await newFamily('Maya')
+      liveKit.listParticipants.mockResolvedValue([])
+      expect(await (await identify(await addMember(home, 'owner'), home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'off' })
+      expect(liveKit.updateRoomMetadata).not.toHaveBeenCalled()
+    })
+
+    it('does not call it off when LiveKit gave no answer, or its page is too old to show a name', async () => {
+      const home = await newFamily('Maya')
+      const owner = await addMember(home, 'owner')
+      liveKit.listParticipants.mockRejectedValueOnce(new Error('LiveKit is unavailable'))
+      expect(await (await identify(owner, home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'unknown' })
+      liveKit.listParticipants.mockResolvedValueOnce([{ identity: home.rooms[0].camera.deviceId }])
+      expect(await (await identify(owner, home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'old' })
+      // One that has just connected may not have said yet.
+      liveKit.listParticipants.mockResolvedValueOnce([{ identity: home.rooms[0].camera.deviceId, joinedAt: BigInt(Math.floor(Date.now() / 1000)) }])
+      expect(await (await identify(owner, home.rooms[0].id)).json()).toEqual({ shown: false, reason: 'unknown' })
     })
   })
 

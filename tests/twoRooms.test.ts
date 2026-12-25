@@ -24,6 +24,7 @@ interface FakeViewer {
   resumePicture: ReturnType<typeof vi.fn>
   soundAvailable: Ref<boolean>
   nurseryUnavailable: Ref<boolean>
+  nurseryCapture: Ref<string | null>
   bytes: number | 'fails' | 'hangs'
   stalled: boolean
   peak: number | null
@@ -38,7 +39,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     const viewer = {
       id: nursery.id,
       state: ref('connected'), error: ref(null), audioBlocked: ref(false), videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
-      nurseryUnavailable: ref(false), nurseryName: ref(nursery.displayName), accessRemovedMessage: 'refused',
+      nurseryUnavailable: ref(false), nurseryId: ref(nursery.id), nurseryName: ref(nursery.displayName), nurseryCapture: ref(null), accessRemovedMessage: 'refused',
       picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(),
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
       connect: vi.fn(async () => undefined), setMuted: vi.fn(), setListenBoost: vi.fn(),
@@ -66,7 +67,7 @@ const leo = { id: 'leo', displayName: 'Leo' }
 const guest = { id: 'guest', displayName: 'Guest' }
 const family = [maya, leo, guest]
 const viewer = (id: string) => viewers.get(id) as FakeViewer
-const listOf = (...rooms: { id: string; displayName: string; online?: boolean }[]) =>
+const listOf = (...rooms: { id: string; displayName: string; online?: boolean; lastSeenAt?: string }[]) =>
   ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: rooms.map(room => ({ online: true, ...room })) })
 
 describe('two rooms on one screen', () => {
@@ -159,10 +160,12 @@ describe('two rooms on one screen', () => {
   })
 
   it('keeps a room that is off in its place, by name', async () => {
-    api.list = listOf(maya, { ...leo, online: false })
+    api.list = listOf(maya, { ...leo, online: false, lastSeenAt: new Date(Date.now() - 5 * 60_000).toISOString() })
     off.add('leo')
     const wrapper = await open()
-    expect(status(wrapper, 'Leo')).toBe('Off')
+    expect(status(wrapper, 'Leo')).toBe('Off · last seen 5 min ago')
+    expect(tile(wrapper, 'Leo').get('.room-tile__reason').text()).toContain('Leo is off')
+    expect(tile(wrapper, 'Maya').find('.room-tile__reason').exists()).toBe(false)
     expect(status(wrapper, 'Maya')).toBe('Live')
     await pass(31_000)
     expect(tile(wrapper, 'Leo').get('[role=alert]').text()).toMatch(/^Leo: nothing heard since /)

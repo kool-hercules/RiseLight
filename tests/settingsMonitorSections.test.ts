@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 const api = vi.hoisted(() => ({
   getNurseryClaimState: vi.fn(),
+  createNurseryClaim: vi.fn(async (): Promise<unknown> => { throw new Error('offline') }),
   getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null })),
   getNurseries: vi.fn(async () => ({ familyName: '', homeNurseryId: 'room', canManage: true, nurseries: [{ id: 'room', displayName: 'Maya', online: true }] }))
 }))
@@ -16,6 +17,7 @@ vi.mock('../composables/useMonitorCredential', () => ({
 import NurserySection from '../components/settings/NurserySection.vue'
 import PeopleSection from '../components/settings/PeopleSection.vue'
 import PairingSlot from '../components/settings/PairingSlot.vue'
+import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { MonitorApiError } from '../utils/monitorApi'
 import { DECISION_CONFIRMATION_MS } from '../utils/pairingSlot'
 
@@ -88,6 +90,74 @@ describe('NurserySection', () => {
     expect(wrapper.find('.monitor-status').text()).toBe('Camera blocked')
     expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  // The iPad's browser can lose its saved setup. Turning the monitor on used to
+  // start a separate nursery at once, which no phone in the family can see.
+  describe('with no saved setup', () => {
+    const show = () => mount(NurserySection, {
+      props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+    })
+    const nursery = family.credential.value
+    beforeEach(() => { family.credential.value = null })
+    afterEach(() => { family.credential.value = nursery })
+
+    it('asks before setting up a new nursery', async () => {
+      const wrapper = show()
+      await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
+      await flushPromises()
+      expect(family.initialize).not.toHaveBeenCalled()
+      expect(wrapper.emitted('update-enabled')).toBeUndefined()
+      expect(wrapper.find('[data-testid="set-up-choice"]').text()).toContain('Has this nursery been set up before?')
+
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await flushPromises()
+      expect(family.initialize).toHaveBeenCalledTimes(1)
+      expect(wrapper.emitted('update-enabled')).toEqual([[true]])
+      // While somebody is there to tap Allow.
+      expect(wrapper.emitted('allow-capture')).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('keeps asking when the family code is not used, and leaves no nursery that looks set up', async () => {
+      const wrapper = show()
+      await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
+      await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
+      await flushPromises()
+      expect(api.createNurseryClaim).toHaveBeenCalledTimes(1)
+      const askedAgain = () => expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(true)
+      askedAgain()
+      expect(wrapper.find('[data-testid="nursery-name"]').exists()).toBe(false)
+      expect(wrapper.find('input[aria-label="Baby monitor"]').element).toHaveProperty('checked', false)
+      expect(useNurseryIdentity().unfinished.value).toBe(true)
+
+      // The same identity shows the next code, and the question steps aside for it.
+      api.createNurseryClaim.mockResolvedValueOnce({ qrPayload: 'https://riselight.test/monitor/?claim=x', expiresInSeconds: 300 })
+      await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="join-family"]').attributes('data-view')).toBe('code'))
+      expect(family.initialize).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(false)
+      await buttonNamed(wrapper, 'Cancel')!.trigger('click')
+      askedAgain()
+
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await flushPromises()
+      expect(useNurseryIdentity().unfinished.value).toBe(false)
+      expect(wrapper.find('[data-testid="nursery-name"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('asks for permission even when Monitor was already on', async () => {
+      const wrapper = mount(NurserySection, {
+        props: { enabled: true, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
+      })
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.emitted('allow-capture')).toHaveLength(1)
+      wrapper.unmount()
+    })
   })
 
   it('lets an owner or admin rename and remove nurseries from their phone, and nobody else', async () => {
@@ -316,7 +386,7 @@ describe('PairingSlot', () => {
     await flushPromises()
     expect(family.decide).toHaveBeenCalledWith('r1', 'approve')
     expect(wrapper.attributes('data-view')).toBe('done')
-    expect(wrapper.text()).toContain('Parent iPhone can watch now')
+    expect(wrapper.text()).toContain('Parent iPhone can now watch Maya')
 
     vi.advanceTimersByTime(DECISION_CONFIRMATION_MS)
     await flushPromises()

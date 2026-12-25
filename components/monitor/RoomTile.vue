@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { NurseryChoice } from '../../composables/useNurseries'
 import { useMonitorViewer } from '../../composables/useMonitorViewer'
+import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
 import { roomStatus } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
@@ -15,6 +16,7 @@ const props = defineProps<{
   nursery: NurseryChoice
   /** Its iPad is known not to be connected. */
   off: boolean
+  lastSeenAt?: string | null
   /** The parent wants to hear this room. */
   chosen: boolean
   boost: ListenBoost
@@ -50,11 +52,14 @@ const arriving = computed(() => viewer.state.value === 'connected' && viewer.sou
 const status = computed(() => roomStatus({
   state: viewer.state.value,
   off: props.off,
+  lastSeenAt: props.lastSeenAt,
+  capture: viewer.nurseryCapture.value,
   picture: viewer.picture.value,
   sound: arriving.value,
   microphone: roomWatch.microphone.value,
   heardBefore: roomWatch.everReceived.value
 }))
+const noPicture = useNoPictureReason(viewer)
 const warning = computed(() => roomWatch.lostSince.value && !gone.value
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : null)
@@ -113,7 +118,7 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 </script>
 
 <template>
-  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
+  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--choice': others.length, 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <button
       class="room-tile__picture"
       :aria-label="size === 'large' ? `Make ${name} smaller` : `Enlarge ${name}`"
@@ -150,7 +155,11 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
       <p>{{ viewer.error.value }}</p>
       <button class="room-tile__button" @click="emit('dismiss')">OK, show one room</button>
     </div>
-    <div v-else class="room-tile__notices">
+    <div v-else-if="noPicture && size !== 'small'" class="room-tile__reason" role="status">
+      <p class="room-tile__reason-title">{{ noPicture.title }}</p>
+      <p>{{ noPicture.detail }}</p>
+    </div>
+    <div v-if="!gone" class="room-tile__notices">
       <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.resumePicture">{{ stuckLabel }}. <u>Try again</u></button>
       <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}</p>
     </div>
@@ -166,7 +175,7 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 </template>
 
 <style scoped>
-.room-tile { @apply relative min-w-0 min-h-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; }
+.room-tile { @apply relative min-w-0 min-h-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; container-type: size; }
 .room-tile--large { flex-grow: 4; }
 .room-tile--small { flex-grow: 1; }
 /* Over the picture, which would hide it. */
@@ -195,6 +204,15 @@ defineExpose({ enableAudio: (): Promise<void> => viewer.enableAudio().catch(() =
 .room-tile__warning { @apply max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold; }
 .room-tile__retry { @apply max-w-full min-h-[2.75rem] rounded-xl bg-red-600 px-3 text-sm font-semibold pointer-events-auto; touch-action: manipulation; }
 .room-tile__gone { @apply absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 pt-12 pb-2 text-center text-sm text-red-200; }
+.room-tile__reason { @apply absolute inset-0 flex flex-col items-center justify-center gap-1 px-4 pt-12 pb-10 text-center text-sm text-white/85 pointer-events-none; }
+.room-tile__reason-title { @apply font-semibold text-amber-300; }
+.room-tile--choice .room-tile__reason { @apply pt-20; }
+/* On a small phone only what to do fits; the status line above says what is wrong. */
+@container (max-height: 190px) {
+  .room-tile__reason { @apply px-3 pt-14 pb-8 text-xs; }
+  .room-tile__reason-title, .room-tile--choice .room-tile__reason { @apply hidden; }
+  .room-tile__warning { @apply py-1 text-xs; }
+}
 .room-tile__button { @apply h-11 rounded-full bg-blue-600 px-4 text-sm text-white; }
 .room-tile__pick { @apply absolute right-2 top-11 rounded-full bg-black/65 px-3 py-2 text-xs; }
 .room-tile__pick select { @apply absolute inset-0 w-full h-full opacity-0 cursor-pointer; font-size: 16px; }

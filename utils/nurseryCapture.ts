@@ -26,7 +26,8 @@ export interface NurseryCapture {
   borrow(kind: CaptureKind, open: () => Promise<MediaStreamTrack>, gone: () => void): Promise<Copy>
   /** Turns the device off for everyone, so the next borrow opens it afresh (another camera, say). */
   renew(kind: CaptureKind): void
-  inUse(): boolean
+  /** That device is on; without a kind, either of them. */
+  inUse(kind?: CaptureKind): boolean
 }
 
 /** After the page has been away, how long the system may take to give a silenced device back. */
@@ -40,13 +41,15 @@ interface Device {
   copies: Map<MediaStreamTrack, () => void>
 }
 
-export const createNurseryCapture = (): NurseryCapture => {
+/** `allOff` is called each time the last device has been turned off, whoever gave back the last copy. */
+export const createNurseryCapture = (allOff: () => void = () => undefined): NurseryCapture => {
   const devices = new Map<CaptureKind, Device>()
 
   const turnOff = (kind: CaptureKind, device: Device): void => {
     if (devices.get(kind) === device) devices.delete(kind)
     device.forget()
     device.source.stop()
+    if (devices.size === 0) allOff()
   }
 
   const stopForEveryone = (kind: CaptureKind, device: Device): void => {
@@ -116,7 +119,7 @@ export const createNurseryCapture = (): NurseryCapture => {
       const device = devices.get(kind)
       if (device) stopForEveryone(kind, device)
     },
-    inUse: () => devices.size > 0
+    inUse: kind => kind ? devices.has(kind) : devices.size > 0
   }
 }
 

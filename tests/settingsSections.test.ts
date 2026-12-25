@@ -40,7 +40,7 @@ describe('settings sections', () => {
     const summaries = sectionSummaries({ settings, now, monitorState: 'connected', devices: [device({ id: 'a' })], pendingCount: 0 })
     expect(summaries.light).toBe(`Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`)
     expect(summaries.sound).toBe('Rain, 40%')
-    expect(summaries.nurseries).toBe('Baby monitor live')
+    expect(summaries.nurseries).toBe('Baby monitor: on')
     expect(summaries.people).toBe('1 parent phone')
     expect(summaries.devices).toBe('Child lock on')
     expect(summaries.account).toBe('Help and reset')

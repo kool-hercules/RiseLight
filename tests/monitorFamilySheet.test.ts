@@ -44,6 +44,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
     muted: ref(false),
     audioBlocked: ref(false),
     videoAvailable: ref(true), picture: ref('moving'), resumePicture: vi.fn(),
+    soundAvailable: viewing.audio,
+    nurseryCapture: viewing.capture,
     nativeAudio: false,
     nativeStatus: ref(null),
     nativeError: ref(null),
@@ -67,6 +69,8 @@ vi.mock('../utils/monitorApi', async original => ({
   getUnfinishedNurseryClaim: vi.fn(async () => ({ request: null }))
 }))
 
+const viewing = { audio: ref(true), capture: ref<string | null>(null) }
+
 import Monitor from '../pages/monitor.vue'
 
 const openSheet = async () => {
@@ -87,6 +91,32 @@ describe('a link that adds a nursery', () => {
     expect(wrapper.find('.family-sheet').exists()).toBe(false)
     expect(wrapper.find('#nursery-name').exists()).toBe(false)
     wrapper.unmount()
+  })
+})
+
+describe('a picture without sound', () => {
+  it('names the nursery and says there is no sound', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(wrapper.text()).not.toContain('No sound')
+    for (const [silent, restored, text] of [
+      [() => { viewing.audio.value = false }, () => { viewing.audio.value = true }, 'No sound from Nursery'],
+      [() => { viewing.capture.value = 'failed' }, () => { viewing.capture.value = null }, 'Nursery: camera or microphone stopped. You may hear nothing.'],
+      [() => { viewing.capture.value = 'camera' }, () => { viewing.capture.value = null }, 'Nursery: the camera stopped.'],
+      [() => { viewing.capture.value = 'camera-blocked' }, () => { viewing.capture.value = null }, 'Nursery: the camera is blocked.'],
+      // What the nursery sends is no proof that it arrives here.
+      [() => { viewing.capture.value = 'camera'; viewing.audio.value = false }, () => { viewing.capture.value = null; viewing.audio.value = true }, 'No sound from Nursery']
+    ] as const) {
+      silent()
+      await vi.advanceTimersByTimeAsync(5_100)
+      expect(wrapper.find('.monitor-audio-notice').text()).toBe(text)
+      restored()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.find('.monitor-audio-notice').exists()).toBe(false)
+    }
+    wrapper.unmount()
+    vi.useRealTimers()
   })
 })
 

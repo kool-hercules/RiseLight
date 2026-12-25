@@ -55,7 +55,8 @@ vi.mock('livekit-client', () => ({
   Room: liveKit.FakeRoom,
   RoomEvent: {
     TrackPublished: 'trackPublished', TrackSubscribed: 'trackSubscribed', TrackUnsubscribed: 'trackUnsubscribed',
-    Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected'
+    Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected',
+    DataReceived: 'data', ParticipantDisconnected: 'participantDisconnected', RoomMetadataChanged: 'metadata'
   },
   DisconnectReason: { CLIENT_INITIATED: 1 },
   Track: { Kind: { Audio: 'audio', Video: 'video' } }
@@ -112,6 +113,7 @@ import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
 import { NURSERY_CHOICE_STORAGE_KEY, useNurseries } from '../composables/useNurseries'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { MonitorApiError } from '../utils/monitorApi'
+import { CAPTURE_TOPIC, encodeCapture, type CaptureReport } from '../utils/nurseryStatus'
 
 enableAutoUnmount(afterEach)
 
@@ -235,9 +237,74 @@ describe('two rooms with real viewers', () => {
     expect(status(page, 'Maya')).toBe('Live')
   })
 
+  it('says in its own tile why an iPad sends nothing, until it does', async () => {
+    const page = await openTwo()
+    await arrive(page, 'Leo')
+    BlockedContext.last.allow()
+    await pass(2_000)
+    const say = (id: string, report: CaptureReport) => roomOf(id).emit('data', encodeCapture(report), undefined, undefined, CAPTURE_TOPIC)
+    say('maya', 'blocked')
+    await pass(100)
+    expect(status(page, 'Maya')).toBe('Needs camera permission')
+    expect(tile(page, 'Maya').get('.room-tile__reason').text()).toContain('Maya needs camera permission')
+    expect(status(page, 'Leo')).toBe('Live')
+    expect(tile(page, 'Leo').find('.room-tile__reason').exists()).toBe(false)
+    say('maya', 'failed')
+    await pass(100)
+    expect(status(page, 'Maya')).toBe('Camera or microphone failed')
+    // The warning about lost sound is its own, and still comes.
+    for (let second = 0; second < 32; second += 3) { say('maya', 'failed'); await pass(3_000) }
+    expect(tile(page, 'Maya').get('.room-tile__warning').text()).toContain('Maya: nothing heard since')
+    await arrive(page, 'Maya')
+    say('maya', 'ready')
+    await pass(3_000)
+    expect(status(page, 'Maya')).toBe('Live')
+    expect(tile(page, 'Maya').find('.room-tile__reason').exists()).toBe(false)
+  })
+
+  it('forgets what a nursery said once it leaves or goes quiet, and ignores a room that was left', async () => {
+    const page = await openTwo()
+    const maya = roomOf('maya')
+    const say = () => maya.emit('data', encodeCapture('blocked'), undefined, undefined, CAPTURE_TOPIC)
+    say()
+    await pass(100)
+    maya.emit('participantDisconnected', {})
+    await pass(100)
+    expect(status(page, 'Maya')).toBe('Waiting for the iPad')
+    say()
+    await pass(11_000)
+    expect(status(page, 'Maya')).toBe('Waiting for the iPad')
+    await press(page, 'One room')
+    say()
+    await pass(100)
+    expect(page.text()).not.toContain('needs camera permission')
+  })
+
+  it('says when an iPad was last seen, but not that it is off when the list cannot be read', async () => {
+    const lastSeenAt = new Date(Date.now() - 5 * 60_000).toISOString()
+    api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: [{ ...maya, online: false, lastSeenAt }, { ...leo, online: true }] }))
+    const page = await openTwo()
+    expect(status(page, 'Maya')).toBe('Off · last seen 5 min ago')
+    expect(tile(page, 'Maya').get('.room-tile__reason').text()).toContain('Last seen 5 min ago')
+    api.list.mockRejectedValue(new Error('no network'))
+    await pass(31_000)
+    expect(status(page, 'Maya')).not.toContain('Off')
+    expect(page.text()).not.toContain('Maya is off')
+  })
+
+  it('shows a new name in its tile at once, and only there', async () => {
+    const page = await openTwo()
+    api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: [{ ...maya, displayName: 'Zoe', online: true }, { ...leo, online: true }] }))
+    roomOf('maya').emit('metadata', JSON.stringify({ displayName: 'Zoe' }))
+    await pass(100)
+    expect(page.findAll('.room-tile__name').map(name => name.text())).toEqual(['Zoe', 'Leo'])
+    expect(page.get('.two-rooms__sound').text()).toContain('Zoe')
+  })
+
   it('a removed room leaves the single view\'s own choice alone', async () => {
     const page = await openPage()
-    await press(page, 'Leo')
+    await page.findAll('.nursery-switcher__room').find(room => room.text().startsWith('Leo'))!.trigger('click')
+    await pass(100)
     const choice = localStorage.getItem(NURSERY_CHOICE_STORAGE_KEY)
     expect(choice).toContain('"leo"')
     await press(page, 'See both rooms')

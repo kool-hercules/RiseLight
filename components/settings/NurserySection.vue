@@ -4,7 +4,11 @@ import type { DeviceCredential, MonitorConnectionState } from '../../types/monit
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
+import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
+import { shouldUseHomeScreen } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
+import { captureNotice, type NurseryStatus } from '../../utils/nurseryStatus'
+import NurseryNameForm from '../monitor/NurseryNameForm.vue'
 import NurseryManager from '../monitor/NurseryManager.vue'
 import JoinFamily from './JoinFamily.vue'
 
@@ -17,16 +21,26 @@ const props = defineProps<{
   viewerCount: number
   cameraFacing: 'user' | 'environment'
   publisherError?: string | null
+  status?: NurseryStatus | null
+  /** The camera and microphone may not open by themselves. */
+  needsCapture?: boolean
+  captureFailed?: boolean
+  captureUnsure?: boolean
+  captureHelp?: string | null
 }>()
 
 const emit = defineEmits<{
   'update-enabled': [enabled: boolean]
   'flip-camera': []
+  'allow-capture': []
   'preview-camera': [element: HTMLVideoElement]
   'stop-camera-preview': []
 }>()
 
 const family = useMonitorFamily()
+const identity = useNurseryIdentity()
+/** It has an identity, and it isn't one made only to show a code. */
+const isSetUp = computed(() => Boolean(family.credential.value) && !identity.unfinished.value)
 const credentials = useMonitorCredential()
 const devices = useMonitorDevices()
 const deviceLabel = (device: MediaDeviceInfo, index: number, kind: string): string => device.label || `${kind} ${index + 1}`
@@ -35,10 +49,13 @@ const previewVideo = ref<HTMLVideoElement | null>(null)
 
 // The status line under the switch doubles as the error line, so an error
 // coming and going swaps text in place instead of pushing the controls down.
-const errorText = computed(() => family.error.value || props.publisherError || null)
-const statusText = computed(() =>
-  props.enabled ? `${props.state}${props.viewerCount ? ` · ${props.viewerCount} watching` : ''}` : 'Off'
-)
+// A missing permission is said in our words, with the button to fix it.
+const errorText = computed(() => family.error.value || (props.needsCapture ? null : props.publisherError) || null)
+const statusText = computed(() => {
+  if (!props.enabled) return 'Off'
+  if (props.status) return `${props.status.title.replace(/…$/, '')}. ${props.status.detail}`
+  return `${props.state}${props.viewerCount ? ` · ${props.viewerCount} watching` : ''}`
+})
 
 const togglePreview = async (): Promise<void> => {
   previewing.value = !previewing.value
@@ -54,27 +71,59 @@ const togglePreview = async (): Promise<void> => {
 const setUp = async (): Promise<boolean> => {
   if (family.credential.value) return true
   try {
-    await family.initialize('Nursery')
+    await family.initialize()
     return true
   } catch {
     return false
   }
 }
 
+// Permission is asked for now, while somebody is here to tap Allow.
 const turnOn = async (): Promise<boolean> => {
+  const isNew = !family.credential.value
   if (!await setUp()) return false
+  if (isNew || !props.enabled || props.needsCapture) emit('allow-capture')
   if (!props.enabled) emit('update-enabled', true)
   return true
 }
 
+// With nothing saved here, this may be a new nursery or one whose setup the
+// browser lost. Starting a new one unasked would leave the family's phones
+// watching a room this device is no longer in, so somebody has to say which.
+const choosing = ref(false)
+const homeScreenFirst = shouldUseHomeScreen()
+const joinFamily = ref<InstanceType<typeof JoinFamily> | null>(null)
+const startNew = async (): Promise<void> => {
+  if (!await turnOn()) return
+  // One left over from a code that was never used will do.
+  identity.setUnfinished(false)
+  choosing.value = false
+  await family.refresh()
+}
+const reconnect = async (): Promise<void> => {
+  await joinFamily.value?.start()
+}
+// The code needs an identity to show it. That alone makes no nursery anybody
+// meant to have, so the question stays until this device has joined.
+const prepareCode = async (): Promise<boolean> => {
+  const reconnecting = !isSetUp.value
+  if (!await turnOn()) return false
+  if (reconnecting) identity.setUnfinished(true)
+  return true
+}
+const asksWhich = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
+
 const toggle = async (event: Event): Promise<void> => {
   const enabled = (event.target as HTMLInputElement).checked
-  if (enabled && !await setUp()) {
+  if (enabled && !isSetUp.value) {
     ;(event.target as HTMLInputElement).checked = false
+    choosing.value = true
     return
   }
   emit('update-enabled', enabled)
-  if (enabled) await family.refresh()
+  if (!enabled) return
+  emit('allow-capture')
+  await family.refresh()
 }
 
 // Another device took over this nursery, or it was removed: the server refuses
@@ -125,6 +174,7 @@ const setUpAgain = async (): Promise<void> => {
 watch(() => props.publisherError, error => { if (error) void checkRemoved() })
 onMounted(() => {
   void devices.refresh()
+  void identity.refresh()
   void checkRemoved()
 })
 onBeforeUnmount(() => {
@@ -137,12 +187,14 @@ onBeforeUnmount(() => {
     <h3 class="settings-section__heading">Baby monitor</h3>
     <p class="text-xs text-gray-500 mb-4">Secure live video and audio while RiseLight stays open in the nursery.</p>
 
+    <NurseryNameForm v-if="isSetUp && family.credential.value?.role === 'monitor' && !removed" />
+
     <label class="flex items-center justify-between gap-4 cursor-pointer">
       <span class="min-w-0">
         <span class="block text-sm font-medium">Monitor</span>
         <span
           class="monitor-status"
-          :class="errorText ? 'text-red-300' : 'text-gray-500'"
+          :class="errorText ? 'text-red-300' : enabled && status?.tone === 'attention' ? 'text-amber-300' : 'text-gray-400'"
           :role="errorText ? 'alert' : undefined"
         >{{ errorText ?? statusText }}</span>
       </span>
@@ -151,11 +203,29 @@ onBeforeUnmount(() => {
         role="switch"
         class="chime-toggle shrink-0"
         aria-label="Baby monitor"
-        :checked="enabled"
+        :checked="enabled && isSetUp"
         :disabled="family.busy.value"
         @change="toggle"
       >
     </label>
+
+    <div v-if="asksWhich && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-choice">
+      <p class="font-medium">Has this nursery been set up before?</p>
+      <div v-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
+        <p>The RiseLight iPad app is the most reliable: it keeps this setup and asks for the camera only once. If you have it, set up there instead.</p>
+        <p>Without it, first tap Share, then Add to Home Screen, and set up from there. In Safari, this setup can be erased after 7 days without a tap here.</p>
+      </div>
+      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="reconnect">Yes, reconnect it</button>
+      <p class="text-xs text-gray-400 mt-1">You'll scan a code with an owner's or admin's phone, and choose which nursery this is.</p>
+      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="startNew">No, set up a new nursery</button>
+      <p class="text-xs text-gray-400 mt-1">It starts with no phones. You link one next.</p>
+    </div>
+
+    <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureUnsure ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
+      <p class="text-sm">{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>
+      <button class="control-button w-full text-sm mt-3" @click="emit('allow-capture')">{{ captureFailed ? 'Try' : 'Allow' }} camera and microphone</button>
+      <p v-if="captureHelp && !captureFailed" class="text-xs mt-2">{{ captureHelp }}</p>
+    </div>
 
     <div v-if="removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-again">
       <p class="text-sm">This device was removed from its family, or another one took its place. Nobody can watch it.</p>
@@ -166,7 +236,7 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="setUpError" class="text-sm text-red-300 mt-3" role="alert">{{ setUpError }}</p>
 
-    <template v-if="family.credential.value && enabled && !removed">
+    <template v-if="isSetUp && enabled && !removed">
       <button class="control-button w-full text-sm mt-4" @click="emit('flip-camera')">
         Use {{ cameraFacing === 'user' ? 'back' : 'front' }} camera
       </button>
@@ -209,7 +279,7 @@ onBeforeUnmount(() => {
     <NurseryManager v-if="family.credential.value?.role === 'owner'" :credential="family.credential.value as DeviceCredential" />
 
     <!-- Not on a parent's phone: it is already in a family as a viewer. -->
-    <JoinFamily v-if="!removed && (!family.credential.value || family.credential.value.role === 'monitor')" :prepare="turnOn" />
+    <JoinFamily ref="joinFamily" v-if="!removed && (!family.credential.value || family.credential.value.role === 'monitor')" :prepare="prepareCode" />
   </div>
 </template>
 

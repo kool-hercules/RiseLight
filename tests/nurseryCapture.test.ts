@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { defineComponent, nextTick, ref } from 'vue'
+import { defineComponent, nextTick, ref, watch } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // A device stays on until every track made from it has stopped, as in a browser.
@@ -106,12 +106,22 @@ vi.mock('../utils/monitorApi', async original => ({
   getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'monitor', purpose: 'video', direct: media.direct }))
 }))
 
+// The publisher's own owner, for a test to borrow from as direct streaming will.
+const owners = vi.hoisted(() => [] as unknown[])
+vi.mock('../utils/nurseryCapture', async original => {
+  const real = await original<typeof import('../utils/nurseryCapture')>()
+  return { ...real, createNurseryCapture: (allOff?: () => void) => { const made = real.createNurseryCapture(allOff); owners.push(made); return made } }
+})
+
+import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
-import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS } from '../utils/nurseryCapture'
+import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS, type NurseryCapture } from '../utils/nurseryCapture'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   hardware.opened.length = 0
+  localStorage.clear()
+  forgetCaptureMemoryForTests()
   media.direct = true
 })
 afterEach(() => { vi.useRealTimers() })
@@ -203,6 +213,24 @@ describe('one owner for the camera and microphone', () => {
   })
 })
 
+describe('telling when everything is off', () => {
+  it('says so once, when the last copy of the last device goes back', async () => {
+    const allOff = vi.fn()
+    const capture = createNurseryCapture(allOff)
+    const first = await capture.borrow('video', open('video'), vi.fn())
+    const second = await capture.borrow('video', open('video'), vi.fn())
+    const sound = await capture.borrow('audio', open('audio'), vi.fn())
+    expect([capture.inUse('video'), capture.inUse('audio')]).toEqual([true, true])
+    first.giveBack()
+    second.giveBack()
+    expect([capture.inUse('video'), capture.inUse('audio'), capture.inUse()]).toEqual([false, true, true])
+    expect(allOff).not.toHaveBeenCalled()
+    sound.giveBack()
+    sound.giveBack()
+    expect(allOff).toHaveBeenCalledOnce()
+  })
+})
+
 describe('the nursery with direct streaming on', () => {
   const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
   const watched = async () => {
@@ -276,5 +304,76 @@ describe('the nursery with direct streaming on', () => {
     for (const track of room.published.keys()) expect(track.isUserProvided).toBe(false)
     leave(room)
     await vi.waitFor(() => expect(hardware.on()).toEqual([]))
+  })
+
+  // What this device remembers about the permission (utils/capturePermission.ts).
+  const memory = () => JSON.parse(localStorage.getItem('riselight-capture-v1') ?? '{}') as { allowed?: boolean; open?: boolean; closedAt?: number | null }
+  const directPhone = async () => {
+    const owner = owners.at(-1) as NurseryCapture
+    return [await owner.borrow('video', open('video'), vi.fn()), await owner.borrow('audio', open('audio'), vi.fn())]
+  }
+  const idle = async () => {
+    const settings = ref({ monitorEnabled: true })
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
+    await vi.waitFor(() => expect(publisher.state.value).toBe('connected'))
+    return { publisher, room: liveKit.FakeRoom.last }
+  }
+
+  it('does not take a running device for a fresh permission', async () => {
+    const { publisher, room } = await idle()
+    await directPhone()
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(publisher.publishing.value).toBe(true))
+    expect(hardware.opened).toHaveLength(2)
+    expect(memory().allowed).not.toBe(true)
+  })
+
+  it('counts the devices as closed only when the last phone has gone, however it watched', async () => {
+    const { publisher, room } = await watched()
+    const copies = await directPhone()
+    expect(memory()).toMatchObject({ allowed: true, open: true })
+    leave(room)
+    await vi.waitFor(() => expect(publisher.publishing.value).toBe(false))
+    expect(hardware.on()).toEqual(['audio', 'video'])
+    expect(memory().open).toBe(true)
+    for (const copy of copies) copy.giveBack()
+    expect(hardware.on()).toEqual([])
+    expect(memory().open).toBe(false)
+    expect(memory().closedAt).toEqual(expect.any(Number))
+  })
+
+  it('opens no second device when Allow is tapped while a phone watches directly', async () => {
+    const { publisher } = await idle()
+    await directPhone()
+    await publisher.allowCapture()
+    expect(publisher.error.value).toBeNull()
+    expect(hardware.opened).toHaveLength(2)
+    expect(hardware.on()).toEqual(['audio', 'video'])
+  })
+
+  it.each(['camera', 'microphone'] as const)('changes a shared %s through its owner, and calls nothing broken meanwhile', async which => {
+    const { publisher, room } = await watched()
+    const before = [...room.published.keys()]
+    const failures: boolean[] = []
+    const stop = watch(publisher.failed, value => failures.push(value), { flush: 'sync' })
+    chosen[which].value = 'other'
+    await vi.waitFor(() => expect(hardware.opened.length).toBeGreaterThan(2))
+    await vi.waitFor(() => expect(publisher.publishing.value).toBe(true))
+    stop()
+    for (const track of before) expect(track.restartTrack).not.toHaveBeenCalled()
+    expect(failures).toEqual([])
+  })
+
+  it('says a refused camera needs permission, not that it is broken', async () => {
+    const { publisher, room } = await idle()
+    liveKit.module.createLocalVideoTrack.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    room.remoteParticipants.set(`${phone}:video`, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(publisher.capture.value).toBe('blocked'))
+    expect(publisher.failed.value).toBe(false)
+    // The microphone is still wanted: the room is heard.
+    expect(hardware.on()).toEqual(['audio'])
   })
 })

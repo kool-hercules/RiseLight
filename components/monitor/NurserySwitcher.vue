@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
+import { isReady, presenceLabel } from '../../utils/nurseryStatus'
 import type { PictureState } from '../../utils/pictureEvidence'
 
 // One button per nursery, always on screen while a family has more than one,
@@ -39,13 +40,13 @@ const currentStatus = computed(() => {
   return props.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'
 })
 const statusOf = (room: Nursery): string | null =>
-  isCurrent(room) ? currentStatus.value : room.online === false ? 'Camera off' : null
+  isCurrent(room) ? currentStatus.value : presenceLabel(room, nurseries.stale.value)
 
 // Best effort: the connection itself says when a room is gone.
 const refresh = (): void => {
   if (document.visibilityState === 'visible') void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined)
 }
-// "Camera off" must not be left over from before: check again whenever a room
+// "Off" must not be left over from before: check again whenever a room
 // comes up or changes, as well as on the timer.
 watch([() => props.currentId, live], refresh)
 
@@ -61,7 +62,9 @@ watch([() => props.currentId, visible], () => {
 // Also while on a room the list no longer has: it was removed, and the viewer
 // has to notice even if one check fails.
 const missing = computed(() => Boolean(props.currentId) && !props.unavailable && !rooms.value.some(isCurrent))
-const polls = computed(() => !nurseries.list.value || visible.value || missing.value)
+// And while waiting for a picture, to say whether that nursery is even on.
+const waiting = computed(() => props.state === 'connected' && !props.videoAvailable)
+const polls = computed(() => !nurseries.list.value || visible.value || missing.value || waiting.value)
 let timer: ReturnType<typeof setInterval> | null = null
 const stopTimer = (): void => {
   if (timer) clearInterval(timer)
@@ -87,6 +90,7 @@ onBeforeUnmount(() => {
       v-for="room in rooms"
       :key="room.id"
       class="nursery-switcher__room"
+      :class="{ 'nursery-switcher__room--off': !isCurrent(room) && !isReady(room, nurseries.stale.value) }"
       :aria-pressed="isCurrent(room)"
       @click="emit('switch', { id: room.id, displayName: room.displayName })"
     >
@@ -114,6 +118,7 @@ onBeforeUnmount(() => {
   max-width: 11rem;
   touch-action: manipulation;
 }
+.nursery-switcher__room--off { @apply text-white/50 border border-dashed border-white/25; }
 .nursery-switcher__room[aria-pressed='true'] { @apply bg-white text-gray-900; }
 .nursery-switcher__room:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
 .nursery-switcher__name { @apply block max-w-full truncate text-sm font-semibold; }

@@ -1,0 +1,163 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const native = vi.hoisted(() => ({ platform: 'web', answer: { camera: 'granted', microphone: 'granted' } }))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    getPlatform: () => native.platform,
+    isNativePlatform: () => native.platform !== 'web',
+    isPluginAvailable: () => native.platform === 'ios'
+  },
+  registerPlugin: () => ({ getCapturePermission: async () => native.answer })
+}))
+
+import {
+  canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS
+} from '../utils/capturePermission'
+
+const SAFARI = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
+const CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36'
+const says = (state: string) => vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state } as PermissionStatus)
+const browser = (agent: string) => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+const MINUTE = 60_000
+/** The page looks once a minute while it is awake. */
+const awake = async (from: number, minutes: number) => {
+  let answer = await capturePermission(from)
+  for (let minute = 1; minute <= minutes; minute++) answer = await capturePermission(from + minute * MINUTE)
+  return answer
+}
+
+beforeEach(() => {
+  native.platform = 'web'
+  localStorage.clear()
+  forgetCaptureMemoryForTests()
+  browser(SAFARI)
+})
+
+describe('Safari and Home Screen apps', () => {
+  it('does not believe "granted" until a capture is longer ago than WebKit remembers it', async () => {
+    says('granted')
+    captureOpened()
+    expect(await capturePermission()).toBe('unsure')
+    captureClosed()
+    const closed = Date.now()
+    expect(await awake(closed, 10)).toBe('unsure')
+    expect(await awake(closed + 10 * MINUTE, 2)).toBe('ready')
+    // Proven: the next parent doesn't start the wait again.
+    captureOpened()
+    captureClosed()
+    expect(await capturePermission()).toBe('ready')
+  })
+
+  it('stops being ready when the permission is gone', async () => {
+    says('granted')
+    expect(await awake(Date.now(), 12)).toBe('ready')
+    says('prompt')
+    expect(await capturePermission()).toBe('ask')
+    captureOpened()
+    captureClosed()
+    expect(await capturePermission()).toBe('unsure')
+    says('denied')
+    expect(await capturePermission()).toBe('blocked')
+  })
+
+  it('does not count time asleep, or before a reload', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    await capturePermission(closed)
+    expect(await capturePermission(closed + 60 * MINUTE)).toBe('unsure')
+    forgetCaptureMemoryForTests()
+    expect(await capturePermission(closed + 120 * MINUTE)).toBe('unsure')
+    // The page went away while the camera was open.
+    captureOpened()
+    forgetCaptureMemoryForTests()
+    expect(await capturePermission(Date.now() + PERMISSION_LAPSES_MS)).toBe('unsure')
+  })
+
+  it('does not believe "granted" with no capture on record either', async () => {
+    says('granted')
+    expect(await capturePermission()).toBe('unsure')
+    expect(await awake(Date.now(), 10)).toBe('unsure')
+  })
+
+  it('starts the wait over when the page was hidden, however briefly', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    expect(await awake(closed, 10)).toBe('unsure')
+    captureWaitInterrupted()
+    expect(await awake(closed + 10.1 * MINUTE, 10)).toBe('unsure')
+    expect(await awake(closed + 20.1 * MINUTE, 2)).toBe('ready')
+  })
+
+  it('says how to make it last', () => {
+    expect(captureHelp('unsure')).toContain('Website Settings')
+    expect(captureHelp('ready')).toBeNull()
+  })
+})
+
+it('takes other browsers at their word', async () => {
+  browser(CHROME)
+  says('granted')
+  captureOpened()
+  captureClosed()
+  expect(await capturePermission()).toBe('ready')
+})
+
+it.each(['web', 'ios'])('remembers a refusal until both have opened, whatever the system says (%s)', async platform => {
+  native.platform = platform
+  native.answer = { camera: 'granted', microphone: 'granted' }
+  browser(CHROME)
+  says('granted')
+  captureRefused()
+  expect(await capturePermission()).toBe('blocked')
+  forgetCaptureMemoryForTests()
+  expect(await capturePermission()).toBe('blocked')
+  // The camera alone is not enough.
+  captureOpened()
+  captureClosed()
+  expect(await capturePermission()).toBe('blocked')
+  captureWorked()
+  expect(await capturePermission()).toBe('ready')
+})
+
+it('knows only what it saw when the browser cannot say', async () => {
+  vi.spyOn(navigator.permissions, 'query').mockRejectedValue(new TypeError('camera'))
+  expect(await capturePermission()).toBe('ask')
+  captureOpened()
+  expect(await capturePermission()).toBe('unsure')
+  captureRefused()
+  expect(await capturePermission()).toBe('blocked')
+})
+
+it('asks iOS itself in the app, whatever worked before', async () => {
+  native.platform = 'ios'
+  captureOpened()
+  captureClosed()
+  expect(await capturePermission()).toBe('ready')
+  native.answer = { camera: 'denied', microphone: 'granted' }
+  expect(await capturePermission()).toBe('blocked')
+  native.answer = { camera: 'granted', microphone: 'prompt' }
+  expect(await capturePermission()).toBe('ask')
+})
+
+it('knows of each device by itself whether trying again can ask anything', async () => {
+  const each = (camera: string, microphone: string) => vi.spyOn(navigator.permissions, 'query')
+    .mockImplementation(async ({ name }) => ({ state: name === 'camera' as PermissionName ? camera : microphone }) as PermissionStatus)
+  const quiet = async () => [await canOpenQuietly('video'), await canOpenQuietly('audio')]
+  browser(CHROME)
+  each('denied', 'granted')
+  expect(await quiet()).toEqual([false, true])
+  each('granted', 'prompt')
+  expect(await quiet()).toEqual([true, false])
+  // Safari says granted when it would ask.
+  browser(SAFARI)
+  each('granted', 'granted')
+  expect(await quiet()).toEqual([false, false])
+  native.platform = 'ios'
+  native.answer = { camera: 'denied', microphone: 'granted' }
+  expect(await quiet()).toEqual([false, true])
+})

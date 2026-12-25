@@ -139,8 +139,19 @@ export interface MediaTokenResponse {
 export interface Nursery {
   id: string
   displayName: string
-  /** Its camera device is in the room; null when that couldn't be checked. */
+  /** Its device is on and reachable now; null when that couldn't be checked. */
   online: boolean | null
+  /** When its device last proved it was there. Absent from older servers. */
+  lastSeenAt?: string | null
+  /** What its device says about its camera and microphone; null when it doesn't say. */
+  capture?: 'ready' | 'unsure' | 'ask' | 'blocked' | 'failed' | 'camera' | 'camera-blocked' | null
+}
+
+/** POST /nurseries/:id { identify } */
+export interface IdentifiedNursery {
+  shown: boolean
+  /** Why not. 'unknown': it couldn't be checked. 'old': its page is from before this existed. */
+  reason?: 'off' | 'unknown' | 'old'
 }
 
 export interface NurseryList {
