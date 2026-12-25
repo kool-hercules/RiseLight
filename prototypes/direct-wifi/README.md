@@ -42,10 +42,12 @@ About 10 minutes, in Safari, with nothing to install. The two devices and the Ma
 Run `node prototypes/direct-wifi/field/server.mjs`. It prints an address and a code, and saves a QR code as `.context/field-test/open-this.png`. On both devices:
 
 1. Scan the QR code, or type the address in Safari.
-2. Safari warns that the connection is not private, because the certificate was made on this Mac a moment ago. Tap **Show Details**, **visit this website**, then **Visit Website**. Nothing is installed, so there is nothing to remove afterwards.
+2. Safari warns that the connection is not private, because the certificate was made on this Mac a moment ago. Tap **Show Details**, **visit this website**, then **Visit Website**. Nothing is installed, so there is nothing to remove afterwards. If nothing happens, enter the address again in a new tab.
 3. Tap **This is the iPad** on the iPad and allow the camera and microphone. Then tap **This is the phone** on the phone, and follow it.
 
 The phone walks through five steps, most important first: is it working, lock the phone, leave the Wi-Fi, walk around, last questions. Both pages measure by themselves. Read a run with `node prototypes/direct-wifi/field/summary.mjs <run.jsonl>`.
+
+**If Safari won't go past the warning,** stop the server and run it with `--install`. It then uses port 17880, starting with a page that installs a test certificate and says how to remove it. The certificate is valid for one day and only for this Mac's address, and its signing key is deleted as soon as it is made. Both devices must use this address.
 
 **Stopping:** the last button on the phone, Ctrl+C, or by itself after 12 hours. The server answers only devices on this Wi-Fi that have the code, and sees no picture or sound.
 

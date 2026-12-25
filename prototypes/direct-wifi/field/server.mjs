@@ -3,7 +3,7 @@
 // messages along, and writes down what they measure. Sound and picture go from
 // one to the other and never through here. No LiveKit, database or internet.
 import { execFileSync } from 'node:child_process'
-import { randomInt, timingSafeEqual } from 'node:crypto'
+import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -32,7 +32,55 @@ const makeCertificate = host => {
   }
 }
 
-export const startFieldServer = async ({ port = 17870, results, code = String(randomInt(100_000, 1_000_000)), onStop = () => {} }) => {
+// Second way in, for when Safari won't go past its warning: a root to install
+// for a day. It may vouch only for this Mac's address, and its key is gone
+// before anyone can download it.
+const HOURS_TRUSTED = 24
+const makeInstallable = host => {
+  const dir = mkdtempSync(join(tmpdir(), 'direct-wifi-'))
+  const at = name => join(dir, name)
+  const run = (...args) => execFileSync('openssl', args, { stdio: 'pipe' })
+  const key = name => ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-sha256', '-keyout', at(name)]
+  try {
+    run('req', '-x509', ...key('root.key'), '-days', '1', '-subj', '/CN=Home Wi-Fi test (delete me)', '-out', at('root.pem'),
+      '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign',
+      '-addext', `nameConstraints=critical,permitted;IP:${host}/255.255.255.255,permitted;DNS:home-wifi-test.invalid,permitted;email:home-wifi-test.invalid`)
+    run('req', '-new', ...key('leaf.key'), '-subj', '/O=Home Wi-Fi test', '-out', at('leaf.csr'))
+    writeFileSync(at('ext'), `subjectAltName=IP:${host}\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n`)
+    run('x509', '-req', '-in', at('leaf.csr'), '-CA', at('root.pem'), '-CAkey', at('root.key'), '-CAcreateserial', '-days', '1', '-sha256', '-extfile', at('ext'), '-out', at('leaf.pem'))
+    rmSync(at('root.key'))
+    const root = readFileSync(at('root.pem'), 'utf8')
+    const id = randomUUID()
+    const profile = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>PayloadType</key><string>Configuration</string><key>PayloadVersion</key><integer>1</integer>
+<key>PayloadIdentifier</key><string>local.homewifitest</string><key>PayloadUUID</key><string>${id}</string>
+<key>PayloadDisplayName</key><string>Home Wi-Fi test (delete me)</string>
+<key>PayloadDescription</key><string>Lets Safari open the test page on this Mac without a warning. Works for one address only, for one day.</string>
+<key>PayloadRemovalDisallowed</key><false/>
+<key>RemovalDate</key><date>${new Date(Date.now() + HOURS_TRUSTED * HOURS).toISOString().replace(/\.\d+/, '')}</date>
+<key>PayloadContent</key><array><dict>
+<key>PayloadType</key><string>com.apple.security.root</string><key>PayloadVersion</key><integer>1</integer>
+<key>PayloadIdentifier</key><string>local.homewifitest.root</string><key>PayloadUUID</key><string>${randomUUID()}</string>
+<key>PayloadDisplayName</key><string>Home Wi-Fi test certificate</string>
+<key>PayloadContent</key><data>${root.replace(/-----[^-]+-----|\s/g, '')}</data>
+</dict></array></dict></plist>`
+    return { root, profile, tls: { key: readFileSync(at('leaf.key')), cert: readFileSync(at('leaf.pem'), 'utf8') + root } }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+const installPage = secureUrl => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Home Wi-Fi test</title>
+<body style="font:19px/1.45 system-ui;margin:24px auto;max-width:640px;padding:0 16px;background:#0b0f1a;color:#f4f6fb"><style>a.b{display:block;padding:16px;margin:12px 0;background:#3b6fe0;color:#fff;border-radius:14px;text-align:center;font-weight:600;text-decoration:none}li{margin:10px 0}</style>
+<h1 style="font-size:24px">Set up this device</h1><ol>
+<li><a class="b" href="/profile">Download the test profile</a>Tap <b>Allow</b>, then <b>Close</b>.</li>
+<li>Open the <b>Settings</b> app. Tap <b>Profile Downloaded</b> near the top, or General, then VPN &amp; Device Management. Tap <b>Install</b>, enter the passcode, and tap <b>Install</b> again.</li>
+<li>In Settings, go to <b>General, About, Certificate Trust Settings</b> (at the bottom). Turn on <b>Home Wi-Fi test (delete me)</b> and tap <b>Continue</b>.</li>
+<li>Come back here:<a class="b" href="${secureUrl}">Open the test</a></li></ol>
+<p><b>Afterwards, remove it:</b> Settings, General, VPN &amp; Device Management, <b>Home Wi-Fi test (delete me)</b>, <b>Remove Profile</b>.</p>`
+
+export const startFieldServer = async ({ install = false, port = install ? 17880 : 17870, results, code = String(randomInt(100_000, 1_000_000)), onStop = () => {} }) => {
   const host = lanAddress()
   const network = host.split('.').slice(0, 3).join('.')
   mkdirSync(results, { recursive: true })
@@ -81,6 +129,7 @@ export const startFieldServer = async ({ port = 17870, results, code = String(ra
     stop: () => { setTimeout(() => { close(); onStop() }, 300); return {} }
   }
 
+  const installable = install ? makeInstallable(host) : null
   // Who knocked, when, and what became of it: the first thing to read when a page won't open.
   const knocks = join(results, 'connections.txt')
   const knock = (socket, what) => appendFileSync(knocks, `${new Date().toLocaleTimeString()} ${socket?.remoteAddress ?? '?'} ${what}\n`)
@@ -88,7 +137,7 @@ export const startFieldServer = async ({ port = 17870, results, code = String(ra
   const local = socket => (socket.remoteAddress ?? '').replace('::ffff:', '').startsWith(`${network}.`)
   const elsewhere = page('Not on the same Wi-Fi', 'The Mac can see this device, but it is on another network. Turn off any VPN here, join the same Wi-Fi as the Mac (not the guest one), and reload.')
 
-  const secure = https.createServer(makeCertificate(host), async (request, response) => {
+  const secure = https.createServer(installable?.tls ?? makeCertificate(host), async (request, response) => {
     const reply = (status, body, type = 'application/json') => {
       response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' })
       response.end(body)
@@ -118,8 +167,18 @@ export const startFieldServer = async ({ port = 17870, results, code = String(ra
   // Typed without https://, an address means plain http, which a secure server
   // just hangs up on ("connection closed"). Send those to the right place.
   const plain = http.createServer((request, response) => {
-    knock(request.socket, `plain http ${request.url.split('?')[0]}, sent to https. ${request.headers['user-agent']}`)
+    knock(request.socket, `plain http ${request.url.split('?')[0]}, ${installable ? 'set-up page' : 'sent to https'}. ${request.headers['user-agent']}`)
     if (!local(request.socket)) { response.writeHead(403, { 'content-type': TYPES['.html'] }); return response.end(elsewhere) }
+    if (installable) {
+      const { pathname, search } = new URL(request.url, 'http://localhost')
+      if (pathname === '/profile') {
+        response.writeHead(200, { 'content-type': 'application/x-apple-aspen-config', 'content-disposition': 'attachment; filename="home-wifi-test.mobileconfig"', 'cache-control': 'no-store' })
+        return response.end(installable.profile)
+      }
+      const code = /^\?c=\d{6}$/.test(search) ? search : ''
+      response.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-store' })
+      return response.end(installPage(`https://${host}:${port}/${code}`))
+    }
     response.writeHead(302, { location: `https://${host}:${port}${request.url.startsWith('/') ? request.url : '/'}`, 'cache-control': 'no-store' })
     response.end()
   })
@@ -138,20 +197,21 @@ export const startFieldServer = async ({ port = 17870, results, code = String(ra
   })
   const close = () => { server.close(); for (const socket of sockets) socket.destroy() }
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
-  return { host, port, code, log, close, url: `https://${host}:${port}` }
+  return { host, port, code, log, close, root: installable?.root, url: `https://${host}:${port}` }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const results = process.argv[2] ?? join(root, '../../.context/field-test')
+  const install = process.argv.includes('--install')
+  const results = process.argv.slice(2).find(text => !text.startsWith('--')) ?? join(root, `../../.context/field-test${install ? '-install' : ''}`)
   const pidFile = join(results, 'server.pid')
   const end = why => { console.log(`Stopped: ${why}`); rmSync(pidFile, { force: true }); process.exit() }
-  const server = await startFieldServer({ results, code: process.env.FIELD_CODE, onStop: () => end('from the page') })
+  const server = await startFieldServer({ install, results, code: process.env.FIELD_CODE, onStop: () => end('from the page') })
   const { default: QRCode } = await import('qrcode')
   // Not "#code": after "Visit Website", iPhone Safari never loads an address with a # in it.
-  await QRCode.toFile(join(results, 'open-this.png'), `${server.url}/?c=${server.code}`, { width: 480, margin: 3 })
+  await QRCode.toFile(join(results, 'open-this.png'), `${install ? server.url.replace('https', 'http') : server.url}/?c=${server.code}`, { width: 480, margin: 3 })
   writeFileSync(pidFile, String(process.pid))
   writeFileSync(join(results, 'address.txt'), `${server.url}\n${server.code}\n${server.log}\n`)
-  console.log(`Address  ${server.url}\nCode     ${server.code}\nResults  ${server.log}\nStops by itself after 12 hours, or: kill ${process.pid}`)
+  console.log(`Address  ${install ? server.url.replace('https', 'http') : server.url}\nCode     ${server.code}\nResults  ${server.log}\nStops by itself after 12 hours, or: kill ${process.pid}`)
   setTimeout(() => { server.close(); end('12 hours are up') }, 12 * HOURS)
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { server.close(); end(signal) })
 }
