@@ -124,14 +124,15 @@ const idle = () => new Promise(resolve => setTimeout(resolve, 60))
 
 const mountNursery = async () => {
   let publisher!: ReturnType<typeof useMonitorPublisher>
-  mount(defineComponent({
+  const settings = ref({ monitorEnabled: true })
+  const wrapper = mount(defineComponent({
     setup() {
-      publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never)
+      publisher = useMonitorPublisher(settings as never)
       return () => null
     }
   }))
   await vi.waitFor(() => expect(liveKit.FakeRoom.last?.state).toBe('connected'))
-  return { publisher, room: liveKit.FakeRoom.last! }
+  return { publisher, room: liveKit.FakeRoom.last!, settings, wrapper }
 }
 
 /** What the light says. */
@@ -393,6 +394,37 @@ describe('camera permission on the nursery', () => {
       expect(publisher.error.value).toBeNull()
     })
 
+    describe('from a camera that always takes longer than the limit, after Allow is tapped', () => {
+      const slow = () => liveKit.module.createLocalVideoTrack.mockImplementation((() =>
+        new Promise(resolve => { setTimeout(() => { void opens().then(resolve) }, 11_000) })) as never)
+      const opened = () => liveKit.module.createLocalVideoTrack.mock.calls.length
+
+      it('is tried only a few times', async () => {
+        const { publisher } = await watch(true, 'prompt')
+        slow()
+        void publisher.allowCapture()
+        await pass(300_000)
+        expect(opened()).toBe(3)
+        // Another tap is another go.
+        void publisher.allowCapture()
+        await pass(1_000)
+        expect(opened()).toBe(4)
+        await pass(60_000)
+      })
+
+      it.each(['Monitor is switched off', 'the page is closed'])('is not tried again once %s', async how => {
+        const { publisher, settings, wrapper } = await watch(true, 'prompt')
+        slow()
+        void publisher.allowCapture()
+        await pass(5_000)
+        if (how === 'the page is closed') wrapper.unmount()
+        else settings.value = { monitorEnabled: false }
+        await pass(120_000)
+        expect(opened()).toBe(1)
+        expect(liveKit.module.createLocalAudioTrack).not.toHaveBeenCalled()
+      })
+    })
+
     it('is not asked again by itself while Safari says granted, which it also does when it would ask', async () => {
       const { room } = await watch(true, 'granted')
       held()
@@ -433,6 +465,22 @@ describe('camera permission on the nursery', () => {
       expect(track.stop).toHaveBeenCalled()
       expect(light(publisher)).toBe('Streaming')
     })
+  })
+
+  it('does not call the camera broken when only sending failed', async () => {
+    const { publisher, room } = await mountNursery()
+    room.localParticipant.publishTrack.mockRejectedValueOnce(new Error('connection lost'))
+    room.remoteParticipants.set(phone, {})
+    room.emit('join')
+    await vi.waitFor(() => expect(publisher.error.value).toBe('connection lost'))
+    expect(publisher.failed.value).toBe(false)
+    expect(light(publisher)).toBe('Not working')
+    // The parent gives up before it is tried again.
+    room.remoteParticipants.clear()
+    room.emit('leave')
+    await vi.waitFor(() => expect(publisher.error.value).toBeNull())
+    expect(publisher.failed.value).toBe(false)
+    expect(told(room)).not.toContain('failed')
   })
 
   it('tries again by itself after a passing refusal where the permission really lasts', async () => {

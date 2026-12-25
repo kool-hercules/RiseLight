@@ -342,9 +342,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!target || !stillWantsPublishing(target)) return
     error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start'
     state.value = 'error'
-    // Opened, but not sent. The devices' own failures are recorded already,
-    // and one that still waits for an answer isn't a failure.
-    if (unanswered.size === 0 && capture.value !== 'blocked') failed.value = true
+    // Not `failed`: the devices' own failures are recorded already, and this may
+    // be the network's.
     void retryCapture(cause)
   }
   // Every attempt that leaves both of them sending ends here.
@@ -656,16 +655,20 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   // Opens both for a moment while someone is here to tap Allow, then closes
   // them. If a parent is already waiting, it starts the picture instead. Someone
-  // slow to answer the first question still gets the second.
-  const allowCapture = (): Promise<void> => serial(async () => {
-    if (videoTrack && audioTrack) return
+  // slow to answer the first question still gets the second: `repeats` is one
+  // late answer for each. A device that is always this slow isn't tried forever.
+  const checkBoth = (repeats: number): Promise<void> => serial(async () => {
+    const wanted = (): boolean => !disposed && settings.value.monitorEnabled
+    if (!wanted() || (videoTrack && audioTrack)) return
+    const answered = (): void => { if (repeats > 0) void checkBoth(repeats - 1) }
     try {
       const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
       if (!videoTrack && !previewTrack) {
         await setNativeAudioMode('nursery')
-        ;(await openDevice('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack), allowCapture)).stop()
+        ;(await openDevice('video', () => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack), answered)).stop()
+        if (!wanted()) return released()
       }
-      if (!audioTrack) (await openDevice('audio', () => createLocalAudioTrack(audioOptions()), allowCapture)).stop()
+      if (!audioTrack) (await openDevice('audio', () => createLocalAudioTrack(audioOptions()), answered)).stop()
       captured()
       released()
       clearError()
@@ -676,6 +679,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     }
     await syncPublishingNow()
   }).catch(cause => { error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start' })
+  const allowCapture = (): Promise<void> => checkBoth(2)
 
   const previewCamera = (element: HTMLVideoElement): Promise<void> => serial(() => previewCameraNow(element))
   const stopCameraPreview = (): Promise<void> => serial(stopCameraPreviewNow)
