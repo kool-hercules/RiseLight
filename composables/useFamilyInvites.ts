@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, readonly, ref, watch } from 'vue'
 import type { CreatedFamilyInvite, CreateFamilyInvite, FamilyInvitesResponse } from '../types/monitor'
 import { cancelFamilyInvite, createFamilyInvite, decidePairing, getFamilyInvites, MonitorApiError } from '../utils/monitorApi'
+import { pollDelay } from '../utils/pollPace'
 import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
 
@@ -29,13 +30,14 @@ const messageOf = (cause: unknown, fallback: string): string => {
   return cause instanceof MonitorApiError && cause.status > 0 ? cause.message : fallback
 }
 
-/** While the family screen is open someone may be waiting beside you. */
+/** While the family screen is open someone may be waiting beside you. Slower once it has been left open. */
 export const OPEN_POLL_MS = 8_000
 /**
- * Behind the video, look rarely, and only while an invite is out: each look
- * wakes a database that otherwise sleeps (and costs nothing) all night.
+ * Behind the video this only feeds the badge that says someone is waiting for
+ * approval. So look rarely, and only while an invite is out: the page also
+ * looks when it is opened, and on coming back from sending the invite.
  */
-export const BACKGROUND_POLL_MS = 120_000
+export const BACKGROUND_POLL_MS = 10 * 60_000
 
 export const useFamilyInvites = () => {
   const credentials = useMonitorCredential()
@@ -132,6 +134,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
   const invites = useFamilyInvites()
   let timer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
+  let quickSince = Date.now()
 
   const stop = (): void => {
     if (timer) clearTimeout(timer)
@@ -143,7 +146,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
     timer = setTimeout(() => {
       if (options.open || invites.hasOpenInvite.value) void look()
       else next()
-    }, options.open ? OPEN_POLL_MS : BACKGROUND_POLL_MS)
+    }, options.open ? pollDelay(quickSince, OPEN_POLL_MS) : BACKGROUND_POLL_MS)
   }
   const look = async (): Promise<void> => {
     stop()
@@ -151,9 +154,16 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
     next()
   }
   const onVisibility = (): void => {
+    quickSince = Date.now()
     if (document.visibilityState === 'visible') void look()
     else stop()
   }
+  // An invite was just made, and whoever it is for may answer at once.
+  watch(invites.created, invite => {
+    if (!invite || disposed) return
+    quickSince = Date.now()
+    next()
+  })
   // The credential loads after mount, and changes when this phone joins or leaves.
   watch(useMonitorCredential().credential, credential => { if (credential && !disposed) void look() })
   onMounted(() => {

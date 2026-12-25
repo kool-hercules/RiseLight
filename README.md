@@ -97,6 +97,12 @@ the project) for the device registry, and LiveKit Cloud for encrypted realtime
 media and TURN. Neon is kept separate from Netlify so database usage can never
 count against Netlify's limits.
 
+Netlify's free plan allows 125,000 function calls a month and pauses the whole
+site beyond that, so nothing may ask the server often for long. While a phone
+shows several nurseries it asks for the list once a minute
+(`composables/useNurseries.ts`, one timer for the whole page), and a hidden page
+asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
+
 1. Create a free Neon project and set its pooled connection string as
    `DATABASE_URL` in Netlify (functions scope).
 2. Apply the schema: `DATABASE_URL=... npm run db:migrate` (safe to re-run;

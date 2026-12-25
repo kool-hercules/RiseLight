@@ -265,6 +265,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
         familyName: 'Our family',
         homeNurseryId: home.rooms[0].id,
         canManage: true,
+        accessEndsInSeconds: null,
         nurseries: [
           { id: home.rooms[0].id, displayName: 'Maya', online: true, lastSeenAt: expect.any(String), capture: 'blocked' },
           { id: home.rooms[1].id, displayName: 'Leo', online: false, lastSeenAt: null, capture: null },
@@ -286,7 +287,12 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
 
     it('shows a scoped member only their rooms, and a nursery device only its own', async () => {
       const home = await newFamily('Maya', 'Leo')
-      const sitter = await list(await addMember(home, 'sitter', [home.rooms[1]]))
+      const phone = await addMember(home, 'sitter', [home.rooms[1]])
+      expect((await list(phone)).accessEndsInSeconds).toBeNull()
+      await pool.query("update members set access_expires_at = now() + interval '1 hour' where id = $1", [phone.memberId])
+      const sitter = await list(phone)
+      expect(sitter.accessEndsInSeconds).toBeGreaterThan(3590)
+      expect(sitter.accessEndsInSeconds).toBeLessThanOrEqual(3600)
       expect(sitter.nurseries.map(room => room.displayName)).toEqual(['Leo'])
       expect(sitter.canManage).toBe(false)
       expect((await list(home.rooms[0].camera)).nurseries.map(room => room.displayName)).toEqual(['Maya'])

@@ -4,6 +4,7 @@ import type { Settings } from '../../types'
 import type { MonitorConnectionState } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { DEFAULT_SECTION, SETTINGS_SECTIONS, sectionSummaries, type SettingsSectionId } from '../../utils/settingsSections'
+import { pollDelay } from '../../utils/pollPace'
 import type { NurseryStatus } from '../../utils/nurseryStatus'
 import SettingsIcon from './SettingsIcon.vue'
 import bunnyThumb from '../../assets/settings/bunny-thumb.webp'
@@ -91,14 +92,21 @@ const onEscape = (event: KeyboardEvent): void => {
 // section. Poll only while someone may be joining: an unexpired invitation is
 // on screen or a request awaits approval. Otherwise every tick would wake the
 // database and query LiveKit for nothing.
+// A request from an invite sent by phone can wait all day: slow down after a while.
 let poll: ReturnType<typeof setInterval> | null = null
+let askedAt = 0
+let waitingSince = Date.now()
+watch(() => family.pending.value.map(request => request.id).join(), () => { waitingSince = Date.now() })
 onMounted(async () => {
   shell.value?.focus({ preventScroll: true })
   await family.loadCredential()
   await family.refresh()
   poll = setInterval(() => {
     const inviteOpen = Boolean(family.invite.value && !family.inviteExpired.value)
-    if (inviteOpen || family.pending.value.length > 0) void family.refresh()
+    if (document.visibilityState !== 'visible' || !(inviteOpen || family.pending.value.length > 0)) return
+    if (!inviteOpen && Date.now() - askedAt < pollDelay(waitingSince, 0)) return
+    askedAt = Date.now()
+    void family.refresh()
   }, 5000)
 })
 onBeforeUnmount(() => {

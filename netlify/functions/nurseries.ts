@@ -142,6 +142,10 @@ export default endpoint(async (request, context) => {
     // Null once it was removed, or is no longer theirs to watch.
     homeNurseryId: nurseries.find(nursery => nursery.home)?.id ?? null,
     canManage: can(auth.actor, 'nursery.manage'),
+    // A duration, because the phone's clock may be wrong.
+    accessEndsInSeconds: auth.member?.access_expires_at
+      ? Math.max(0, Math.ceil((Date.parse(auth.member.access_expires_at) - Date.now()) / 1000))
+      : null,
     nurseries: nurseries.map(nursery => ({
       id: nursery.id,
       displayName: nursery.display_name,

@@ -375,7 +375,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (!list.nurseries.some(nursery => nursery.id === id)) void connect()
   })
 
-  // The list is asked for every half minute, so it can hear before this
+  // The list is asked for every minute, so it can hear before this
   // connection does that the phone's access has ended.
   watch(() => nurseries.refusal.value, refusal => {
     if (!refusal || refusal.deviceId !== credentials.credential.value?.deviceId) return

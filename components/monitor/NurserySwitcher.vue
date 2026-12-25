@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
-import { useNurseries } from '../../composables/useNurseries'
+import { REFRESH_MS, useNurseries, useNurseriesRefresh } from '../../composables/useNurseries'
 import { isReady, presenceLabel } from '../../utils/nurseryStatus'
 import type { PictureState } from '../../utils/pictureEvidence'
 
@@ -22,8 +22,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ switch: [nursery: Pick<Nursery, 'id' | 'displayName'>] }>()
 
-const REFRESH_MS = 30_000
-
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
 const visible = computed(() => rooms.value.length > 1 || (props.unavailable && rooms.value.length > 0))
@@ -42,14 +40,6 @@ const currentStatus = computed(() => {
 const statusOf = (room: Nursery): string | null =>
   isCurrent(room) ? currentStatus.value : presenceLabel(room, nurseries.stale.value)
 
-// Best effort: the connection itself says when a room is gone.
-const refresh = (): void => {
-  if (document.visibilityState === 'visible') void nurseries.refresh(props.credential as DeviceCredential | null).catch(() => undefined)
-}
-// "Off" must not be left over from before: check again whenever a room
-// comes up or changes, as well as on the timer.
-watch([() => props.currentId, live], refresh)
-
 // Keep the current room's button on screen when the row scrolls.
 const row = ref<HTMLElement | null>(null)
 watch([() => props.currentId, visible], () => {
@@ -65,23 +55,10 @@ const missing = computed(() => Boolean(props.currentId) && !props.unavailable &&
 // And while waiting for a picture, to say whether that nursery is even on.
 const waiting = computed(() => props.state === 'connected' && !props.videoAvailable)
 const polls = computed(() => !nurseries.list.value || visible.value || missing.value || waiting.value)
-let timer: ReturnType<typeof setInterval> | null = null
-const stopTimer = (): void => {
-  if (timer) clearInterval(timer)
-  timer = null
-}
-onMounted(() => {
-  refresh()
-  watch(polls, wanted => {
-    stopTimer()
-    if (wanted) timer = setInterval(refresh, REFRESH_MS)
-  }, { immediate: true })
-  document.addEventListener('visibilitychange', refresh)
-})
-onBeforeUnmount(() => {
-  stopTimer()
-  document.removeEventListener('visibilitychange', refresh)
-})
+const refresh = useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => polls.value ? REFRESH_MS : null)
+// "Off" must not be left over from before: check again whenever a room
+// comes up or changes, as well as on the timer.
+watch([() => props.currentId, live], refresh)
 </script>
 
 <template>
