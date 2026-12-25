@@ -1,26 +1,59 @@
 # Connection service
 
-A small Cloudflare Worker that a nursery iPad keeps a light WebSocket to, so it
-can leave LiveKit (which bills for connected time) while nobody watches and
-still be called back at once. It never carries sound or picture.
+A small Cloudflare Worker that a nursery iPad and its phones keep a light
+WebSocket to. It lets the iPad leave LiveKit (which bills for connected time)
+while nobody watches and still be called back at once, and it lets a phone and
+the iPad set up a direct stream on the home Wi-Fi. It never carries sound or
+picture. Nothing in the apps uses it yet.
 
 **The rule: an iPad may be out of LiveKit only while it has fresh proof that the
 service can reach it.** On any doubt it joins LiveKit by itself.
 
 - `src/index.ts` checks every request. A stranger's never reaches an object.
 - `src/nurseryConnection.ts` is one Durable Object per nursery: the iPad's
-  socket and at most one open wake.
+  socket, its phones' sockets and at most one open wake.
 - `../../utils/connectionProtocol.ts` has the messages and signatures, shared
   with the site.
 - `../../netlify/functions/_lib/connection.ts` is our server's side.
 
 | Request | From | Does |
 |---|---|---|
-| `GET /v1/nurseries/:id/socket` | iPad, with a ticket | Opens its socket |
+| `GET /v1/nurseries/:id/socket` | iPad or phone, with a ticket | Opens its socket |
 | `POST /v1/nurseries/:id/wake` | Our server | Calls the iPad to LiveKit; repeated until it answers |
 | `POST /v1/nurseries/:id/check` | Our server | Sends the iPad `checked`, proving a wake would arrive |
-| `POST /v1/nurseries/:id/access-changed` | Our server | Closes the socket, refuses older tickets |
-| `GET /v1/nurseries/:id` | Our server | `{ connectedDevice, asleep }` |
+| `POST /v1/nurseries/:id/access-changed` | Our server | Closes the sockets, refuses older tickets and grants |
+| `GET /v1/nurseries/:id` | Our server | `{ connectedDevice, asleep }`, about the iPad only |
+
+Every message is in `connectionProtocol.ts`. The service names each sender from
+its ticket. A phone's messages reach only the iPad, and the iPad's answer only the
+phone that offered that session.
+
+**Permission to stream is not the service's to give.** Our server signs a grant for
+one device and its certificate, and the phone and the iPad each check the
+other's. The service turns away offers whose grant can't be right.
+
+**What is kept:** nursery and device IDs with each open socket; the open wake; the
+time of the last access change; used tickets, for two minutes. 13 hours after the
+last of these, with nobody connected, all of it is deleted. No names, session
+descriptions or grants are stored, and nothing is logged.
+
+## What it adds in Netlify calls
+
+Per hour, for a family that is switched on. For any other family it adds none.
+
+| Call | How often |
+|---|---|
+| `/connection-ticket`, iPad | Once every 12 hours, and once per reconnection or access change. Brings its first grant and the list of allowed phones too |
+| `/connection-ticket`, phone | Once per opening of the live view, then as above. Brings its first grant too |
+| `/direct-grant` | None while connected, if renewed only as a grant nears its end (12 hours) |
+| `/direct-access` | None: the list comes with the ticket |
+| `/connection-check` | 30 while the iPad is out of LiveKit (every 2 minutes), otherwise none |
+| `need-livekit`, offers, answers | None: they go through the service |
+| Retried wakes, access changes | None: made by calls that happen anyway, after their response |
+
+An iPad that sleeps all day and night therefore costs about 22,000 calls in 30
+days, nearly all of them checks. The limit on Netlify's free plan is 125,000 for
+the whole site.
 
 ## Working on it
 
@@ -33,8 +66,9 @@ npm ci
 npm run typecheck
 npm test             # every rule
 npm run test:live    # real sockets; kills the service and starts it again; key delivery
+npm run test:browsers  # by hand, not in CI: WebKit and Chromium connect directly
 ```
 
-`npm run keys` prints a new key pair. The public half belongs to this service
-(`CONNECTION_PUBLIC_KEY`), the private half only to Netlify
+`npm run keys` prints a new key pair for local use. The public half belongs to this
+service (`CONNECTION_PUBLIC_KEY`, or any name that starts with it), the private half only to Netlify
 (`CONNECTION_SIGNING_KEY`). Putting it online: [HOSTING.md](HOSTING.md).
