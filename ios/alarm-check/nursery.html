@@ -25,14 +25,32 @@ RTCPeerConnection.prototype.addTransceiver = function (track, init = {}) {
   return addTransceiver.call(this, track, { ...init, sendEncodings: encodings })
 }
 
+/** A picture that moves: the room's name and the time. */
+const drawn = name => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 })
+  const context = canvas.getContext('2d')
+  setInterval(() => {
+    context.fillStyle = '#2b3448'
+    context.fillRect(0, 0, 1280, 720)
+    context.fillStyle = '#c9d3e6'
+    context.font = '80px sans-serif'
+    context.textAlign = 'center'
+    context.fillText(name, 640, 340)
+    context.fillText(new Date().toLocaleTimeString(), 640, 450)
+  }, 66)
+  return canvas.captureStream(15).getVideoTracks()[0]
+}
+
 let room
+let picture
+let saying
 // Not kept: LiveKit replaces the publication when it reconnects.
 const current = () => room.localParticipant.getTrackPublication(Track.Source.Microphone)
 
 window.nursery = {
   // capture: the browser's (fake) microphone through its real audio processing,
   // with the app's constraints, instead of the worklet.
-  async start({ url, token, dtx, capture }) {
+  async start({ url, token, dtx, capture, video }) {
     let track
     if (capture) {
       track = await createLocalAudioTrack({ echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 })
@@ -50,6 +68,20 @@ window.nursery = {
     room = new Room({ adaptiveStream: true, dynacast: true })
     await room.connect(url, token, { autoSubscribe: false })
     await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone, dtx })
+    if (video) await this.showPicture(video)
+  },
+  /** The picture comes after the sound, and may go without it. */
+  async showPicture(name) {
+    if (picture) await room.localParticipant.unpublishTrack(picture)
+    picture = name ? drawn(name) : null
+    if (picture) await room.localParticipant.publishTrack(picture, { source: Track.Source.Camera })
+  },
+  /** What is wrong with it, repeated as the real one does. Null: nothing any more. */
+  say(capture) {
+    clearInterval(saying)
+    const send = value => room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ capture: value })), { reliable: true, topic: 'riselight-capture' })
+    send(capture ?? 'ready')
+    saying = capture ? setInterval(() => send(capture), 3000) : undefined
   },
   /** dBFS RMS, or null for a dead microphone (zeros). */
   setLevel: dBFS => level.postMessage(dBFS === null ? 0 : 10 ** (dBFS / 20)),

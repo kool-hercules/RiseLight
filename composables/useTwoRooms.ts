@@ -1,16 +1,21 @@
 import { readonly, ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import type { NurseryChoice } from './useNurseries'
+import { usesNativeMonitorAudio } from '../utils/nativeMonitorAudio'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 /**
- * THE SWITCH for watching two rooms in the iPhone and Android apps. The iPhone
- * app's native audio and drop alarm follow one room, so a second one on screen
- * would have no alarm. Turn it on in the change that makes them handle two.
+ * THE SWITCH for watching two rooms in the apps. The iPhone app's native audio
+ * gives each room an alarm of its own. The Android app has no native audio, so
+ * nothing there would watch either room once the screen is off.
  */
-export const TWO_ROOMS_IN_APPS = false
+export const TWO_ROOMS_IN_APPS: Readonly<Record<string, boolean>> = { ios: true, android: false }
 
-export const twoRoomsAvailable = (): boolean => TWO_ROOMS_IN_APPS || Capacitor.getPlatform() === 'web'
+export const twoRoomsAvailable = (): boolean => {
+  const platform = Capacitor.getPlatform()
+  if (platform === 'web') return true
+  return TWO_ROOMS_IN_APPS[platform] === true && usesNativeMonitorAudio()
+}
 
 export const TWO_ROOMS_STORAGE_KEY = 'riselight-monitor-two-rooms-v1'
 

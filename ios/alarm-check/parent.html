@@ -13,6 +13,7 @@ const post = (path, body) => fetch(`SERVER${path}`, { method: 'POST', body: JSON
 let last = ''
 const loop = async (work, pause) => { for (;;) { try { await work() } catch (error) { console.log('check:', error?.message ?? JSON.stringify(error)) } await new Promise(r => setTimeout(r, pause)) } }
 loop(async () => {
+  if (Object.keys(rooms).length) return
   const status = await call('getStatus')
   document.body.className = status.alerting ? 'bad' : ''
   headline.textContent = status.alerting ? 'ALARM' : status.nurseryPresent ? 'Hearing the nursery' : 'Not hearing the nursery'
@@ -20,7 +21,28 @@ loop(async () => {
   detail.textContent = text
   if (text !== last) { await post('/status', status); last = text }
 }, 200)
+// Rooms next to each other are only reported as they change.
+const rooms = {}
+let sent = Promise.resolve()
+const heard = status => {
+  if (!status.alongside) return
+  // The last word about a room that ended may come after going back to one.
+  if (status.state === 'stopped') delete rooms[status.nurseryId]
+  else rooms[status.nurseryId] = status
+  const all = Object.values(rooms)
+  document.body.className = all.some(room => room.alerting) ? 'bad' : ''
+  headline.innerHTML = all.map(room => `${room.nurseryName}: ${room.alerting ? 'ALARM' : room.heard ? 'heard' : 'not heard'}`).join('<br>')
+  detail.textContent = JSON.stringify(all, null, 1)
+  // One after the other, or they could overtake each other.
+  sent = sent.then(() => post('/status', status)).catch(() => {})
+}
+Capacitor.nativeCallback('MonitorAudio', 'addListener', { eventName: 'statusChange' }, heard)
 loop(async () => {
-  for (const { method, options } of await post('/commands', {})) await call(method, options)
+  for (const { method, options } of await post('/commands', {})) {
+    // Back to one room, which is asked about above.
+    if (method === 'start' && !options.alongside) for (const id of Object.keys(rooms)) delete rooms[id]
+    const status = await call(method, options)
+    if (status?.alongside) heard(status)
+  }
 }, 200)
 </script>

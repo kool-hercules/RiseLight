@@ -57,6 +57,21 @@ export type SoundChoice = 'both' | string
 
 export const isChosen = (choice: SoundChoice, roomId: string): boolean => choice === 'both' || choice === roomId
 
+/** What a room on screen tells the page around it. */
+export interface RoomReport {
+  playing: boolean
+  checked: boolean
+  /** A tap is needed before it can be heard. */
+  blocked: boolean
+  /** iPhone app: native audio isn't listening to it at all. */
+  stopped: boolean
+  gone: boolean
+  /** iPhone app: its warnings can't reach a locked phone. */
+  notificationsOff: boolean
+  /** The browser's own alarm, for a room on the home Wi-Fi. Always off in the iPhone app, whose alarm is native. */
+  alarm: 'off' | 'ready' | 'blocked'
+}
+
 export interface RoomHeard {
   name: string
   chosen: boolean

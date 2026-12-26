@@ -3,8 +3,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
-import { hearingSummary, isChosen, type SoundChoice } from '../../utils/roomStatus'
+import { hearingSummary, isChosen, type RoomReport, type SoundChoice } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
+import { NOTIFICATIONS_OFF } from '../../utils/nativeMonitorAudio'
 import RoomTile from './RoomTile.vue'
 
 // Two rooms at once: stacked in portrait, side by side in landscape. Each tile
@@ -14,6 +15,10 @@ const props = defineProps<{
   credential: DeviceCredential | null
   rooms: readonly [NurseryChoice, NurseryChoice]
   boost: ListenBoost
+  /** iPhone app: sound and alarms are native, so they don't need this page. */
+  nativeAudio?: boolean
+  /** iPhone app: they go on with the phone locked. */
+  backgroundSound?: boolean
   pictureFilter?: string
   /** The browser won't keep the screen on. */
   screenMaySleep?: boolean
@@ -36,7 +41,7 @@ const sizeOf = (room: NurseryChoice) => !large.value ? 'half' : large.value === 
 
 // Not kept across reloads: a room silenced yesterday must not look quiet today.
 const sound = ref<SoundChoice>('both')
-const heard = reactive<Record<string, { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' }>>({})
+const heard = reactive<Record<string, RoomReport>>({})
 const report = computed(() => props.rooms.map(room => ({
   name: nameOf(room),
   chosen: isChosen(sound.value, room.id),
@@ -44,7 +49,8 @@ const report = computed(() => props.rooms.map(room => ({
   checked: heard[room.id]?.checked ?? false,
   blocked: heard[room.id]?.blocked ?? false
 })))
-const blocked = computed(() => report.value.some(room => room.chosen && room.blocked))
+const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
+const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
 const summary = computed(() => hearingSummary(report.value))
@@ -52,6 +58,8 @@ const summary = computed(() => hearingSummary(report.value))
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
 // Straight from the tap, while the browser still counts it as one.
 const enableAudio = (): void => { for (const tile of tiles.value) void tile.enableAudio() }
+// Native sound was stopped for every room, and is wanted after all.
+defineExpose({ listenAgain: enableAudio })
 const choose = (choice: SoundChoice): void => {
   sound.value = choice
   enableAudio()
@@ -92,6 +100,7 @@ useNurseriesRefresh(() => props.credential)
         :last-seen-at="listed(room)?.lastSeenAt"
         :chosen="isChosen(sound, room.id)"
         :boost="boost"
+        :background-sound="backgroundSound"
         :picture-filter="pictureFilter"
         :size="sizeOf(room)"
         :others="others"
@@ -115,7 +124,13 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
-      <p class="two-rooms__note">
+      <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
+      <p v-if="nativeAudio" class="two-rooms__note">
+        {{ backgroundSound
+          ? 'Both rooms keep playing, each with its own alarm, when you leave the app or lock your phone.'
+          : 'Background sound is off: both rooms are watched only while RiseLight is open.' }}
+      </p>
+      <p v-else class="two-rooms__note">
         Both rooms are watched only while this page is open on your screen.
         <template v-if="alarms.some(alarm => alarm !== 'off')">The alarm can ring only then, and does for a room you aren't hearing too.</template>
         <strong v-if="screenMaySleep">This phone may turn its screen off by itself.</strong>

@@ -28,6 +28,8 @@ public struct SoundEvidence: Equatable {
     private var received: [String: UInt64] = [:]
     private var lastArrival: TimeInterval?
     private var lastLiveSound: TimeInterval?
+    /// Since when everything that arrived was decoded, and was digital silence.
+    private var silentSince: TimeInterval?
 
     public init() {}
 
@@ -44,7 +46,17 @@ public struct SoundEvidence: Equatable {
             self.received[stream] = bytes
         }
         // Without arriving audio the level is only what the decoder made up.
-        if let level, level > Self.microphoneFloor, isArriving(now: now) { lastLiveSound = now }
+        // And without decoding (a call stops it) nothing is known of the microphone.
+        guard let level, isArriving(now: now) else {
+            silentSince = nil
+            return
+        }
+        if level > Self.microphoneFloor {
+            lastLiveSound = now
+            silentSince = nil
+        } else if silentSince == nil {
+            silentSince = now
+        }
     }
 
     public func isArriving(now: TimeInterval) -> Bool {
@@ -53,6 +65,13 @@ public struct SoundEvidence: Equatable {
 
     public func isMicrophoneAlive(now: TimeInterval) -> Bool {
         lastLiveSound.map { now - $0 <= Self.microphoneWindow } ?? false
+    }
+
+    /// Only digital silence has arrived for long enough to call the microphone
+    /// dead. Unlike `!isMicrophoneAlive`, not true of one that is unknown.
+    public func isMicrophoneSilent(now: TimeInterval) -> Bool {
+        guard isArriving(now: now), !isMicrophoneAlive(now: now), let silentSince else { return false }
+        return now - silentSince >= Self.microphoneWindow
     }
 
     /// A new connection has to prove itself afresh.

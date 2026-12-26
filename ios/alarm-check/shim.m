@@ -2,6 +2,8 @@
 // unchanged.
 #import <AVFAudio/AVFAudio.h>
 #import <Foundation/Foundation.h>
+#import <UserNotifications/UserNotifications.h>
+#import <netinet/in.h>
 #import <objc/runtime.h>
 #import <sys/socket.h>
 #import <unistd.h>
@@ -10,14 +12,25 @@
 // vanish. ICE, DTLS, RTCP and signaling still get through, so everything stays
 // connected and subscribed. While the same name with "-udp" exists, everything
 // over UDP vanishes: a network that lets nothing but signaling through. TCP is
-// read with recv(), which this leaves alone.
+// read with recv(), which this leaves alone. With "-udp-<port>", only what comes
+// from that port: each room's LiveKit server has its own.
 static const char *dropFlag, *udpFlag;
 
-static BOOL dropped(int fd, const uint8_t *packet, ssize_t length) {
+static int portOf(const struct sockaddr *from) {
+    if (!from) return 0;
+    if (from->sa_family == AF_INET) return ntohs(((const struct sockaddr_in *)from)->sin_port);
+    if (from->sa_family == AF_INET6) return ntohs(((const struct sockaddr_in6 *)from)->sin6_port);
+    return 0;
+}
+
+static BOOL dropped(int fd, const uint8_t *packet, ssize_t length, const struct sockaddr *from) {
     int type = 0;
     socklen_t size = sizeof type;
     if (!dropFlag || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_DGRAM) return NO;
     if (access(udpFlag, F_OK) == 0) return YES;
+    char room[1024];
+    snprintf(room, sizeof room, "%s-%d", udpFlag, portOf(from));
+    if (access(room, F_OK) == 0) return YES;
     // RTP version 2 and not RTCP (RFC 5761).
     if (length < 12 || packet[0] >> 6 != 2 || (packet[1] >= 192 && packet[1] <= 223)) return NO;
     return access(dropFlag, F_OK) == 0;
@@ -37,7 +50,7 @@ static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
         message->msg_namelen = nameLength;
         message->msg_controllen = controlLength;
         ssize_t length = recvmsg(fd, message, flags);
-        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length)) return length;
+        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length, message->msg_name)) return length;
     }
 }
 
@@ -67,8 +80,89 @@ __attribute__((constructor)) static void simulateCalls(void) {
     dispatch_resume(timer);
 }
 
-// 3. With a VPN on the Mac,
-// WebRTC in a simulator offers nothing but the VPN's address, which can't reach
+// 3. Notifications posted and taken down, and the alarm's sound going on and off,
+// are written to the same name with "-log", one JSON object a line.
+static void note(NSDictionary *event) {
+    NSString *path = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-log"];
+    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:event options:0 error:nil] mutableCopy];
+    [line appendBytes:"\n" length:1];
+    FILE *file = fopen(path.fileSystemRepresentation, "a");
+    if (!file) return;
+    fwrite(line.bytes, 1, line.length, file);
+    fclose(file);
+}
+
+static void replace(Class class, SEL selector, id (^make)(IMP original)) {
+    Method method = class_getInstanceMethod(class, selector);
+    if (!method) { NSLog(@"alarm-check: no %@", NSStringFromSelector(selector)); return; }
+    method_setImplementation(method, imp_implementationWithBlock(make(method_getImplementation(method))));
+}
+
+static NSHashTable *engines;
+
+__attribute__((constructor)) static void follow(void) {
+    if (!getenv("ALARM_CHECK_DROP")) return;
+    Class center = UNUserNotificationCenter.class;
+    SEL add = @selector(addNotificationRequest:withCompletionHandler:);
+    replace(center, add, ^id(IMP original) { return (id)^(id self, UNNotificationRequest *request, id done) {
+        note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil)});
+        ((void (*)(id, SEL, id, id))original)(self, add, request, done);
+    }; });
+    SEL removal = @selector(removeDeliveredNotificationsWithIdentifiers:);
+    replace(center, removal, ^id(IMP original) { return (id)^(id self, NSArray *ids) {
+        for (NSString *name in ids) note(@{@"removed": name});
+        ((void (*)(id, SEL, id))original)(self, removal, ids);
+    }; });
+    // Its question would cover the app. With ALARM_CHECK_DELIVER notifications are
+    // allowed without one, but quietly, which the app reports as turned off.
+    SEL ask = @selector(requestAuthorizationWithOptions:completionHandler:);
+    replace(center, ask, ^id(IMP original) { return (id)^(id self, NSUInteger options, void (^done)(BOOL, NSError *)) {
+        if (getenv("ALARM_CHECK_DELIVER")) ((void (*)(id, SEL, NSUInteger, id))original)(self, ask, options | UNAuthorizationOptionProvisional, done);
+        else done(YES, nil);
+    }; });
+    // The other player loops one second of silence.
+    for (NSString *name in @[@"play", @"stop"]) {
+        SEL selector = NSSelectorFromString(name);
+        replace(AVAudioPlayer.class, selector, ^id(IMP original) { return (id)^BOOL(AVAudioPlayer *self) {
+            if (self.duration > 1.1) note(@{@"alarm": name});
+            return ((BOOL (*)(id, SEL))original)(self, selector);
+        }; });
+    }
+    // 4. The same name with "-engine" stops the engine that plays every room, once.
+    engines = [NSHashTable weakObjectsHashTable];
+    SEL start = @selector(startAndReturnError:);
+    replace(AVAudioEngine.class, start, ^id(IMP original) { return (id)^BOOL(id self, NSError **error) {
+        @synchronized (engines) { [engines addObject:self]; }
+        return ((BOOL (*)(id, SEL, NSError **))original)(self, start, error);
+    }; });
+    static dispatch_source_t timer;
+    NSString *flag = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-engine"];
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        if (unlink(flag.fileSystemRepresentation) != 0) return;
+        @synchronized (engines) {
+            for (AVAudioEngine *engine in engines) if (engine.isRunning) { [engine stop]; note(@{@"engine": @"stopped"}); }
+        }
+    });
+    dispatch_resume(timer);
+}
+
+// 5. With ALARM_CHECK_DELIVER: once a second, what iOS itself says is on the Lock Screen.
+__attribute__((constructor)) static void deliver(void) {
+    static dispatch_source_t timer;
+    if (!getenv("ALARM_CHECK_DELIVER") || !getenv("ALARM_CHECK_DROP")) return;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        [UNUserNotificationCenter.currentNotificationCenter getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *up) {
+            note(@{@"delivered": [up valueForKeyPath:@"request.identifier"]});
+        }];
+    });
+    dispatch_resume(timer);
+}
+
+// 6. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
 // a server on the same Mac. This tells it to leave the VPN out.
 
 @interface NSObject (FactoryOptions)

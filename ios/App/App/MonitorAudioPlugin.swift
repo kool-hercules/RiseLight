@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Capacitor
+import WebKit
 
 /// JS bridge for the parent's native nursery audio (utils/nativeMonitorAudio.ts).
 @objc(MonitorAudioPlugin)
@@ -17,7 +18,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelScheduled", returnType: CAPPluginReturnPromise)
     ]
 
     private var controller: NurseryAudioController?
@@ -27,6 +29,17 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     /// pair of audio-mode calls could land in the wrong order.)
     private func onMain(_ work: @escaping @MainActor () -> Void) {
         DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+    }
+
+    /// Refuses every embedded frame that isn't the app's own. It has none, and
+    /// Safari's check for fraudulent websites is off (MainViewController). For
+    /// everything else, links and invitations included, Capacitor decides: it
+    /// opens other sites in Safari.
+    public override func shouldOverrideLoad(_ navigationAction: WKNavigationAction) -> NSNumber? {
+        guard let frame = navigationAction.targetFrame, !frame.isMainFrame else { return nil }
+        let url = navigationAction.request.url
+        let own = bridge?.config.localURL
+        return own != nil && url?.scheme == own?.scheme && url?.host == own?.host ? nil : true
     }
 
     @MainActor
@@ -51,26 +64,34 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let nurseryId = call.getString("nurseryId")
         let nurseryName = call.getString("nurseryName")
         let muted = call.getBool("muted")
+        let account = MonitorAccount(apiBase: apiBase, deviceId: deviceId, secret: secret)
+        guard call.getBool("alongside") == true else {
+            onMain { [self] in
+                call.resolve(sharedController().start(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted).dictionary)
+            }
+            return
+        }
+        guard let nurseryId else {
+            call.reject("nurseryId is required alongside another room")
+            return
+        }
         onMain { [self] in
-            let controller = sharedController()
-            controller.start(
-                apiBase: apiBase, deviceId: deviceId, secret: secret,
-                nurseryId: nurseryId, nurseryName: nurseryName, muted: muted
-            )
-            call.resolve(controller.status.dictionary)
+            call.resolve(sharedController().startAlongside(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted ?? false).dictionary)
         }
     }
 
     @objc func stop(_ call: CAPPluginCall) {
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            controller?.stop()
+            if let nurseryId { controller?.stopAlongside(nurseryId) } else { controller?.stop() }
             call.resolve()
         }
     }
 
     @objc func recheck(_ call: CAPPluginCall) {
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            controller?.recheck()
+            controller?.recheck(nurseryId)
             call.resolve()
         }
     }
@@ -89,8 +110,9 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func setMuted(_ call: CAPPluginCall) {
         let muted = call.getBool("muted") ?? false
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            sharedController().setMuted(muted)
+            sharedController().setMuted(muted, for: nurseryId)
             call.resolve()
         }
     }
@@ -120,6 +142,17 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func getStatus(_ call: CAPPluginCall) {
         onMain { [self] in
             call.resolve(sharedController().status.dictionary)
+        }
+    }
+
+    /// LocalNotifications.cancel for the night light, which opens the app. That
+    /// one waits for the notification service on the queue every plugin call goes
+    /// through, so a slow service would keep the monitor from starting.
+    @objc func cancelScheduled(_ call: CAPPluginCall) {
+        let ids = (call.getArray("ids") ?? []).compactMap { ($0 as? NSNumber)?.stringValue }
+        NurseryAudioController.notifications { center in
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            call.resolve()
         }
     }
 

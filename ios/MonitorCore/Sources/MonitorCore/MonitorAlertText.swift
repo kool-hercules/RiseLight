@@ -7,6 +7,13 @@ public struct MonitorAlertText: Equatable {
     public let title: String
     public let body: String
 
+    /// How a warning about all of these rooms at once names them; nil without names.
+    public static func names(_ rooms: [String?]) -> String? {
+        let named = rooms.compactMap { $0 }
+        guard let last = named.last else { return nil }
+        return named.count == 1 ? last : "\(named.dropLast().joined(separator: ", ")) and \(last)"
+    }
+
     /// The nursery or the connection has been gone for 30 seconds.
     public static func lost(room: String?, connected: Bool) -> MonitorAlertText {
         guard let room else {
@@ -50,10 +57,11 @@ public struct MonitorAlertText: Equatable {
     }
 
     /// The family removed this nursery; the phone may still watch others.
-    public static func nurseryRemoved(room: String?) -> MonitorAlertText {
+    /// `stillListening` names the rooms this phone goes on with.
+    public static func nurseryRemoved(room: String?, stillListening: String? = nil) -> MonitorAlertText {
         MonitorAlertText(
             title: room.map { "\($0) was removed" } ?? "Nursery removed",
-            body: "Your family removed \(room ?? "this nursery") from RiseLight, so this phone is not listening to any room. Open RiseLight to choose another."
+            body: stillListening.map { "Your family removed \(room ?? "a nursery") from RiseLight. This phone is still listening to \($0)." } ?? "Your family removed \(room ?? "this nursery") from RiseLight, so this phone is not listening to any room. Open RiseLight to choose another."
         )
     }
 

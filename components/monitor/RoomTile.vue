@@ -2,10 +2,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { NurseryChoice } from '../../composables/useNurseries'
 import { useMonitorViewer } from '../../composables/useMonitorViewer'
+import { useNativeRoomWatch } from '../../composables/useNativeRoomWatch'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
-import { roomStatus } from '../../utils/roomStatus'
+import { roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
 
@@ -21,6 +22,8 @@ const props = defineProps<{
   /** The parent wants to hear this room. */
   chosen: boolean
   boost: ListenBoost
+  /** iPhone app: go on with the phone locked. */
+  backgroundSound?: boolean
   pictureFilter?: string
   size: 'half' | 'large' | 'small'
   /** Rooms not on screen, to show here instead. */
@@ -36,22 +39,28 @@ const emit = defineEmits<{
   dismiss: []
   /** This device lost access to the family. */
   refused: []
-  report: [value: { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' }]
+  report: [value: RoomReport]
 }>()
 
 // 1: a picture this size needs no more than one pixel per CSS pixel to be
 // clear, and the stream is billed by its size.
 const viewer = useMonitorViewer({ nursery: props.nursery, pixelDensity: 1 })
-const roomWatch = useRoomWatch(viewer)
-void viewer.connect()
+const roomWatch = viewer.nativeAudio ? useNativeRoomWatch(viewer) : useRoomWatch(viewer)
 
 watch(() => props.chosen, chosen => viewer.setMuted(!chosen), { immediate: true })
 watch(() => props.boost, boost => viewer.setListenBoost(boost))
+// Before it connects, so native never starts with another choice than the page shows.
+if (viewer.nativeAudio) watch(() => props.backgroundSound, enabled => viewer.setBackgroundSound(enabled), { immediate: true })
+void viewer.connect()
 
 const name = computed(() => viewer.nurseryName.value ?? props.nursery.displayName)
 const gone = computed(() => viewer.nurseryUnavailable.value)
 // The watch looks once a second; a track or connection that ends counts at once.
-const arriving = computed(() => viewer.state.value === 'connected' && viewer.soundAvailable.value && roomWatch.arriving.value)
+// Native sound has a connection of its own, whatever happens to the picture's.
+const arriving = computed(() => roomWatch.arriving.value &&
+  (viewer.nativeAudio || (viewer.state.value === 'connected' && viewer.soundAvailable.value)))
+/** iPhone app: nothing is listening to this room, so nothing would sound its alarm. */
+const stopped = computed(() => !gone.value && (viewer.nativeAudioStopped.value || Boolean(viewer.nativeError.value)))
 const status = computed(() => roomStatus({
   state: viewer.state.value,
   off: props.off,
@@ -62,36 +71,47 @@ const status = computed(() => roomStatus({
   microphone: roomWatch.microphone.value,
   heardBefore: roomWatch.everReceived.value
 }))
-const noPicture = useNoPictureReason(viewer)
 // Playing over the home Wi-Fi: the alarm watches too, heard or not, through every retry.
+// Never in the iPhone app, whose sound is LiveKit's and whose alarm is native.
 const alarmOn = ref(false)
 watch(viewer.homeStreaming, home => { if (home) alarmOn.value = true }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
 const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.blocked.value ? 'blocked' : 'ready')
-const warning = computed(() => roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
+/** Home Wi-Fi: no sound since a moment ago, too short for the alarm. */
+const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
+const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
-  : alarmOn.value && !ended.value && roomWatch.quietFor.value !== null
+  : quiet.value !== null
     ? `${name.value}: no sound`
     : null)
 const soundBack = computed(() => alarmOn.value && !warning.value ? roomWatch.wasQuietFor.value : null)
+const noPicture = useNoPictureReason(viewer, {
+  // Native counts a room it can't play during a call as arriving: that isn't the room's fault.
+  arriving: computed(() => viewer.nativeAudio ? viewer.nativeStatus.value?.nurseryPresent === true : roomWatch.arriving.value),
+  lost: computed(() => stopped.value || roomWatch.lostSince.value !== null)
+})
 
 // Old, or never came although the track did. A tap may start it again.
 const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
 
 // Heard means it: chosen, not held back by the browser, really arriving, and
 // from a microphone known to work.
-const blocked = computed(() => props.chosen && viewer.audioBlocked.value)
+const blocked = computed(() => stopped.value || (props.chosen && viewer.audioBlocked.value))
 const playing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
 const checked = computed(() => roomWatch.microphone.value === 'live')
 const hearing = computed(() => playing.value && checked.value)
 const soundLabel = computed(() => {
+  if (stopped.value) return 'Tap to hear'
   if (!props.chosen) return 'Muted'
   if (blocked.value) return 'Tap to hear'
   if (!playing.value) return 'No sound'
   return checked.value ? 'Sound on' : 'Playing'
 })
-watch([playing, checked, blocked, gone, alarmReport], () => emit('report', { playing: playing.value, checked: checked.value, blocked: blocked.value, gone: gone.value, alarm: alarmReport.value }), { immediate: true })
+const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
+watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value
+}), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
 
@@ -179,7 +199,7 @@ defineExpose({ enableAudio })
     </div>
     <div v-if="!gone" class="room-tile__notices">
       <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.resumePicture">{{ stuckLabel }}. <u>Try again</u></button>
-      <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}<span v-if="!roomWatch.lostSince.value" aria-hidden="true"> for {{ roomWatch.quietFor.value }} s</span></p>
+      <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
       <p v-else-if="soundBack" class="room-tile__back" role="status">{{ name }}: sound is back after {{ soundBack }} s</p>
       <button v-if="alarm.ringing.value" class="room-tile__stop" @click="alarm.stop">Stop {{ name }} alarm</button>
     </div>

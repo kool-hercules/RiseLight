@@ -23,8 +23,8 @@ native apps are an additional target that reuses 100% of it.
   (`AudioSessionMode.swift`), so light sounds play on silent and when locked.
   The nursery switches to `.playAndRecord` only while it captures
   (`MonitorAudio.setAudioMode`, called from `useMonitorPublisher`).
-- **Native parent audio** (`ios/App/App/NurseryAudioController.swift`, bridged
-  by `MonitorAudioPlugin.swift`, JS side `utils/nativeMonitorAudio.ts`): on iOS
+- **Native parent audio** (`ios/App/App/NurseryAudioController.swift` for what
+  rooms share, `RoomMonitor.swift` for each room, bridged by `MonitorAudioPlugin.swift`, JS side `utils/nativeMonitorAudio.ts`): on iOS
   the parent joins the LiveKit room twice, natively for audio (identity
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
@@ -43,6 +43,19 @@ native apps are an additional target that reuses 100% of it.
   back; the "paused" notice for leaving with Background sound off is silent,
   since the parent chose it. The end of an interruption always skips the
   restart backoff; a route change may skip it once per steady run.
+  Every call to iOS's notification service goes through one queue of its own
+  (`NurseryAudioController.notifications`), in order: just after the phone
+  started the service can take over a minute to answer, and some calls wait for
+  it. For the same reason the night light takes its old alarms back with
+  `cancelScheduled` instead of `LocalNotifications.cancel`, which waits on the
+  queue every plugin call goes through.
+  A warning is taken down twice, two seconds apart: a slow service may still be
+  putting it up the first time. Never one that was posted again since.
+  The web view (`MainViewController`) skips Safari's check for fraudulent
+  websites. WebKit holds back Capacitor's first script until that check is
+  done, and on a device without the list of such websites that kept our own
+  bundled page blank, with nothing monitored, for 39 seconds to two minutes.
+  `MonitorAudioPlugin` refuses embedded frames of other sites in exchange.
   With RiseLight's notifications turned off, kept off the Lock Screen or out
   of Time Sensitive, the monitor page says so while monitoring runs. Mute is in the app only: there are no lock-screen
   controls, because iOS shows none for a mixable session.
@@ -98,6 +111,23 @@ native apps are an additional target that reuses 100% of it.
   nursery that is itself gone still alarms during a call. When monitoring stops (suspended or not), the
   session is given back once the room has left, so other apps' audio is not
   interrupted, and left in the `.light` category for the next light sound.
+- **Two rooms at once** are `start` with `alongside: true` and a `nurseryId`,
+  once for each. A `RoomMonitor` holds everything about one room: its
+  connection, token, backoff and rejoins, the proof that its sound arrives, its
+  level meter and clip guard, its drop alarm, name and status. None of that is
+  shared, so a live room can't hide a dead one and a muted room is checked like
+  a heard one. `NurseryAudioController` holds what there is one of: the audio
+  session, calls, the network, WebRTC's playout engine (if it stops, every room
+  rejoins), the alarm's sound (on while any room is lost), the "monitor stopped"
+  timer and Background sound. Drop and removal notifications have an ID per room;
+  warnings about the whole phone name every room. `stop`, `recheck` and
+  `setMuted` take a `nurseryId` to mean one room, `statusChange` reports each room
+  with `alongside` and its `nurseryId`, and `start` without `alongside` goes back to
+  a single room, which works as it always did. A room that is no longer listened
+  to, for whatever reason, is reported once more as `stopped`, so that its tile
+  can't go on saying Live. A room's sound comes from a
+  `RoomSoundSource` (`RoomSoundSource.swift`), today always LiveKit;
+  `RoomMonitor.makeSource` is the only place that picks one.
 - **Background sound** (a toggle in the parent's bottom toolbar, native iOS
   only, default on, saved per device; `MonitorAudio.setBackgroundAudio`,
   called before `start` and on every change). On: audio keeps playing with
@@ -297,13 +327,22 @@ follows, and reopening the app shows that nothing is being monitored and offers
 the other rooms. Pick one whose camera is off and that this phone has never
 played, lock the phone, and the alarm sounds after about 30s. With one nursery, alerts are worded exactly as before.
 
+With both rooms on screen: lock the phone and hear both; choose one, lock it
+again, and turn off the other room's iPad: the alarm sounds after about 30s and
+names that room, while the chosen one plays on. Turn the second off too: a second
+notification. Turn one back on: its notification goes and the alarm keeps
+sounding until the other is back. Repeat for a night on the charger, during a
+call, on AirPods, in airplane mode for 2 minutes, and with Background sound off.
+Remove one room while the phone is locked: a notification says which was removed
+and which goes on. Force-quit the app: the "monitor stopped" notification names both.
+
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
 
 ### Checking the alarm
 
 `ios/alarm-check` runs the real app in a simulator of its own against a local
-LiveKit server and a made-up nursery (`brew install livekit`, and `npx
+LiveKit server for each room and made-up nurseries (`brew install livekit`, and `npx
 playwright install chromium`; a VPN on the Mac is fine). The alarm plays on the
 Mac's speakers for a second.
 
@@ -322,6 +361,24 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `call` | The app is told of a phone call while nothing arrives: no alarm or rejoin until it ends, then both |
 | `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
 | `rules` | Mute, switching, naming, nursery mute, Background sound off, removal |
+| `two-rooms` | One of two dies, then the other; one returns; choosing what to hear; removal. Checks each room's alarm, the sound and the notifications, and that the live room is heard without a break |
+| `two-rooms-changes` | Closing and opening one of two, a room that is off, back to one room. Checks that every room that ends is reported as stopped |
+| `two-rooms-shared` | What rooms share: the network, the audio engine (also while one room is reconnecting), calls |
+| `two-rooms-background` | Both alarms with the app in the background, and Background sound off |
+| `two-rooms-quiet 36` | Two silent rooms, half of the time in the background, then one is lost |
+| `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
+| `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
+| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and alarms on time, and the notification is there once the service is back. Needs `WEB` |
+| `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
+| `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
+| `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
+
+`two-rooms-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
+
+```bash
+NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate
+WEB=.output/public node ios/alarm-check/run.mjs <App.app> two-rooms-page
+```
 
 `DTX=1` makes the nursery send like a build from before 2026-12-22. Run
 several at once with a different `PORT` and `SIMULATOR` (name) for each. Run
