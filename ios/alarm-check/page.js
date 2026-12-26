@@ -19,6 +19,7 @@ const goTo = path => window.useNuxtApp?.().$router?.push(path) ?? setTimeout(goT
 const text = (parent, selector) => parent.querySelector(selector)?.innerText.trim() ?? null
 setInterval(async () => {
   await post('/page', {
+    path: location.pathname,
     summary: text(document, '.two-rooms__summary') ?? '',
     rooms: [...document.querySelectorAll('.room-tile')].map(tile => ({
       name: text(tile, '.room-tile__name'), status: text(tile, '.room-tile__status'), sound: text(tile, '.room-tile__sound'), alert: text(tile, '[role=alert]')
@@ -28,6 +29,18 @@ setInterval(async () => {
   for (const { method, options } of await post('/commands', {})) {
     if (method === 'failKeychain') keychainFails = options
     else if (method === 'open') goTo(options)
+    else if (method === 'link') Object.assign(document.createElement('a'), { href: options }).click()
+    else if (method === 'frame') {
+      const frame = document.createElement('iframe')
+      frame.src = options
+      document.body.append(frame)
+      setTimeout(() => {
+        let shows = 'another site'
+        try { shows = frame.contentWindow.location.href } catch {}
+        post('/frame', { asked: options, shows })
+        frame.remove()
+      }, 3000)
+    }
     else if (method === 'tap') [...document.querySelectorAll('button')].find(button => button.innerText.trim() === options)?.click()
     else await native.call(Capacitor, 'MonitorAudio', method, options)
   }

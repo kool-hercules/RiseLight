@@ -39,4 +39,40 @@ final class OutboxTests: XCTestCase {
         await outbox.emptied()
         XCTAssertEqual(service.up, [:])
     }
+
+    private func takeDown(_ id: String, in service: Service, _ outbox: Outbox) {
+        outbox.takeDown([id], againAfter: 0.2) { service.clear(id) } later: { $0.forEach(service.clear) }
+    }
+
+    func testTakesDownAWarningThatOnlyShowsUpAfterwards() async {
+        let outbox = Outbox(label: "test")
+        let service = Service()
+        outbox.post("drop") {}
+        takeDown("drop", in: service, outbox)
+        // The service was still putting it up.
+        outbox.send { service.post("drop", 1) }
+        await outbox.emptied()
+        XCTAssertEqual(service.up, [:])
+    }
+
+    func testNeverTakesDownANewerWarning() async {
+        let outbox = Outbox(label: "test")
+        let service = Service()
+        outbox.post("drop") { service.post("drop", 1) }
+        outbox.post("removed") { service.post("removed", 1) }
+        outbox.takeDown(["drop", "removed"], againAfter: 0.2) {} later: { $0.forEach(service.clear) }
+        outbox.post("drop") { service.post("drop", 2) }
+        await outbox.emptied()
+        XCTAssertEqual(service.up, ["drop": 2])
+    }
+
+    func testWaitsForTheSecondTimeFromWhenTheFirstIsThrough() async {
+        let outbox = Outbox(label: "test")
+        let service = Service()
+        outbox.takeDown(["drop"], againAfter: 0.2) { Thread.sleep(forTimeInterval: 0.5) } later: { $0.forEach(service.clear) }
+        outbox.send { service.post("drop", 1) }
+        outbox.send { XCTAssertEqual(service.up, ["drop": 1]) }
+        await outbox.emptied()
+        XCTAssertEqual(service.up, [:])
+    }
 }

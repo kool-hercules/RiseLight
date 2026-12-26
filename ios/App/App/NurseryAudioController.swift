@@ -92,8 +92,11 @@ final class NurseryAudioController: NSObject {
     private nonisolated static let outbox = Outbox(label: "com.riselight.app.notifications")
 
     nonisolated static func notifications(_ work: @escaping @Sendable (UNUserNotificationCenter) -> Void) {
-        outbox.send { work(UNUserNotificationCenter.current()) }
+        outbox.send { work(service) }
     }
+
+    /// Only for work in the outbox.
+    private nonisolated static var service: UNUserNotificationCenter { .current() }
 
     // MARK: - Commands
 
@@ -573,13 +576,17 @@ final class NurseryAudioController: NSObject {
         content.interruptionLevel = .timeSensitive
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
-        Self.notifications { $0.add(request) }
+        Self.outbox.post(id) { Self.service.add(request) }
     }
 
+    /// A slow service may still be putting one up that was posted just before,
+    /// and then it stays after all: hence once more, two seconds later.
     private func removeNotifications(_ ids: [String]) {
-        Self.notifications { center in
-            center.removePendingNotificationRequests(withIdentifiers: ids)
-            center.removeDeliveredNotifications(withIdentifiers: ids)
+        Self.outbox.takeDown(ids, againAfter: 2) {
+            Self.service.removePendingNotificationRequests(withIdentifiers: ids)
+            Self.service.removeDeliveredNotifications(withIdentifiers: ids)
+        } later: { left in
+            Self.service.removeDeliveredNotifications(withIdentifiers: left)
         }
     }
 

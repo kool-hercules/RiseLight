@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Capacitor
+import WebKit
 
 /// JS bridge for the parent's native nursery audio (utils/nativeMonitorAudio.ts).
 @objc(MonitorAudioPlugin)
@@ -28,6 +29,17 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     /// pair of audio-mode calls could land in the wrong order.)
     private func onMain(_ work: @escaping @MainActor () -> Void) {
         DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+    }
+
+    /// Refuses every embedded frame that isn't the app's own. It has none, and
+    /// Safari's check for fraudulent websites is off (MainViewController). For
+    /// everything else, links and invitations included, Capacitor decides: it
+    /// opens other sites in Safari.
+    public override func shouldOverrideLoad(_ navigationAction: WKNavigationAction) -> NSNumber? {
+        guard let frame = navigationAction.targetFrame, !frame.isMainFrame else { return nil }
+        let url = navigationAction.request.url
+        let own = bridge?.config.localURL
+        return own != nil && url?.scheme == own?.scheme && url?.host == own?.host ? nil : true
     }
 
     @MainActor

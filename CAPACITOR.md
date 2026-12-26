@@ -49,10 +49,13 @@ native apps are an additional target that reuses 100% of it.
   it. For the same reason the night light takes its old alarms back with
   `cancelScheduled` instead of `LocalNotifications.cancel`, which waits on the
   queue every plugin call goes through.
+  A warning is taken down twice, two seconds apart: a slow service may still be
+  putting it up the first time. Never one that was posted again since.
   The web view (`MainViewController`) skips Safari's check for fraudulent
   websites. WebKit holds back Capacitor's first script until that check is
   done, and on a device without the list of such websites that kept our own
   bundled page blank, with nothing monitored, for 39 seconds to two minutes.
+  `MonitorAudioPlugin` refuses embedded frames of other sites in exchange.
   With RiseLight's notifications turned off, kept off the Lock Screen or out
   of Time Sensitive, the monitor page says so while monitoring runs. Mute is in the app only: there are no lock-screen
   controls, because iOS shows none for a mixable session.
@@ -366,9 +369,11 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
 | `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and alarms on time, and the notification is there once the service is back. Needs `WEB` |
+| `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
+| `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
 
-`two-rooms-page`, `sound-only` and both `held-` checks need a web build that talks to the check's own server:
+`two-rooms-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

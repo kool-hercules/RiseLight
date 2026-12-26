@@ -70,8 +70,17 @@ describe('iOS privacy manifest', () => {
 describe('the notification service', () => {
   // Waiting for it on the main thread froze the app at opening for a minute.
   it('is only ever called from its own queue', () => {
-    const calls = ourSwift.flatMap(({ path, source }) => source.split('\n').filter(line => line.includes('UNUserNotificationCenter.current()')).map(line => `${path}: ${line.trim()}`))
-    expect(calls).toEqual(['ios/App/App/NurseryAudioController.swift: outbox.send { work(UNUserNotificationCenter.current()) }'])
+    const calls = ourSwift.flatMap(({ path, source }) => source.split('\n').filter(line => /UNUserNotificationCenter\.current\(\)|UNUserNotificationCenter \{ \.current\(\)/.test(line)).map(line => `${path}: ${line.trim()}`))
+    expect(calls).toEqual(['ios/App/App/NurseryAudioController.swift: private nonisolated static var service: UNUserNotificationCenter { .current() }'])
+    // Which is used by the queue's own work only.
+    const uses = read('ios/App/App/NurseryAudioController.swift').split('\n').map(line => line.trim()).filter(line => /Self\.service|\(service\)/.test(line))
+    expect(uses).toEqual([
+      'outbox.send { work(service) }',
+      'Self.outbox.post(id) { Self.service.add(request) }',
+      'Self.service.removePendingNotificationRequests(withIdentifiers: ids)',
+      'Self.service.removeDeliveredNotifications(withIdentifiers: ids)',
+      'Self.service.removeDeliveredNotifications(withIdentifiers: left)'
+    ])
   })
 })
 

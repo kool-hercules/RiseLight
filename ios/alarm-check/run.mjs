@@ -63,6 +63,9 @@ const NAMES = { [ROOMS.first]: 'First room', [ROOMS.second]: 'Second room' }
 const commands = []
 /** What the real monitor page showed. */
 const pages = []
+/** Who loaded a page of another site, and what the frames put into the app's page show. */
+const outside = []
+const frames = []
 let removed = null
 let joins = 0
 const joinsOf = { [ROOMS.first]: 0, [ROOMS.second]: 0 }
@@ -73,6 +76,11 @@ const server = createServer(async (request, response) => {
   for await (const chunk of request) body += chunk
   const json = (value, status = 200) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)) }
   const file = (path, type) => { response.writeHead(200, { 'content-type': type }); response.end(readFileSync(path)) }
+  if (request.url.startsWith('/outside')) {
+    outside.push({ what: request.url.split('?')[1], safari: /Safari\//.test(request.headers['user-agent']) })
+    response.writeHead(200, { 'content-type': 'text/html' })
+    return response.end('outside')
+  }
   switch (request.url) {
     case '/nursery': return file(join(HERE, 'nursery.html'), 'text/html')
     case '/livekit-client.mjs': return file(join(HERE, '../../node_modules/livekit-client/dist/livekit-client.esm.mjs'), 'text/javascript')
@@ -81,6 +89,7 @@ const server = createServer(async (request, response) => {
       ;(status.alongside ? roomStatuses[status.nurseryId] : statuses).push(status)
       return json({})
     }
+    case '/frame': frames.push(JSON.parse(body)); return json({})
     case '/page': pages.push({ at: Date.now(), ...JSON.parse(body) }); return json({})
     case '/nurseries': return json({ familyName: '', homeNurseryId: FIRST, canManage: true, nurseries: Object.entries(NAMES).filter(([id]) => id !== removed).map(([id, displayName]) => ({ id, displayName, online: true })) })
     case '/commands': return json(commands.splice(0))
@@ -118,7 +127,7 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  if (['two-rooms-page', 'sound-only', 'held-notifications', 'held-website-check'].includes(check)) {
+  if (['two-rooms-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
     if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
     rmSync(join(copy, 'public'), { recursive: true })
     cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
@@ -152,7 +161,7 @@ const cutNetwork = cut => cut ? writeFileSync(`${dropFlag}-udp`, '') : rmSync(`$
 const cutRoom = (room, cut) => cut ? writeFileSync(`${dropFlag}-udp-${portOf[room] + 1}`, '') : rmSync(`${dropFlag}-udp-${portOf[room] + 1}`, { force: true })
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
-const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(check === 'held-notifications' && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }) } })
+const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }) } })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
@@ -652,6 +661,59 @@ const CHECKS = {
     await shows('one room', page => page.rooms.length === 0 && page.text.includes('See both rooms'), 20_000)
     await wait(5000)
     await reopen('one room', page => page.text.includes('See both rooms'), 'riselight-monitor-drop')
+  },
+  // The parent stops listening during an alarm, while iOS's notification service
+  // answers nothing: the warning must not stay. Without a second go it did in
+  // about two of three tries, hence four.
+  async 'held-stop'() {
+    const nursery = await openNursery(FIRST)
+    await openNursery(SECOND)
+    const service = serviceNamed('usernotificationsd')
+    const hold = on => process.kill(service, on ? 'SIGSTOP' : 'SIGCONT')
+    cleanup.push(() => { try { hold(false) } catch {} })
+    for (let time = 1; time <= 4; time++) {
+      await shows(`${time}: both heard`, page => page.summary === 'Hearing First room and Second room')
+      await wait(5000)
+      const seen = events().length
+      const since = () => events().slice(seen)
+      hold(true)
+      await nursery.call('setSending', false)
+      for (const from = Date.now(); !since().some(event => event.alarm === 'play') && Date.now() - from < GIVE_UP * 1000;) await wait(100)
+      await wait(3000)
+      command('stop', {})
+      await wait(3000)
+      hold(false)
+      await wait(10_000)
+      const up = since().findLast(event => event.delivered)?.delivered
+      expect(`${time}: stopped during the alarm, service held: no warning stays`, since().some(event => event.posted === dropId(FIRST)) && up && !up.includes(dropId(FIRST)), JSON.stringify(up))
+      await nursery.call('setSending', true)
+      simctl('terminate', device, BUNDLE)
+      pages.length = 0
+      launch()
+    }
+  },
+  // Another site can't be shown inside the app's page; its links open in Safari.
+  async 'frames'() {
+    await openNursery(FIRST)
+    await openNursery(SECOND)
+    await shows('both heard', page => page.summary === 'Hearing First room and Second room')
+    const site = `http://localhost:${PORT}/outside`
+    command('frame', `${site}?frame`)
+    command('frame', 'data:text/html,other')
+    command('frame', '/icons/icon-192.png')
+    await wait(6000)
+    const shown = asked => frames.find(frame => frame.asked === asked)?.shows
+    expect("another site's frame is refused", !outside.length && shown(`${site}?frame`) === 'about:blank', JSON.stringify([outside, frames]))
+    expect('and so is a made-up one', shown('data:text/html,other') === 'about:blank', shown('data:text/html,other'))
+    expect("the app's own frame isn't", shown('/icons/icon-192.png')?.endsWith('://localhost/icons/icon-192.png'), shown('/icons/icon-192.png'))
+    command('link', `${site}?link`)
+    await wait(8000)
+    expect('a link opens in Safari', outside.some(({ what, safari }) => what === 'link' && safari) && outside.every(({ safari }) => safari), JSON.stringify(outside))
+    simctl('launch', device, BUNDLE)
+    pages.length = 0
+    await shows("the app's page is still there, both heard", page => page.summary === 'Hearing First room and Second room')
+    command('open', '/join/')
+    await shows('the page for invitations opens', page => page.path.startsWith('/join') && page.text !== '', 15_000)
   },
   // Safari's check for fraudulent websites answers nothing, as it may for minutes
   // on a new device. WebKit then holds back every prompt(), and Capacitor's
