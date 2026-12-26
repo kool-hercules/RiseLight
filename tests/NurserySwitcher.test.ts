@@ -109,7 +109,7 @@ describe('how often the switcher asks for the rooms', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
     expect(wrapper.findAll('button')).toHaveLength(2)
-    expect(await callsIn(2 * MINUTE)).toBe(4)
+    expect(await callsIn(2 * MINUTE)).toBe(2)
     wrapper.unmount()
     expect(await callsIn(2 * MINUTE)).toBe(0)
   })
@@ -117,7 +117,7 @@ describe('how often the switcher asks for the rooms', () => {
   it('keeps asking while on a room the list no longer has, even with one left', async () => {
     api.getNurseries.mockResolvedValue(family(maya))
     const wrapper = await mountSwitcher({ currentId: 'leo', state: 'connecting', videoAvailable: false })
-    expect(await callsIn(2 * MINUTE)).toBe(4)
+    expect(await callsIn(2 * MINUTE)).toBe(2)
     // Told that it was removed: nothing left to find out.
     api.getNurseries.mockResolvedValue(family())
     await wrapper.setProps({ currentId: null, unavailable: true })

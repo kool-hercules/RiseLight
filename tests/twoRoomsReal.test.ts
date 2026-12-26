@@ -155,7 +155,8 @@ describe('two rooms with real viewers', () => {
   const roomOf = (id: string) => rooms().find(room => room.token === id)!
   const openPage = async () => {
     const page = mount(MonitorPage, { global: { stubs: { NuxtLink: true } } })
-    await pass(100)
+    // Opening asks for the list more than once; the gate spreads that over 5 seconds.
+    await pass(5_100)
     return page
   }
   type Page = Awaited<ReturnType<typeof openPage>>
@@ -166,6 +167,7 @@ describe('two rooms with real viewers', () => {
   const openTwo = async () => {
     const page = await openPage()
     await press(page, 'See both rooms')
+    await pass(5_000)
     return page
   }
   const tile = (page: Page, name: string) => page.get(`section[aria-label="${name}"]`)
@@ -293,7 +295,7 @@ describe('two rooms with real viewers', () => {
     expect(status(page, 'Maya')).toBe('Off · last seen 5 min ago')
     expect(tile(page, 'Maya').get('.room-tile__reason').text()).toContain('Last seen 5 min ago')
     api.list.mockRejectedValue(new Error('no network'))
-    await pass(31_000)
+    await pass(61_000)
     expect(status(page, 'Maya')).not.toContain('Off')
     expect(page.text()).not.toContain('Maya is off')
   })
@@ -331,14 +333,14 @@ describe('two rooms with real viewers', () => {
     expect(page.text()).toContain('This device no longer has access')
   })
 
-  describe('a refused half-minute check', () => {
+  describe('a refused check of the list', () => {
     const no = () => new MonitorApiError(401, 'no')
     const lost = 'This device no longer has access'
 
     it('ends both rooms once a second one, seconds later, is refused too', async () => {
       const page = await openTwo()
       api.list.mockRejectedValue(no())
-      await pass(30_500)
+      await pass(60_500)
       expect(page.findAll('.room-tile')).toHaveLength(2)
       await pass(5_000)
       expect(page.find('.room-tile').exists()).toBe(false)
@@ -349,7 +351,7 @@ describe('two rooms with real viewers', () => {
     it('and the single view', async () => {
       const page = await openPage()
       api.list.mockRejectedValue(no())
-      await pass(35_500)
+      await pass(65_500)
       expect(rooms()).toHaveLength(0)
       expect(page.text()).toContain(lost)
     })
@@ -364,9 +366,9 @@ describe('two rooms with real viewers', () => {
       const asked = api.list.mock.calls.length
       api.list.mockRejectedValueOnce(no())
       then()
-      await pass(29_000)
+      await pass(59_000)
       expect(api.list.mock.calls.length).toBe(asked)
-      await pass(65_000)
+      await pass(125_000)
       expect(rooms()).toEqual(watched)
       expect(page.findAll('.room-tile')).toHaveLength(2)
       expect(page.text()).not.toContain(lost)
@@ -375,7 +377,7 @@ describe('two rooms with real viewers', () => {
     it('says nothing about a phone that has joined again since', async () => {
       const page = await openPage()
       api.list.mockRejectedValue(no())
-      await pass(31_000)
+      await pass(61_000)
       credential.value = { ...phone, deviceId: 'phone again' }
       await pass(5_000)
       expect(rooms()).toHaveLength(1)
@@ -388,10 +390,10 @@ describe('two rooms with real viewers', () => {
       it('has native look for itself, and ends when native is refused', async () => {
         const page = await openPage()
         api.list.mockRejectedValueOnce(no())
-        await pass(40_000)
+        await pass(70_000)
         expect(native.recheck).not.toHaveBeenCalled()
         api.list.mockRejectedValue(no())
-        await pass(36_000)
+        await pass(66_000)
         expect(native.recheck).toHaveBeenCalled()
         expect(native.stop).not.toHaveBeenCalled()
         expect(rooms()).toHaveLength(1)
@@ -405,7 +407,7 @@ describe('two rooms with real viewers', () => {
         const page = await openPage()
         native.emit({ ...native.playing, state: 'stopped' })
         api.list.mockRejectedValue(no())
-        await pass(36_000)
+        await pass(66_000)
         expect(native.recheck).not.toHaveBeenCalled()
         expect(page.text()).toContain(lost)
       })
@@ -638,7 +640,7 @@ describe('two rooms with real viewers', () => {
       await openBoth()
       native.stop.mockClear()
       api.list.mockRejectedValue(new MonitorApiError(401, 'no'))
-      await pass(36_000)
+      await pass(66_000)
       expect(native.recheck).toHaveBeenCalledWith({ nurseryId: 'maya' })
       expect(native.recheck).toHaveBeenCalledWith({ nurseryId: 'leo' })
       expect(native.stop).not.toHaveBeenCalled()

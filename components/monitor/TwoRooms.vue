@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
 import { hearingSummary, isChosen, type RoomReport, type SoundChoice } from '../../utils/roomStatus'
@@ -29,7 +30,6 @@ const emit = defineEmits<{
   refused: []
 }>()
 
-const REFRESH_MS = 30_000
 const nurseries = useNurseries()
 const list = computed(() => nurseries.list.value?.nurseries ?? [])
 const others = computed(() => list.value.filter(room => !props.rooms.some(shown => shown.id === room.id)))
@@ -85,19 +85,7 @@ const dismiss = (gone: NurseryChoice): void => {
 }
 
 // Which iPads are off, new names and rooms that were removed.
-const refresh = (): void => {
-  if (document.visibilityState === 'visible') void nurseries.refresh(props.credential).catch(() => undefined)
-}
-let timer: ReturnType<typeof setInterval> | null = null
-onMounted(() => {
-  refresh()
-  timer = setInterval(refresh, REFRESH_MS)
-  document.addEventListener('visibilitychange', refresh)
-})
-onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
-  document.removeEventListener('visibilitychange', refresh)
-})
+useNurseriesRefresh(() => props.credential)
 </script>
 
 <template>
