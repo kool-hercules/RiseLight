@@ -6,6 +6,7 @@ import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
+import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, willAsk } from '../utils/capturePermission'
@@ -23,6 +24,11 @@ const ASKING_MS: Record<CapturePermission, number> = { ask: 1_500, blocked: 1_50
 const MUTED_CHECKS = 3
 /** Checks in a row in which not one more byte of sound was sent. */
 const UNSENT_CHECKS = 3
+/** Checks between looks for digital silence, which take up to a second. */
+const ZEROS_EVERY = 10
+const FIRST_REPAIR_MS = 15_000
+const LONGEST_REPAIR_MS = 10 * 60_000
+const HEALTHY_MS = 2 * 60_000
 /** How often an idle nursery looks at its permission again. Nothing is opened or sent. */
 const RECHECK_MS = 60_000
 
@@ -351,7 +357,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     streams.tell(value)
     void room?.localParticipant.publishData(encodeCapture(value), { reliable: true, topic: CAPTURE_TOPIC }).catch(() => undefined)
   }
-  let lastSent: { track: unknown; bytes: number; checks: number } | null = null
+  let lastSent: { track: unknown; bytes: number; checks: number; zeros: boolean; looks: number } | null = null
   // Even a silent room sends a little. A phone on the home Wi-Fi alone checks what it hears itself.
   const checkSent = async (): Promise<void> => {
     const track = audioTrack
@@ -361,14 +367,58 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return
     }
     if (room?.state !== 'connected') return
+    const before = lastSent?.track === track ? lastSent : null
+    const looks = (before?.looks ?? 0) + 1
     const bytes = (await (track as { getSenderStats?: LocalAudioTrack['getSenderStats'] }).getSenderStats?.().catch(() => undefined))?.bytesSent
-    if (bytes === undefined || track !== audioTrack) return
-    const same = lastSent?.track === track && lastSent.bytes === bytes
-    lastSent = { track, bytes, checks: same ? lastSent!.checks + 1 : 0 }
-    unsent.value = lastSent.checks >= UNSENT_CHECKS
+    // Digital silence is sent like any sound. `owner` looks for it in a shared one.
+    const zeros = !direct && (before?.zeros || looks % ZEROS_EVERY === 0) ? await isSilent(track.mediaStreamTrack) : false
+    if (track !== audioTrack || watching.value === 0) return
+    const checks = before && bytes !== undefined && before.bytes === bytes ? before.checks + 1 : 0
+    lastSent = { track, bytes: bytes ?? -1, checks, zeros, looks }
+    unsent.value = checks >= UNSENT_CHECKS || zeros
+  }
+
+  /** What LiveKit sends and the system gives nothing for. */
+  const deadKinds = (): CaptureKind[] => (['audio', 'video'] as const).filter(kind =>
+    (kind === 'audio' && unsent.value) || (interrupted.value !== null && (kind === 'audio' ? audioTrack : videoTrack)?.mediaStreamTrack?.muted))
+  /** Closes them, for whoever sends next to open afresh. */
+  const closeDead = async (): Promise<void> => {
+    for (const kind of deadKinds()) {
+      if (direct) owner.renew(kind)
+      else await stopPublishingNow(false, kind)
+    }
+    unsent.value = false
+    interrupted.value = null
+    mutedChecks = 0
+    lastSent = null
+  }
+  // Nobody may be there to tap Try. Only where no question can come up, and
+  // less and less often while it changes nothing.
+  let repairs = 0
+  let repairAt = 0
+  let healthySince: number | null = null
+  const repairDead = async (): Promise<void> => {
+    const now = Date.now()
+    if (!deadKinds().length) {
+      healthySince ??= now
+      if (now - healthySince >= HEALTHY_MS) repairs = 0
+      return
+    }
+    healthySince = null
+    // One that is shared, `owner` opens again by itself.
+    if (direct || now < repairAt) return
+    if (!(await Promise.all(deadKinds().map(kind => canOpenQuietly(kind)))).every(Boolean)) return
+    repairAt = now + Math.min(LONGEST_REPAIR_MS, FIRST_REPAIR_MS * 2 ** repairs++)
+    await serial(async () => {
+      if (!deadKinds().length) return
+      // Until it runs again, even if the parent leaves first.
+      for (const kind of deadKinds()) failures.add(kind)
+      await closeDead()
+      await syncPublishingNow()
+    })
   }
   const tellWatching = (): void => {
-    void checkSent()
+    void checkSent().then(repairDead).catch(() => undefined)
     if (watching.value === 0) {
       if (waitingTimer) clearInterval(waitingTimer)
       waitingTimer = null
@@ -864,8 +914,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     owner.askAgain()
     // Somebody is here to answer now.
     for (const kind of [...silenced]) owner.renew(kind)
-    if (unsent.value) owner.renew('audio')
     forgetRequests()
+    // checkBoth() leaves alone what seems to be running.
+    if (deadKinds().length) void serial(closeDead).catch(() => undefined)
     return checkBoth(2)
   }
 

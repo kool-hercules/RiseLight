@@ -240,6 +240,36 @@ describe('while this phone plays nothing', () => {
     expect(over(view).exists()).toBe(false)
   })
 
+  it('has its alarm on LiveKit when the parent muted it before the first tap on the message', async () => {
+    Context.allowed = false
+    room.blocked.value = true
+    const view = page()
+    await play(false)
+    await pass(3_000)
+    room.muted.value = true
+    await pass(1_000)
+    // A tap on Mute is one too, but where it isn't enough the page says so.
+    expect(over(view).text()).toContain('The alarm can’t ring yet')
+    Context.allowed = true
+    document.body.click()
+    await pass(1_000)
+    expect(over(view).exists()).toBe(false)
+    room.arriving = false
+    await pass(40_000)
+    expect(Context.ringing).toBe(1)
+  })
+
+  it('has it for the room of two that isn\'t chosen, too', async () => {
+    room.blocked.value = true
+    const view = tile()
+    await view.setProps({ chosen: false })
+    await play(false)
+    await pass(3_000)
+    room.arriving = false
+    await pass(40_000)
+    expect(Context.ringing).toBe(1)
+  })
+
   it('says over the picture that the alarm can\'t ring, muted too', async () => {
     Context.allowed = false
     room.muted.value = true

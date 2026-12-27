@@ -43,7 +43,8 @@ const pairing = ref(false)
 const pairingError = ref<string | null>(null)
 const inviteText = ref('')
 // A room's alarm (utils/roomAlarm.ts) starts at once over the home Wi-Fi, and on
-// LiveKit as soon as its sound is here and may play. It stays through every
+// LiveKit as soon as its sound is here and may play, or is muted: then nothing
+// else would ask for the tap it needs. It stays through every
 // retry, until the parent stops watching. The iPhone app has its own.
 const alarmOn = ref(false)
 /** What RoomAlarm knows of the sound: a moving picture alone is not Live. */
@@ -73,9 +74,9 @@ const tapToListen = (): void => {
 }
 // Another room, perhaps one that is off: its alarm waits for its own sound.
 watch(viewer.nurseryId, () => { heard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
-watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked], ([home, state, sound, blocked]) => {
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted], ([home, state, sound, blocked, muted]) => {
   if (state === 'disabled') alarmOn.value = false
-  else if (home || (!viewer.nativeAudio && state === 'connected' && sound && !blocked)) alarmOn.value = true
+  else if (home || (!viewer.nativeAudio && state === 'connected' && sound && (!blocked || muted))) alarmOn.value = true
 })
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
 // watches one room, has none.

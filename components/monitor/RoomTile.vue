@@ -67,8 +67,8 @@ const noPicture = useNoPictureReason(viewer)
 // Over the home Wi-Fi at once, on LiveKit once its sound is here and may play:
 // the alarm watches too, heard or not, through every retry.
 const alarmOn = ref(false)
-watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked], ([home, state, sound, held]) => {
-  if (home || (state === 'connected' && sound && !held)) alarmOn.value = true
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen], ([home, state, sound, held, chosen]) => {
+  if (home || (state === 'connected' && sound && (!held || !chosen))) alarmOn.value = true
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
