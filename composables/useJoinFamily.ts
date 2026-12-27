@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, readonly, ref } from 'vue'
 import type { InviteProblem } from '../types/monitor'
 import { askToJoin, getPairingStatus, MonitorApiError } from '../utils/monitorApi'
+import { AlreadyInFamilyError, UnreadableSetupError } from '../utils/alreadyInFamily'
 import { randomSecret } from '../utils/monitorSecurity'
 import type { JoinInvite } from '../utils/joinInvite'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -27,6 +28,8 @@ export const useJoinFamily = () => {
   const problem = ref<JoinProblem | null>(null)
   const error = ref<string | null>(null)
   const asking = ref(false)
+  /** Approved, but another tab had joined a family by then. */
+  const tooLate = ref(false)
   // One secret per invitation, so asking again after a lost answer gets the
   // same request back instead of "already used".
   let secret = randomSecret()
@@ -78,6 +81,12 @@ export const useJoinFamily = () => {
       }
     } catch (cause) {
       if (current !== generation || disposed) return
+      if (cause instanceof AlreadyInFamilyError) {
+        tooLate.value = true
+        inFamily()
+        await pending.clear().catch(() => undefined)
+        return
+      }
       // The request is gone for good; anything else (offline, busy, secure
       // storage locked) is worth another try, and approval keeps.
       if (cause instanceof MonitorApiError && cause.status === 404) await fail('unanswered')
@@ -108,16 +117,19 @@ export const useJoinFamily = () => {
     step.value = next ? 'ready' : 'enter'
   }
 
+  /** True, and says so, if this device has a family already. */
+  const inFamily = (): boolean => {
+    const role = credentials.credential.value?.role
+    if (role) step.value = role === 'monitor' ? 'nursery' : 'member'
+    return role !== undefined
+  }
+
   /** Works out where this device stands, given an invitation it may have been opened with. */
   const start = async (opened: JoinInvite | null): Promise<void> => {
     document.addEventListener('visibilitychange', onVisible)
-    await credentials.load()
-    if (disposed) return
-    const role = credentials.credential.value?.role
-    if (role) {
-      step.value = role === 'monitor' ? 'nursery' : 'member'
-      return
-    }
+    // Unreadable: asking looks again, and says so.
+    await credentials.recheck().catch(() => undefined)
+    if (disposed || inFamily()) return
     const waiting = await pending.load()
     if (disposed) return
     if (waiting) {
@@ -137,6 +149,9 @@ export const useJoinFamily = () => {
     asking.value = true
     error.value = null
     try {
+      // Before the invitation is spent.
+      await credentials.recheck()
+      if (inFamily()) return
       const accepted = await askToJoin(using, name, secret)
       invite.value = null
       try {
@@ -158,6 +173,7 @@ export const useJoinFamily = () => {
       const reason = cause instanceof MonitorApiError && cause.reason !== 'nursery_removed' ? cause.reason : undefined
       if (reason === 'use_link') error.value = (cause as Error).message
       else if (reason) await fail(reason)
+      else if (cause instanceof UnreadableSetupError) error.value = cause.message
       else if (cause instanceof MonitorApiError && cause.status === 429) error.value = 'Too many tries. Wait a few minutes, then try again.'
       else if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) error.value = cause.message
       else error.value = 'Couldn’t reach RiseLight. Check your connection and try again.'
@@ -186,6 +202,7 @@ export const useJoinFamily = () => {
     problem: readonly(problem),
     error: readonly(error),
     asking: readonly(asking),
+    tooLate: readonly(tooLate),
     request: pending.pendingJoin,
     hasAnotherInvite: computed(() => step.value === 'waiting' && invite.value !== null),
     forOwnPhone: computed(() => invite.value?.forOwnPhone === true),

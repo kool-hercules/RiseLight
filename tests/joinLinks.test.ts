@@ -13,6 +13,8 @@ vi.mock('@capacitor/app', () => ({ App: {
   getLaunchUrl: async () => app.launch
 } }))
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, load: async () => undefined }) }))
+const nurseries = vi.hoisted(() => ({ getNurseries: vi.fn() }))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...nurseries }))
 vi.mock('../composables/usePendingJoin', () => ({ usePendingJoin: () => ({ load: async () => null }) }))
 
 const link = `https://riselight.netlify.app/join/#i=${'t'.repeat(43)}`
@@ -21,8 +23,9 @@ let mounted: () => Promise<void>
 vi.stubGlobal('defineNuxtPlugin', (setup: unknown) => setup)
 vi.stubGlobal('useRouter', () => router)
 
+import { useNurseries } from '../composables/useNurseries'
 import JoinLinkNotice from '../components/family/JoinLinkNotice.vue'
-import { joinLinkNotice, offeredJoinInvite } from '../utils/joinInvite'
+import { addNurseryWanted, joinLinkNotice, offeredJoinInvite } from '../utils/joinInvite'
 
 const start = async () => {
   const { default: plugin } = await import('../plugins/joinLinks.client') as unknown as { default: (nuxt: unknown) => void }
@@ -36,6 +39,9 @@ beforeEach(() => {
   app.launch = undefined
   credential.value = null
   joinLinkNotice.value = false
+  addNurseryWanted.value = false
+  useNurseries().forget()
+  nurseries.getNurseries.mockResolvedValue({ familyName: '', homeNurseryId: 'a', canManage: true, nurseries: [{ id: 'a', displayName: 'Leo', online: true }, { id: 'b', displayName: 'Maya', online: true }] })
   offeredJoinInvite.value = null
 })
 
@@ -51,7 +57,7 @@ describe('an invitation link opened in the app', () => {
 
     const wrapper = mount(JoinLinkNotice)
     expect(wrapper.text()).toContain('already in a family')
-    await wrapper.find('button').trigger('click')
+    await wrapper.findAll('button').at(-1)!.trigger('click')
     expect(wrapper.text()).toBe('')
     wrapper.unmount()
   })
@@ -73,8 +79,35 @@ describe('an invitation link opened in the app', () => {
     expect(joinLinkNotice.value).toBe(false)
   })
 
-  it('takes the notice down by itself', async () => {
+  it('names the rooms a phone would lose, stays until answered, and offers to add the iPad instead', async () => {
+    credential.value = { deviceId: 'p', role: 'owner' }
+    await start()
+    app.open!({ url: link })
+    const wrapper = mount(JoinLinkNotice)
+    await flushPromises()
+    expect(wrapper.text()).toContain('would stop showing Leo and Maya')
+    await wrapper.findAll('button').find(button => button.text() === 'Add the iPad to my family instead')!.trigger('click')
+    expect(addNurseryWanted.value).toBe(true)
+    expect(router.push).toHaveBeenCalledWith('/monitor/')
+    expect(offeredJoinInvite.value).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('warns plainly without names, and sends someone who cannot add iPads to those who can', async () => {
+    credential.value = { deviceId: 'p', role: 'viewer' }
+    nurseries.getNurseries.mockRejectedValue(new Error('offline'))
+    joinLinkNotice.value = true
+    const wrapper = mount(JoinLinkNotice)
+    await flushPromises()
+    expect(wrapper.text()).toContain('would stop showing every room in your family')
+    expect(wrapper.text()).toContain('ask your family’s owner or an admin')
+    expect(wrapper.findAll('button')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('takes the notice down by itself on a nursery device', async () => {
     vi.useFakeTimers()
+    credential.value = { role: 'monitor' }
     joinLinkNotice.value = true
     const wrapper = mount(JoinLinkNotice)
     vi.advanceTimersByTime(15_000)
