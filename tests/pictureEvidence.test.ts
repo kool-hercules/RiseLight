@@ -16,8 +16,30 @@ describe('proof that a picture moves', () => {
     expect(watch(slow).slice(4)).not.toContain('frozen')
   })
 
-  it('moves again with the first new frame', () => {
-    expect(watch([0, 15, ...still(15, 6), 16]).at(-1)).toBe('moving')
+  it('moves again once new frames keep coming', () => {
+    expect(watch([0, 15, ...still(15, 6), 30, 45, 60]).slice(-3)).toEqual(['frozen', 'frozen', 'moving'])
+    expect(watch([0, 15, ...still(15, 6), 16, 16, 16, 16, 17]).at(-1)).toBe('moving')
+  })
+
+  it.each([['frozen', 15, true], ['missing', 0, false]])('stays %s after the few old frames that Try again shows', (state, before, picture) => {
+    const evidence = createPictureEvidence()
+    if (before) watch([0, before], undefined, evidence)
+    expect(watch(still(before, 7), undefined, evidence, 2, picture).at(-1)).toBe(state)
+    // All at once, or on both sides of one look.
+    expect(watch([before + 4, ...still(before + 4, 7)], undefined, evidence, 9)).not.toContain('moving')
+    expect(watch([before + 6, before + 8, ...still(before + 8, 7)], undefined, evidence, 17)).not.toContain('moving')
+  })
+
+  it('doesn\'t add up old frames from one try after another', () => {
+    expect(watch([0, 15, ...still(15, 6), 16, ...still(16, 5), 17, ...still(17, 5), 18]).at(-1)).toBe('frozen')
+  })
+
+  it('still doubts a frozen picture after the page was away', () => {
+    const evidence = createPictureEvidence()
+    watch([0, 15, ...still(15, 6)], undefined, evidence)
+    evidence.returned()
+    expect(watch([15, 19, ...still(19, 6)], undefined, evidence, 60)).not.toContain('moving')
+    expect(watch([30, 45, 60], undefined, evidence, 68).at(-1)).toBe('moving')
   })
 
   it('counts a pause at once', () => {

@@ -392,10 +392,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     (kind === 'audio' && unsent.value) || (interrupted.value !== null && (kind === 'audio' ? audioTrack : videoTrack)?.mediaStreamTrack?.muted))
   // While a call or another app has it, letting go of what is there would cost
   // the picture too, and what the system may yet give back.
-  const opens = async (kind: CaptureKind): Promise<boolean> => {
+  const opens = async (kind: CaptureKind, answered = (): void => undefined): Promise<boolean> => {
     const failedBefore = failures.has(kind)
     try {
-      (await openFresh(kind, () => undefined)).stop()
+      (await openFresh(kind, answered)).stop()
       return true
     } catch {
       // The one that is on may yet work again, and what is known of it stays.
@@ -414,11 +414,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     mutedChecks = 0
     lastSent = null
   }
-  /** Opens afresh those that do open. The other device goes on either way. */
-  const reopenDead = async (): Promise<void> => {
+  /** Opens afresh those that do open. The other device goes on either way. `answered`: as for openFresh(). */
+  const reopenDead = async (answered?: () => void): Promise<void> => {
     const dead = (): CaptureKind[] => [...new Set([...deadKinds(), ...silenced])].filter(kind => !direct || owner.inUse(kind))
     const ready: CaptureKind[] = []
-    for (const kind of dead()) if (await opens(kind)) ready.push(kind)
+    for (const kind of dead()) if (await opens(kind, answered)) ready.push(kind)
     // Some may have come back meanwhile.
     const closing = dead().filter(kind => ready.includes(kind))
     if (!closing.length) return
@@ -444,7 +444,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (direct || now < repairAt) return
     if (!(await Promise.all(deadKinds().map(kind => canOpenQuietly(kind)))).every(Boolean)) return
     repairAt = now + Math.min(LONGEST_REPAIR_MS, FIRST_REPAIR_MS * 2 ** repairs++)
-    await serial(reopenDead)
+    await serial(() => reopenDead())
   }
   const tellWatching = (): void => {
     void checkSent().then(repairDead).catch(() => undefined)
@@ -461,7 +461,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const [noPicture, noSound] = [videoTrack, audioTrack].map(track => track?.mediaStreamTrack?.muted)
     mutedChecks = noPicture || noSound ? mutedChecks + 1 : 0
     interrupted.value = mutedChecks < MUTED_CHECKS ? null : noSound ? 'audio' : 'video'
-    const trouble = asking.value && !sending.value ? 'ask'
+    // What is sent meanwhile may be a microphone that gives nothing, kept until a new one opens.
+    const trouble = asking.value && (!sending.value || (failed.value && !cameraOnly.value)) ? 'ask'
       : failed.value ? cameraOnly.value ? 'camera' : 'failed'
         : sending.value || capture.value !== 'blocked' ? null : cameraRefused.value ? 'camera-blocked' : 'blocked'
     // Being sent again, and not known yet whether that helped: the next looks tell.
@@ -965,7 +966,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     // Somebody is here to answer now.
     forgetRequests()
     // checkBoth() leaves alone what seems to be running.
-    void serial(reopenDead).catch(() => undefined)
+    // Whoever is slow to answer the question gets it reopened then.
+    const reopen = (answered?: () => void): void => { void serial(() => reopenDead(answered)).catch(() => undefined) }
+    reopen(() => reopen())
     return checkBoth(2)
   }
 

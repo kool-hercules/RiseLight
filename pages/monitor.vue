@@ -179,9 +179,17 @@ const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquir
 
 // What is on screen is old, or never came although the camera is connected.
 const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
+/** What the top line says of a room that is heard, but sends no picture. Null while it isn't heard either. */
+const soundOnly = computed(() => {
+  const native = viewer.nativeStatus.value
+  // The iPhone app may still play another room, or be connected to an empty one.
+  if (viewer.nativeAudio && (!native?.nurseryPresent || (native.nurseryId && native.nurseryId !== viewer.nurseryId.value))) return null
+  if (sounding.value === 'live') return 'Sound only, no picture'
+  return sounding.value === 'muted' && (viewer.nativeAudio || heard.value === 'live') ? 'Muted, no picture' : null
+})
 const statusLabel = computed(() => {
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
-  if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return 'Connected · waiting for nursery camera'
+  if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return soundOnly.value ?? 'Connected · waiting for nursery camera'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
@@ -223,12 +231,13 @@ const soundNotice = computed(() => {
   if (!noSound.value) return nativeAudioNotice.value
   const name = viewer.nurseryName.value ?? 'the nursery'
   const said = viewer.nurseryCapture.value
+  // The one thing to do about it, so it comes before what is missing until then.
+  if (said === 'ask') return `${name} needs someone to tap Allow${soundArrives.value ? '' : '. No sound until then.'}`
   // Known to be only the camera, and a sound track is here. No promise that it
   // is heard: the browser may block it, or LiveKit may have just died.
   if (soundArrives.value) {
     if (said === 'camera-blocked') return `${name}: the camera is blocked.`
     if (said === 'camera') return `${name}: the camera stopped.`
-    if (said === 'ask') return `${name} needs someone to tap Allow`
     if (alarmOn.value && said === 'blocked') return `${name} needs camera permission.`
   }
   if (!viewer.nativeAudio && (heard.value === 'none' || heard.value === 'silent')) return `No sound from ${name}`
