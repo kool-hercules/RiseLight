@@ -145,6 +145,37 @@ for (const way of ['Leave', 'Join a different family']) {
   })
 }
 
+test('an old tab showing two rooms goes over to the family another tab joined', async ({ page }) => {
+  await stub(page)
+  const isNew = (headers: Record<string, string>) => headers.authorization?.includes(`${OTHER.deviceId}.`) ?? false
+  const fox = { id: 'fox', displayName: 'Fox nursery', online: true }
+  await page.route('**/nurseries', route => isNew(route.request().headers())
+    ? route.fulfill({ json: { familyName: '', homeNurseryId: 'fox', canManage: false, nurseries: [fox] } })
+    : route.fallback())
+  const asked: (string | undefined)[] = []
+  await page.route('**/media-token', route => {
+    if (isNew(route.request().headers())) asked.push((route.request().postDataJSON() as { nurseryId?: string }).nurseryId)
+    return route.fallback()
+  })
+  await page.goto('/monitor/')
+  await page.getByRole('button', { name: 'See both rooms' }).click()
+  await expect(page.getByRole('region', { name: 'Maya’s room' })).toBeVisible()
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, JSON.stringify(OTHER)])
+  await page.getByRole('button', { name: 'Leave this family' }).click()
+  await page.getByRole('button', { name: 'Leave', exact: true }).click()
+
+  await expect(page.getByRole('group', { name: 'You’re in another family now' })).toBeVisible()
+  await expect(page.getByRole('region', { name: /Leo|Maya/ })).toHaveCount(0)
+  await expect(page.getByText(/Leo|Maya/)).toHaveCount(0)
+  await expect.poll(() => asked.length).toBeGreaterThan(0)
+  // The old family's rooms are never asked for in the new one's name.
+  expect(asked.filter(id => id === 'leo' || id === 'maya')).toEqual([])
+  expect(await stored(page)).toBe('phone-again')
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+  await expect(page.getByText(/Leo|Maya/)).toHaveCount(0)
+})
+
 for (const viewport of [{ width: 844, height: 390 }, { width: 320, height: 568 }]) {
   test(`ten long room names never push the buttons off a ${viewport.width}x${viewport.height} screen`, async ({ page }) => {
     await page.setViewportSize(viewport)
