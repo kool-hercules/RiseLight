@@ -54,3 +54,6 @@ export const takeOfferedJoinInvite = (): JoinInvite | null => {
 
 /** Set when a link was opened on a device that is already in a family, which stays where it is. */
 export const joinLinkNotice = ref(false)
+
+/** Set to open "Add a nursery" on the monitor page, from wherever a link was refused. */
+export const addNurseryWanted = ref(false)

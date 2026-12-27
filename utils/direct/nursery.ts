@@ -77,6 +77,8 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   /** Never answered again, or an old offer could be sent a second time. */
   const ended = new Set<string>()
   let closed = false
+  /** Nobody has tapped Allow for the microphone yet. */
+  let microphoneAsks = false
 
   const report = (): void => {
     const streamed = [...sessions.values()].filter(({ media }) => media.audio || media.video)
@@ -209,6 +211,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     // One from before our server left this phone out proves nothing any more.
     if (!grant || (latest && !latest.devices.has(device) && grant.at <= latest.at)) return refuse(offer.session, 'grant')
     if (closed || !options.wanted()) return refuse(offer.session, 'off')
+    if (microphoneAsks) return refuse(offer.session, 'camera')
     if (sessions.has(offer.session)) return
     const asks = kindsIn(offer.sdp)
     if (!asks.length) return refuse(offer.session, 'grant')
@@ -393,6 +396,18 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
         } catch {
           // Closing.
         }
+      }
+    },
+    /**
+     * Opening the microphone waits for somebody to tap Allow here, or no longer. A phone not yet connected
+     * can't be told why on this path, so it goes to LiveKit now and hears it there.
+     */
+    asking: (now: boolean): void => {
+      microphoneAsks = now
+      if (now) for (const session of [...sessions.values()]) {
+        if (session.answer || session.media.audio) continue
+        refuse(session.id, 'camera')
+        drop(session, false)
       }
     },
     /** Monitoring was switched off, or the page closes. */

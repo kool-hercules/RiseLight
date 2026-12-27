@@ -143,6 +143,11 @@ const unfinished = computed(() => {
   const credential = own()
   return credential !== null && credential.deviceId === unfinishedDevice.value
 })
+/** Another tab may have finished it, or started it, since this one looked. */
+const recheckUnfinished = (): void => {
+  unfinishedRead = true
+  unfinishedDevice.value = safeGetItem(getBrowserStorage(), UNFINISHED_KEY)
+}
 const setUnfinished = (value: boolean): void => {
   unfinishedRead = true
   unfinishedDevice.value = value ? own()?.deviceId ?? null : null
@@ -158,4 +163,4 @@ const refresh = async (): Promise<void> => {
   if (nursery) heard(nursery)
 }
 
-export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, setJoinOnScreen })
+export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, recheckUnfinished, setJoinOnScreen })

@@ -5,7 +5,8 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
-import { shouldUseHomeScreen } from '../../utils/capturePermission'
+import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
+import { asksAgain, shouldUseHomeScreen } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
 import { captureNotice, type NurseryStatus } from '../../utils/nurseryStatus'
 import NurseryNameForm from '../monitor/NurseryNameForm.vue'
@@ -68,10 +69,12 @@ const togglePreview = async (): Promise<void> => {
 }
 
 // Sets this device up as a nursery the first time. False if that failed.
+let madeHere = false
 const setUp = async (): Promise<boolean> => {
+  madeHere = false
   if (family.credential.value) return true
   try {
-    await family.initialize()
+    madeHere = await family.initialize()
     return true
   } catch {
     return false
@@ -92,26 +95,40 @@ const turnOn = async (): Promise<boolean> => {
 // watching a room this device is no longer in, so somebody has to say which.
 const choosing = ref(false)
 const homeScreenFirst = shouldUseHomeScreen()
+const overnight = asksAgain()
 const joinFamily = ref<InstanceType<typeof JoinFamily> | null>(null)
 const startNew = async (): Promise<void> => {
   if (!await turnOn()) return
   // One left over from a code that was never used will do.
   identity.setUnfinished(false)
   choosing.value = false
+  confirmingNew.value = false
   await family.refresh()
 }
 const reconnect = async (): Promise<void> => {
+  confirmingNew.value = false
   await joinFamily.value?.start()
 }
 // The code needs an identity to show it. That alone makes no nursery anybody
-// meant to have, so the question stays until this device has joined.
+// meant to have, so the question stays until this device has joined. One that
+// another tab set up is as finished as it was there.
 const prepareCode = async (): Promise<boolean> => {
-  const reconnecting = !isSetUp.value
   if (!await turnOn()) return false
-  if (reconnecting) identity.setUnfinished(true)
+  if (madeHere) identity.setUnfinished(true)
+  else identity.recheckUnfinished()
   return true
 }
-const asksWhich = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
+const undecided = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
+// A family with another room can answer "No" to that and end up with two
+// families without noticing, so a new one is asked about once more.
+const confirmingNew = ref(false)
+const separateHeading = ref<HTMLElement | null>(null)
+const askAboutNew = async (): Promise<void> => {
+  confirmingNew.value = true
+  await nextTick()
+  separateHeading.value?.focus()
+}
+const asksWhich = computed(() => undecided.value && !confirmingNew.value)
 
 const toggle = async (event: Event): Promise<void> => {
   const enabled = (event.target as HTMLInputElement).checked
@@ -164,7 +181,15 @@ const setUpAgain = async (): Promise<void> => {
     family.forget()
     removed.value = false
     emit('update-enabled', false)
-  } catch {
+  } catch (cause) {
+    if (cause instanceof AlreadyInFamilyError) {
+      family.forget()
+      removed.value = false
+      identity.recheckUnfinished()
+      void identity.refresh()
+      setUpError.value = 'This device was already set up again in another tab, so nothing was cleared. Use that tab, or reload this page.'
+      return
+    }
     setUpError.value = 'Could not clear the old setup from this device. Try again.'
   } finally {
     settingUpAgain.value = false
@@ -209,17 +234,29 @@ onBeforeUnmount(() => {
       >
     </label>
 
+    <div v-if="undecided && confirmingNew && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" role="group" aria-labelledby="separate-family-heading" data-testid="separate-family">
+      <p id="separate-family-heading" ref="separateHeading" tabindex="-1" class="font-medium outline-none">Do your phones already watch another room?</p>
+      <p class="text-sm text-gray-300 mt-2">Then add this one to your family. Setting it up as new starts a separate family, and phones that watch your other rooms won't see it.</p>
+      <button class="set-up-primary mt-3" :disabled="family.busy.value" @click="reconnect">Add to my family</button>
+      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="startNew">No, this is our first nursery</button>
+      <button class="block mx-auto mt-1 px-4 min-h-[44px] text-sm text-blue-300" :disabled="family.busy.value" @click="confirmingNew = false">Back</button>
+    </div>
+
     <div v-if="asksWhich && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-choice">
       <p class="font-medium">Has this nursery been set up before?</p>
-      <div v-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
+      <p v-if="overnight" class="text-sm text-amber-200 mt-2">{{ overnight }}</p>
+      <div v-else-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
         <p>The RiseLight iPad app is the most reliable: it keeps this setup and asks for the camera only once. If you have it, set up there instead.</p>
-        <p>Without it, first tap Share, then Add to Home Screen, and set up from there. In Safari, this setup can be erased after 7 days without a tap here.</p>
+        <p>Without it, stay in Safari. After setting up, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Otherwise Safari asks again when a parent starts watching, and so does the Home Screen version.</p>
+        <p>Safari can erase this setup after 7 days without a tap here.</p>
       </div>
       <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="reconnect">Yes, reconnect it</button>
       <p class="text-xs text-gray-400 mt-1">You'll scan a code with an owner's or admin's phone, and choose which nursery this is.</p>
-      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="startNew">No, set up a new nursery</button>
+      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="askAboutNew">No, set up a new nursery</button>
       <p class="text-xs text-gray-400 mt-1">It starts with no phones. You link one next.</p>
     </div>
+
+    <p v-if="overnight && enabled && isSetUp && !removed" class="rounded-2xl border border-amber-700/50 bg-amber-900/30 p-4 mt-4 text-sm text-amber-200" data-testid="asks-again">{{ overnight }}</p>
 
     <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureUnsure ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
       <p class="text-sm">{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>
@@ -284,6 +321,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.set-up-primary { @apply w-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50; min-height: 48px; }
 /* Two lines kept for the status or an error, whichever is showing. */
 .monitor-status {
   @apply text-xs mt-1;

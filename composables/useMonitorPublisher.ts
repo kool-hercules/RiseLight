@@ -6,9 +6,10 @@ import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
+import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
-import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked } from '../utils/capturePermission'
+import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, willAsk } from '../utils/capturePermission'
 import { useDirectStreams } from './useDirectStreams'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
@@ -21,6 +22,13 @@ export const WAITING_MS = 3_000
 const ASKING_MS: Record<CapturePermission, number> = { ask: 1_500, blocked: 1_500, unsure: 4_000, ready: 8_000 }
 /** Checks in a row that find a track muted by the system. Browsers mute one briefly as it starts. */
 const MUTED_CHECKS = 3
+/** Checks in a row in which not one more byte of sound was sent. */
+const UNSENT_CHECKS = 3
+/** Checks between looks for digital silence, which take up to a second. */
+const ZEROS_EVERY = 10
+const FIRST_REPAIR_MS = 15_000
+const LONGEST_REPAIR_MS = 10 * 60_000
+const HEALTHY_MS = 2 * 60_000
 /** How often an idle nursery looks at its permission again. Nothing is opened or sent. */
 const RECHECK_MS = 60_000
 
@@ -31,7 +39,18 @@ const WAITING_FOR_PERMISSION = 'The camera or microphone is waiting for permissi
 /** Why a request ends that somebody here has replaced: Monitor switched off, or Allow tapped. */
 const FORGOTTEN = new Error(WAITING_FOR_PERMISSION)
 
+// The iPad has one audio session, and a page that was left switches it back a
+// moment later. By then the next one may have its microphone on, which that
+// would silence: only who asked for the microphone last may switch it back.
+let sessionUser: symbol | null = null
+
 export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
+  const self = Symbol('publisher')
+  const setAudioMode = (mode: 'light' | 'nursery'): Promise<void> => {
+    if (mode === 'nursery') sessionUser = self
+    else if (sessionUser && sessionUser !== self) return Promise.resolve()
+    return setNativeAudioMode(mode)
+  }
   const credentials = useMonitorCredential()
   const devices = useMonitorDevices()
   const identity = useNurseryIdentity()
@@ -54,12 +73,19 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const asking = computed(() => prompts.size > 0)
   // The system has silenced a live track (a call, another app).
   const interrupted = ref<CaptureKind | null>(null)
-  const failed = computed(() => failures.size > 0 || interrupted.value !== null)
+  /** On, but the system gives nothing from them, and reopening them could put a question on the screen. */
+  const silenced = shallowReactive(new Set<CaptureKind>())
+  /** The microphone is on, as far as anybody says, but nothing from it leaves this device. */
+  const unsent = ref(false)
+  // So it was found, and no sound has been sent since. Nobody watching doesn't
+  // make it work, and neither does opening it again.
+  const soundless = ref(false)
+  const failed = computed(() => failures.size > 0 || silenced.size > 0 || soundless.value || interrupted.value !== null)
   /** Only the camera: the room is still heard. */
-  const cameraOnly = computed(() => failed.value && [...failures, interrupted.value ?? 'video'].every(kind => kind === 'video'))
+  const cameraOnly = computed(() => failed.value && !soundless.value && [...failures, ...silenced, interrupted.value ?? 'video'].every(kind => kind === 'video'))
   /** Only the camera was refused, and nothing is wrong with the microphone: the room is still heard. */
-  const cameraRefused = computed(() => capture.value === 'blocked' && refused.has('video') &&
-    [...refused, ...failures, interrupted.value ?? 'video'].every(kind => kind === 'video'))
+  const cameraRefused = computed(() => capture.value === 'blocked' && refused.has('video') && !soundless.value &&
+    [...refused, ...failures, ...silenced, interrupted.value ?? 'video'].every(kind => kind === 'video'))
   // Monitoring was on before this device was set up.
   let awaitingSetUp = false
   let room: Room | null = null
@@ -85,18 +111,21 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const owner = createNurseryCapture({
     open: kind => openFresh(kind, sharedAnswered),
     opening: () => readySession(),
+    mayReopen: kind => canOpenQuietly(kind),
+    opens: kind => opens(kind),
+    silenced: (kind, silent) => { if (silent) silenced.add(kind); else silenced.delete(kind) },
     allOff: () => {
       // After leaving the page, another publisher may have opened them again.
       if (!disposed) released()
       void serial(async () => {
-        if (!owner.inUse() && !videoTrack && !audioTrack && !previewTrack) await setNativeAudioMode('light')
+        if (!owner.inUse() && !videoTrack && !audioTrack && !previewTrack) await setAudioMode('light')
       })
     }
   })
   // iOS: microphone capture needs the record-capable audio session. Left alone
   // while the microphone runs, for LiveKit or for a phone on the home Wi-Fi.
   const readySession = async (): Promise<void> => {
-    if (!audioTrack && !owner.inUse('audio')) await setNativeAudioMode('nursery')
+    if (!audioTrack && !owner.inUse('audio')) await setAudioMode('nursery')
   }
   const streams = useDirectStreams({
     wanted: () => wantsDirect(),
@@ -221,7 +250,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const waiting = (kind: CaptureKind | null): (() => void) => {
     const prompt = Symbol('prompt')
     const asked = timesForgotten
-    const timer = setTimeout(() => { if (asked === timesForgotten) prompts.set(prompt, kind) }, ASKING_MS[capture.value])
+    const timer = setTimeout(() => { if (asked === timesForgotten) prompts.set(prompt, kind) }, willAsk() ? ASKING_MS.ask : ASKING_MS[capture.value])
     return () => {
       clearTimeout(timer)
       prompts.delete(prompt)
@@ -343,7 +372,93 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     streams.tell(value)
     void room?.localParticipant.publishData(encodeCapture(value), { reliable: true, topic: CAPTURE_TOPIC }).catch(() => undefined)
   }
+  let lastSent: { track: unknown; bytes: number; checks: number; looks: number } | null = null
+  // Even a silent room sends a little. A phone on the home Wi-Fi alone checks what it hears itself.
+  const checkSent = async (): Promise<void> => {
+    const track = audioTrack
+    if (!track || watching.value === 0) {
+      lastSent = null
+      unsent.value = false
+      // Phones on the home Wi-Fi alone: the shared one gives sound again, and is sent.
+      const heardDirectly = (): boolean => !audioTrack && viewerCount.value === 0 && streams.sound.value
+      if (soundless.value && heardDirectly() && await owner.gives('audio') && heardDirectly()) soundless.value = false
+      return
+    }
+    if (room?.state !== 'connected') return
+    const before = lastSent?.track === track ? lastSent : null
+    const looks = (before?.looks ?? 0) + 1
+    const bytes = (await (track as { getSenderStats?: LocalAudioTrack['getSenderStats'] }).getSenderStats?.().catch(() => undefined))?.bytesSent
+    // Digital silence is sent like any sound. `owner` looks for it in a shared one.
+    const zeros = !direct && (soundless.value || looks % ZEROS_EVERY === 0) ? await isSilent(track.mediaStreamTrack) : false
+    if (track !== audioTrack || watching.value === 0) return
+    const checks = before && bytes !== undefined && before.bytes === bytes ? before.checks + 1 : 0
+    lastSent = { track, bytes: bytes ?? -1, checks, looks }
+    unsent.value = checks >= UNSENT_CHECKS || zeros
+    if (unsent.value) soundless.value = true
+    else if (before && (bytes === undefined || bytes > before.bytes) && !track.mediaStreamTrack.muted) soundless.value = false
+  }
+
+  /** What LiveKit sends and the system gives nothing for. */
+  const deadKinds = (): CaptureKind[] => (['audio', 'video'] as const).filter(kind =>
+    (kind === 'audio' && unsent.value) || (interrupted.value !== null && (kind === 'audio' ? audioTrack : videoTrack)?.mediaStreamTrack?.muted))
+  // While a call or another app has it, letting go of what is there would cost
+  // the picture too, and what the system may yet give back.
+  const opens = async (kind: CaptureKind): Promise<boolean> => {
+    const failedBefore = failures.has(kind)
+    try {
+      (await openFresh(kind, () => undefined)).stop()
+      return true
+    } catch {
+      // The one that is on may yet work again, and what is known of it stays.
+      if (!failedBefore) failures.delete(kind)
+      return false
+    }
+  }
+  /** Closes them, for whoever sends next to open afresh. */
+  const closeDead = async (kinds: CaptureKind[]): Promise<void> => {
+    for (const kind of kinds) {
+      if (direct) owner.renew(kind)
+      else await stopPublishingNow(false, kind)
+    }
+    unsent.value = false
+    interrupted.value = null
+    mutedChecks = 0
+    lastSent = null
+  }
+  /** Opens afresh those that do open. The other device goes on either way. */
+  const reopenDead = async (): Promise<void> => {
+    const dead = (): CaptureKind[] => [...new Set([...deadKinds(), ...silenced])].filter(kind => !direct || owner.inUse(kind))
+    const ready: CaptureKind[] = []
+    for (const kind of dead()) if (await opens(kind)) ready.push(kind)
+    // Some may have come back meanwhile.
+    const closing = dead().filter(kind => ready.includes(kind))
+    if (!closing.length) return
+    // Until it runs again, even if the parent leaves first.
+    for (const kind of closing) if (deadKinds().includes(kind)) failures.add(kind)
+    await closeDead(closing)
+    await syncPublishingNow()
+  }
+  // Nobody may be there to tap Try. Only where no question can come up, and
+  // less and less often while it changes nothing.
+  let repairs = 0
+  let repairAt = 0
+  let healthySince: number | null = null
+  const repairDead = async (): Promise<void> => {
+    const now = Date.now()
+    if (!deadKinds().length) {
+      healthySince ??= now
+      if (now - healthySince >= HEALTHY_MS) repairs = 0
+      return
+    }
+    healthySince = null
+    // One that is shared, `owner` opens again by itself.
+    if (direct || now < repairAt) return
+    if (!(await Promise.all(deadKinds().map(kind => canOpenQuietly(kind)))).every(Boolean)) return
+    repairAt = now + Math.min(LONGEST_REPAIR_MS, FIRST_REPAIR_MS * 2 ** repairs++)
+    await serial(reopenDead)
+  }
   const tellWatching = (): void => {
+    void checkSent().then(repairDead).catch(() => undefined)
     if (watching.value === 0) {
       if (waitingTimer) clearInterval(waitingTimer)
       waitingTimer = null
@@ -360,13 +475,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const trouble = asking.value && !sending.value ? 'ask'
       : failed.value ? cameraOnly.value ? 'camera' : 'failed'
         : sending.value || capture.value !== 'blocked' ? null : cameraRefused.value ? 'camera-blocked' : 'blocked'
+    // Being sent again, and not known yet whether that helped: the next looks tell.
+    const unproven = sending.value && soundless.value && !unsent.value && !failures.size && !silenced.size && !interrupted.value
+    if (unproven) return
     if (trouble) report(trouble)
     else if (troubled && sending.value) report('ready')
     troubled = trouble !== null || (troubled && !sending.value)
   }
   watch([sending, watching], () => {
     if (watching.value > 0) waitingTimer ??= setInterval(tellWatching, WAITING_MS)
-    if (sending.value || watching.value === 0) tellWatching()
+    // Who joins while it waits for a tap hears so now, not at the next look.
+    if (sending.value || watching.value === 0 || asking.value) tellWatching()
   })
 
   // The phones' list asks the server, which reads this from the room.
@@ -376,6 +495,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       : cameraRefused.value ? 'camera-blocked' : capture.value
     void room.localParticipant.setAttributes?.({ [CAPTURE_ATTRIBUTE]: value }).catch(() => undefined)
   }
+  // At once, and not at the next look: a parent is waiting for a picture nobody is sending.
+  watch(() => [...prompts.values()].some(kind => kind !== 'video'), asks => streams.asking(asks))
+  watch(asking, asks => { if (asks && watching.value > 0) tellWatching() })
   watch([capture, asking, failed, cameraOnly, cameraRefused, state], announceCapture)
 
   const unpublish = async (from: Room, tracks: (Track | null)[]): Promise<void> => {
@@ -410,7 +532,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     // Here, so a slow unpublish can't delay it.
     if (video || audio) released()
     if (from) await unpublish(from, [video, audio])
-    if (releaseSession && !videoTrack && !audioTrack && !previewTrack && !owner.inUse()) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack && !previewTrack && !owner.inUse()) await setAudioMode('light')
   }
 
   // LiveKit reopens the camera and microphone to publish them again after a full
@@ -670,7 +792,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (direct && media.nursery) streams.start(credential, media.nursery.id)
       else {
         streams.stop()
-        // Switched off for this family: LiveKit opens its own from here on.
+        // Switched off for this family: LiveKit opens its own from here on, and what
+        // `owner` found out is kept here.
+        if (silenced.has('audio')) soundless.value = true
+        if (silenced.has('video')) failures.add('video')
+        silenced.clear()
         owner.closeAll()
       }
       if (media.nursery) identity.heard(media.nursery)
@@ -780,7 +906,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     try {
       const { createLocalVideoTrack, VideoPresets } = await liveKit()
       await stopCameraPreviewNow(false)
-      await setNativeAudioMode('nursery')
+      await setAudioMode('nursery')
       previewElement = element
       previewTrack = await openPreview(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
       previewTrack.attach(element)
@@ -803,7 +929,21 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     previewTrack = null
     previewElement = null
     if (previewed) released()
-    if (releaseSession && !videoTrack && !audioTrack && !owner.inUse()) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack && !owner.inUse()) await setAudioMode('light')
+  }
+
+  /** Somebody here wants to know whether it works. With nobody watching, nothing is sent to tell by. */
+  const tryOut = async (kind: CaptureKind, track: Track): Promise<void> => {
+    try {
+      const doubted = silenced.has(kind) || (kind === 'audio' && soundless.value)
+      if (!doubted) return
+      const works = direct ? await owner.gives(kind)
+        : !track.mediaStreamTrack.muted && !(kind === 'audio' && await isSilent(track.mediaStreamTrack))
+      if (!works) return
+      if (kind === 'audio') soundless.value = false
+    } finally {
+      track.stop()
+    }
   }
 
   // Opens both for a moment while someone is here to tap Allow, then closes
@@ -816,11 +956,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const answered = (): void => { if (repeats > 0) void checkBoth(repeats - 1) }
     try {
       if (!audioTrack) {
-        await setNativeAudioMode('nursery')
-        ;(await openDevice('audio', answered)).stop()
+        await setAudioMode('nursery')
+        await tryOut('audio', await openDevice('audio', answered))
       }
       if (!wanted()) return released()
-      if (!videoTrack && !previewTrack) (await openDevice('video', answered)).stop()
+      if (!videoTrack && !previewTrack) await tryOut('video', await openDevice('video', answered))
       captured()
       released()
       clearError()
@@ -833,7 +973,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }).catch(cause => { error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start' })
   const allowCapture = (): Promise<void> => {
     owner.askAgain()
+    // Somebody is here to answer now.
     forgetRequests()
+    // checkBoth() leaves alone what seems to be running.
+    void serial(reopenDead).catch(() => undefined)
     return checkBoth(2)
   }
 

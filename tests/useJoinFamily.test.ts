@@ -170,4 +170,32 @@ describe('joining a family', () => {
     expect(api.askToJoin).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  const elsewhere = { ...credential, deviceId: 'other', householdId: 'first-family' }
+
+  it('does not spend the invitation once another tab has joined a family', async () => {
+    const { join, wrapper } = await launch()
+    await join.start({ token })
+    store.set('riselight-monitor-credential-v1', elsewhere)
+    await join.ask('Grandma')
+    expect(api.askToJoin).not.toHaveBeenCalled()
+    expect(join.step.value).toBe('member')
+    expect(join.tooLate.value).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the family another tab joined while this one waited', async () => {
+    const { join, wrapper } = await launch()
+    await join.start({ token })
+    await join.ask('Grandma')
+    store.set('riselight-monitor-credential-v1', elsewhere)
+    api.getPairingStatus.mockResolvedValue({ status: 'approved', credential })
+    await vi.advanceTimersByTimeAsync(6_000)
+    await flushPromises()
+    expect(join.step.value).toBe('member')
+    expect(join.tooLate.value).toBe(true)
+    expect(store.get('riselight-monitor-credential-v1')).toEqual(elsewhere)
+    expect(store.has(KEY)).toBe(false)
+    wrapper.unmount()
+  })
 })

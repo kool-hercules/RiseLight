@@ -211,8 +211,8 @@ const remove = async (id: string, credential: DeviceCredential): Promise<Removed
   return result
 }
 
-/** Drops everything about this family, for when this device leaves it. */
-const forget = (): void => {
+/** Drops everything about this family, for when this device leaves it. `moved`: to one another tab joined, whose choice of room stays. */
+const forget = (moved = false): void => {
   latestRefresh++
   generation++
   queued = null
@@ -228,6 +228,7 @@ const forget = (): void => {
   aging = null
   if (confirming) clearTimeout(confirming)
   confirming = null
+  if (moved) return
   try {
     getBrowserStorage()?.removeItem(NURSERY_CHOICE_STORAGE_KEY)
   } catch {

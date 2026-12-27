@@ -6,7 +6,7 @@ import { nextTick, ref } from 'vue'
 // Whether a room on the home Wi-Fi has its alarm, and says Live only for real
 // sound: on its own (the page), and as one of two (RoomTile).
 
-const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, bytes: 0, peak: 0.1 as number | null, arriving: true }))
+const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, nativeAudio: false, sound: null as unknown as { value: boolean }, blocked: null as unknown as { value: boolean }, muted: null as unknown as { value: boolean }, enableAudio: null as unknown as () => Promise<void>, bytes: 0, peak: 0.1 as number | null, arriving: true }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
 vi.mock('../composables/useMonitorViewer', () => ({
@@ -15,12 +15,12 @@ vi.mock('../composables/useMonitorViewer', () => ({
     return {
       credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
       credentialReady: ref(true), nurseryId: ref('m'), nurseryName: ref('Maya'), severalNurseries: ref(false),
-      nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: ref(false),
-      audioBlocked: ref(false), nurseryCapture: room.capture, videoAvailable: ref(true), soundAvailable: ref(true), homeStreaming: room.home, picture: ref('moving'),
-      nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
+      nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: room.muted,
+      audioBlocked: room.blocked, nurseryCapture: room.capture, videoAvailable: ref(true), soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
+      nativeAudio: room.nativeAudio, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed', listenBoost: ref('louder'),
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
-      setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: nothing(), setListenBoost: nothing(),
+      setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: () => room.enableAudio(), setListenBoost: nothing(),
       soundReceived: async () => ({ bytes: room.arriving ? room.bytes += 100 : room.bytes, peak: room.peak })
     }
   }
@@ -31,11 +31,16 @@ vi.mock('../utils/monitorApi', async original => ({
 
 class Context {
   static ringing = 0
-  state = 'running'
+  static allowed = true
+  static last: Context
+  state = Context.allowed ? 'running' : 'suspended'
   sampleRate = 8_000
-  currentTime = 0
+  get currentTime() { return performance.now() / 1_000 }
   destination = {}
-  async resume() {}
+  onstatechange: (() => void) | null = null
+  constructor() { Context.last = this }
+  set(state: string) { this.state = state; this.onstatechange?.() }
+  async resume() { if (Context.allowed) this.set('running') }
   async close() {}
   createBuffer() { return { copyToChannel: () => undefined } }
   createGain() { return { gain: { setValueAtTime: () => undefined, linearRampToValueAtTime: () => undefined }, connect: () => undefined, disconnect: () => undefined } }
@@ -54,6 +59,12 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('AudioContext', Context)
   Context.ringing = 0
+  Context.allowed = true
+  room.nativeAudio = false
+  room.sound = ref(true)
+  room.blocked = ref(false)
+  room.muted = ref(false)
+  room.enableAudio = vi.fn(async () => { room.blocked.value = false })
   localStorage.clear()
   room.home = ref(false)
   room.state = ref('connecting')
@@ -88,9 +99,9 @@ it('lists the losses with their times, also after the page is opened again', asy
 })
 
 describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s', (_, show) => {
-  it('has an alarm that rings after half a minute without sound, on the home Wi-Fi', async () => {
+  it.each([['the home Wi-Fi', true], ['LiveKit', false]])('has an alarm that rings after half a minute without sound, on %s', async (_, home) => {
     const view = show()
-    await play(true)
+    await play(home)
     await pass(5_000)
     expect(view.text()).toContain('Live')
     room.arriving = false
@@ -101,14 +112,23 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(view.text()).toMatch(/Stop (Maya )?alarm/)
   })
 
-  it('has none otherwise', async () => {
+  it('has none on LiveKit for a room never heard, until its sound is here and may play', async () => {
+    room.arriving = false
+    room.sound.value = false
     const view = show()
     await play(false)
-    await pass(5_000)
-    room.arriving = false
     await pass(120_000)
     expect(Context.ringing).toBe(0)
     expect(view.text()).not.toMatch(/Stop (Maya )?alarm/)
+    // A track the browser holds back: the message over the picture says so instead.
+    room.blocked.value = true
+    room.sound.value = true
+    await pass(120_000)
+    expect(Context.ringing).toBe(0)
+    // The parent turned it on, and still nothing comes.
+    room.blocked.value = false
+    await pass(40_000)
+    expect(Context.ringing).toBe(1)
   })
 
   it('never says Live, warns and rings for a microphone that was dead from the start', async () => {
@@ -151,6 +171,40 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
   })
 })
 
+it.each([['on its own', page, false], ['as one of two', tile, false], ['on its own', page, true], ['as one of two', tile, true]] as const)('leaves the alarm to the iPhone app where that plays the sound, %s', async (_, show, home) => {
+  room.nativeAudio = true
+  show()
+  await play(home)
+  await pass(5_000)
+  room.arriving = false
+  await pass(120_000)
+  expect(Context.ringing).toBe(0)
+})
+
+it('says that sound was lost, not that it is still to come, once the room was heard', async () => {
+  const view = page()
+  room.arriving = false
+  await play(false)
+  await pass(3_000)
+  expect(view.text()).toContain('no sound yet')
+  room.arriving = true
+  await pass(5_000)
+  expect(view.text()).toContain('Live')
+  room.arriving = false
+  await pass(6_000)
+  expect(view.text()).toContain('Connected · no sound')
+  expect(view.text()).not.toContain('no sound yet')
+})
+
+it('says plainly, without covering the picture, that a browser without Web Audio has no alarm', async () => {
+  vi.stubGlobal('AudioContext', undefined)
+  const view = page()
+  await play(true)
+  await pass(5_000)
+  expect(view.get('.room-alarm__unable').text()).toContain('No alarm')
+  expect(view.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+})
+
 it.each(['camera', 'camera-blocked'])('says no sound, not only the camera, when the iPad says %s but nothing is heard', async capture => {
   const view = page()
   await play(true)
@@ -162,4 +216,122 @@ it.each(['camera', 'camera-blocked'])('says no sound, not only the camera, when 
   await pass(6_000)
   expect(view.text()).toContain('No sound from Maya')
   expect(view.text()).not.toMatch(/the camera (stopped|is blocked)/)
+})
+
+// A moving picture looks as if all were well, so silence must be impossible to miss.
+describe('while this phone plays nothing', () => {
+  const over = (view: ReturnType<typeof page>) => view.find('[data-testid=tap-to-listen]')
+
+  it.each([['LiveKit', false], ['the home Wi-Fi', true]])('says so over the picture on %s, and one tap turns on the sound and the alarm', async (_, home) => {
+    Context.allowed = false
+    room.blocked.value = true
+    const view = page()
+    await play(home)
+    for (let second = 0; second < 20; second++) {
+      await pass(1_000)
+      expect(view.text()).not.toContain('Live')
+      expect(over(view).text()).toContain('No sound yet. Tap to listen')
+    }
+    expect(view.get('header').text()).toContain('No sound yet')
+    expect(over(view).text().includes('the alarm can’t ring')).toBe(home)
+    Context.allowed = true
+    await over(view).trigger('click')
+    await pass(2_000)
+    expect(room.enableAudio).toHaveBeenCalledTimes(1)
+    expect(over(view).exists()).toBe(false)
+    expect(view.get('header').text()).toContain('Live')
+    room.arriving = false
+    await pass(40_000)
+    expect(Context.ringing).toBe(1)
+  })
+
+  it('says Muted, not Live, when the parent muted it', async () => {
+    room.muted.value = true
+    const view = page()
+    await play(false)
+    await pass(5_000)
+    expect(view.get('header').text()).toContain('Muted')
+    expect(view.text()).not.toContain('Live')
+    expect(over(view).exists()).toBe(false)
+  })
+
+  it('has its alarm on LiveKit when the parent muted it before the first tap on the message', async () => {
+    Context.allowed = false
+    room.blocked.value = true
+    const view = page()
+    await play(false)
+    await pass(3_000)
+    room.muted.value = true
+    await pass(1_000)
+    // A tap on Mute is one too, but where it isn't enough the page says so.
+    expect(over(view).text()).toContain('The alarm can’t ring yet')
+    Context.allowed = true
+    document.body.click()
+    await pass(1_000)
+    expect(over(view).exists()).toBe(false)
+    room.arriving = false
+    await pass(40_000)
+    expect(Context.ringing).toBe(1)
+  })
+
+  it('has it for the room of two that isn\'t chosen, too', async () => {
+    room.blocked.value = true
+    const view = tile()
+    await view.setProps({ chosen: false })
+    await play(false)
+    await pass(3_000)
+    room.arriving = false
+    await pass(40_000)
+    expect(Context.ringing).toBe(1)
+  })
+
+  it('says over the picture that the alarm can\'t ring, muted too', async () => {
+    Context.allowed = false
+    room.muted.value = true
+    const view = page()
+    await play(true)
+    await pass(3_000)
+    expect(over(view).text()).toContain('The alarm can’t ring yet. Tap to turn it on')
+    Context.allowed = true
+    await over(view).trigger('click')
+    await pass(1_000)
+    expect(over(view).exists()).toBe(false)
+  })
+
+  it('brings it back when a call or a lock takes the sound away later', async () => {
+    const view = page()
+    await play(true)
+    await pass(5_000)
+    expect(over(view).exists()).toBe(false)
+    Context.allowed = false
+    Context.last.set('interrupted')
+    await nextTick()
+    expect(over(view).text()).toContain('No sound yet. Tap to listen')
+    expect(view.text()).not.toContain('Live')
+  })
+
+  it('says No sound on LiveKit when a track is there with nothing in it', async () => {
+    room.arriving = false
+    const view = page()
+    await play(false)
+    for (let second = 0; second < 8; second++) {
+      await pass(1_000)
+      expect(view.text()).not.toContain('Live')
+    }
+    expect(view.text()).toContain('No sound from Maya')
+  })
+
+  it.each([false, true])('is not Live once the iPad says its microphone failed or waits for Allow (home Wi-Fi: %s)', async home => {
+    const view = page()
+    await play(home)
+    await pass(3_000)
+    expect(view.get('header').text()).toContain('Live')
+    for (const said of ['failed', 'ask']) {
+      room.capture.value = said
+      await nextTick()
+      expect(view.get('header').text()).not.toContain('Live')
+    }
+    await pass(6_000)
+    expect(view.text()).toContain('Maya needs someone to tap Allow')
+  })
 })
