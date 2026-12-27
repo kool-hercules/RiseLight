@@ -39,6 +39,8 @@ const GOOD_LIVEKIT_MS = 30_000
 const PICTURE_STALE_MS = 3_000
 /** Not looked at for this long, the app was asleep: what it missed says nothing about the path. */
 const ASLEEP_MS = 2_000
+/** What direct then gets to bring the picture back. The phone's Wi-Fi may be waking up too. */
+const AWAKE_FIRST_MS = 4_000
 /** After this long asleep the iPad has let go of it, or is about to (GONE_AFTER_MS). */
 const LONG_ASLEEP_MS = 8_000
 /** Hints that the network is back come in bunches. */
@@ -182,6 +184,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (why === 'apart') apartAt = now()
     retryAt = now() + retryIn
     retryIn = Math.min(LONGEST_RETRY_MS, retryIn * 2)
+    if (playing === 'direct' && unseen()) return
     if (playing === 'direct') directStopped()
     // Not worth waiting any longer for the first sound.
     if (playing !== 'livekit') needLiveKit()
@@ -246,11 +249,12 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   // While the page was away nothing was looked at: look first, then judge.
   const visible = (): void => {
     if (document.visibilityState !== 'visible') return
-    wokeUp()
+    // It may also have gone on in the background, and lost direct there.
+    if (!wokeUp() && pictureOnly && playing === 'direct' && !moving && !arrival.fresh(now())) startAfresh()
     setTimeout(online, LOOK_MS * 5)
   }
   // The app's page is frozen while the app isn't open, and the iPad lets go of it
-  // meanwhile. Direct gets the moment it had at first, or every return to the
+  // meanwhile. Direct gets a moment for that, or every return to the
   // app would ask for LiveKit. By the clock: the browser's own may stand still.
   let lookedAt = Date.now()
   let graceUntil = -Infinity
@@ -259,21 +263,25 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     lookedAt = Date.now()
     if (!pictureOnly || slept < ASLEEP_MS) return false
     if (playing !== 'direct' || moving) return false
-    graceUntil = now() + DIRECT_FIRST_MS
-    signal.check?.()
-    if (slept >= LONG_ASLEEP_MS) {
-      closeLink()
-      openLink()
-    }
+    if (slept >= LONG_ASLEEP_MS) startAfresh()
+    else graceUntil = now() + AWAKE_FIRST_MS
     return true
   }
+  const startAfresh = (): void => {
+    graceUntil = now() + AWAKE_FIRST_MS
+    signal.check?.()
+    closeLink()
+    openLink()
+  }
+  /** A picture that nobody sees isn't worth moving to LiveKit. */
+  const unseen = (): boolean => pictureOnly && document.visibilityState === 'hidden'
 
   // --- LiveKit
   const needLiveKit = (): void => {
     if (left) return
     liveKitWanted = true
-    // Nobody sees it. It joins once someone does.
-    if (pictureOnly && document.visibilityState === 'hidden') return
+    // It joins once someone does.
+    if (unseen()) return
     if (now() - askedAt >= NEED_REPEAT_MS * 2 ** Math.min(liveKitFailures, 6) && !liveKitJoined) {
       askedAt = now()
       signal.send({ type: 'need-livekit' })
@@ -395,7 +403,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       trust.settle(at)
     } else if (playing === 'direct') {
       if (!directFresh) {
-        if (at >= graceUntil) directStopped()
+        if (at >= graceUntil && !unseen()) directStopped()
       } else if (moving && !liveKitArrival.fresh(at)) {
         // Back before LiveKit was there. LiveKit still comes, and stays ready
         // until direct has been steady for a while.

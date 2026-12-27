@@ -533,6 +533,7 @@ const CHECKS = {
     await shows('both pictures again', both, 20_000)
     await wait(8000)
     freeOfLiveKit('the return to the app', from)
+    log('the return asked for', JSON.stringify(calls.filter(call => call.at >= from).map(({ at, path, purpose }) => `${at - from} ${path} ${purpose ?? ''}`)))
     screenshot('returned')
 
     from = Date.now()
@@ -1257,6 +1258,7 @@ try {
   await CHECKS[check]()
   const logged = alarmLog()
   if (logged) log(`app log:\n${logged}`)
+  if (direct) log(`direct stopped:\n${simctl('spawn', device, 'log', 'show', '--last', `${Math.ceil((Date.now() - began) / 1000)}s`, '--style', 'compact', '--predicate', 'subsystem == "com.riselight.app" AND eventMessage BEGINSWITH "Direct sound stopped"')}`)
 } catch (error) {
   results.push(false)
   log('FAIL', error.stack, JSON.stringify(latest()))

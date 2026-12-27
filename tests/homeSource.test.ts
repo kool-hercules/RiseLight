@@ -386,19 +386,29 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
   it('uses LiveKit if direct does not come back in a moment', async () => {
     links.at(-1)!.sound = false
     sleep(60_000)
-    await pass(2_000)
+    await pass(3_500)
     expect(home.liveKit.joined).toBe(0)
     await pass(1_500)
     expect(home.playing).toHaveBeenLastCalledWith('livekit')
   })
 
-  it('uses LiveKit when the picture stops, but not while nobody sees it', async () => {
+  it.each(['stops', 'is ended'])('uses LiveKit when the picture %s, but not while nobody sees it, and tries direct first after that', async how => {
+    const stop = () => { how === 'stops' ? links.at(-1)!.sound = false : links.at(-1)!.options.ended('ended') }
     hide(true)
-    links.at(-1)!.sound = false
+    stop()
+    // Background sound keeps the app awake, and its page may go on.
     await pass(20_000)
     expect(home.liveKit.joined).toBe(0)
+    const before = links.length
     hide(false)
-    await pass(1_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(links).toHaveLength(before + 1)
+    directSound()
+    await pass(10_000)
+    expect(home.liveKit.joined).toBe(0)
+    expect(home.events.switching).not.toHaveBeenCalled()
+    stop()
+    await pass(6_000)
     expect(home.liveKit.joined).toBe(1)
   })
 

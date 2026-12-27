@@ -1,5 +1,8 @@
 import Foundation
 import MonitorCore
+import os
+
+private let log = Logger(subsystem: "com.riselight.app", category: "monitor")
 
 /// What this phone keeps about streaming directly from one room, from one
 /// connection to the next.
@@ -192,7 +195,13 @@ final class HomeSoundSource: RoomSoundSource {
             apply()
             hooks.playing(path)
             onEvent?(.changed)
-        case .moving: onEvent?(.reconnecting)
+        case .moving:
+            // Says which part failed: the network, or the audio engine.
+            if isDirect {
+                let (packets, pulled) = (now - lastPackets, now - lastPulled)
+                log.notice("Direct sound stopped: last packet \(packets, format: .fixed(precision: 1), privacy: .public) s ago, last played \(pulled, format: .fixed(precision: 1), privacy: .public) s ago, connected \(self.link != nil, privacy: .public)")
+            }
+            onEvent?(.reconnecting)
         case .settled:
             // Perhaps over a new connection.
             apply()
