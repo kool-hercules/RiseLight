@@ -111,3 +111,38 @@ describe('forgetting this device (Leave this family)', () => {
     expect(stores.get('riselight-v4')!.size).toBe(0)
   })
 })
+
+describe('a family this device is already in', () => {
+  const other = { ...credential, deviceId: 'other', householdId: 'other-family' }
+  const KEY = 'riselight-monitor-credential-v1'
+  beforeEach(async () => {
+    secure.failRemove = false
+    await useMonitorCredential().clear()
+  })
+
+  it('is never replaced by an approval for another one, even when another tab joined it', async () => {
+    const credentials = useMonitorCredential()
+    secure.items.set(KEY, credential)
+    expect(credentials.credential.value).toBeNull()
+
+    await expect(credentials.save(other)).rejects.toThrow('already in a family')
+
+    expect(secure.items.get(KEY)).toEqual(credential)
+    expect(credentials.credential.value).toEqual(credential)
+  })
+
+  it('can still move this same device, as a nursery that joins a family does', async () => {
+    const credentials = useMonitorCredential()
+    await credentials.save(credential)
+    await credentials.save({ ...credential, householdId: 'new', monitorId: 'new-room' })
+    expect(secure.items.get(KEY)).toMatchObject({ deviceId: 'phone', householdId: 'new' })
+  })
+
+  it('is noticed on asking again', async () => {
+    const credentials = useMonitorCredential()
+    expect(await credentials.recheck()).toBe(false)
+    secure.items.set(KEY, credential)
+    expect(await credentials.recheck()).toBe(true)
+    expect(credentials.credential.value).toEqual(credential)
+  })
+})

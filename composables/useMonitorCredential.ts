@@ -2,6 +2,7 @@ import { readonly, ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { KeychainAccess, SecureStorage } from '@aparajita/capacitor-secure-storage'
 import type { DeviceCredential } from '../types/monitor'
+import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { purgeCachedMonitorResponses } from '../utils/monitorCache'
 
 const STORAGE_KEY = 'riselight-monitor-credential-v1'
@@ -37,8 +38,26 @@ const load = async (): Promise<void> => {
   return loading
 }
 
+const readStored = async (): Promise<DeviceCredential | null> => {
+  const stored = await SecureStorage.get(STORAGE_KEY).catch(() => null)
+  return validCredential(stored) ? stored : null
+}
+
+/** Whether this device is in a family by now. Another tab may have joined one since this page opened. */
+const recheck = async (): Promise<boolean> => {
+  await load()
+  if (!credential.value) credential.value = await readStored()
+  return credential.value !== null
+}
+
+// Never over another family's: leaving one is always its own, asked-for step.
 const save = async (value: DeviceCredential): Promise<void> => {
   await load()
+  const stored = await readStored()
+  if (stored && stored.deviceId !== value.deviceId) {
+    credential.value = stored
+    throw new AlreadyInFamilyError()
+  }
   await SecureStorage.set(STORAGE_KEY, value as unknown as Record<string, unknown>)
   credential.value = value
   error.value = null
@@ -65,6 +84,7 @@ export const useMonitorCredential = () => ({
   ready: readonly(ready),
   error: readonly(error),
   load,
+  recheck,
   save,
   clear
 })

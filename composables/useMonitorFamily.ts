@@ -2,6 +2,7 @@ import { computed, getCurrentInstance, onBeforeUnmount, reactive, readonly, ref 
 import type { DeviceCredential, FamilyDevice, PairingInvite, PairingRequest } from '../types/monitor'
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../types/monitor'
 import { bootstrapMonitor, createPairingInvite, decidePairing, getFamilyDevices, MonitorApiError, removeFamilyMember, revokeFamilyDevice, type Revoked } from '../utils/monitorApi'
+import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { suggestNurseryName, withNurseryName } from '../utils/nurseryNames'
 import { isInPersonRequest } from '../utils/pairingSlot'
 import { useCodeEntry } from './useCodeEntry'
@@ -129,6 +130,11 @@ export const useMonitorFamily = () => {
     busy.value = true
     error.value = null
     try {
+      if (await credentials.recheck()) {
+        // Set up as this nursery in another tab: nothing left to do.
+        if ((credentials.credential.value as DeviceCredential | null)?.role === 'monitor') return
+        throw new AlreadyInFamilyError()
+      }
       const response = await bootstrapMonitor(displayName)
       await credentials.save(response.credential)
       if (response.monitor) useNurseryIdentity().heard(response.monitor)
