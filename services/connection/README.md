@@ -46,7 +46,7 @@ Per hour, for a family that is switched on. For any other family it adds none.
 | Call | How often |
 |---|---|
 | `/connection-ticket`, iPad | Once every 12 hours, and once per reconnection or access change. Brings its first grant and the list of allowed phones too |
-| `/connection-ticket`, phone | Once per opening of the live view, then as above. Brings its first grant too |
+| `/connection-ticket`, phone | Once per opening of the live view, then as above. Brings its first grant too. The iPhone app: twice, for its sound and its picture, in place of its two `/media-token` calls |
 | `/direct-grant` | None while connected, if renewed only as a grant nears its end (12 hours) |
 | `/direct-access` | None: the list comes with the ticket |
 | `/connection-check` | 30 while the iPad is out of LiveKit (every 2 minutes), otherwise none |

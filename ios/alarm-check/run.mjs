@@ -97,6 +97,7 @@ const server = createServer(async (request, response) => {
     case '/status': {
       const status = { at: Date.now(), ...JSON.parse(body) }
       ;(status.alongside ? roomStatuses[status.nurseryId] : statuses).push(status)
+      if (process.env.VERBOSE) log('status', JSON.stringify({ room: NAMES[status.nurseryId], state: status.state, present: status.nurseryPresent, heard: status.heard, direct: status.direct, alerting: status.alerting }))
       return json({})
     }
     case '/frame': frames.push(JSON.parse(body)); return json({})
@@ -107,6 +108,7 @@ const server = createServer(async (request, response) => {
       const { nurseryId: id = ROOMS.first, purpose = 'audio' } = JSON.parse(body || '{}')
       if (id === removed) return json({ reason: 'nursery_removed', nurseryName: 'Second room' }, 410)
       if (purpose === 'audio') { joins++; joinsOf[id]++ }
+      if (process.env.VERBOSE) log('token', NAMES[id], purpose)
       const name = NAMES[id]
       return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2, ...(direct && { direct: true }), ...(direct?.state.app && { directInApp: true }) })
     }
