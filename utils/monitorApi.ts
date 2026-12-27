@@ -172,9 +172,10 @@ export const getMediaToken = (
   credential: DeviceCredential,
   purpose: MediaTokenResponse['purpose'] = 'video',
   /** Which room to open; omitted means the device's home nursery. */
-  nurseryId?: string
+  nurseryId?: string,
+  signal?: AbortSignal
 ): Promise<MediaTokenResponse> => request('/media-token', {
-  method: 'POST', body: JSON.stringify({ purpose, nurseryId })
+  method: 'POST', body: JSON.stringify({ purpose, nurseryId }), signal
 }, credential)
 
 /**

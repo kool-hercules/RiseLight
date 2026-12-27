@@ -52,7 +52,7 @@ vi.mock('../composables/useMonitorDevices', () => ({
 const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.fn(), checkConnection: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
-import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { ROOM_LIMIT_MS, SLOW_RETURN_MS, TOKEN_LIMIT_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
 import { nurseryStatus } from '../utils/nurseryStatus'
@@ -203,6 +203,58 @@ describe('an iPad nobody watches', () => {
     Service.last.tell({ type: 'wake', wakeId: 'w' })
     await pass(SLOW_RETURN_MS + 100)
     expect(light()).toBe('Connecting…')
+  })
+
+  it('gets back although our server never answers its first request, and ignores a late answer', async () => {
+    const { publisher, light } = await sleeping()
+    const rooms = liveKit.FakeRoom.all.length
+    let answerLate!: (media: object) => void
+    api.getMediaToken.mockImplementationOnce(() => new Promise(resolve => { answerLate = resolve }))
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(TOKEN_LIMIT_MS + 100)
+    expect(light()).toBe('Reconnecting…')
+    expect(api.getMediaToken.mock.calls.at(-1)![3].aborted).toBe(true)
+    await pass(2_000)
+    expect(publisher.state.value).toBe('connected')
+    expect(Service.last.said.at(-1)).toEqual({ type: 'awake', wakeId: 'w' })
+    const own = room()
+    answerLate({ token: 'late', wsUrl: 'wss://late', nursery: { id: 'other', displayName: 'Other' } })
+    await pass(60_000)
+    expect(liveKit.FakeRoom.all).toHaveLength(rooms + 1)
+    expect(room()).toBe(own)
+    expect(own.disconnect).not.toHaveBeenCalled()
+    expect(publisher.state.value).toBe('connected')
+  })
+
+  it('gets back although no request is answered for a while', async () => {
+    const { publisher } = await sleeping()
+    api.getMediaToken.mockImplementation(() => new Promise(() => undefined))
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(5 * 60_000)
+    expect(publisher.state.value).not.toBe('connected')
+    api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, idle: true })
+    await pass(TOKEN_LIMIT_MS + 31_000)
+    expect(publisher.state.value).toBe('connected')
+  })
+
+  it('gets back although LiveKit neither lets it in nor refuses, and stays out of that room if it opens late', async () => {
+    const { publisher } = await sleeping()
+    let let_in = (): void => undefined
+    liveKit.FakeRoom.hold = new Promise(resolve => { let_in = resolve })
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(1_000)
+    const stuck = room()
+    liveKit.FakeRoom.hold = null
+    await pass(ROOM_LIMIT_MS + 2_000)
+    expect(stuck.disconnect).toHaveBeenCalled()
+    expect(room()).not.toBe(stuck)
+    expect(publisher.state.value).toBe('connected')
+    const own = room()
+    let_in()
+    await pass(60_000)
+    expect(room()).toBe(own)
+    expect(own.disconnect).not.toHaveBeenCalled()
+    expect(publisher.state.value).toBe('connected')
   })
 
   it.each<[string, () => void, number]>([

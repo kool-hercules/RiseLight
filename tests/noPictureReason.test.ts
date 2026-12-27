@@ -38,6 +38,12 @@ it('says that a called iPad is not answering, looks where it is, and goes by tha
   expect(title()).toBe('Maya is off')
 })
 
+it('says the same about one on its way', async () => {
+  const { title } = open({ returning: true, capture: null })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(title()).toBe("Maya isn't answering")
+})
+
 it('says nothing about it once there is a picture', async () => {
   const { title, room } = open({ asleep: true })
   await vi.advanceTimersByTimeAsync(3_000)
@@ -48,7 +54,8 @@ it('says nothing about it once there is a picture', async () => {
 })
 
 it('says what it always said about one that never left LiveKit, without another look', async () => {
-  const { title } = open({})
+  // `arriving` is what our server says of any iPad that has just joined LiveKit, with every switch off.
+  const { title } = open({ arriving: true, capture: null } as Partial<Nursery>)
   await vi.advanceTimersByTimeAsync(10_000)
   expect(title()).toBe("Maya hasn't started its camera")
   expect(nurseries.refresh).not.toHaveBeenCalled()

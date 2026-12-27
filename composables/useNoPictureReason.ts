@@ -24,7 +24,7 @@ export const useNoPictureReason = (room: {
   const slow = ref(false)
   const listed = computed(() => nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value))
   /** Outside LiveKit when last seen, so it was called and has to come first. */
-  const called = computed(() => Boolean(listed.value?.asleep || listed.value?.arriving))
+  const called = computed(() => Boolean(listed.value?.asleep || listed.value?.returning))
   let timer: ReturnType<typeof setTimeout> | null = null
   watch([waiting, () => room.nurseryId.value], ([isWaiting]) => {
     if (timer) clearTimeout(timer)

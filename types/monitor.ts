@@ -151,8 +151,8 @@ export interface Nursery {
   capture?: 'ready' | 'unsure' | 'ask' | 'blocked' | 'failed' | 'camera' | 'camera-blocked' | null
   /** It is out of LiveKit while nobody watches, and is called when somebody does. */
   asleep?: boolean
-  /** It is on its way to LiveKit, or has only just got there. */
-  arriving?: boolean
+  /** It is still out of LiveKit, but on its way there. */
+  returning?: boolean
 }
 
 /** POST /nurseries/:id { identify } */

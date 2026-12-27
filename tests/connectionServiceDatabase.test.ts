@@ -833,7 +833,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect(Date.now() - last_seen_at.getTime()).toBeLessThan(60_000)
 
       says({ connectedDevice: nursery.id, asleep: false })
-      expect(await listed(phone)).toMatchObject({ online: true, capture: null, arriving: true })
+      expect(await listed(phone)).toMatchObject({ online: true, capture: null, returning: true })
       for (const status of [{ connectedDevice: null, asleep: false }, { connectedDevice: randomUUID(), asleep: true }]) {
         says(status)
         expect(await listed(phone)).toMatchObject({ online: false, capture: null })
@@ -852,6 +852,17 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       says({ connectedDevice: null, asleep: false })
       liveKit.rooms.set(await roomOf(nursery), [[nursery.id, 'monitor']])
       expect(await listed(phone)).toMatchObject({ online: true })
+    })
+
+    it('never says that one is on its way where the switch is off, even as it joins', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      directOn(nursery.household)
+      liveKit.rooms.set(await roomOf(nursery), [[nursery.id, 'monitor']])
+      const said = await listed(phone)
+      expect(said).not.toHaveProperty('returning')
+      expect(said).not.toHaveProperty('asleep')
+      expect(service).not.toHaveBeenCalled()
     })
 
     it('is called to show which iPad it is, and told once it is there', async () => {

@@ -68,13 +68,13 @@ const identify = async (auth: AuthContext, nurseryId: string): Promise<Identifie
     do {
       await new Promise(resolve => { setTimeout(resolve, LOOK_AGAIN_MS) })
       presence = await look()
-    } while ((presence?.asleep || presence?.arriving) && Date.now() < until)
+    } while ((presence?.asleep || presence?.returning || presence?.arriving) && Date.now() < until)
     if (presence?.asleep) return { shown: false, reason: 'unknown' }
   }
   if (!presence || presence.online === null) return { shown: false, reason: 'unknown' }
   if (!presence.online) return { shown: false, reason: 'off' }
   // Every page that can show its name also says how its camera is.
-  if (presence.arriving) return { shown: false, reason: 'unknown' }
+  if (presence.arriving || presence.returning) return { shown: false, reason: 'unknown' }
   if (!presence.capture) return { shown: false, reason: 'old' }
   return await tellNursery(nursery.room_name, { displayName: nursery.display_name, identify: crypto.randomUUID() })
     ? { shown: true }

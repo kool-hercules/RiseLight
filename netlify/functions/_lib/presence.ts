@@ -12,10 +12,12 @@ export interface NurseryPresence {
   lastSeenAt: string | null
   /** What it says about its camera and microphone. Null when off, or its page is from before it said. */
   capture: CaptureReport | null
-  /** It has only just connected, or is on its way to LiveKit, and hasn't said yet. */
+  /** It has only just connected, and may not have said yet. */
   arriving?: boolean
   /** Out of LiveKit because nobody watches, and comes when called. Its camera was ready, or it would have stayed. */
   asleep?: boolean
+  /** Still out of LiveKit, but on its way there. */
+  returning?: boolean
 }
 
 /** A nursery says how its camera is as soon as it connects. */
@@ -52,7 +54,7 @@ export const nurseryPresence = async (
         return [nursery.id, {
           online: true, lastSeenAt: new Date().toISOString(),
           // Called, or going back by itself, it isn't ready until it is there.
-          ...(known.asleep ? { capture: 'ready', asleep: true } : { capture: null, arriving: true })
+          ...(known.asleep ? { capture: 'ready', asleep: true } : { capture: null, returning: true })
         }]
       }
       const capture = captureReport(device.attributes?.[CAPTURE_ATTRIBUTE])
