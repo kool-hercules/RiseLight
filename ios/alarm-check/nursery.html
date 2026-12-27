@@ -18,6 +18,22 @@ let level
 let sending = true
 setLogLevel('silent')
 
+// Every connection straight to a phone. LiveKit's name servers of their own.
+const straight = new Set()
+const RealConnection = RTCPeerConnection
+globalThis.RTCPeerConnection = class extends RealConnection {
+  constructor(configuration) {
+    super(configuration)
+    if (configuration?.certificates) straight.add(this)
+  }
+}
+const setParameters = RTCRtpSender.prototype.setParameters
+RTCRtpSender.prototype.setParameters = function (parameters) {
+  for (const encoding of parameters.encodings) encoding.active &&= sending
+  return setParameters.call(this, parameters)
+}
+const open = () => [...straight].filter(({ connectionState }) => connectionState !== 'closed')
+
 // LiveKit republishes after about 20 s without packets; that must not send either.
 const addTransceiver = RTCPeerConnection.prototype.addTransceiver
 RTCPeerConnection.prototype.addTransceiver = function (track, init = {}) {
@@ -43,6 +59,8 @@ const drawn = name => {
 
 let room
 let picture
+let microphone
+let direct
 let saying
 // Not kept: LiveKit replaces the publication when it reconnects.
 const current = () => room.localParticipant.getTrackPublication(Track.Source.Microphone)
@@ -65,10 +83,25 @@ window.nursery = {
       level = source.port
       track = output.stream.getAudioTracks()[0]
     }
+    microphone = track
     room = new Room({ adaptiveStream: true, dynacast: true })
     await room.connect(url, token, { autoSubscribe: false })
     await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone, dtx })
     if (video) await this.showPicture(video)
+  },
+  /** Streams to phones on the home Wi-Fi too, as an iPad does (direct-nursery.ts). */
+  async startDirect(deviceId, nurseryId) {
+    const { startDirect } = await import('/direct-nursery.mjs')
+    direct = startDirect(deviceId, nurseryId, { audio: microphone, get video() { return picture } })
+  },
+  stopDirect: () => direct.stop(),
+  /** What it is sending straight to phones, by kind, and from which port. */
+  async straight() {
+    return (await Promise.all(open().map(async peer => {
+      const stats = [...(await peer.getStats()).values()]
+      const pair = stats.find(({ type, nominated, state }) => type === 'candidate-pair' && nominated && state === 'succeeded')
+      return stats.filter(({ type }) => type === 'outbound-rtp').map(({ kind, bytesSent }) => ({ kind, bytes: bytesSent, port: stats.find(({ id }) => id === pair?.localCandidateId)?.port ?? null }))
+    }))).flat()
   },
   /** The picture comes after the sound, and may go without it. */
   async showPicture(name) {
@@ -88,10 +121,12 @@ window.nursery = {
   /** Stops the packets and nothing else: still connected, published and unmuted. */
   async setSending(active) {
     sending = active
-    const { sender } = current().track
-    const parameters = sender.getParameters()
-    parameters.encodings.forEach(encoding => { encoding.active = active })
-    await sender.setParameters(parameters)
+    const senders = open().flatMap(peer => peer.getSenders()).filter(({ track }) => track?.kind === 'audio')
+    for (const sender of [current().track.sender, ...senders]) {
+      const parameters = sender.getParameters()
+      parameters.encodings.forEach(encoding => { encoding.active = active })
+      await sender.setParameters(parameters)
+    }
   },
   setMuted: muted => muted ? current().mute() : current().unmute(),
   async stats() {

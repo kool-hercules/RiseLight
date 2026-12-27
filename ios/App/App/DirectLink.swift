@@ -35,6 +35,9 @@ final class DirectLink: NSObject {
     private var peer: LKRTCPeerConnection?
     private var channel: LKRTCDataChannel?
     private var receiver: LKRTCRtpReceiver?
+    /// Kept: WebRTC makes a new object each time it is asked, and one that is let go
+    /// takes the renderer it was given with it.
+    private var track: LKRTCAudioTrack?
     private var isOver = false
     private var isAnswered = false
     private var isMetered = false
@@ -80,6 +83,7 @@ final class DirectLink: NSObject {
         let (peer, track, renderer) = (peer, track, renderer)
         self.peer = nil
         receiver = nil
+        self.track = nil
         channel = nil
         DirectEngine.queue.async {
             track?.source.volume = 0
@@ -95,8 +99,6 @@ final class DirectLink: NSObject {
     }
 
     // MARK: - Playing
-
-    private var track: LKRTCAudioTrack? { receiver?.track as? LKRTCAudioTrack }
 
     /// Nil volume: not the path that plays, so neither heard nor measured.
     func play(volume: Double?) {
@@ -148,6 +150,7 @@ final class DirectLink: NSObject {
                 return
             }
             (peer, channel, receiver) = (made.peer, made.channel, made.receiver)
+            track = made.receiver?.track as? LKRTCAudioTrack
             onReady?()
             let sdp = HomeAddresses.only(in: made.sdp)
             // Without Wi-Fi there is nothing to offer.

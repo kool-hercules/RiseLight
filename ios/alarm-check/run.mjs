@@ -9,7 +9,7 @@ import { createServer } from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'
-import { AccessToken } from 'livekit-server-sdk'
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk'
 
 const [app, check = 'no-packets', minutes = '30'] = process.argv.slice(2)
 const HERE = import.meta.dirname
@@ -67,6 +67,12 @@ const pages = []
 const outside = []
 const frames = []
 let removed = null
+/** Streaming over the home Wi-Fi, for the checks about it. */
+const direct = check.startsWith('direct') ? await import('./direct.mjs').then(({ openDirect }) => openDirect({ app: check !== 'direct-off' })) : null
+if (direct) cleanup.push(direct.close)
+/** What the phone asked our server for, by path and purpose. */
+const calls = []
+const asked = (path, from = 0) => calls.filter(call => call.at >= from && call.path === path).length
 let joins = 0
 const joinsOf = { [ROOMS.first]: 0, [ROOMS.second]: 0 }
 const server = createServer(async (request, response) => {
@@ -81,7 +87,11 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' })
     return response.end('outside')
   }
+  const asking = direct?.answer(request.url, request.headers, body ? JSON.parse(body) : {})
+  if (request.headers.authorization?.startsWith('Device phone.')) calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined })
+  if (asking) return json(asking)
   switch (request.url) {
+    case '/direct-nursery.mjs': response.writeHead(200, { 'content-type': 'text/javascript' }); return response.end(direct.script)
     case '/nursery': return file(join(HERE, 'nursery.html'), 'text/html')
     case '/livekit-client.mjs': return file(join(HERE, '../../node_modules/livekit-client/dist/livekit-client.esm.mjs'), 'text/javascript')
     case '/status': {
@@ -98,7 +108,7 @@ const server = createServer(async (request, response) => {
       if (id === removed) return json({ reason: 'nursery_removed', nurseryName: 'Second room' }, 410)
       if (purpose === 'audio') { joins++; joinsOf[id]++ }
       const name = NAMES[id]
-      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2 })
+      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2, ...(direct && { direct: true }), ...(direct?.state.app && { directInApp: true }) })
     }
     default: response.writeHead(404); response.end()
   }
@@ -110,7 +120,7 @@ const browser = await chromium.launch({ channel: 'chromium', args: [
   ...(process.env.CAPTURE ? ['--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${process.env.CAPTURE}`] : [])
 ] })
 cleanup.push(() => browser.close())
-const openNursery = async (room, { dtx = false, level = LIVE, capture = false, video = false } = {}) => {
+const openNursery = async (room, { dtx = false, level = LIVE, capture = false, video = false, liveKitOnly = false } = {}) => {
   const context = await browser.newContext({ permissions: ['microphone', 'camera'] })
   const page = await context.newPage()
   page.on('pageerror', error => log('nursery page:', error.message))
@@ -119,6 +129,7 @@ const openNursery = async (room, { dtx = false, level = LIVE, capture = false, v
   await page.evaluate(options => window.nursery.start(options), { url: urlOf(room), token: await tokenFor(room, `${room}:nursery`, 'monitor'), dtx, capture, video: video && NAMES[room] })
   const call = (method, ...args) => page.evaluate(([name, values]) => window.nursery[name](...values), [method, args])
   if (!capture) await call('setLevel', level)
+  if (direct && !liveKitOnly) await call('startDirect', `ipad-${room}`, room)
   return { call }
 }
 
@@ -127,7 +138,7 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  if (['two-rooms-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
+  if (['direct-page', 'two-rooms-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
     if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
     rmSync(join(copy, 'public'), { recursive: true })
     cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
@@ -159,9 +170,11 @@ const losePackets = lose => lose ? writeFileSync(dropFlag, '') : rmSync(dropFlag
 const cutNetwork = cut => cut ? writeFileSync(`${dropFlag}-udp`, '') : rmSync(`${dropFlag}-udp`, { force: true })
 /** The same for one room only: the phone gets nothing from its server. */
 const cutRoom = (room, cut) => cut ? writeFileSync(`${dropFlag}-udp-${portOf[room] + 1}`, '') : rmSync(`${dropFlag}-udp-${portOf[room] + 1}`, { force: true })
+/** Away from the home Wi-Fi: only LiveKit reaches the phone. The page's own picture is not affected. */
+const leaveHome = away => away ? writeFileSync(`${dropFlag}-home`, '') : rmSync(`${dropFlag}-home`, { force: true })
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
-const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }) } })
+const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }) } })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
@@ -273,7 +286,272 @@ const shows = async (what, test, timeout = 60_000) => {
 }
 const tap = label => command('tap', label)
 
+/** Which phones LiveKit has in a room, every second, so that what it would charge for can be measured. */
+const presence = []
+const watchLiveKit = () => {
+  const clients = Object.entries(portOf).map(([room, port]) => [room, new RoomServiceClient(`http://127.0.0.1:${port}`, 'check', secret)])
+  const timer = setInterval(async () => {
+    for (const [room, client] of clients) {
+      const there = await client.listParticipants(room).catch(() => [])
+      presence.push({ at: Date.now(), room, phones: there.map(({ identity }) => identity).filter(identity => identity.startsWith('phone:')) })
+    }
+  }, 1000)
+  cleanup.push(() => clearInterval(timer))
+}
+/** Seconds that a phone's connection spent in LiveKit since `from`, and how often it was looked at. */
+const inLiveKit = (from, room) => {
+  const looks = presence.filter(look => look.at >= from && (!room || look.room === room))
+  return { seconds: looks.reduce((sum, { phones }) => sum + phones.length, 0), looks: looks.length }
+}
+const freeOfLiveKit = (what, from, room) => {
+  const { seconds: used, looks } = inLiveKit(from, room)
+  expect(`${what}: LiveKit isn't used`, used === 0 && looks > 5, `(${used} participant seconds in ${looks} looks)`)
+}
+/** The page of the app that was closed may live on for a moment, and take a command meant for the next. */
+const reopen = async () => {
+  simctl('terminate', device, BUNDLE)
+  await wait(2000)
+  statuses.length = 0
+  launch()
+  await until(() => true, 30_000)
+}
+const onDirect = (what, room, timeout = 30_000) => until(status => status.direct === true && status.heard !== false && status.nurseryPresent, timeout, room)
+  .then(at => { expect(`${what}: plays directly`, at !== null, at === null ? JSON.stringify(latest(room)) : ''); return at })
+const onLiveKit = (what, room, timeout = 30_000) => until(status => !status.direct && status.nurseryPresent && status.state === 'connected', timeout, room)
+  .then(at => { expect(`${what}: plays through LiveKit`, at !== null, at === null ? JSON.stringify(latest(room)) : ''); return at })
+
 const CHECKS = {
+  // One room: direct, away from home, back again. Then the ways it can fail.
+  async direct() {
+    watchLiveKit()
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    // The first opening asks for a token, which says that direct is on.
+    await onDirect('the first opening', undefined, 60_000)
+    await wait(12_000)
+    let from = Date.now()
+    await quiet('a minute of direct', 60_000)
+    freeOfLiveKit('a minute of direct', from)
+    expect('and asks our server nothing', !calls.some(call => call.at >= from), JSON.stringify(calls.filter(call => call.at >= from)))
+
+    log('away from the home Wi-Fi')
+    from = Date.now()
+    leaveHome(true)
+    let at = await onLiveKit('away from home')
+    log(`after ${seconds(at - from)}`)
+    await quiet('away from home', 40_000)
+    expect('one token for that', asked('/media-token', from) === 1, `${asked('/media-token', from)}`)
+    leaveHome(false)
+    from = Date.now()
+    at = await onDirect('back at home, by itself', undefined, 90_000)
+    log(`after ${seconds(at - from)}`)
+    await wait(5000)
+    from = Date.now()
+    await wait(20_000)
+    freeOfLiveKit('back at home', from)
+
+    log('the microphone dies')
+    await nursery.call('setLevel', null)
+    await alarms('dead microphone', Date.now(), 36, 48)
+    expect('found while direct', latest().direct === true, JSON.stringify(latest()))
+    await nursery.call('setLevel', LIVE)
+    await clears('microphone back', Date.now())
+    await wait(15_000)
+
+    log('the iPad sends nothing at all, either way')
+    await nursery.call('setSending', false)
+    await alarms('nothing sent', Date.now(), 28, 38)
+    await nursery.call('setSending', true)
+    await clears('sent again', Date.now())
+  },
+  // Opening the app again, as a parent does all day: what is asked of our server and of LiveKit.
+  async 'direct-calls'() {
+    watchLiveKit()
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('the first opening', undefined, 60_000)
+    log('first opening asked for', JSON.stringify(calls.map(({ path }) => path)))
+    await wait(5000)
+    const from = Date.now()
+    for (let time = 1; time <= 5; time++) {
+      await reopen()
+      const opened = Date.now()
+      start(FIRST, 'First room')
+      const at = await onDirect(`opening ${time}`)
+      log(`after ${seconds(at - opened)}: ${JSON.stringify(calls.filter(call => call.at >= opened).map(({ path }) => path))}`)
+      await wait(5000)
+    }
+    freeOfLiveKit('five openings', from)
+    expect('five openings: no media token, one ticket each', asked('/media-token', from) === 0 && asked('/connection-ticket', from) === 5 && asked('/direct-grant', from) === 0,
+      JSON.stringify(calls.filter(call => call.at >= from).map(({ path }) => path)))
+  },
+  // On for the browser alone: the app is as it was.
+  async 'direct-off'() {
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onLiveKit('on for the browser alone', undefined, 60_000)
+    await quiet('on for the browser alone', 30_000)
+    expect('never asks about direct', asked('/connection-ticket') === 0 && asked('/direct-grant') === 0 && asked('/media-token') === 1, JSON.stringify(calls))
+    expect('and the iPad sends it nothing directly', (await nursery.call('straight')).length === 0)
+    await nursery.call('setSending', false)
+    await alarms('LiveKit as ever', Date.now(), 28, 38)
+  },
+  // The family is taken off the app's list while it plays, and an iPad on the old page.
+  async 'direct-switched-off'() {
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('on', undefined, 60_000)
+    direct.state.app = false
+    await reopen()
+    start(FIRST, 'First room')
+    await onLiveKit('switched off, at the next opening')
+    await quiet('switched off', 20_000)
+    const from = Date.now()
+    await wait(30_000)
+    expect('and stays off', !latest().direct && !calls.some(call => call.at >= from), JSON.stringify(calls.filter(call => call.at >= from)))
+    expect('with nothing sent directly', (await nursery.call('straight')).length === 0)
+  },
+  // Calls, and the engine that plays direct sound.
+  async 'direct-shared'() {
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('before', undefined, 60_000)
+    await wait(20_000)
+    let from = Date.now()
+    writeFileSync(`${dropFlag}-engine`, '')
+    log('the audio engine stops')
+    await wait(20_000)
+    expect('the engine did stop', events().some(event => event.engine))
+    expect('heard again, without an alarm', latest().nurseryPresent && !statuses.some(status => status.at > from && status.alerting), JSON.stringify(latest()))
+    await onDirect('and directly', undefined, 120_000)
+    await wait(20_000)
+
+    phoneCall(true)
+    from = Date.now()
+    await quiet('a call', 45_000)
+    phoneCall(false)
+    await quiet('after the call', 20_000)
+    await onDirect('after the call', undefined, 120_000)
+  },
+  async 'direct-background'() {
+    watchLiveKit()
+    command('setBackgroundAudio', { enabled: true })
+    const nursery = await startBoth()
+    for (const room of [FIRST, SECOND]) await onDirect(NAMES[room], room, 60_000)
+    await wait(12_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    log('app in the background')
+    await wait(10_000)
+    let from = Date.now()
+    await wait(60_000)
+    freeOfLiveKit('a minute in the background', from)
+    expect('and the iPads still send to it', (await nursery[FIRST].call('straight')).length === 1 && (await nursery[SECOND].call('straight')).length === 1)
+    await alarmsUp('both fine in the background')
+
+    log('away from home in the background')
+    leaveHome(true)
+    await wait(20_000)
+    from = Date.now()
+    await wait(20_000)
+    expect('both moved to LiveKit', [FIRST, SECOND].every(room => inLiveKit(from, room).seconds > 10), JSON.stringify([FIRST, SECOND].map(room => inLiveKit(from, room))))
+    await alarmsUp('away from home in the background')
+    leaveHome(false)
+    await wait(75_000)
+    from = Date.now()
+    await wait(15_000)
+    freeOfLiveKit('back at home in the background', from)
+    await alarmsUp('back at home in the background')
+
+    await nursery[SECOND].call('setLevel', null)
+    await loggedAlarm(SECOND, Date.now(), 36, 48, 'second room dies in the background')
+    await alarmsUp('one dead in the background', SECOND)
+    await nursery[FIRST].call('setSending', false)
+    await loggedAlarm(FIRST, Date.now(), 28, 38, 'first room too')
+    await alarmsUp('both dead in the background', FIRST, SECOND)
+    await nursery[SECOND].call('setLevel', LIVE)
+    await nursery[FIRST].call('setSending', true)
+    await wait(25_000)
+    await alarmsUp('both back in the background')
+  },
+  // One of two loses its direct stream; the other must not notice.
+  async 'direct-two-rooms'() {
+    watchLiveKit()
+    const nursery = await startBoth()
+    for (const room of [FIRST, SECOND]) await onDirect(NAMES[room], room, 60_000)
+    await wait(12_000)
+    let from = Date.now()
+    await wait(45_000)
+    for (const room of [FIRST, SECOND]) undisturbed('both direct', room, from)
+    freeOfLiveKit('two rooms', from)
+
+    log('the second iPad stops streaming directly')
+    from = Date.now()
+    await nursery[SECOND].call('stopDirect')
+    await onLiveKit('second room', SECOND)
+    await wait(15_000)
+    undisturbed('the other moved to LiveKit', FIRST, from)
+    freeOfLiveKit('the first room', from, FIRST)
+    await alarmsUp('one on each path')
+
+    await nursery[SECOND].call('startDirect', `ipad-${SECOND}`, SECOND)
+    await onDirect('second room again', SECOND, 90_000)
+    await wait(12_000)
+    log('the second iPad is gone')
+    from = Date.now()
+    await nursery[SECOND].call('stopDirect')
+    await nursery[SECOND].call('stop')
+    await alarms('second room gone', from, 28, 40, SECOND)
+    undisturbed('the other alarms', FIRST, from)
+    await alarmsUp('second room gone', SECOND)
+  },
+  // The real page: the picture comes the same way, on a connection of its own.
+  async 'direct-page'() {
+    watchLiveKit()
+    const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
+    const both = page => page.summary === 'Hearing First room and Second room' && page.rooms.every(room => room.status === 'Live' && !room.alert)
+    await shows('both rooms, with pictures', both, 90_000)
+    await wait(20_000)
+    let from = Date.now()
+    const sent = async () => (await Promise.all([FIRST, SECOND].map(room => nursery[room].call('straight')))).flat()
+    const before = await sent()
+    await wait(30_000)
+    const after = await sent()
+    expect('sound and picture of each come straight from its iPad', after.length === 4 && after.every(({ bytes }, index) => bytes > (before[index]?.bytes ?? 0)), JSON.stringify(after))
+    freeOfLiveKit('two rooms with pictures', from)
+    screenshot('both')
+
+    simctl('launch', device, 'com.apple.Preferences')
+    log('app in the background')
+    await wait(40_000)
+    await alarmsUp('in the background')
+    from = Date.now()
+    simctl('launch', device, BUNDLE)
+    await wait(3000)
+    pages.length = 0
+    await shows('both pictures again', both, 20_000)
+    await wait(8000)
+    freeOfLiveKit('the return to the app', from)
+    screenshot('returned')
+
+    from = Date.now()
+    simctl('terminate', device, BUNDLE)
+    pages.length = 0
+    launch()
+    await shows('opened again', both, 30_000)
+    await wait(8000)
+    freeOfLiveKit('opened again', from)
+    log('opening the app asked for', JSON.stringify(calls.filter(call => call.at >= from).map(({ path, purpose }) => `${path} ${purpose ?? ''}`)))
+    expect('and needs no media token', asked('/media-token', from) === 0 && asked('/connection-ticket', from) === 4)
+
+    for (const room of [FIRST, SECOND]) await nursery[room].call('stopDirect')
+    from = Date.now()
+    await wait(5000)
+    await shows('both go on through LiveKit', both, 30_000)
+    await wait(10_000)
+    expect('sound and picture of each', inLiveKit(Date.now() - 3500).seconds >= 8, JSON.stringify(presence.slice(-2)))
+    await alarmsUp('through LiveKit')
+    screenshot('livekit')
+  },
   async 'two-rooms'() {
     const nursery = await startBoth()
     let from = Date.now()
