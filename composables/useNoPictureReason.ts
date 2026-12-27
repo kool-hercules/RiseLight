@@ -31,7 +31,10 @@ export const useNoPictureReason = (room: {
   return computed<{ title: string; detail: string } | null>(() => {
     if (!waiting.value) return null
     const name = room.nurseryName.value ?? 'The nursery'
-    if (room.nurseryCapture.value === 'ask' || room.nurseryCapture.value === 'blocked') {
+    if (room.nurseryCapture.value === 'ask') {
+      return { title: `${name} needs someone to tap Allow`, detail: 'No picture or sound until then.' }
+    }
+    if (room.nurseryCapture.value === 'blocked') {
       return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
     }
     if (room.nurseryCapture.value === 'camera-blocked') {

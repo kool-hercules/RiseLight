@@ -86,6 +86,25 @@ export const captureRefused = (): void => remember({ allowed: false, refused: tr
 /** Safari, Home Screen apps and every other browser on iOS. Not Chrome or Edge elsewhere. */
 const isWebKit = (): boolean => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent)
 
+/**
+ * Another browser on an iPhone or iPad (Chrome, Edge, Firefox): WebKit inside
+ * an app. Safari's own setting that allows a website for good is not there,
+ * and Chrome's was still switched off in its source in December 2026
+ * (kDomainLevelSitePermissions).
+ */
+const isOtherBrowserOnIOS = (): boolean => /CriOS|EdgiOS|FxiOS|OPT\/|DuckDuckGo|GSA\//.test(navigator.userAgent)
+
+const IDLE_MS = 60_000
+/**
+ * The next request will most likely be a question: WebKit asks again once
+ * nothing was captured for a minute, unless the website is set to Allow.
+ */
+export const willAsk = (now = Date.now()): boolean => {
+  if (Capacitor.isNativePlatform() || !isWebKit()) return false
+  const { open, closedAt, lasting } = recall()
+  return !open && !lasting && (closedAt === null || now - closedAt > IDLE_MS)
+}
+
 const nativePermission = async (): Promise<CapturePermission> => {
   // The iOS app is asked about once, by the system, which can be asked in turn.
   if (usesNativeMonitorAudio()) {
@@ -158,6 +177,9 @@ export const captureHelp = (capture: CapturePermission): string | null => {
   if (Capacitor.isNativePlatform()) {
     return capture === 'blocked' ? 'If nothing is asked, turn on Camera and Microphone for RiseLight in the Settings app.' : null
   }
+  if (isOtherBrowserOnIOS()) {
+    return capture === 'blocked' ? 'If nothing is asked, turn on Camera and Microphone for this browser in the Settings app, then reload.' : null
+  }
   if (isStandalone() && isAppleTouch()) {
     return capture === 'blocked'
       ? 'If nothing is asked, close RiseLight completely, open it again, and tap Allow.'
@@ -167,6 +189,19 @@ export const captureHelp = (capture: CapturePermission): string | null => {
     return 'To make it last, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Leave RiseLight open: it says Ready once the permission has lasted 10 minutes.'
   }
   return capture === 'blocked' ? 'If nothing is asked, allow the camera and microphone for this site in the browser, then reload.' : null
+}
+
+/**
+ * Why this browser can't be left alone overnight: it asks again whenever the
+ * camera has been off for a while, and a parent sees nothing until somebody
+ * here taps Allow. Null where that isn't so, or has been put right.
+ */
+export const asksAgain = (): string | null => {
+  if (Capacitor.isNativePlatform()) return null
+  const remedy = 'For overnight use, open RiseLight in Safari and set Camera and Microphone to Allow in its Website Settings, or use the RiseLight iPad app. If this iPad is already set up here, choose “Yes, reconnect it” there, or it starts a separate family your phones can’t see.'
+  if (isOtherBrowserOnIOS()) return `Not for overnight use: this browser can ask for the camera again each time a parent starts watching, and they see nothing until somebody here taps Allow. ${remedy}`
+  if (isStandalone() && isAppleTouch()) return `Not for overnight use: from the Home Screen, the iPad can ask for the camera again each time a parent starts watching, and they see nothing until somebody here taps Allow. ${remedy}`
+  return null
 }
 
 /**

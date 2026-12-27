@@ -11,7 +11,8 @@ const web = vi.hoisted(() => {
     static allowed = true
     state = 'suspended'
     sampleRate = 48_000
-    currentTime = 0
+    frozenAt: number | null = null
+    get currentTime() { return this.frozenAt ?? performance.now() / 1_000 }
     destination = {}
     onstatechange: (() => void) | null = null
     ringing = 0
@@ -19,6 +20,7 @@ const web = vi.hoisted(() => {
     constructor() { super(); Context.all.push(this) }
     set(state: string) { this.state = state; this.onstatechange?.() }
     async resume() { if (Context.allowed) this.set('running') }
+    async suspend() { this.set('suspended'); this.frozenAt = null }
     async close() { this.state = 'closed' }
     createBuffer() { return { copyToChannel: () => undefined } }
     createGain() { return { gain: { setValueAtTime: () => undefined, linearRampToValueAtTime: () => undefined }, connect: () => undefined, disconnect: () => undefined } }
@@ -127,6 +129,21 @@ describe("a room's alarm on the page", () => {
     expect(alarm.blocked.value).toBe(false)
     context().set('interrupted')
     expect(alarm.blocked.value).toBe(true)
+  })
+
+  it('is blocked when the phone calls it running but its clock stands still, until a tap restarts it', async () => {
+    const { alarm } = room()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(alarm.blocked.value).toBe(false)
+    context().frozenAt = context().currentTime
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(alarm.blocked.value).toBe(true)
+    // Resuming what says it is running does nothing.
+    const suspend = vi.spyOn(context(), 'suspend')
+    alarm.unlock()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(suspend).toHaveBeenCalledTimes(1)
+    expect(alarm.blocked.value).toBe(false)
   })
 
   it('takes the sound back by itself once it rings', async () => {

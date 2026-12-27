@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { REFRESH_MS, useNurseries, useNurseriesRefresh } from '../../composables/useNurseries'
 import { isReady, presenceLabel } from '../../utils/nurseryStatus'
+import type { Heard } from '../../composables/useRoomWatch'
 import type { PictureState } from '../../utils/pictureEvidence'
 
 // One button per nursery, always on screen while a family has more than one,
@@ -19,8 +20,8 @@ const props = defineProps<{
   picture?: PictureState | 'none'
   /** The server refused the current room: show the others even if only one is left. */
   unavailable: boolean
-  /** This page checks the sound, and hasn't heard the room (yet). */
-  unheard?: boolean
+  /** What is heard of the room from this phone. */
+  sound?: Heard | 'muted' | 'blocked'
 }>()
 const emit = defineEmits<{ switch: [nursery: Pick<Nursery, 'id' | 'displayName'>] }>()
 
@@ -29,13 +30,15 @@ const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
 const visible = computed(() => rooms.value.length > 1 || (props.unavailable && rooms.value.length > 0))
 
 const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.currentId && !props.unavailable
-const live = computed(() => props.state === 'connected' && props.videoAvailable && !props.unheard &&
+const live = computed(() => props.state === 'connected' && props.videoAvailable && (props.sound ?? 'live') === 'live' &&
   !['frozen', 'missing', 'unchecked'].includes(props.picture ?? ''))
 const currentStatus = computed(() => {
   if (live.value) return 'Live'
   if (props.state === 'connected' && props.picture === 'frozen') return 'Picture frozen'
   if (props.state === 'connected' && props.picture === 'unchecked') return 'Picture not checked'
-  if (props.state === 'connected' && props.unheard) return 'Sound not checked'
+  if (props.state === 'connected' && props.sound === 'muted') return 'Muted'
+  if (props.state === 'connected' && props.sound === 'blocked') return 'No sound yet'
+  if (props.state === 'connected' && (props.sound ?? 'live') !== 'live') return 'Sound not checked'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
   if (props.state === 'switching') return 'Switching'

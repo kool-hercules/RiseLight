@@ -6,7 +6,7 @@ import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitor
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import type { CaptureReport } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
-import { holdListenContext, quietListenContext, releaseListenContext } from '../utils/listenContext'
+import { holdListenContext, listenContextPlays, quietListenContext, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
 import { peakAtHome, type SoundReceived } from '../utils/soundEvidence'
@@ -178,11 +178,28 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (!listenGraph && audioTrack) audioBlocked.value = event.type === 'pause'
   }
 
+  // The iPad says its microphone gives real sound and it arrives here, yet what
+  // goes to the speaker is exact zeros: Web Audio has let go of the stream.
+  let zeros = 0
+  const DEAF_LOOKS = 8
+  /** Loud enough that even encoded it can't come out as zeros. */
+  const CLEARLY_LOUD = 8 / 32767
+  const noteOutput = (peak: number | null, said: number | null): void => {
+    zeros = peak === 0 && said !== null && said > CLEARLY_LOUD ? zeros + 1 : 0
+    if (zeros === DEAF_LOOKS) syncListenContextState()
+  }
+
   const syncListenContextState = (): void => {
     if (!listenContext || !listenGraph) return
     // iOS suspends or interrupts the context (a call, Siri, autoplay rules):
     // show Listen so a tap can resume it.
-    audioBlocked.value = listenContext.state !== 'running'
+    audioBlocked.value = !listenContextPlays() || zeros >= DEAF_LOOKS
+  }
+  // Not every phone says so when it takes the sound away, or gives the page back.
+  const checkSound = (): void => {
+    if (nativeAudio || !audioTrack) return
+    if (listenGraph) syncListenContextState()
+    else if (audioElement) audioBlocked.value = audioElement.paused
   }
 
   // Routes the nursery's audio through the boost graph. The element stays
@@ -191,6 +208,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // playing on its own, as before.
   const connectListenGraph = (): void => {
     disconnectListenGraph()
+    zeros = 0
     if (!audioTrack) return
     try {
       listenContext = holdListenContext(listenHolder, syncListenContextState)
@@ -740,9 +758,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
       return
     }
+    if (zeros >= DEAF_LOOKS) connectListenGraph()
     // A tap is the user gesture iOS needs to start (or restart) Web Audio, so
     // resume before any await, while the gesture still counts.
-    const resuming = listenGraph && listenContext ? listenContext.resume().catch(() => undefined) : null
+    const resuming = listenGraph && listenContext ? resumeListenContext() : null
     await source?.startAudio()
     // Without a track, play() would wait for one and never settle.
     if (audioElement && audioTrack) await audioElement.play()
@@ -758,7 +777,11 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const handleVisibility = (): void => {
     source?.setPictureWanted(pictureWanted())
     // Phones pause the picture of a page that was away.
-    if (pictureWanted()) resumePicture()
+    if (!pictureWanted()) return
+    resumePicture()
+    // Allowed without a tap only sometimes. If not, the page says so.
+    if (listenGraph) void resumeListenContext().finally(syncListenContextState)
+    checkSound()
   }
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibility)
@@ -819,13 +842,16 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     enableAudio,
     /** What has arrived of the room's sound, whether or not it is being heard. Null while there is none. */
     soundReceived: async (): Promise<SoundReceived | null> => {
+      checkSound()
       const bytes = await source?.soundBytes() ?? null
       if (bytes === null) return null
       // Measured in our own graph: WebRTC's figures read zero in Chrome while
       // the element is muted, which it always is next to the graph.
       const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
       if (!homeStreaming.value) return { bytes, peak }
-      return { bytes, peak: peakAtHome(peak, source?.microphoneLevel?.() ?? null) }
+      const said = source?.microphoneLevel?.() ?? null
+      noteOutput(peak, said)
+      return { bytes, peak: peakAtHome(peak, said) }
     }
   }
 }

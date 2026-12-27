@@ -108,7 +108,7 @@ vi.mock('../composables/useDirectStreams', () => ({
     directPhone.phones = ref([])
     directPhone.complete = ref(false)
     directPhone.sound = ref(false)
-    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), captureWorks: directPhone.works, opened: directPhone.opened }
+    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, asking: vi.fn(), start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), captureWorks: directPhone.works, opened: directPhone.opened }
   }
 }))
 const silent = vi.hoisted(() => ({ now: false }))
@@ -156,10 +156,10 @@ afterEach(() => { vi.useRealTimers() })
 
 type Opening = (kind: CaptureKind) => Promise<never>
 const opened = (kind: CaptureKind) => (kind === 'video' ? liveKit.module.createLocalVideoTrack({}) : liveKit.module.createLocalAudioTrack({})) as Promise<never>
-const owner = (open: Opening = opened) => {
-  const [opening, allOff] = [vi.fn(async () => undefined), vi.fn()]
+const owner = (open: Opening = opened, mayReopen = async (_kind: CaptureKind) => true) => {
+  const [opening, allOff, silenced] = [vi.fn(async () => undefined), vi.fn(), vi.fn()]
   const asked = vi.fn(open)
-  return { capture: createNurseryCapture({ open: asked, opening, allOff }), asked, opening, allOff }
+  return { capture: createNurseryCapture({ open: asked, opening, mayReopen, silenced, allOff }), asked, opening, allOff, silenced }
 }
 /** Opens that wait to be let through, one by one. */
 const slowly = () => {
@@ -332,6 +332,35 @@ describe('one owner for the camera and microphone', () => {
     expect(asked).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(60 * 60_000)
     expect(asked.mock.calls.length).toBeLessThan(15)
+    capture.closeAll()
+  })
+
+  it.each(['muted', 'silent'])('never asks for a %s microphone again where the browser could ask, but keeps it and says so', async how => {
+    vi.useFakeTimers()
+    let sure = false
+    const { capture, asked, silenced } = owner(opened, async () => sure)
+    const gone = vi.fn()
+    const copy = await capture.borrow('audio', gone)
+    const [source] = [...hardware.opened[0].tracks] as (EventTarget & { muted: boolean })[]
+    const quiet = (now: boolean) => {
+      if (how === 'silent') silent.now = now
+      else { source.muted = now; source.dispatchEvent(new Event(now ? 'mute' : 'unmute')) }
+    }
+    quiet(true)
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(gone).not.toHaveBeenCalled()
+    expect(copy.track.readyState).toBe('live')
+    expect(silenced.mock.calls).toEqual([['audio', true]])
+    // The call ends and the system gives it back.
+    quiet(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(silenced).toHaveBeenLastCalledWith('audio', false)
+    // Where it is sure not to ask, it does open it again.
+    sure = true
+    quiet(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(gone).toHaveBeenCalledTimes(1)
     capture.closeAll()
   })
 
@@ -587,7 +616,7 @@ describe('the nursery with direct streaming on', () => {
     vi.useFakeTimers()
     const works = liveKit.module.createLocalVideoTrack.getMockImplementation()!
     liveKit.module.createLocalVideoTrack.mockImplementation(() => new Promise<never>(() => undefined))
-    vi.stubGlobal('navigator', Object.create(navigator, { permissions: { value: { query: async ({ name }: { name: string }) => ({ state: name === 'camera' ? 'prompt' : 'granted' }) } } }))
+    vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: navigator.userAgent }, permissions: { value: { query: async ({ name }: { name: string }) => ({ state: name === 'camera' ? 'prompt' : 'granted' }) } } }))
     try {
       mount(defineComponent({ setup() { useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
       await vi.advanceTimersByTimeAsync(100)
@@ -728,6 +757,38 @@ describe('the nursery with direct streaming on', () => {
     expect(hardware.on()).toEqual(['audio'])
   })
 
+  it('keeps the picture and tells phones when a call silences the microphone and the browser could ask', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: navigator.userAgent }, permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+    try {
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+      await vi.advanceTimersByTimeAsync(100)
+      const room = liveKit.FakeRoom.last
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(hardware.opened).toHaveLength(2)
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(3 * 60_000)
+      expect(hardware.opened).toHaveLength(2)
+      expect(hardware.on()).toEqual(['audio', 'video'])
+      expect(publisher.failed.value).toBe(true)
+      expect(publisher.cameraOnly.value).toBe(false)
+      expect(directPhone.tell).toHaveBeenLastCalledWith('failed')
+      // Somebody taps Try: now it may ask.
+      silent.now = false
+      const allowed = publisher.allowCapture()
+      await vi.advanceTimersByTimeAsync(2_000)
+      await allowed
+      expect(hardware.opened.filter(({ kind }) => kind === 'audio').length).toBeGreaterThan(1)
+      expect(publisher.failed.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   describe('when only the camera is gone', () => {
     const broken = (name = 'NotReadableError') => liveKit.module.createLocalVideoTrack.mockRejectedValue(Object.assign(new Error('no camera'), { name }))
     afterEach(() => { liveKit.module.createLocalVideoTrack.mockReset().mockImplementation(async (options: unknown) => new liveKit.module.LocalVideoTrack(hardware.open('video', options))) })
@@ -790,7 +851,7 @@ describe('the nursery with direct streaming on', () => {
     // A real session on the iPad, with a phone whose connection always works.
     const session = async () => {
       vi.stubGlobal('RTCPeerConnection', FakePeer)
-      vi.stubGlobal('navigator', Object.create(navigator, { permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+      vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: navigator.userAgent }, permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
       const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
       const { grant, publicKey } = signGrant(key, { kind: 'member', nursery: 'maya', device: 'one', fingerprint: print('BB'), at: Date.now(), accessEndsAt: null })
       let hear!: (message: PhoneMessage, from: string) => void

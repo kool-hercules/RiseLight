@@ -8,7 +8,7 @@ import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
-import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked } from '../utils/capturePermission'
+import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, willAsk } from '../utils/capturePermission'
 import { useDirectStreams } from './useDirectStreams'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
@@ -21,6 +21,8 @@ export const WAITING_MS = 3_000
 const ASKING_MS: Record<CapturePermission, number> = { ask: 1_500, blocked: 1_500, unsure: 4_000, ready: 8_000 }
 /** Checks in a row that find a track muted by the system. Browsers mute one briefly as it starts. */
 const MUTED_CHECKS = 3
+/** Checks in a row in which not one more byte of sound was sent. */
+const UNSENT_CHECKS = 3
 /** How often an idle nursery looks at its permission again. Nothing is opened or sent. */
 const RECHECK_MS = 60_000
 
@@ -54,12 +56,16 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const asking = computed(() => prompts.size > 0)
   // The system has silenced a live track (a call, another app).
   const interrupted = ref<CaptureKind | null>(null)
-  const failed = computed(() => failures.size > 0 || interrupted.value !== null)
+  /** On, but the system gives nothing from them, and reopening them could put a question on the screen. */
+  const silenced = shallowReactive(new Set<CaptureKind>())
+  /** The microphone is on, as far as anybody says, but nothing from it leaves this device. */
+  const unsent = ref(false)
+  const failed = computed(() => failures.size > 0 || silenced.size > 0 || unsent.value || interrupted.value !== null)
   /** Only the camera: the room is still heard. */
-  const cameraOnly = computed(() => failed.value && [...failures, interrupted.value ?? 'video'].every(kind => kind === 'video'))
+  const cameraOnly = computed(() => failed.value && !unsent.value && [...failures, ...silenced, interrupted.value ?? 'video'].every(kind => kind === 'video'))
   /** Only the camera was refused, and nothing is wrong with the microphone: the room is still heard. */
-  const cameraRefused = computed(() => capture.value === 'blocked' && refused.has('video') &&
-    [...refused, ...failures, interrupted.value ?? 'video'].every(kind => kind === 'video'))
+  const cameraRefused = computed(() => capture.value === 'blocked' && refused.has('video') && !unsent.value &&
+    [...refused, ...failures, ...silenced, interrupted.value ?? 'video'].every(kind => kind === 'video'))
   // Monitoring was on before this device was set up.
   let awaitingSetUp = false
   let room: Room | null = null
@@ -85,6 +91,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const owner = createNurseryCapture({
     open: kind => openFresh(kind, sharedAnswered),
     opening: () => readySession(),
+    mayReopen: kind => canOpenQuietly(kind),
+    silenced: (kind, silent) => { if (silent) silenced.add(kind); else silenced.delete(kind) },
     allOff: () => {
       // After leaving the page, another publisher may have opened them again.
       if (!disposed) released()
@@ -221,7 +229,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const waiting = (kind: CaptureKind | null): (() => void) => {
     const prompt = Symbol('prompt')
     const asked = timesForgotten
-    const timer = setTimeout(() => { if (asked === timesForgotten) prompts.set(prompt, kind) }, ASKING_MS[capture.value])
+    const timer = setTimeout(() => { if (asked === timesForgotten) prompts.set(prompt, kind) }, willAsk() ? ASKING_MS.ask : ASKING_MS[capture.value])
     return () => {
       clearTimeout(timer)
       prompts.delete(prompt)
@@ -343,7 +351,24 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     streams.tell(value)
     void room?.localParticipant.publishData(encodeCapture(value), { reliable: true, topic: CAPTURE_TOPIC }).catch(() => undefined)
   }
+  let lastSent: { track: unknown; bytes: number; checks: number } | null = null
+  // Even a silent room sends a little. A phone on the home Wi-Fi alone checks what it hears itself.
+  const checkSent = async (): Promise<void> => {
+    const track = audioTrack
+    if (!track || watching.value === 0) {
+      lastSent = null
+      unsent.value = false
+      return
+    }
+    if (room?.state !== 'connected') return
+    const bytes = (await (track as { getSenderStats?: LocalAudioTrack['getSenderStats'] }).getSenderStats?.().catch(() => undefined))?.bytesSent
+    if (bytes === undefined || track !== audioTrack) return
+    const same = lastSent?.track === track && lastSent.bytes === bytes
+    lastSent = { track, bytes, checks: same ? lastSent!.checks + 1 : 0 }
+    unsent.value = lastSent.checks >= UNSENT_CHECKS
+  }
   const tellWatching = (): void => {
+    void checkSent()
     if (watching.value === 0) {
       if (waitingTimer) clearInterval(waitingTimer)
       waitingTimer = null
@@ -366,7 +391,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
   watch([sending, watching], () => {
     if (watching.value > 0) waitingTimer ??= setInterval(tellWatching, WAITING_MS)
-    if (sending.value || watching.value === 0) tellWatching()
+    // Who joins while it waits for a tap hears so now, not at the next look.
+    if (sending.value || watching.value === 0 || asking.value) tellWatching()
   })
 
   // The phones' list asks the server, which reads this from the room.
@@ -376,6 +402,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       : cameraRefused.value ? 'camera-blocked' : capture.value
     void room.localParticipant.setAttributes?.({ [CAPTURE_ATTRIBUTE]: value }).catch(() => undefined)
   }
+  // At once, and not at the next look: a parent is waiting for a picture nobody is sending.
+  watch(() => [...prompts.values()].some(kind => kind !== 'video'), asks => streams.asking(asks))
+  watch(asking, asks => { if (asks && watching.value > 0) tellWatching() })
   watch([capture, asking, failed, cameraOnly, cameraRefused, state], announceCapture)
 
   const unpublish = async (from: Room, tracks: (Track | null)[]): Promise<void> => {
@@ -833,6 +862,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }).catch(cause => { error.value = cause instanceof Error ? cause.message : 'Camera or microphone could not start' })
   const allowCapture = (): Promise<void> => {
     owner.askAgain()
+    // Somebody is here to answer now.
+    for (const kind of [...silenced]) owner.renew(kind)
+    if (unsent.value) owner.renew('audio')
     forgetRequests()
     return checkBoth(2)
   }

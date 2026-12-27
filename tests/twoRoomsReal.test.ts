@@ -89,7 +89,7 @@ vi.mock('../components/family/FamilyInvites.vue', () => ({ default: { template: 
 class BlockedContext {
   static loudness = 0.5
   state = 'suspended'
-  currentTime = 0
+  get currentTime() { return performance.now() / 1_000 }
   destination = {}
   onstatechange: (() => void) | null = null
   resume = () => this.state === 'running' ? Promise.resolve() : new Promise<void>(() => undefined)
@@ -203,10 +203,10 @@ describe('two rooms with real viewers', () => {
     await arrive(page, 'Leo')
     await flushPromises()
     expect(tile(page, 'Maya').get('.room-tile__sound').text()).toBe('Tap to hear')
-    expect(page.find('.two-rooms__unblock').exists()).toBe(true)
+    expect(page.get('[data-testid=tap-to-listen]').text()).toContain('No sound yet. Tap to listen')
     // An audio context that isn't running measures nothing, whatever it returns.
     await pass(15_000)
-    expect(status(page, 'Maya')).toBe('Microphone not checked')
+    expect(status(page, 'Maya')).toBe('No sound yet')
     BlockedContext.last.allow()
     await pass(1_500)
     expect(status(page, 'Maya')).toBe('Live')
@@ -419,6 +419,7 @@ describe('two rooms with real viewers', () => {
     it('says when it is frozen', async () => {
       const page = await openPage()
       const { video } = await arrive(page, 'Maya', page)
+      BlockedContext.last.allow()
       await pass(2_000)
       expect(header(page)).toContain('Live')
       video.moving = false
@@ -434,6 +435,7 @@ describe('two rooms with real viewers', () => {
     it('is not frozen because the page is hidden, and plays again on return', async () => {
       const page = await openPage()
       const { video, element } = await arrive(page, 'Maya', page)
+      BlockedContext.last.allow()
       await pass(2_000)
       hide(true)
       video.moving = false
@@ -468,6 +470,7 @@ describe('two rooms with real viewers', () => {
         requestVideoFrameCallback: next => { callback = next as never; return 1 },
         cancelVideoFrameCallback: () => undefined
       })
+      BlockedContext.last.allow()
       for (let i = 0; i < 20; i++) { callback!(); await pass(500) }
       expect(header(page)).toContain('Live')
       await pass(7_000)

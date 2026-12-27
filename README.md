@@ -158,6 +158,18 @@ iPad, best first:
   [seven days without a tap](https://webkit.org/tracking-prevention/).
 - **The Home Screen version** is safe from that erasure, but some iOS versions
   ask for the camera again. Trust it only while the light says **Ready**.
+- **Chrome, Edge and other browsers on an iPad** are not for overnight use, and
+  setup and Settings say so. They ask again once the camera has been off for
+  about a minute, so a parent who starts watching at night waits for a tap
+  nobody makes. The phone then says "... needs someone to tap Allow". (From
+  WebKit's and Chrome's source, December 2026; not tested on every version.)
+
+Each browser on an iPad keeps its own setup. When moving to another one, choose
+**Yes, reconnect it** there; a new nursery starts a separate family.
+
+A microphone the system has silenced (a call, for example) is opened again by
+itself only where the browser is sure not to ask. Otherwise it is left as it is,
+and the light and the phones say that it failed.
 
 A browser that can't report its permissions never says Ready.
 
@@ -195,11 +207,20 @@ A family can have several nurseries, each with its own device:
   warning is only on the screen, and only while the page is open. The iPhone and
   Android apps don't offer this yet, because the iPhone app's native sound and
   alarm follow one room (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
-- **What "Live" means.** New frames are arriving. After 5 seconds without one,
-  the monitor says **Picture frozen**. With two rooms it also means that the
-  microphone was really heard; where a browser can't measure that (before the
-  first tap, or without Web Audio), it says **Microphone not checked**. A
-  browser that doesn't count frames gets **Picture not checked**.
+- **What "Live" means.** New frames are arriving, the microphone was really
+  heard, and this phone is playing it. After 5 seconds without a frame, the
+  monitor says **Picture frozen**. While the browser blocks sound (before the
+  first tap, or after a call or a lock), **No sound yet. Tap to listen** covers
+  the picture, and that tap turns on the sound and the alarm. A room the parent
+  muted says **Muted**. Where a browser can't measure sound (without Web Audio),
+  it says **microphone not checked**, and one that doesn't count frames gets
+  **picture not checked**. No web page can see the phone's volume or an iPhone's
+  silent switch.
+- **The alarm in a browser.** After about half a minute without sound the phone
+  rings, on the home Wi-Fi and on LiveKit, muted or not. On LiveKit it starts
+  once the room's sound is there and may play, so a room that is off when the
+  page opens doesn't ring. It can ring only while the page is open on the
+  screen. The iPhone app has its own alarm, below.
 - **The screen stays on** while a browser or the Android app has the monitor
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.

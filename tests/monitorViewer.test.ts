@@ -531,9 +531,10 @@ describe('parent viewer on the web: listening boost', () => {
     createGain() { const node = new FakeGain(); this.gains.push(node); return node }
     createDynamicsCompressor() { return new FakeCompressor() }
     createWaveShaper() { return new FakeShaper() }
+    createAnalyser() { return Object.assign(new FakeNode(), { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0.1) }) }
   }
 
-  const audioTrack = () => ({ kind: 'audio', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() })
+  const audioTrack = () => ({ kind: 'audio', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: 1 }) })
   const element = () => {
     const audio = document.createElement('audio')
     audio.play = vi.fn(async () => undefined)
@@ -612,6 +613,39 @@ describe('parent viewer on the web: listening boost', () => {
     context.state = 'interrupted' as AudioContextState
     context.onstatechange?.()
     expect(viewer.audioBlocked.value).toBe(true)
+  })
+
+  it('notices sound taken away with no word from the phone, when it next looks or the page returns', async () => {
+    const { viewer, context } = await listen()
+    FakeContext.startState = 'suspended'
+    context.state = 'interrupted' as AudioContextState
+    await viewer.soundReceived()
+    expect(viewer.audioBlocked.value).toBe(true)
+    context.state = 'running'
+    await viewer.soundReceived()
+    expect(viewer.audioBlocked.value).toBe(false)
+    context.state = 'interrupted' as AudioContextState
+    context.resume.mockClear()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(viewer.audioBlocked.value).toBe(true)
+    expect(context.resume).toHaveBeenCalled()
+  })
+
+  it('does not believe a context that says it runs while its clock stands still', async () => {
+    vi.useFakeTimers()
+    try {
+      const { viewer, context } = await listen()
+      for (const clock of [1, 2]) {
+        context.currentTime = clock
+        await viewer.soundReceived()
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(viewer.audioBlocked.value).toBe(false)
+      }
+      await viewer.soundReceived()
+      expect(viewer.audioBlocked.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('tears the graph down when the track goes away', async () => {

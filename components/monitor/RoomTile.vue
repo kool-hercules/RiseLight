@@ -36,7 +36,7 @@ const emit = defineEmits<{
   dismiss: []
   /** This device lost access to the family. */
   refused: []
-  report: [value: { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' }]
+  report: [value: { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' | 'unable' }]
 }>()
 
 // 1: a picture this size needs no more than one pixel per CSS pixel to be
@@ -60,15 +60,19 @@ const status = computed(() => roomStatus({
   picture: viewer.picture.value,
   sound: arriving.value,
   microphone: roomWatch.microphone.value,
+  speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? 'blocked' : 'playing',
   heardBefore: roomWatch.everReceived.value
 }))
 const noPicture = useNoPictureReason(viewer)
-// Playing over the home Wi-Fi: the alarm watches too, heard or not, through every retry.
+// Over the home Wi-Fi at once, on LiveKit once its sound is here and may play:
+// the alarm watches too, heard or not, through every retry.
 const alarmOn = ref(false)
-watch(viewer.homeStreaming, home => { if (home) alarmOn.value = true }, { immediate: true })
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked], ([home, state, sound, held]) => {
+  if (home || (state === 'connected' && sound && !held)) alarmOn.value = true
+}, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
-const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.blocked.value ? 'blocked' : 'ready')
+const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 const warning = computed(() => roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : alarmOn.value && !ended.value && roomWatch.quietFor.value !== null
