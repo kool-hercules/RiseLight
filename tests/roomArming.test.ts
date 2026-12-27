@@ -335,3 +335,82 @@ describe('while this phone plays nothing', () => {
     expect(view.text()).toContain('Maya needs someone to tap Allow')
   })
 })
+
+describe.each([['on its own', page], ['with its alarm in a tile', tile]] as const)('an iPad that watches a room %s', (_, show) => {
+  afterEach(() => { vi.restoreAllMocks() })
+  it('shows that the sound is gone, but does not ring', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X)')
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { audioSession: { type: 'auto' } }))
+    const view = show()
+    await play(true)
+    await pass(5_000)
+    room.arriving = false
+    await pass(120_000)
+    expect(view.text()).toMatch(/no sound/i)
+    expect(view.text()).not.toMatch(/Stop .*alarm/)
+    expect(Context.ringing).toBe(0)
+  })
+})
+
+describe('what the watching page says of its alarm', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+  const onIpad = () => { vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X)') }
+
+  it('says that an iPad won\'t ring, with a switch that is off and remembered', async () => {
+    onIpad()
+    const view = page()
+    await play(true)
+    await pass(2_000)
+    const here = view.get('[data-testid=alarm-here]')
+    expect(here.text()).toContain('This iPad won’t ring')
+    expect(view.text()).not.toContain('an alarm rings')
+    const toggle = here.get('[role=switch]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    expect(here.text()).toContain('This iPad rings')
+    expect(localStorage.getItem('riselight-ring-on-ipad-v1')).toBe('on')
+    await here.get('[role=switch]').trigger('click')
+    expect(localStorage.getItem('riselight-ring-on-ipad-v1')).toBeNull()
+  })
+
+  it('offers no switch once another tab has made the iPad a nursery', async () => {
+    onIpad()
+    const view = page()
+    await play(true)
+    await pass(2_000)
+    localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ deviceId: 'n', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Maya' }))
+    await pass(6_000)
+    expect(view.get('[data-testid=alarm-here]').text()).toContain('this device is a nursery')
+    expect(view.find('[role=switch]').exists()).toBe(false)
+    localStorage.clear()
+    await pass(6_000)
+    expect(view.text()).not.toContain('this device is a nursery')
+  })
+
+  it('says nothing new on a phone', async () => {
+    const view = page()
+    await play(true)
+    await pass(2_000)
+    expect(view.find('[data-testid=alarm-here]').exists()).toBe(false)
+    expect(view.text()).toContain('an alarm rings')
+  })
+
+  it('neither rings nor says that nothing is heard while a late first sound arrives', async () => {
+    room.sound.value = false
+    room.arriving = false
+    const start = vi.spyOn(Context.prototype, 'createBufferSource')
+    const view = page()
+    await play(false)
+    await pass(50_000)
+    room.sound.value = true
+    await nextTick()
+    for (let at = 0; at < 2_000; at += 100) {
+      await pass(100)
+      expect(view.text()).not.toContain('Nothing heard')
+    }
+    room.arriving = true
+    await pass(20_000)
+    expect(view.text()).toContain('Live')
+    expect(start).not.toHaveBeenCalled()
+  })
+})

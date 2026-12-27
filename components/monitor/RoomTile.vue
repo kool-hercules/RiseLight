@@ -81,7 +81,7 @@ watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBl
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
-const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
+const alarmReport = computed(() => !alarmOn.value || ended.value || alarm.quiet.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)

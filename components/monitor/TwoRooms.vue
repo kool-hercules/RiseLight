@@ -6,6 +6,7 @@ import { useNurseries, type NurseryChoice } from '../../composables/useNurseries
 import { hearingSummary, isChosen, type RoomReport, type SoundChoice } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
 import { NOTIFICATIONS_OFF } from '../../utils/nativeMonitorAudio'
+import AlarmHere from './AlarmHere.vue'
 import RoomTile from './RoomTile.vue'
 import TapToListen from './TapToListen.vue'
 
@@ -127,6 +128,7 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
+      <AlarmHere v-if="!nativeAudio" />
       <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
       <p v-if="nativeAudio" class="two-rooms__note">
         {{ backgroundSound

@@ -23,7 +23,7 @@ const alarm = useRoomAlarm({ on: computed(() => props.on), lostSince: watch.lost
 whenever(() => alarm.blocked.value && !ended.value, value => emit('blocked', value), { immediate: true })
 defineExpose({ unlock: alarm.unlock })
 const name = computed(() => props.viewer.nurseryName.value ?? 'the nursery')
-const lost = computed(() => watch.lostSince.value && (!ended.value || alarm.ringing.value) ? formatClockTime(watch.lostSince.value as Date) : null)
+const lost = computed(() => watch.lostSince.value && !alarm.settling.value && (!ended.value || alarm.ringing.value) ? formatClockTime(watch.lostSince.value as Date) : null)
 // Before that: a normal change of path takes a second or two, and has to show too.
 const quiet = computed(() => lost.value || ended.value ? null : watch.quietFor.value)
 const doing = computed(() => ({ switching: 'Switching to the other connection', offline: 'This phone is offline', connected: 'Connected, but nothing is heard' } as Record<string, string>)[props.viewer.state.value] ?? 'Reconnecting')
@@ -56,7 +56,7 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
     <p v-else-if="watch.wasQuietFor.value && !ended" class="room-alarm__back" role="status">Sound is back. There was none for {{ watch.wasQuietFor.value }} seconds.</p>
     <div v-if="lost || quiet !== null" class="room-alarm__frame" aria-hidden="true" />
     <p v-if="alarm.unable.value" class="room-alarm__unable" role="alert">No alarm: this browser can’t ring one. Update it, or use the RiseLight app.</p>
-    <p v-else-if="!alarm.blocked.value && !ended" class="room-alarm__note">If the sound is lost, an alarm rings, but only while this page is open on your screen.</p>
+    <p v-else-if="!alarm.quiet.value && !alarm.blocked.value && !ended" class="room-alarm__note">If the sound is lost, an alarm rings, but only while this page is open on your screen.</p>
     <details class="room-alarm__note">
       <summary>Sound losses in the last 24 hours: {{ lostTimes }}</summary>
       <ul class="room-alarm__losses"><li v-for="entry in [...losses].reverse()" :key="`${entry.kind}${entry.from}`">{{ tell(entry) }}</li></ul>

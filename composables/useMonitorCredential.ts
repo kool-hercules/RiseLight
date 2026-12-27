@@ -62,6 +62,12 @@ const readStored = async (): Promise<DeviceCredential | null> => {
   }
 }
 
+/** Whether this device is set up as a nursery now, also if another tab did that since this page opened. */
+export const isStoredAsNursery = async (): Promise<boolean> => {
+  await load()
+  return (await readStored())?.role === 'monitor'
+}
+
 /** Whether this device is in a family by now. Another tab may have joined one since this page opened. */
 const recheck = async (): Promise<boolean> => {
   await load()

@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRoomAlarm } from '../composables/useRoomAlarm'
+import { RING_ON_IPAD_KEY, useAlarmHere } from '../composables/useAlarmHere'
+import { holdNursery } from '../utils/nurseryHere'
 import { alarmWave, createAlarmRule, GRACE_MS } from '../utils/roomAlarm'
 
 const web = vi.hoisted(() => {
@@ -76,8 +78,9 @@ it('is a loud sound that never clips, and starts and ends without a click', () =
   }
 })
 
+enableAutoUnmount(afterEach)
+
 describe("a room's alarm on the page", () => {
-  enableAutoUnmount(afterEach)
   beforeEach(() => {
     vi.useFakeTimers()
     vi.stubGlobal('AudioContext', web.Context)
@@ -180,5 +183,139 @@ describe("a room's alarm on the page", () => {
     ended.value = true
     await vi.advanceTimersByTimeAsync(30_000)
     expect(alarm.ringing.value).toBe(true)
+  })
+})
+
+const CREDENTIAL = 'riselight_riselight-monitor-credential-v1'
+const AGENTS = {
+  iPad: 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15',
+  Mac: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+  iPhone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15',
+  Android: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36'
+}
+
+describe('where no alarm may ring', () => {
+  let held: { name: string }[] = []
+  const device = (userAgent: string, maxTouchPoints: number, side: number) => {
+    vi.stubGlobal('navigator', { userAgent, maxTouchPoints, onLine: true, audioSession: { type: 'auto' }, locks: {
+      query: async () => ({ held }),
+      request: async (name: string, _options: unknown, run: () => Promise<void>) => {
+        const lock = { name }
+        held.push(lock)
+        await run()
+        held = held.filter(other => other !== lock)
+      }
+    } })
+    vi.stubGlobal('screen', { width: side, height: side * 1.4 })
+  }
+  const setUpAs = (role: string) => localStorage.setItem(CREDENTIAL, JSON.stringify({
+    deviceId: 'd', secret: 's', role, monitorId: 'm', householdId: 'h', displayName: 'Device'
+  }))
+  // Storage is loaded on first use, which doesn't go by the stopped clock.
+  beforeAll(() => useAlarmHere().recheck())
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('AudioContext', web.Context)
+    web.Context.all = []
+    web.Context.allowed = true
+    localStorage.clear()
+    held = []
+    device(AGENTS.iPhone, 5, 390)
+    setUpAs('viewer')
+  })
+  afterEach(async () => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    // One answer for the whole page, so it has to be taken back between tests.
+    await useAlarmHere().recheck()
+  })
+  const lose = async (lostBefore = false) => {
+    const [on, lostSince] = [ref(!lostBefore), ref<Date | null>(lostBefore ? new Date() : null)]
+    let alarm!: ReturnType<typeof useRoomAlarm>
+    mount(defineComponent({ setup() { alarm = useRoomAlarm({ on, lostSince, ended: ref(false), place: 0 }); return () => null } }))
+    await vi.advanceTimersByTimeAsync(2_000)
+    if (!lostBefore) lostSince.value = new Date()
+    return { on, lostSince, alarm }
+  }
+  const started = () => web.Context.all.reduce((sum, context) => sum + context.started, 0)
+  const ringing = () => web.Context.all.reduce((sum, context) => sum + context.ringing, 0)
+
+  it.each([
+    ['an iPhone', AGENTS.iPhone, 5, 390],
+    ['an iPhone asking for desktop pages', AGENTS.Mac, 5, 440],
+    ['a Mac', AGENTS.Mac, 0, 900],
+    ['an Android phone', AGENTS.Android, 5, 412]
+  ])('rings on %s', async (_, agent, touch, side) => {
+    device(agent, touch, side)
+    const { alarm } = await lose()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(ringing()).toBe(1)
+    expect(alarm.quiet.value).toBeNull()
+  })
+
+  it.each([['an iPad', AGENTS.iPad, 744], ['an iPad that says it is a Mac', AGENTS.Mac, 820]])('stays silent on %s until a parent turns ringing on, and again once it is off', async (_, agent, side) => {
+    device(agent, 5, side)
+    const { alarm } = await lose()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(started()).toBe(0)
+    expect([alarm.quiet.value, alarm.blocked.value, alarm.unable.value]).toEqual(['ipad', false, false])
+    useAlarmHere().setRingOnIpad(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(ringing()).toBe(1)
+    expect(localStorage.getItem(RING_ON_IPAD_KEY)).toBe('on')
+    useAlarmHere().setRingOnIpad(false)
+    expect(ringing()).toBe(0)
+  })
+
+  it('stops within moments, and stays silent, when another tab makes the device a nursery', async () => {
+    await lose()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(ringing()).toBe(1)
+    setUpAs('monitor')
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(ringing()).toBe(0)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(started()).toBe(1)
+  })
+
+  it('never rings on a nursery, not even on an iPad where ringing was turned on', async () => {
+    device(AGENTS.iPad, 5, 820)
+    localStorage.setItem(RING_ON_IPAD_KEY, 'on')
+    setUpAs('monitor')
+    const { alarm } = await lose()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(started()).toBe(0)
+    expect(alarm.quiet.value).toBe('nursery')
+  })
+
+  it('stays silent while a nursery page is open in any tab, and rings again after it', async () => {
+    const release = holdNursery()
+    await lose()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(started()).toBe(0)
+    release()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(ringing()).toBe(1)
+  })
+
+  it.each([['fails', () => Promise.reject(new Error('no'))], ['never answers', () => new Promise(() => undefined)]])('still rings on a phone where asking about other tabs %s', async (_, query) => {
+    ;(navigator.locks as unknown as { query: unknown }).query = query
+    await lose()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(ringing()).toBe(1)
+  })
+
+  it('never rings for a sound that is just arriving late, but does if it never comes', async () => {
+    const late = await lose(true)
+    late.on.value = true
+    await vi.advanceTimersByTimeAsync(3_000)
+    late.lostSince.value = null
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(started()).toBe(0)
+    const never = await lose(true)
+    never.on.value = true
+    await vi.advanceTimersByTimeAsync(GRACE_MS + 2_000)
+    expect(ringing()).toBe(1)
   })
 })

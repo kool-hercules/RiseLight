@@ -229,6 +229,12 @@ A family can have several nurseries, each with its own device:
   once the room's sound is there and may play, so a room that is off when the
   page opens doesn't ring. It can ring only while the page is open on the
   screen. The iPhone app has its own alarm, below.
+- **iPads don't ring.** One may be lying next to the baby, and a browser can't see
+  what another browser on it is used for. So on an iPad the watching page only
+  shows that the sound is gone, and says so beforehand, with a switch to ring
+  after all (off by default, remembered in that browser). A device known to be a
+  nursery never rings and has no switch, also in a tab opened before it became
+  one (`composables/useAlarmHere.ts`). When in doubt a device rings.
 - **The screen stays on** while a browser or the Android app has the monitor
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.

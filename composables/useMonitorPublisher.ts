@@ -6,6 +6,7 @@ import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
+import { holdNursery } from '../utils/nurseryHere'
 import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
@@ -886,6 +887,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     reconnectAttempt = 0
     if (settings.value.monitorEnabled) void connect()
   })
+
+  // No page on this device may ring while it is a nursery (useRoomAlarm.ts).
+  let letGo: (() => void) | null = null
+  watch(() => credentials.credential.value?.role === 'monitor', nursery => {
+    letGo?.()
+    letGo = nursery ? holdNursery() : null
+  }, { immediate: true })
+  onBeforeUnmount(() => letGo?.())
 
   const flipCamera = async (): Promise<void> => {
     cameraFacing.value = cameraFacing.value === 'user' ? 'environment' : 'user'
