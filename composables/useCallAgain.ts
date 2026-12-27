@@ -14,7 +14,7 @@ export const LONGEST_CALL_WAIT_MS = 5 * 60_000
  * let back in without a new token has not called at all.
  */
 export const useCallAgain = (options: {
-  /** The room being waited for, or null when there is none. The waits start over with another one. */
+  /** The room being waited for, or null when there is none. The waits start over with another one only. */
   room: () => string | null
   /** It is out of LiveKit, as far as is known. Never so where iPads don't leave it. */
   away: () => boolean
@@ -22,8 +22,15 @@ export const useCallAgain = (options: {
 }): void => {
   let timer: ReturnType<typeof setTimeout> | null = null
   let wait = FIRST_CALL_WAIT_MS
-  let notBefore = 0
+  let lastRoom: string | null = null
+  let last: { steady: number; wall: number; wait: number } | null = null
 
+  /**
+   * How long until the next call may go out. The steady clock never goes back,
+   * but may stand still while the phone sleeps. The wall clock goes on then, but
+   * can be set. Going by whichever saw more time pass costs one early call at most.
+   */
+  const left = (): number => last ? Math.ceil(last.wait - Math.max(performance.now() - last.steady, Date.now() - last.wall)) : 0
   const stop = (): void => {
     if (timer) clearTimeout(timer)
     timer = null
@@ -31,23 +38,27 @@ export const useCallAgain = (options: {
   const plan = (): void => {
     stop()
     if (!options.room() || !options.away() || document.visibilityState !== 'visible') return
-    if (Date.now() < notBefore) timer = setTimeout(plan, notBefore - Date.now())
+    const pause = left()
+    if (pause > 0) timer = setTimeout(plan, pause)
     else call()
   }
   const call = (): void => {
     const [room, credential] = [options.room(), options.credential()]
     if (!room || !credential) return
     // Before anything that may come back here.
-    notBefore = Date.now() + wait
+    last = { steady: performance.now(), wall: Date.now(), wait }
     wait = Math.min(LONGEST_CALL_WAIT_MS, wait * 2)
     void getMediaToken(credential, 'video', room).catch(() => undefined)
     plan()
   }
 
-  watch(options.room, () => {
+  // It is null whenever this phone reconnects or a picture comes: the same room goes on where it was.
+  watch(options.room, room => {
+    if (!room || room === lastRoom) return
+    lastRoom = room
     wait = FIRST_CALL_WAIT_MS
-    notBefore = 0
-  }, { flush: 'sync' })
+    last = null
+  }, { flush: 'sync', immediate: true })
   watch([options.room, options.away], plan, { immediate: true })
   document.addEventListener('visibilitychange', plan)
   onBeforeUnmount(() => {

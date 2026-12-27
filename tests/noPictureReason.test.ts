@@ -162,4 +162,38 @@ describe('calling the iPad again', () => {
     await pass(1)
     expect(getMediaToken).toHaveBeenLastCalledWith({ deviceId: 'd' }, 'video', 'leo')
   })
+
+  it('keeps its pace when this phone reconnects again and again', async () => {
+    const { room } = open({ asleep: true })
+    // Every 15 s: long enough for the 10 s wait to pass each time.
+    for (let second = 0; second < 3_600; second += 15) {
+      room.state = 'reconnecting'
+      await pass(1)
+      room.state = 'connected'
+      await pass(14)
+    }
+    expect(calls()).toBeGreaterThan(10)
+    expect(calls()).toBeLessThanOrEqual(15)
+  })
+
+  it('goes on in time when the clock of the phone is set back', async () => {
+    open({ asleep: true })
+    await pass(10)
+    vi.setSystemTime(Date.now() - 24 * 60 * 60_000)
+    await pass(20)
+    expect(calls()).toBe(2)
+    await pass(40)
+    expect(calls()).toBe(3)
+  })
+
+  it('calls at once after the phone slept, also where its steady clock stood still', async () => {
+    open({ asleep: true })
+    await pass(310)
+    expect(calls()).toBe(5)
+    visible(false)
+    vi.setSystemTime(Date.now() + 60 * 60_000)
+    visible(true)
+    await pass(0)
+    expect(calls()).toBe(6)
+  })
 })
