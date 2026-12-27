@@ -108,7 +108,7 @@ vi.mock('../composables/useDirectStreams', () => ({
     directPhone.phones = ref([])
     directPhone.complete = ref(false)
     directPhone.sound = ref(false)
-    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), captureWorks: directPhone.works, opened: directPhone.opened }
+    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), arrived: vi.fn(), lineOpen: () => false, say: () => false, captureWorks: directPhone.works, opened: directPhone.opened }
   }
 }))
 const silent = vi.hoisted(() => ({ now: false }))
@@ -529,7 +529,7 @@ describe('the nursery with direct streaming on', () => {
   it('ends direct streaming once our server says it is off for the family, or the monitor is switched off', async () => {
     media.nursery = { id: 'maya', displayName: 'Maya' }
     const { settings, publisher } = await watched()
-    expect(directPhone.start).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'nursery' }), 'maya')
+    expect(directPhone.start).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'nursery' }), 'maya', { direct: true, idle: false })
     directPhone.stop.mockClear()
     directPhone.start.mockClear()
     media.direct = undefined

@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
 import { timeAgo, type CaptureReport } from '../utils/nurseryStatus'
+import { useMonitorCredential } from './useMonitorCredential'
 import { useNurseries } from './useNurseries'
 
 const SLOW_CAMERA_MS = 10_000
@@ -18,13 +19,21 @@ export const useNoPictureReason = (room: {
   nurseryCapture: Readonly<{ value: CaptureReport | null }>
 }) => {
   const nurseries = useNurseries()
+  const credentials = useMonitorCredential()
   const waiting = computed(() => room.state.value === 'connected' && !room.videoAvailable.value && !room.nurseryUnavailable.value)
   const slow = ref(false)
+  const listed = computed(() => nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value))
+  /** Outside LiveKit when last seen, so it was called and has to come first. */
+  const called = computed(() => Boolean(listed.value?.asleep || listed.value?.arriving))
   let timer: ReturnType<typeof setTimeout> | null = null
   watch([waiting, () => room.nurseryId.value], ([isWaiting]) => {
     if (timer) clearTimeout(timer)
     slow.value = false
-    timer = isWaiting ? setTimeout(() => { slow.value = true }, SLOW_CAMERA_MS) : null
+    timer = isWaiting ? setTimeout(() => {
+      slow.value = true
+      // Where is it now? It may be off, or there and waiting for a tap.
+      if (called.value) void nurseries.refresh(credentials.credential.value).catch(() => undefined)
+    }, SLOW_CAMERA_MS) : null
   }, { immediate: true })
   onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
 
@@ -43,9 +52,12 @@ export const useNoPictureReason = (room: {
     if (room.nurseryCapture.value === 'failed') {
       return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
     }
-    const nursery = nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value)
+    const nursery = listed.value
     if (nursery?.online === false) {
       return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on that device.` }
+    }
+    if (slow.value && called.value) {
+      return { title: `${name} isn't answering`, detail: 'It was called and should have started by now. Check that RiseLight is open on that device and that it has internet.' }
     }
     if (slow.value) {
       return { title: `${name} hasn't started its camera`, detail: 'Look at that device: it may be asking to use the camera and microphone.' }

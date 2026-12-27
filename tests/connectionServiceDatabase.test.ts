@@ -11,15 +11,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const liveKit = vi.hoisted(() => ({
   deleteRoom: vi.fn(async (_room: string): Promise<void> => undefined),
   /** Who is in each room, as [identity, role]. */
-  rooms: new Map<string, [string, string][]>()
+  rooms: new Map<string, [string, string, string?][]>(),
+  updateRoomMetadata: vi.fn(async (_room: string, _metadata: string): Promise<void> => undefined)
 }))
 vi.mock('livekit-server-sdk', async original => ({
   ...await original<typeof import('livekit-server-sdk')>(),
   RoomServiceClient: class {
     deleteRoom = liveKit.deleteRoom
+    updateRoomMetadata = liveKit.updateRoomMetadata
     listRooms = async () => [...liveKit.rooms.keys()].map(name => ({ name }))
     listParticipants = async (room: string) =>
-      (liveKit.rooms.get(room) ?? []).map(([identity, role]) => ({ identity, metadata: JSON.stringify({ role }) }))
+      (liveKit.rooms.get(room) ?? []).map(([identity, role, capture]) => ({ identity, metadata: JSON.stringify({ role }), ...(capture && { attributes: { capture } }) }))
   }
 }))
 
@@ -84,6 +86,11 @@ const newPhone = async (nursery: Device, role = 'owner', { ends = null as Date |
   return { ...nursery, id: device.id, secret }
 }
 const switchOn = (...households: string[]) => vi.stubEnv('CONNECTION_HOUSEHOLDS', households.join(', '))
+/** And iPads may leave LiveKit. */
+const idleOn = (...households: string[]) => {
+  switchOn(...households)
+  vi.stubEnv('IDLE_HOUSEHOLDS', households.join(', '))
+}
 /** Direct streaming too. */
 const directOn = (...households: string[]) => {
   switchOn(...households)
@@ -136,9 +143,11 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     vi.stubEnv('CONNECTION_SIGNING_KEY', signingKeyOf(privateKey))
     vi.stubEnv('CONNECTION_HOUSEHOLDS', '')
     vi.stubEnv('DIRECT_HOUSEHOLDS', '')
+    vi.stubEnv('IDLE_HOUSEHOLDS', '')
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => service(url, init))
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+    liveKit.updateRoomMetadata.mockReset().mockResolvedValue(undefined)
     liveKit.rooms.clear()
     afterwards.length = 0
     mayGoOn = false
@@ -739,7 +748,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
 
     it('goes the way a wake would, without touching the database', async () => {
       const nursery = await newNursery()
-      switchOn(nursery.household)
+      idleOn(nursery.household)
       const { pass } = await askTicket(nursery)
       service.mockImplementation(async () => Response.json({ connectedDevice: nursery.id, asleep: true }))
       queries.mockClear()
@@ -750,7 +759,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
 
     it('says no once the family is switched off, the service fails, or it has lost the iPad', async () => {
       const nursery = await newNursery()
-      switchOn(nursery.household)
+      idleOn(nursery.household)
       const { pass } = await askTicket(nursery)
       service.mockImplementation(async () => Response.json({ connectedDevice: null, asleep: false }))
       expect(await check(pass)).toBe(false)
@@ -760,14 +769,16 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       service.mockImplementation(async () => new Response(null, { status: 401 }))
       expect(await check(pass)).toBe(false)
       service.mockClear()
-      switchOn()
+      vi.stubEnv('IDLE_HOUSEHOLDS', '')
+      expect(await check(pass)).toBe(false)
+      idleOn()
       expect(await check(pass)).toBe(false)
       expect(service).not.toHaveBeenCalled()
     })
 
     it('passes on that it is asked too often, without asking again', async () => {
       const nursery = await newNursery()
-      switchOn(nursery.household)
+      idleOn(nursery.household)
       const { pass } = await askTicket(nursery)
       service.mockImplementation(async () => new Response('{}', { status: 429 }))
       expect(await check(pass)).toBe(429)
@@ -776,7 +787,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
 
     it('refuses anything but a pass we signed that has not run out', async () => {
       const nursery = await newNursery()
-      switchOn(nursery.household)
+      idleOn(nursery.household)
       const { pass, ticket } = await askTicket(nursery)
       for (const wrong of [undefined, 7, 'x'.repeat(3000)]) expect(await check(wrong)).toBe(400)
       for (const wrong of ['', 'x.y', ticket, `${pass}x.y`]) expect(await check(wrong)).toBe(401)
@@ -786,6 +797,101 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 13 * 60 * 60_000)
       expect(await check(pass)).toBe(401)
       expect(service).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('an iPad that is out of LiveKit', () => {
+    const roomOf = async ({ nursery }: Device): Promise<string> => (await pool.query('select room_name from monitors where id = $1', [nursery])).rows[0].room_name
+    const listed = async (phone: Device) =>
+      (await (await call(nurseries, '/nurseries', {}, phone, 'GET')).json() as { nurseries: Record<string, unknown>[] }).nurseries[0]
+    const says = (status: object) => service.mockImplementation(async () => Response.json(status))
+
+    it('may leave only where its own switch is on too, and only an iPad hears of it', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      const idle = async (device: Device) => (await (await call(mediaToken, '/media-token', {}, device)).json() as { idle?: boolean }).idle
+      directOn(nursery.household)
+      expect(await idle(nursery)).toBeUndefined()
+      switchOn()
+      vi.stubEnv('IDLE_HOUSEHOLDS', nursery.household)
+      expect(await idle(nursery)).toBeUndefined()
+      idleOn(nursery.household)
+      expect(await idle(nursery)).toBe(true)
+      expect(await idle(phone)).toBeUndefined()
+    })
+
+    it('is ready while it sleeps, on once it is called, and off when the service has lost it', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      idleOn(nursery.household)
+      says({ connectedDevice: nursery.id, asleep: true })
+      expect(await listed(phone)).toMatchObject({ online: true, capture: 'ready', asleep: true, lastSeenAt: expect.any(String) })
+      const [url, init] = service.mock.calls[0]
+      expect([init.method, url]).toEqual(['GET', `https://connection.test/v1/nurseries/${nursery.nursery}`])
+      expect(await statementOf(init)).toMatchObject({ method: 'GET', path: `/v1/nurseries/${nursery.nursery}` })
+      const { rows: [{ last_seen_at }] } = await pool.query('select last_seen_at from devices where id = $1', [nursery.id])
+      expect(Date.now() - last_seen_at.getTime()).toBeLessThan(60_000)
+
+      says({ connectedDevice: nursery.id, asleep: false })
+      expect(await listed(phone)).toMatchObject({ online: true, capture: null, arriving: true })
+      for (const status of [{ connectedDevice: null, asleep: false }, { connectedDevice: randomUUID(), asleep: true }]) {
+        says(status)
+        expect(await listed(phone)).toMatchObject({ online: false, capture: null })
+      }
+      service.mockImplementation(async () => new Response(null, { status: 500 }))
+      expect(await listed(phone)).toMatchObject({ online: null, capture: null })
+    })
+
+    it('goes by LiveKit alone where the switch is off, and wherever the iPad is in its room', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      directOn(nursery.household)
+      expect(await listed(phone)).toMatchObject({ online: false })
+      expect(service).not.toHaveBeenCalled()
+      idleOn(nursery.household)
+      says({ connectedDevice: null, asleep: false })
+      liveKit.rooms.set(await roomOf(nursery), [[nursery.id, 'monitor']])
+      expect(await listed(phone)).toMatchObject({ online: true })
+    })
+
+    it('is called to show which iPad it is, and told once it is there', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      const room = await roomOf(nursery)
+      idleOn(nursery.household)
+      service.mockImplementation(async url => {
+        if (url.endsWith('/wake')) liveKit.rooms.set(room, [[nursery.id, 'monitor', 'ready']])
+        return Response.json({ connectedDevice: nursery.id, asleep: !liveKit.rooms.has(room) })
+      })
+      const response = await call(nurseries, `/nurseries/${nursery.nursery}`, { identify: true }, phone)
+      expect(await response.json()).toEqual({ shown: true })
+      expect(liveKit.updateRoomMetadata).toHaveBeenCalledExactlyOnceWith(room, expect.stringContaining('identify'))
+      expect(told().map(([, action]) => action)).toContain('wake')
+    })
+
+    it('says it does not know when a called iPad does not come', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      idleOn(nursery.household)
+      says({ connectedDevice: nursery.id, asleep: true })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.now() })
+      try {
+        const asking = call(nurseries, `/nurseries/${nursery.nursery}`, { identify: true }, phone)
+        await finish(asking)
+        expect(await (await asking).json()).toEqual({ shown: false, reason: 'unknown' })
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(liveKit.updateRoomMetadata).not.toHaveBeenCalled()
+    })
+
+    it('is called when a phone renames it, to show its new name', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      idleOn(nursery.household)
+      liveKit.updateRoomMetadata.mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }))
+      expect((await call(nurseries, `/nurseries/${nursery.nursery}`, { displayName: 'Attic' }, phone)).status).toBe(200)
+      expect(told()).toEqual([[nursery.nursery, 'wake']])
     })
   })
 })

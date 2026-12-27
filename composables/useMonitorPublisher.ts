@@ -2,7 +2,8 @@ import { computed, onBeforeUnmount, readonly, ref, shallowReactive, watch, type 
 import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
-import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
+import { createIdleRest } from '../utils/connection/idleRest'
+import { checkConnection, getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
@@ -27,6 +28,8 @@ const RECHECK_MS = 60_000
 // How long the camera or microphone may take to open, for us or for LiveKit
 // sending them again after a reconnect.
 const OPEN_LIMIT_MS = 10_000
+/** An iPad called back to LiveKit is there well within this. */
+export const SLOW_RETURN_MS = 10_000
 const WAITING_FOR_PERMISSION = 'The camera or microphone is waiting for permission'
 /** Why a request ends that somebody here has replaced: Monitor switched off, or Allow tapped. */
 const FORGOTTEN = new Error(WAITING_FOR_PERMISSION)
@@ -102,7 +105,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     wanted: () => wantsDirect(),
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
-    inLiveKit: () => room?.state === 'connected'
+    inLiveKit: () => room?.state === 'connected',
+    line: { pass: pass => rest.pass(pass), heard: news => rest.heard(news), lost: () => rest.lineLost() }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
   const watching = computed(() => {
@@ -113,6 +117,27 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   })
   /** Everyone watching is sent both the camera and the microphone. */
   const sending = computed(() => publishing.value || (viewerCount.value === 0 && streams.complete.value))
+
+  // Out of LiveKit while nobody watches, where our server allows it. Only while
+  // this screen would say Ready, so that is what a sleeping iPad always is.
+  const rest = createIdleRest({
+    mayRest: () => wantsDirect() && navigator.onLine && document.visibilityState === 'visible' && watching.value === 0 &&
+      capture.value === 'ready' && !asking.value && !failed.value &&
+      !videoTrack && !audioTrack && !previewTrack && !owner.inUse(),
+    inLiveKit: () => room?.state === 'connected',
+    lineOpen: streams.lineOpen,
+    say: streams.say,
+    check: checkConnection,
+    leave: () => {
+      const closing = room
+      room = null
+      viewerCount.value = 0
+      state.value = 'asleep'
+      closing?.disconnect()
+    },
+    join: () => { void connect() }
+  })
+  watch(watching, count => { if (count > 0) rest.stirred() }, { flush: 'sync' })
 
   const liveKit = () => import('livekit-client')
 
@@ -621,6 +646,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     state.value = 'disabled'
     closing?.disconnect()
     forgetRequests()
+    rest.stop()
     streams.stop()
     // Whoever still has a copy, or is about to get one.
     owner.closeAll()
@@ -648,7 +674,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       void stopPublishing()
       previous.disconnect()
     }
-    state.value = 'connecting'
+    rest.joining()
+    // Coming back when called takes a moment. This screen is a night light, so
+    // it says something only if that takes long, or fails.
+    if (state.value === 'asleep') setTimeout(() => { if (state.value === 'asleep' && current()) state.value = 'connecting' }, SLOW_RETURN_MS)
+    else state.value = 'connecting'
     error.value = null
     let nextRoom: Room | null = null
     // Leaves without a trace: closes the room this attempt opened, if it is
@@ -667,12 +697,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const media = await getMediaToken(credential)
       if (!current()) return abandon()
       direct = media.direct === true
-      if (direct && media.nursery) streams.start(credential, media.nursery.id)
-      else {
-        streams.stop()
-        // Switched off for this family: LiveKit opens its own from here on.
-        owner.closeAll()
-      }
+      const idle = media.idle === true
+      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle })
+      else streams.stop()
+      // Switched off for this family: LiveKit opens its own from here on.
+      if (!direct || !media.nursery) owner.closeAll()
       if (media.nursery) identity.heard(media.nursery)
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
@@ -683,12 +712,15 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         if (room === opened) handler(...args)
       }
       opened.on(RoomEvent.ParticipantConnected, own(() => { updateViewers(); streams.online() }))
-      opened.on(RoomEvent.ParticipantDisconnected, own(updateViewers))
+      opened.on(RoomEvent.ParticipantDisconnected, own((_phone, reason) => {
+        if (reason !== DisconnectReason.CLIENT_INITIATED) rest.unseen()
+        updateViewers()
+      }))
       opened.on(RoomEvent.RoomMetadataChanged, own((metadata: string) => {
         const news = parseNurseryNews(metadata)
         if (news) identity.announced(news)
       }))
-      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; streams.recheck() }))
+      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; rest.unseen(); streams.recheck() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
       // camera and microphone without a limit, and says nothing meanwhile.
       let resending: ReturnType<typeof setTimeout> | undefined
@@ -724,8 +756,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
+      streams.arrived()
       streams.online()
       updateViewers()
+      rest.joined(idle)
     } catch (cause) {
       // Overtaken while failing: the newer attempt (or the switch-off) owns
       // the state now, so neither report this failure nor retry it.
@@ -733,6 +767,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       error.value = cause instanceof Error ? cause.message : 'Monitor could not connect'
       // A revoked or unknown device will never succeed; stop retrying.
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
+        rest.stop()
         streams.stop()
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'

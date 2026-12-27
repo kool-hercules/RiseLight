@@ -1,5 +1,6 @@
 import { deviceIdFromIdentity } from '../../../utils/monitorIdentity'
 import { CAPTURE_ATTRIBUTE, captureReport, type CaptureReport } from '../../../utils/nurseryStatus'
+import { outsideLiveKit } from './connection'
 import { query } from './db'
 import { before, PRESENCE_LIMIT_MS } from './rooms'
 import { roomService } from './server'
@@ -11,8 +12,10 @@ export interface NurseryPresence {
   lastSeenAt: string | null
   /** What it says about its camera and microphone. Null when off, or its page is from before it said. */
   capture: CaptureReport | null
-  /** It has only just connected, and may not have said yet. */
+  /** It has only just connected, or is on its way to LiveKit, and hasn't said yet. */
   arriving?: boolean
+  /** Out of LiveKit because nobody watches, and comes when called. Its camera was ready, or it would have stayed. */
+  asleep?: boolean
 }
 
 /** A nursery says how its camera is as soon as it connects. */
@@ -20,8 +23,8 @@ const ARRIVING_MS = 15_000
 
 /**
  * Whether each nursery's own device is on and reachable now. The only place
- * that decides it: today that means "in its LiveKit room", so a different
- * source needs a change here and nowhere else.
+ * that decides it: in its LiveKit room, or, where iPads may leave that, asleep
+ * and heard from by the connection service within the last minute.
  */
 export const nurseryPresence = async (
   householdId: string,
@@ -32,6 +35,7 @@ export const nurseryPresence = async (
     [householdId]
   )
   const cameraOf = new Map(cameras.map(camera => [camera.monitor_id, camera]))
+  const outside = outsideLiveKit(householdId, nurseries.map(nursery => nursery.id))
   // One limit for all rooms, and a room that can't be read hides only its own.
   const deadline = Date.now() + PRESENCE_LIMIT_MS
   const presence = new Map(await Promise.all(nurseries.map(async (nursery): Promise<[string, NurseryPresence]> => {
@@ -40,7 +44,17 @@ export const nurseryPresence = async (
     try {
       const participants = await before(deadline, roomService().listParticipants(nursery.room_name))
       const device = participants.find(participant => deviceIdFromIdentity(participant.identity) === camera?.id)
-      if (!device) return [nursery.id, { online: false, lastSeenAt: seen, capture: null }]
+      if (!device) {
+        const away = await outside
+        const known = away?.get(nursery.id)
+        if (away && !known) return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
+        if (!known || !camera || known.connectedDevice !== camera.id) return [nursery.id, { online: false, lastSeenAt: seen, capture: null }]
+        return [nursery.id, {
+          online: true, lastSeenAt: new Date().toISOString(),
+          // Called, or going back by itself, it isn't ready until it is there.
+          ...(known.asleep ? { capture: 'ready', asleep: true } : { capture: null, arriving: true })
+        }]
+      }
       const capture = captureReport(device.attributes?.[CAPTURE_ATTRIBUTE])
       const arriving = !capture && Date.now() - Number(device.joinedAt ?? 0) * 1000 < ARRIVING_MS
       return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture, ...(arriving ? { arriving } : {}) }]

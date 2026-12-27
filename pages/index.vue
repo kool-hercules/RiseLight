@@ -199,7 +199,8 @@ const captureHelp = computed(() => helpFor(monitorPublisher.capture.value))
 const PHONES_RETRY_MS = 60_000
 let phonesTimer: ReturnType<typeof setInterval> | null = null
 const askForPhones = (): void => { void family.refresh() }
-watch([() => monitorPublisher.state.value === 'connected', () => family.loaded.value], ([connected, loaded], [wasConnected]) => {
+// Coming back from outside LiveKit is no new connection.
+watch([() => ['connected', 'asleep'].includes(monitorPublisher.state.value), () => family.loaded.value], ([connected, loaded], [wasConnected]) => {
   if (connected && !wasConnected) askForPhones()
   if (phonesTimer) clearInterval(phonesTimer)
   phonesTimer = connected && !loaded ? setInterval(askForPhones, PHONES_RETRY_MS) : null

@@ -4,7 +4,7 @@ import { checkNursery } from './_lib/connection'
 // POST /connection-check { pass }: a sleeping iPad asks, every few minutes,
 // "could you still wake me?". The real answer is the `checked` message it gets
 // from the service; without it, it returns to LiveKit. This is what notices
-// that the family was switched off, or that our server and the service no
+// that the family was switched off (in either list), or that our server and the service no
 // longer agree, while the iPad's own connection looks fine.
 //
 // The signed pass from connection-ticket stands in for the device's

@@ -4,10 +4,31 @@ A small Cloudflare Worker that a nursery iPad and its phones keep a light
 WebSocket to. It lets the iPad leave LiveKit (which bills for connected time)
 while nobody watches and still be called back at once, and it lets a phone and
 the iPad set up a direct stream on the home Wi-Fi. It never carries sound or
-picture. Nothing in the apps uses it yet.
+picture.
 
 **The rule: an iPad may be out of LiveKit only while it has fresh proof that the
 service can reach it.** On any doubt it joins LiveKit by itself.
+
+## When an iPad leaves LiveKit
+
+`../../utils/connection/idleRest.ts` decides, and only for families in
+`IDLE_HOUSEHOLDS`. All of this must hold:
+
+- Nobody has watched for 5 minutes, on LiveKit or directly.
+- 15 minutes have passed since it joined LiveKit, and since LiveKit last lost sight
+  of a phone. Such a phone may rejoin without asking our server, so nobody would
+  call the iPad.
+- Its screen would say **Ready**, and the page is on screen. An iPad that says
+  "Camera not confirmed yet" stays in LiveKit.
+- `/connection-check` has just reached it, and the service answered `sleep-ok`.
+
+While away it checks again every 2 minutes. It goes back at once if a check
+isn't confirmed within 10 seconds, the line ends for any reason, the page is
+hidden or was stopped, it goes offline, the camera might no longer open, or a
+phone starts to watch directly. After trouble it waits longer before it leaves
+again, up to an hour.
+
+Phones need to know nothing about it: asking for a LiveKit token calls the iPad.
 
 - `src/index.ts` checks every request. A stranger's never reaches an object.
 - `src/nurseryConnection.ts` is one Durable Object per nursery: the iPad's

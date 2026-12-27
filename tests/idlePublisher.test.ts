@@ -1,0 +1,248 @@
+// @vitest-environment happy-dom
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { defineComponent, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The whole iPad side of leaving LiveKit and coming back, with a stand-in for
+// LiveKit, our server and the connection service.
+
+const liveKit = vi.hoisted(() => {
+  const track = (kind: string) => ({ kind, stop: vi.fn(), mediaStreamTrack: { muted: false }, attach: vi.fn(), detach: vi.fn(), on: vi.fn() })
+  class FakeRoom {
+    static all: FakeRoom[] = []
+    static fails = false
+    static hold: Promise<void> | null = null
+    state = 'disconnected'
+    handlers = new Map<string, ((...args: unknown[]) => void)[]>()
+    remoteParticipants = new Map<string, object>()
+    trackPublications = new Map<object, { track: object }>()
+    localParticipant = {
+      trackPublications: this.trackPublications,
+      publishTrack: vi.fn(async (one: object) => { this.trackPublications.set(one, { track: one }) }),
+      unpublishTrack: vi.fn(async (one: object) => { this.trackPublications.delete(one) }),
+      publishData: vi.fn(async () => undefined), setAttributes: vi.fn(async () => undefined)
+    }
+    connect = vi.fn(async () => {
+      await FakeRoom.hold
+      if (FakeRoom.fails) throw new Error('no LiveKit')
+      this.state = 'connected'
+    })
+    disconnect = vi.fn(() => { this.state = 'disconnected' })
+    constructor() { FakeRoom.all.push(this) }
+    on(event: string, handler: (...args: unknown[]) => void) { this.handlers.set(event, [...this.handlers.get(event) ?? [], handler]); return this }
+    emit(event: string, ...args: unknown[]) { for (const handler of this.handlers.get(event) ?? []) handler(...args) }
+  }
+  return {
+    FakeRoom, opened: vi.fn(),
+    module: {
+      Room: FakeRoom, RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected' },
+      DisconnectReason: { CLIENT_INITIATED: 1 }, Track: { Source: {} }, TrackEvent: {}, VideoPresets: { h720: { resolution: {} } },
+      createLocalVideoTrack: vi.fn(async () => track('video')), createLocalAudioTrack: vi.fn(async () => track('audio'))
+    }
+  }
+})
+vi.mock('livekit-client', () => liveKit.module)
+vi.mock('../utils/nativeMonitorAudio', () => ({ setNativeAudioMode: vi.fn(async () => undefined), usesNativeMonitorAudio: () => false }))
+vi.mock('../composables/useMonitorCredential', () => ({
+  useMonitorCredential: () => ({ credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'N' }), load: async () => undefined })
+}))
+vi.mock('../composables/useMonitorDevices', () => ({
+  useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
+}))
+const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.fn(), checkConnection: vi.fn() }))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
+
+import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
+import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
+import { nurseryStatus } from '../utils/nurseryStatus'
+
+enableAutoUnmount(afterEach)
+
+/** The service: answers pings and `sleep`, as the real one does. */
+class Service {
+  static all: Service[] = []
+  static get last() { return Service.all.at(-1)! }
+  readyState = 1
+  said: { type: string; wakeId?: string }[] = []
+  onmessage: ((event: { data: string }) => void) | null = null
+  onclose: ((event: { code: number }) => void) | null = null
+  constructor() {
+    Service.all.push(this)
+    queueMicrotask(() => this.tell({ type: 'welcome' }))
+  }
+  tell(message: object) { this.onmessage?.({ data: JSON.stringify(message) }) }
+  send(text: string) {
+    if (text === 'ping') return void queueMicrotask(() => this.onmessage?.({ data: 'pong' }))
+    const message = JSON.parse(text)
+    this.said.push(message)
+    if (message.type === 'sleep') queueMicrotask(() => this.tell({ type: 'sleep-ok' }))
+  }
+  close() { this.readyState = 3 }
+  crash() { this.readyState = 3; this.onclose?.({ code: 1006 }) }
+}
+const said = () => Service.all.flatMap(socket => socket.said.map(({ type }) => type))
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+const room = () => liveKit.FakeRoom.all.at(-1)!
+const visible = (value: boolean) => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: value ? 'visible' : 'hidden' })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+const nursery = async () => {
+  let publisher!: ReturnType<typeof useMonitorPublisher>
+  const settings = ref({ monitorEnabled: true })
+  mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
+  await pass(1_000)
+  expect(room().state).toBe('connected')
+  const light = () => nurseryStatus({
+    setUp: true, phones: 1, connection: publisher.state.value, viewerCount: publisher.viewerCount.value, publishing: publisher.publishing.value,
+    capture: publisher.capture.value, asking: publisher.asking.value, failed: publisher.failed.value, error: publisher.error.value
+  }).title
+  return { publisher, settings, light }
+}
+const sleeping = async () => {
+  const pad = await nursery()
+  await pass(UNSEEN_MS + 2 * TICK_MS)
+  expect(pad.publisher.state.value).toBe('asleep')
+  return pad
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('WebSocket', Service)
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('AppleWebKit/605.1.15 Chrome/143.0.0.0 Safari/604.1')
+  vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'granted' } as PermissionStatus)
+  localStorage.clear()
+  forgetCaptureMemoryForTests()
+  Service.all = []
+  Object.assign(liveKit.FakeRoom, { all: [], fails: false, hold: null })
+  api.getMediaToken.mockReset().mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, idle: true })
+  api.getConnectionTicket.mockReset().mockResolvedValue({ enabled: true, url: 'wss://service.test', ticket: 't', pass: 'p' })
+  api.checkConnection.mockReset().mockImplementation(async () => { Service.last.tell({ type: 'checked' }); return { reached: true } })
+})
+afterEach(() => {
+  visible(true)
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('an iPad nobody watches', () => {
+  it('stays in LiveKit, without a line or a check, where the family is not listed', async () => {
+    api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' } })
+    const { publisher } = await nursery()
+    await pass(3 * 60 * 60_000)
+    expect(publisher.state.value).toBe('connected')
+    expect(liveKit.FakeRoom.all).toHaveLength(1)
+    expect(Service.all).toHaveLength(0)
+    expect(api.checkConnection).not.toHaveBeenCalled()
+  })
+
+  it('leaves, says Ready, and opens nothing', async () => {
+    const { light } = await sleeping()
+    expect(room().disconnect).toHaveBeenCalledTimes(1)
+    expect(said()).toEqual(['sleep'])
+    expect(light()).toBe('Ready')
+    await pass(60 * 60_000)
+    expect(liveKit.FakeRoom.all).toHaveLength(1)
+    expect(liveKit.module.createLocalVideoTrack).not.toHaveBeenCalled()
+  })
+
+  it('comes when called, answers the call once it is there, and leaves again after', async () => {
+    const { publisher, light } = await sleeping()
+    let let_in = (): void => undefined
+    liveKit.FakeRoom.hold = new Promise(resolve => { let_in = resolve })
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(500)
+    expect(light()).toBe('Ready')
+    expect(Service.last.said).toEqual([{ type: 'sleep' }, { type: 'awake' }])
+    let_in()
+    await pass(0)
+    expect(publisher.state.value).toBe('connected')
+    expect(Service.last.said.at(-1)).toEqual({ type: 'awake', wakeId: 'w' })
+    room().remoteParticipants.set('phone:video', {})
+    room().emit('join')
+    await pass(100)
+    expect(light()).toBe('Streaming')
+    await pass(UNSEEN_MS)
+    room().remoteParticipants.clear()
+    room().emit('leave', {}, 1)
+    await pass(QUIET_MS - TICK_MS)
+    expect(publisher.state.value).toBe('connected')
+    await pass(3 * TICK_MS)
+    expect(publisher.state.value).toBe('asleep')
+  })
+
+  it('waits longer after a phone that LiveKit lost', async () => {
+    const { publisher } = await nursery()
+    await pass(UNSEEN_MS - 60_000)
+    room().emit('leave', {}, undefined)
+    await pass(UNSEEN_MS - TICK_MS)
+    expect(publisher.state.value).toBe('connected')
+    await pass(3 * TICK_MS)
+    expect(publisher.state.value).toBe('asleep')
+  })
+
+  it('says so when it is called and cannot get into LiveKit, and keeps trying', async () => {
+    const { publisher, light } = await sleeping()
+    liveKit.FakeRoom.fails = true
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(100)
+    expect(light()).toBe('Reconnecting…')
+    expect(Service.last.said).not.toContainEqual({ type: 'awake', wakeId: 'w' })
+    liveKit.FakeRoom.fails = false
+    await pass(5_000)
+    expect(publisher.state.value).toBe('connected')
+    expect(Service.last.said.at(-1)).toEqual({ type: 'awake', wakeId: 'w' })
+  })
+
+  it('stops saying Ready when coming back takes long', async () => {
+    const { light } = await sleeping()
+    liveKit.FakeRoom.hold = new Promise(() => undefined)
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(SLOW_RETURN_MS + 100)
+    expect(light()).toBe('Connecting…')
+  })
+
+  it.each<[string, () => void, number]>([
+    ['the service restarts', () => Service.last.crash(), 100],
+    ['someone loses access', () => Service.last.onclose?.({ code: 4003 }), 100],
+    ['the page is hidden', () => visible(false), TICK_MS],
+    ['the iPad goes offline', () => { vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false) }, TICK_MS],
+    ['the camera is taken away in Settings', () => { vi.mocked(navigator.permissions.query).mockResolvedValue({ state: 'denied' } as PermissionStatus) }, 60_000 + TICK_MS],
+    ['the family is switched off', () => { api.checkConnection.mockResolvedValue({ reached: false }) }, CHECK_EVERY_MS + 10_000]
+  ])('goes back by itself when %s', async (_what, change, within) => {
+    await sleeping()
+    change()
+    await pass(within)
+    expect(liveKit.FakeRoom.all.length).toBeGreaterThan(1)
+    expect(room().state).toBe('connected')
+  })
+
+  it.each(['ask', 'refused'])('never leaves while the camera might not open: %s', async why => {
+    vi.mocked(navigator.permissions.query).mockResolvedValue({ state: why === 'ask' ? 'prompt' : 'denied' } as PermissionStatus)
+    const { publisher } = await nursery()
+    await pass(60 * 60_000)
+    expect(publisher.state.value).toBe('connected')
+    expect(api.checkConnection).not.toHaveBeenCalled()
+  })
+
+  it('ends its line and never comes back once the monitor is switched off', async () => {
+    const { publisher, settings } = await sleeping()
+    settings.value.monitorEnabled = false
+    await pass(60 * 60_000)
+    expect(publisher.state.value).toBe('disabled')
+    expect(Service.last.readyState).toBe(3)
+    expect(liveKit.FakeRoom.all).toHaveLength(1)
+  })
+
+  it('counts its calls: 30 checks an hour, and nothing else', async () => {
+    await sleeping()
+    const before = [api.getMediaToken, api.getConnectionTicket].map(call => call.mock.calls.length)
+    api.checkConnection.mockClear()
+    await pass(60 * 60_000)
+    expect(api.checkConnection).toHaveBeenCalledTimes(30)
+    expect([api.getMediaToken, api.getConnectionTicket].map(call => call.mock.calls.length)).toEqual(before)
+  })
+})
