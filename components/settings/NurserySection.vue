@@ -5,6 +5,7 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
+import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
 import { shouldUseHomeScreen } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
 import { captureNotice, type NurseryStatus } from '../../utils/nurseryStatus'
@@ -68,10 +69,12 @@ const togglePreview = async (): Promise<void> => {
 }
 
 // Sets this device up as a nursery the first time. False if that failed.
+let madeHere = false
 const setUp = async (): Promise<boolean> => {
+  madeHere = false
   if (family.credential.value) return true
   try {
-    await family.initialize()
+    madeHere = await family.initialize()
     return true
   } catch {
     return false
@@ -106,11 +109,12 @@ const reconnect = async (): Promise<void> => {
   await joinFamily.value?.start()
 }
 // The code needs an identity to show it. That alone makes no nursery anybody
-// meant to have, so the question stays until this device has joined.
+// meant to have, so the question stays until this device has joined. One that
+// another tab set up is as finished as it was there.
 const prepareCode = async (): Promise<boolean> => {
-  const reconnecting = !isSetUp.value
   if (!await turnOn()) return false
-  if (reconnecting) identity.setUnfinished(true)
+  if (madeHere) identity.setUnfinished(true)
+  else identity.recheckUnfinished()
   return true
 }
 const undecided = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
@@ -176,7 +180,15 @@ const setUpAgain = async (): Promise<void> => {
     family.forget()
     removed.value = false
     emit('update-enabled', false)
-  } catch {
+  } catch (cause) {
+    if (cause instanceof AlreadyInFamilyError) {
+      family.forget()
+      removed.value = false
+      identity.recheckUnfinished()
+      void identity.refresh()
+      setUpError.value = 'This device was already set up again in another tab, so nothing was cleared. Use that tab, or reload this page.'
+      return
+    }
     setUpError.value = 'Could not clear the old setup from this device. Try again.'
   } finally {
     settingUpAgain.value = false

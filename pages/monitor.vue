@@ -136,13 +136,16 @@ const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 // has removed this phone, which then has nothing to lose.
 /** Approved, but another tab had linked this phone by then. */
 const linkedTooLate = ref(false)
+/** Leaving found that another tab had moved this phone to another family. */
+const movedElsewhere = ref(false)
 const refusesLink = computed(() => Boolean(viewer.credential.value) && !pairing.value && !confirmingLeave.value &&
-  viewer.error.value !== viewer.accessRemovedMessage && (linkInvite.value !== null || linkedTooLate.value))
+  viewer.error.value !== viewer.accessRemovedMessage && (linkInvite.value !== null || linkedTooLate.value || movedElsewhere.value))
 watch(refusesLink, refuses => { if (refuses) void familyRooms.load() })
 const dismissLink = (): void => {
   linkInvite.value = null
   invitedBy.value = null
   linkedTooLate.value = false
+  movedElsewhere.value = false
 }
 const addInstead = (): void => {
   dismissLink()
@@ -381,7 +384,18 @@ const leaveFamily = async (): Promise<void> => {
   leaveError.value = null
   try {
     await viewer.leave()
-  } catch {
+  } catch (cause) {
+    if (cause instanceof AlreadyInFamilyError) {
+      // Another tab had moved this phone: that family is shown now, and kept.
+      family.forget()
+      familyInvites.forget()
+      confirmingLeave.value = false
+      showFamily.value = false
+      addNurseryWanted.value = false
+      movedElsewhere.value = true
+      await openRooms()
+      return
+    }
     // The stored secret could not be removed, so this device is still in the
     // family. Say so where the user asked to leave, for another try.
     leaveError.value = 'Could not leave this family. Try again.'
@@ -396,6 +410,7 @@ const leaveFamily = async (): Promise<void> => {
   confirmingLeave.value = false
   // A link that was waiting for this can be used now; it asks first, by name.
   linkedTooLate.value = false
+  movedElsewhere.value = false
   addNurseryWanted.value = false
   pairingError.value = null
   pairing.value = false
@@ -592,8 +607,10 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
-        <p class="font-medium">Leave this family?</p>
-        <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. To watch again, it has to be invited again.</p>
+        <div class="monitor-leave__text" tabindex="0">
+          <p class="font-medium">Leave this family?</p>
+          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. To watch again, it has to be invited again.</p>
+        </div>
         <div class="flex gap-2 mt-3">
           <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily">Leave</button>
           <button class="monitor-round-button flex-1" @click="confirmingLeave = false; leaveError = null">Cancel</button>
@@ -602,12 +619,15 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="refusesLink" class="monitor-leave" role="group" aria-labelledby="link-refused" data-testid="link-refused">
-        <p id="link-refused" class="font-medium" role="alert">You’re already in a family</p>
-        <p v-if="linkedTooLate" class="text-sm mt-1">Another tab linked this phone first, so it stays in that family. The nursery that just approved it still lists this phone.</p>
-        <p v-else class="text-sm mt-1 break-words">The link hasn’t been used. To link to {{ invitedBy ?? 'that nursery' }}, this phone would have to leave your family, and would {{ familyRooms.lost.value }}.</p>
-        <p v-if="!familyRooms.canAdd.value" class="text-sm mt-2">To watch that iPad too, ask your family’s owner or an admin to add it.</p>
-        <button v-if="familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary w-full mt-3" @click="addInstead">Add this iPad to my family instead</button>
-        <button class="monitor-round-button w-full mt-2" @click="dismissLink">{{ familyRooms.canAdd.value ? 'Not now' : 'OK' }}</button>
+        <div class="monitor-leave__text" tabindex="0">
+          <p id="link-refused" class="font-medium" role="alert">{{ movedElsewhere ? 'You’re in another family now' : 'You’re already in a family' }}</p>
+          <p v-if="movedElsewhere" class="text-sm mt-1">Another tab moved this phone to the family shown here. You haven’t left it.</p>
+          <p v-else-if="linkedTooLate" class="text-sm mt-1">Another tab linked this phone first, so it stays in that family. The nursery that just approved it still lists this phone.</p>
+          <p v-else class="text-sm mt-1 break-words">The link hasn’t been used. To link to {{ invitedBy ?? 'that nursery' }}, this phone would have to leave your family, and would {{ familyRooms.lost.value }}.</p>
+          <p v-if="!movedElsewhere && !familyRooms.canAdd.value" class="text-sm mt-2">To watch that iPad too, ask your family’s owner or an admin to add it.</p>
+        </div>
+        <button v-if="!movedElsewhere && familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary w-full mt-3" @click="addInstead">Add this iPad to my family instead</button>
+        <button class="monitor-round-button w-full mt-2" @click="dismissLink">{{ !movedElsewhere && familyRooms.canAdd.value ? 'Not now' : 'OK' }}</button>
       </div>
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
@@ -683,6 +703,10 @@ onBeforeUnmount(() => {
 .monitor-round-button--primary { @apply bg-blue-600; }
 .monitor-round-button[aria-pressed='true'] { @apply bg-white/25; }
 .monitor-leave { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
+/* Many long room names scroll; the buttons under them always stay on screen. */
+.monitor-leave { @apply flex flex-col; max-height: calc(100% - 3.5rem - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))); }
+.monitor-leave > * { flex-shrink: 0; }
+.monitor-leave > .monitor-leave__text { @apply min-h-0 overflow-y-auto; flex-shrink: 1; }
 .family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-top: max(1.25rem, env(safe-area-inset-top)); }
 @keyframes monitor-pulse { 0%, 100% { transform: scale(.85); opacity: .45; } 50% { transform: scale(1.1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse-ring { animation: none; } }

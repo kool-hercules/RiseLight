@@ -231,7 +231,7 @@ describe('setting up a new nursery in a browser that joined a family in another 
     credential.value = null
     recheck.mockImplementationOnce(async () => { credential.value = { ...NURSERY, role }; return true })
     const family = useMonitorFamily()
-    const failed = await family.initialize().then(() => null, (cause: Error) => cause.message)
+    const failed = await family.initialize().then(made => { expect(made).toBe(false); return null }, (cause: Error) => cause.message)
     expect(failed).toBe(message)
     expect(family.error.value).toBe(message)
     expect(api.bootstrapMonitor).not.toHaveBeenCalled()

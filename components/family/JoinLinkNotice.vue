@@ -40,10 +40,12 @@ const addNursery = (): void => {
     <p>This device is already in a family, so the invitation wasn’t used. Open it on the phone you want to add.</p>
     <button class="join-link-notice__ok" @click.stop="dismiss">OK</button>
   </div>
-  <div v-else-if="joinLinkNotice" class="join-link-notice" role="status">
+  <div v-else-if="joinLinkNotice" class="join-link-notice flex flex-col" role="status">
+    <div class="join-link-notice__text" tabindex="0">
     <p class="font-medium text-white">You’re already in a family</p>
     <p class="mt-1 break-words">The invitation hasn’t been used. To use it, this phone would have to leave your family, and would {{ rooms.lost.value }}.</p>
     <p class="mt-2">If it’s for another room of yours, {{ rooms.canAdd.value ? 'add that room’s iPad to your family instead.' : 'ask your family’s owner or an admin to add that room’s iPad instead.' }}</p>
+    </div>
     <button v-if="rooms.canAdd.value" class="join-link-notice__add" @click.stop="addNursery">Add the iPad to my family instead</button>
     <button class="join-link-notice__ok w-full mt-1" @click.stop="dismiss">{{ rooms.canAdd.value ? 'Not now' : 'OK' }}</button>
   </div>
@@ -55,6 +57,9 @@ const addNursery = (): void => {
   z-index: 60;
   top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem);
 }
-.join-link-notice__add { @apply w-full rounded-full bg-blue-600 hover:bg-blue-500 text-white mt-3; min-height: 48px; }
+/* Many long room names scroll; the buttons under them always stay on screen. */
+.join-link-notice { max-height: calc(100% - 3.5rem - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))); }
+.join-link-notice__text { @apply min-h-0 overflow-y-auto; }
+.join-link-notice__add { @apply w-full shrink-0 rounded-full bg-blue-600 hover:bg-blue-500 text-white mt-3; min-height: 48px; }
 .join-link-notice__ok { @apply text-blue-300 px-2 shrink-0; min-height: 44px; }
 </style>

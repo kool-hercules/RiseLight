@@ -124,20 +124,21 @@ export const useMonitorFamily = () => {
   }
   const canManage = computed(() => ['monitor', 'owner'].includes(credentials.credential.value?.role ?? ''))
 
-  /** Sets this device up as a new nursery, in a family of its own. It names itself. */
-  const initialize = async (displayName = suggestNurseryName()): Promise<void> => {
-    if (credentials.credential.value) return
+  /** Sets this device up as a new nursery, in a family of its own. It names itself. False if it was set up already. */
+  const initialize = async (displayName = suggestNurseryName()): Promise<boolean> => {
+    if (credentials.credential.value) return false
     busy.value = true
     error.value = null
     try {
       if (await credentials.recheck()) {
         // Set up as this nursery in another tab: nothing left to do.
-        if ((credentials.credential.value as DeviceCredential | null)?.role === 'monitor') return
+        if ((credentials.credential.value as DeviceCredential | null)?.role === 'monitor') return false
         throw new AlreadyInFamilyError()
       }
       const response = await bootstrapMonitor(displayName)
       await credentials.save(response.credential)
       if (response.monitor) useNurseryIdentity().heard(response.monitor)
+      return true
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : 'Could not set up the monitor'
       throw cause

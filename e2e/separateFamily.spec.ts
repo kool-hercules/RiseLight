@@ -13,7 +13,7 @@ const PHONE = { deviceId: 'phone', secret: 's'.repeat(43), role: 'owner', monito
 const OTHER = { ...PHONE, deviceId: 'phone-again', role: 'viewer', monitorId: 'fox', householdId: 'second-home' }
 const rooms = [{ id: 'leo', displayName: 'Leo’s room', online: true }, { id: 'maya', displayName: 'Maya’s room', online: true }]
 
-const stub = async (page: Page, { credential = PHONE as typeof PHONE | null, names = true } = {}) => {
+const stub = async (page: Page, { credential = PHONE as typeof PHONE | null, names = true as boolean | string[] } = {}) => {
   const api = { redeemed: 0, status: { status: 'pending' } as Record<string, unknown> }
   if (credential) {
     await page.addInitScript(([key, value]) => {
@@ -26,7 +26,7 @@ const stub = async (page: Page, { credential = PHONE as typeof PHONE | null, nam
   await page.route('**/family-invites', route => route.fulfill({ status: 503, json: { error: 'down' } }))
   await page.route('**/nursery-claims**', route => route.fulfill({ json: { request: null } }))
   await page.route('**/nurseries', route => names
-    ? route.fulfill({ json: { familyName: '', homeNurseryId: 'leo', canManage: true, nurseries: rooms } })
+    ? route.fulfill({ json: { familyName: '', homeNurseryId: 'leo', canManage: true, nurseries: Array.isArray(names) ? names.map((displayName, i) => ({ id: `room-${i}`, displayName, online: true })) : rooms } })
     : route.fulfill({ status: 503, json: { error: 'down' } }))
   await page.route('**/pairing-invites/redeem', route => {
     api.redeemed++
@@ -117,6 +117,51 @@ test('a family joined in another tab is kept, before and after the link is used'
   await expect(refused(page)).toContainText('Another tab linked this phone first')
   expect(await stored(page)).toBe('phone')
 })
+
+for (const way of ['Leave', 'Join a different family']) {
+  test(`an old tab cannot drop the family another tab joined: ${way}`, async ({ page }) => {
+    await stub(page)
+    const removed = way !== 'Leave'
+    // The first family has removed this phone; the second has not.
+    if (removed) {
+      await page.route('**/media-token', route => route.request().headers().authorization?.includes(PHONE.deviceId + '.')
+        ? route.fulfill({ status: 403, json: { error: 'Device access was revoked' } })
+        : route.fulfill({ status: 503, json: { error: 'No media in this test' } }))
+    }
+    await page.goto('/monitor/')
+    // The page has read the first family by now.
+    await expect(page.getByRole('button', { name: removed ? way : 'Leave this family' })).toBeVisible()
+    await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, JSON.stringify(OTHER)])
+    if (!removed) await page.getByRole('button', { name: 'Leave this family' }).click()
+    await page.getByRole('button', { name: way, exact: true }).click()
+
+    const moved = page.getByRole('group', { name: 'You’re in another family now' })
+    await expect(moved).toContainText('You haven’t left it')
+    expect(await stored(page)).toBe('phone-again')
+    await moved.getByRole('button', { name: 'OK' }).click()
+    await expect(moved).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Join a different family' })).toHaveCount(0)
+  })
+}
+
+for (const viewport of [{ width: 844, height: 390 }, { width: 320, height: 568 }]) {
+  test(`ten long room names never push the buttons off a ${viewport.width}x${viewport.height} screen`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await stub(page, { names: Array.from({ length: 10 }, (_, i) => `${'WM'.repeat(15)} NUMBER ${i}`) })
+    await page.goto(LINK)
+    const reachable = async (group: ReturnType<typeof refused>, names: string[]) => {
+      for (const name of names) await expect(group.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+      const last = group.getByText('NUMBER 9')
+      await expect(last).toBeAttached()
+      const text = group.locator('.monitor-leave__text')
+      expect(await text.evaluate(element => { element.scrollTop = 9999; return element.scrollTop })).toBeGreaterThan(0)
+    }
+    await reachable(refused(page), ['Add this iPad to my family instead', 'Not now'])
+    await page.getByRole('button', { name: 'Leave this family' }).click()
+    await reachable(page.getByRole('group', { name: 'Leave this family' }), ['Leave', 'Cancel'])
+  })
+}
 
 test('an invitation from a person says the same, and leads to adding the iPad', async ({ page }) => {
   const api = await stub(page)

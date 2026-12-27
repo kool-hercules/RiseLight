@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, readonly, ref } from 'vue'
 import type { InviteProblem } from '../types/monitor'
 import { askToJoin, getPairingStatus, MonitorApiError } from '../utils/monitorApi'
-import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
+import { AlreadyInFamilyError, UnreadableSetupError } from '../utils/alreadyInFamily'
 import { randomSecret } from '../utils/monitorSecurity'
 import type { JoinInvite } from '../utils/joinInvite'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -127,7 +127,8 @@ export const useJoinFamily = () => {
   /** Works out where this device stands, given an invitation it may have been opened with. */
   const start = async (opened: JoinInvite | null): Promise<void> => {
     document.addEventListener('visibilitychange', onVisible)
-    await credentials.recheck()
+    // Unreadable: asking looks again, and says so.
+    await credentials.recheck().catch(() => undefined)
     if (disposed || inFamily()) return
     const waiting = await pending.load()
     if (disposed) return
@@ -172,6 +173,7 @@ export const useJoinFamily = () => {
       const reason = cause instanceof MonitorApiError && cause.reason !== 'nursery_removed' ? cause.reason : undefined
       if (reason === 'use_link') error.value = (cause as Error).message
       else if (reason) await fail(reason)
+      else if (cause instanceof UnreadableSetupError) error.value = cause.message
       else if (cause instanceof MonitorApiError && cause.status === 429) error.value = 'Too many tries. Wait a few minutes, then try again.'
       else if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) error.value = cause.message
       else error.value = 'Couldn’t reach RiseLight. Check your connection and try again.'
