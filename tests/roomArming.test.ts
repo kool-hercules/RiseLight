@@ -171,14 +171,29 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
   })
 })
 
-it('leaves the alarm to the iPhone app where that plays the sound', async () => {
+it.each([['on its own', page, false], ['as one of two', tile, false], ['on its own', page, true], ['as one of two', tile, true]] as const)('leaves the alarm to the iPhone app where that plays the sound, %s', async (_, show, home) => {
   room.nativeAudio = true
-  page()
-  await play(false)
+  show()
+  await play(home)
   await pass(5_000)
   room.arriving = false
   await pass(120_000)
   expect(Context.ringing).toBe(0)
+})
+
+it('says that sound was lost, not that it is still to come, once the room was heard', async () => {
+  const view = page()
+  room.arriving = false
+  await play(false)
+  await pass(3_000)
+  expect(view.text()).toContain('no sound yet')
+  room.arriving = true
+  await pass(5_000)
+  expect(view.text()).toContain('Live')
+  room.arriving = false
+  await pass(6_000)
+  expect(view.text()).toContain('Connected · no sound')
+  expect(view.text()).not.toContain('no sound yet')
 })
 
 it('says plainly, without covering the picture, that a browser without Web Audio has no alarm', async () => {

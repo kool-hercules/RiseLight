@@ -15,6 +15,7 @@ import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
+import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -65,6 +66,12 @@ const sounding = computed<Heard | 'muted' | 'blocked'>(() => {
   if (arrives === 'live' && ['ask', 'blocked', 'failed'].includes(viewer.nurseryCapture.value ?? '')) return 'unknown'
   return viewer.muted.value ? 'muted' : arrives
 })
+/** This room was heard since it was opened: what is missing now is lost, not still to come. */
+const heardBefore = ref(false)
+watch([() => viewer.nurseryId.value, () => (viewer.nativeAudio ? sounding.value : heard.value)], ([id, now], [before]) => {
+  if (id !== before) heardBefore.value = false
+  if (now === 'live' || now === 'muted') heardBefore.value = true
+}, { flush: 'sync' })
 const soundBlocked = computed(() => viewer.audioBlocked.value && !viewer.muted.value)
 const mustTap = computed(() => !viewer.nativeAudio && viewer.state.value !== 'error' && viewer.state.value !== 'disabled' && (soundBlocked.value || alarmBlocked.value))
 // Straight from the tap, while the browser still counts it as one.
@@ -76,12 +83,13 @@ const tapToListen = (): void => {
 watch(viewer.nurseryId, () => { heard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
 watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted], ([home, state, sound, blocked, muted]) => {
   if (state === 'disabled') alarmOn.value = false
-  else if (home || (!viewer.nativeAudio && state === 'connected' && sound && (!blocked || muted))) alarmOn.value = true
+  else if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!blocked || muted)))) alarmOn.value = true
 })
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
 // watches one room, has none.
 const nurseries = useNurseries()
 const twoRooms = useTwoRooms()
+const twoRoomsView = ref<InstanceType<typeof TwoRooms> | null>(null)
 const roomCount = computed(() => nurseries.list.value?.nurseries.length ?? 0)
 const canSeeTwo = computed(() => twoRoomsAvailable() && roomCount.value > 1)
 const seeTwo = (): void => {
@@ -179,14 +187,20 @@ const statusLabel = computed(() => {
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
   if (viewer.state.value === 'connected' && sounding.value !== 'live') {
     return {
-      silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: 'Connected · no sound yet',
+      silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: heardBefore.value || viewer.nativeStatus.value?.alerting ? 'Connected · no sound' : 'Connected · no sound yet',
       muted: 'Muted', blocked: 'No sound yet'
     }[sounding.value]
   }
   return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
 })
 
-const waitingReason = useNoPictureReason(viewer)
+const waitingReason = useNoPictureReason(viewer, {
+  // Through LiveKit, a browser with one room on screen only knows whether there is a sound track.
+  arriving: computed(() => viewer.nativeAudio
+    ? viewer.nativeStatus.value?.nurseryPresent === true
+    : alarmOn.value ? heard.value === 'live' || heard.value === 'unknown' : viewer.soundAvailable.value),
+  lost: computed(() => viewer.nativeStatus.value?.alerting === true)
+})
 // A picture without sound looks fine at a glance, so it is said out loud. The
 // microphone opens just after the camera: give it a moment first.
 const NO_SOUND_MS = 5000
@@ -225,7 +239,8 @@ const soundNotice = computed(() => {
 // iOS plays nursery audio natively; surface its state next to the video's.
 const nativeAudioNotice = computed(() => {
   const status = viewer.nativeStatus.value
-  if (!viewer.nativeAudio || !status || viewer.state.value === 'error') return null
+  // Each of two rooms says this for itself.
+  if (!viewer.nativeAudio || !status || viewer.state.value === 'error' || twoRooms.rooms.value) return null
   const room = viewer.severalNurseries.value ? viewer.nurseryName.value : null
   // Should never last: the sound and the picture are from different rooms.
   if (room && status.nurseryId && status.nurseryId !== viewer.nurseryId.value) return `Audio is from ${status.nurseryName ?? 'another room'}`
@@ -243,7 +258,7 @@ const nativeAudioNotice = computed(() => {
 const notificationsOffNotice = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
   viewer.nativeStatus.value?.notificationsAllowed === false
-    ? "RiseLight's notifications are off, hidden from the Lock Screen, or not Time Sensitive, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
+    ? NOTIFICATIONS_OFF
     : null
 )
 
@@ -366,6 +381,9 @@ const leaveFamily = async (): Promise<void> => {
     // The stored secret could not be removed, so this device is still in the
     // family. Say so where the user asked to leave, for another try.
     leaveError.value = 'Could not leave this family. Try again.'
+    // Leaving stopped native sound for every room. `viewer` sees to its own;
+    // two rooms on screen each have to start theirs again.
+    if (viewer.nativeAudio) twoRoomsView.value?.listenAgain()
     return
   }
   twoRooms.forget()
@@ -491,10 +509,13 @@ onBeforeUnmount(() => {
         </filter>
       </svg>
       <TwoRooms
+        ref="twoRoomsView"
         v-if="twoRooms.rooms.value"
         :credential="viewer.credential.value"
         :rooms="twoRooms.rooms.value"
         :boost="viewer.listenBoost.value"
+        :native-audio="viewer.nativeAudio"
+        :background-sound="viewer.backgroundSound.value"
         :picture-filter="nightView.filter.value"
         :screen-may-sleep="screenMaySleep"
         @replace="replaceRoom"
@@ -503,6 +524,9 @@ onBeforeUnmount(() => {
       >
         <button @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
         <button :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
+        <button v-if="viewer.nativeAudio" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)">
+          Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
+        </button>
       </TwoRooms>
       <template v-else>
       <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :class="{ 'monitor-video--stuck': pictureStuck }" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />

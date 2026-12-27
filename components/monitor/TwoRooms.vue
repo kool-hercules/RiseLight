@@ -3,8 +3,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
-import { hearingSummary, isChosen, type SoundChoice } from '../../utils/roomStatus'
+import { hearingSummary, isChosen, type RoomReport, type SoundChoice } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
+import { NOTIFICATIONS_OFF } from '../../utils/nativeMonitorAudio'
 import RoomTile from './RoomTile.vue'
 import TapToListen from './TapToListen.vue'
 
@@ -15,6 +16,10 @@ const props = defineProps<{
   credential: DeviceCredential | null
   rooms: readonly [NurseryChoice, NurseryChoice]
   boost: ListenBoost
+  /** iPhone app: sound and alarms are native, so they don't need this page. */
+  nativeAudio?: boolean
+  /** iPhone app: they go on with the phone locked. */
+  backgroundSound?: boolean
   pictureFilter?: string
   /** The browser won't keep the screen on. */
   screenMaySleep?: boolean
@@ -37,7 +42,7 @@ const sizeOf = (room: NurseryChoice) => !large.value ? 'half' : large.value === 
 
 // Not kept across reloads: a room silenced yesterday must not look quiet today.
 const sound = ref<SoundChoice>('both')
-const heard = reactive<Record<string, { playing: boolean; checked: boolean; blocked: boolean; gone: boolean; alarm: 'off' | 'ready' | 'blocked' | 'unable' }>>({})
+const heard = reactive<Record<string, RoomReport>>({})
 const report = computed(() => props.rooms.map(room => ({
   name: nameOf(room),
   chosen: isChosen(sound.value, room.id),
@@ -45,7 +50,8 @@ const report = computed(() => props.rooms.map(room => ({
   checked: heard[room.id]?.checked ?? false,
   blocked: heard[room.id]?.blocked ?? false
 })))
-const blocked = computed(() => report.value.some(room => room.chosen && room.blocked))
+const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
+const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
 const summary = computed(() => hearingSummary(report.value))
@@ -53,6 +59,8 @@ const summary = computed(() => hearingSummary(report.value))
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
 // Straight from the tap, while the browser still counts it as one.
 const enableAudio = (): void => { for (const tile of tiles.value) void tile.enableAudio() }
+// Native sound was stopped for every room, and is wanted after all.
+defineExpose({ listenAgain: enableAudio })
 const choose = (choice: SoundChoice): void => {
   sound.value = choice
   enableAudio()
@@ -93,6 +101,7 @@ useNurseriesRefresh(() => props.credential)
         :last-seen-at="listed(room)?.lastSeenAt"
         :chosen="isChosen(sound, room.id)"
         :boost="boost"
+        :background-sound="backgroundSound"
         :picture-filter="pictureFilter"
         :size="sizeOf(room)"
         :others="others"
@@ -103,11 +112,13 @@ useNurseriesRefresh(() => props.credential)
         @refused="emit('refused')"
         @report="value => { heard[room.id] = value }"
       />
-      <TapToListen v-if="blocked || alarmBlocked" :sound="blocked" :alarm="alarmBlocked" @tap="enableAudio" />
+      <!-- Not in the iPhone app: there one room can stop while the other plays, and this would hide both. -->
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" @tap="enableAudio" />
     </div>
     <div class="two-rooms__controls">
       <p v-if="alarms.includes('unable')" class="two-rooms__unable" role="alert">No alarm: this browser can’t ring one.</p>
-      <p class="two-rooms__summary" role="status">{{ summary }}</p>
+      <button v-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
+      <p v-else class="two-rooms__summary" role="status">{{ summary }}</p>
       <div class="two-rooms__sound" role="group" aria-label="Which room to hear">
         <button v-for="room in rooms" :key="room.id" :aria-pressed="sound === room.id" @click="choose(room.id)">{{ nameOf(room) }}</button>
         <button :aria-pressed="sound === 'both'" @click="choose('both')">Both</button>
@@ -116,7 +127,13 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
-      <p class="two-rooms__note">
+      <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
+      <p v-if="nativeAudio" class="two-rooms__note">
+        {{ backgroundSound
+          ? 'Both rooms keep playing, each with its own alarm, when you leave the app or lock your phone.'
+          : 'Background sound is off: both rooms are watched only while RiseLight is open.' }}
+      </p>
+      <p v-else class="two-rooms__note">
         Both rooms are watched only while this page is open on your screen.
         <template v-if="alarms.some(alarm => alarm === 'ready' || alarm === 'blocked')">The alarm can ring only then, and does for a room you aren't hearing too.</template>
         <strong v-if="screenMaySleep">This phone may turn its screen off by itself.</strong>
@@ -135,6 +152,7 @@ useNurseriesRefresh(() => props.credential)
 .two-rooms__controls { @apply flex flex-col items-center gap-2; }
 .two-rooms__summary { @apply max-w-full text-center text-sm font-semibold; overflow-wrap: anywhere; }
 .two-rooms__unable { @apply rounded-xl bg-amber-400 px-4 py-2 text-center text-base font-bold text-gray-900; }
+.two-rooms__unblock { @apply h-11 w-full max-w-md rounded-full bg-amber-500 px-4 text-sm font-semibold text-gray-900; }
 .two-rooms__sound { @apply grid grid-cols-3 gap-1 w-full max-w-md rounded-full bg-white/10 p-1; }
 .two-rooms__sound button { @apply h-11 min-w-0 truncate rounded-full px-3 text-sm; touch-action: manipulation; }
 .two-rooms__sound button[aria-pressed='true'] { @apply bg-blue-600 font-semibold; }
@@ -154,8 +172,9 @@ useNurseriesRefresh(() => props.credential)
   .two-rooms__sound { @apply max-w-none; }
   .two-rooms__actions { @apply flex-nowrap; }
   .two-rooms__sound, .two-rooms__actions { order: 1; }
-  .two-rooms__summary { order: 2; }
+  .two-rooms__summary, .two-rooms__unblock { order: 2; }
   .two-rooms__summary { @apply text-left; }
+  .two-rooms__unblock { @apply h-9 max-w-none; }
   /* As wide as the buttons above it, never wider: that would squeeze the sound choice. */
   .two-rooms__note { order: 3; width: 0; min-width: 100%; }
 }

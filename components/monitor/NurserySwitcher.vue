@@ -38,6 +38,8 @@ const currentStatus = computed(() => {
   if (props.state === 'connected' && props.picture === 'unchecked') return 'Picture not checked'
   if (props.state === 'connected' && props.sound === 'muted') return 'Muted'
   if (props.state === 'connected' && props.sound === 'blocked') return 'No sound yet'
+  if (props.state === 'connected' && props.sound === 'silent') return 'Microphone is silent'
+  if (props.state === 'connected' && props.sound === 'none') return 'No sound'
   if (props.state === 'connected' && (props.sound ?? 'live') !== 'live') return 'Sound not checked'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'
