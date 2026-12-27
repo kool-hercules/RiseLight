@@ -618,6 +618,46 @@ describe('camera permission on the nursery', () => {
     }
   })
 
+  it('remembers after the last parent leaves that its microphone sent nothing, until one is heard sending', async () => {
+    const { publisher, room } = await mountNursery()
+    vi.useFakeTimers()
+    const microphone = liveKit.module.createLocalAudioTrack.getMockImplementation()!
+    try {
+      let bytes = 0
+      let more = 0
+      liveKit.module.createLocalAudioTrack.mockImplementation(async () => Object.assign(await microphone(), { getSenderStats: async () => ({ bytesSent: bytes += more }) }) as never)
+      const join = () => { room.remoteParticipants.set(phone, {}); room.emit('join') }
+      const leave = () => { room.remoteParticipants.clear(); room.emit('leave') }
+      room.state = 'connected'
+      join()
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 5)
+      expect(publisher.failed.value).toBe(true)
+      leave()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(light(publisher)).toContain('Camera or microphone failed')
+      // Opening it again proves nothing.
+      join()
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 2)
+      expect(publisher.failed.value).toBe(true)
+      expect(publisher.cameraOnly.value).toBe(false)
+      leave()
+      await vi.advanceTimersByTimeAsync(WAITING_MS)
+      // It works again, and nobody touches the iPad.
+      more = 40
+      join()
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 3)
+      expect(publisher.failed.value).toBe(false)
+      expect(light(publisher)).toContain('Streaming')
+      leave()
+      await vi.advanceTimersByTimeAsync(WAITING_MS)
+      expect(publisher.failed.value).toBe(false)
+    } finally {
+      liveKit.module.createLocalAudioTrack.mockImplementation(microphone)
+      vi.useRealTimers()
+    }
+  })
+
   it('stops saying Ready when the permission lapses while nobody watches', async () => {
     browser(false)
     const query = vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'granted' } as PermissionStatus)

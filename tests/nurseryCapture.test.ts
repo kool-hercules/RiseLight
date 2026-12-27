@@ -789,6 +789,44 @@ describe('the nursery with direct streaming on', () => {
     }
   })
 
+  it.each(['a phone in LiveKit', 'Try'])('remembers a silenced microphone after everyone leaves, until %s finds it working', async how => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/143.0 Safari/537.36' }, permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+    try {
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+      await vi.advanceTimersByTimeAsync(100)
+      const room = liveKit.FakeRoom.last
+      const join = () => { room.remoteParticipants.set(`${phone}:video`, {}); room.emit('join') }
+      join()
+      await vi.advanceTimersByTimeAsync(100)
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(publisher.failed.value).toBe(true)
+      leave(room)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(hardware.on()).toEqual([])
+      expect(publisher.failed.value).toBe(true)
+      // Still silent for whoever comes next, or taps Try.
+      await publisher.allowCapture()
+      expect(publisher.failed.value).toBe(true)
+      silent.now = false
+      if (how === 'Try') await publisher.allowCapture()
+      else join()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(publisher.failed.value).toBe(false)
+      // And it is noticed the next time, too.
+      if (how === 'Try') join()
+      await vi.advanceTimersByTimeAsync(1_000)
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(publisher.failed.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   // LiveKit alone: its tracks are its own, and nobody else looks after them.
   describe('a microphone that gives nothing, for a family on LiveKit alone', () => {
     const start = async (permission: 'granted' | 'prompt') => {
@@ -826,6 +864,22 @@ describe('the nursery with direct streaming on', () => {
       expect(publisher.publishing.value).toBe(true)
       expect(hardware.on()).toEqual(['audio', 'video'])
       expect(hardware.opened.filter(({ kind }) => kind === 'video')).toHaveLength(1)
+    })
+
+    it('keeps saying so after the parent leaves, until Try finds it working', async () => {
+      const { publisher } = await start('prompt')
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(60_000)
+      leave(liveKit.FakeRoom.last)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(hardware.on()).toEqual([])
+      expect(publisher.failed.value).toBe(true)
+      await publisher.allowCapture()
+      expect(publisher.failed.value).toBe(true)
+      silent.now = false
+      await publisher.allowCapture()
+      expect(publisher.failed.value).toBe(false)
+      expect(hardware.on()).toEqual([])
     })
 
     it('opens it again by itself where no question can come up, less and less often', async () => {

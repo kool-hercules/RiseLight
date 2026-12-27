@@ -25,7 +25,7 @@ export interface CaptureOptions {
   opening?(): Promise<void>
   /** Whether opening this device again by itself is sure not to put a question on the screen. */
   mayReopen(kind: CaptureKind): Promise<boolean>
-  /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it works again. */
+  /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it was found to work. Turning it off changes neither. */
   silenced?(kind: CaptureKind, silent: boolean): void
   /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
   allOff?(): void
@@ -48,6 +48,8 @@ export interface NurseryCapture {
   askAgain(): void
   /** Everything off now, whoever has a copy, and every request still opening refused. Nobody is told. */
   closeAll(): void
+  /** That device is on, and the system gives something from it. */
+  gives(kind: CaptureKind): Promise<boolean>
   /** That device is on, or being opened; without a kind, either of them. */
   inUse(kind?: CaptureKind): boolean
 }
@@ -63,6 +65,8 @@ const ALL_OFF_AFTER_MS = 500
 
 interface Device {
   source: MediaStreamTrack
+  /** It was found to give something. */
+  works: () => void
   /** Stops listening to the device and the page. */
   forget: () => void
   /** Each copy, and what to do when the device stops. */
@@ -83,6 +87,8 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
   const repairs: Record<CaptureKind, { count: number; notBefore: number }> = {
     audio: { count: 0, notBefore: 0 }, video: { count: 0, notBefore: 0 }
   }
+  /** Found silent, and not found to work since, off or on. */
+  const doubted = new Set<CaptureKind>()
   // Aborted by closeAll(); each time everything closes, a new one starts.
   let session = new AbortController()
 
@@ -115,10 +121,12 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
   const adopt = (kind: CaptureKind, source: MediaStreamTrack): Device => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const inPlace = (): boolean => devices.get(kind) === device && document.visibilityState === 'visible'
-    let given = true
+    let said: boolean | null = null
     const say = (gives: boolean): void => {
-      if (given === gives) return
-      given = gives
+      if (said === gives || (said === null && gives && !doubted.has(kind))) return
+      said = gives
+      if (gives) doubted.delete(kind)
+      else doubted.add(kind)
       options.silenced?.(kind, !gives)
     }
     // Never where the browser could ask: at night nobody would answer, and the
@@ -158,8 +166,8 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
     const device: Device = {
       source,
       copies: new Map(),
+      works: () => say(true),
       forget: () => {
-        say(true)
         clearTimeout(timer)
         clearInterval(often)
         source.removeEventListener('ended', onEnded)
@@ -173,6 +181,7 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
     source.addEventListener('unmute', checkSoon)
     document.addEventListener('visibilitychange', checkSoon)
     devices.set(kind, device)
+    if (doubted.has(kind)) checkSoon()
     return device
   }
 
@@ -268,6 +277,13 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
         turnOff(kind, device)
       }
       maybeOff()
+    },
+    gives: async kind => {
+      const source = devices.get(kind)?.source
+      if (!source || source.muted || (kind === 'audio' && await isSilent(source))) return false
+      if (devices.get(kind)?.source !== source || source.muted) return false
+      devices.get(kind)!.works()
+      return true
     },
     inUse
   }
