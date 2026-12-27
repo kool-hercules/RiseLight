@@ -925,6 +925,14 @@ describe('the nursery with direct streaming on', () => {
         expect(publisher.asking.value).toBe(true)
         // The parents hear what it waits for.
         expect(directPhone.tell).toHaveBeenLastCalledWith('ask')
+        // Also once another phone has joined, which starts nothing that works.
+        const room = liveKit.FakeRoom.last
+        room.remoteParticipants.set('11111111-2222-4333-8444-555555555555:video', {})
+        room.emit('join')
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(publisher.viewerCount.value).toBe(2)
+        expect(publisher.asking.value).toBe(true)
+        expect(directPhone.tell).toHaveBeenLastCalledWith('ask')
         silent.now = false
         // The old one stays dead: what works now is a new one.
         allow()

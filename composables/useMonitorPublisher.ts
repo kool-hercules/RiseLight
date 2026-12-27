@@ -211,9 +211,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const captured = (): void => {
     failures.clear()
     refused.clear()
-    // Whatever still waits was asked before this, and no longer matters.
-    prompts.clear()
-    unanswered.clear()
+    // Whatever still waits was asked before this, and no longer matters. Unless
+    // what runs gives nothing: then it is what everybody waits for, and only the
+    // device itself opening ends it (deviceOpened).
+    if (!failed.value) {
+      prompts.clear()
+      unanswered.clear()
+    }
     captureWorked()
     void checkCapture()
   }

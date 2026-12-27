@@ -718,7 +718,7 @@ describe('two rooms with real viewers', () => {
   })
 
   describe('the single view\'s picture', () => {
-    const header = (page: Page) => page.get('main > header').text()
+    const header = (page: Page) => page.get('main .monitor-toolbar').text()
     const hide = (hidden: boolean) => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' })
       document.dispatchEvent(new Event('visibilitychange'))
