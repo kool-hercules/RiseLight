@@ -23,6 +23,12 @@ export interface CaptureOptions {
   open(kind: CaptureKind): Promise<LocalVideoTrack | LocalAudioTrack>
   /** Awaited before a device is opened. */
   opening?(): Promise<void>
+  /** Whether opening this device again by itself is sure not to put a question on the screen. */
+  mayReopen(kind: CaptureKind): Promise<boolean>
+  /** Opens it for a moment, beside the one that gives nothing, to see whether it would open again. */
+  opens?(kind: CaptureKind): Promise<boolean>
+  /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it was found to work. Turning it off changes neither. */
+  silenced?(kind: CaptureKind, silent: boolean): void
   /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
   allOff?(): void
 }
@@ -44,6 +50,8 @@ export interface NurseryCapture {
   askAgain(): void
   /** Everything off now, whoever has a copy, and every request still opening refused. Nobody is told. */
   closeAll(): void
+  /** That device is on, and the system gives something from it. */
+  gives(kind: CaptureKind): Promise<boolean>
   /** That device is on, or being opened; without a kind, either of them. */
   inUse(kind?: CaptureKind): boolean
 }
@@ -59,6 +67,8 @@ const ALL_OFF_AFTER_MS = 500
 
 interface Device {
   source: MediaStreamTrack
+  /** It was found to give something. */
+  works: () => void
   /** Stops listening to the device and the page. */
   forget: () => void
   /** Each copy, and what to do when the device stops. */
@@ -79,6 +89,8 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
   const repairs: Record<CaptureKind, { count: number; notBefore: number }> = {
     audio: { count: 0, notBefore: 0 }, video: { count: 0, notBefore: 0 }
   }
+  /** Found silent, and not found to work since, off or on. */
+  const doubted = new Set<CaptureKind>()
   // Aborted by closeAll(); each time everything closes, a new one starts.
   let session = new AbortController()
 
@@ -111,22 +123,45 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
   const adopt = (kind: CaptureKind, source: MediaStreamTrack): Device => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const inPlace = (): boolean => devices.get(kind) === device && document.visibilityState === 'visible'
-    const repair = (): void => {
+    let said: boolean | null = null
+    const say = (gives: boolean): void => {
+      if (said === gives || (said === null && gives && !doubted.has(kind))) return
+      said = gives
+      if (gives) doubted.delete(kind)
+      else doubted.add(kind)
+      options.silenced?.(kind, !gives)
+    }
+    // Never where the browser could ask: at night nobody would answer, and the
+    // question would take the other device, and what the system may yet give
+    // back, with it. Then somebody has to be told instead.
+    const repair = async (): Promise<void> => {
+      if (!await options.mayReopen(kind).catch(() => false)) {
+        if (devices.get(kind) === device) say(false)
+        return
+      }
+      if (!inPlace()) return
       const { count, notBefore } = repairs[kind]
       if (Date.now() < notBefore) return
       repairs[kind] = { count: count + 1, notBefore: Date.now() + Math.min(LONGEST_REPAIR_WAIT_MS, FIRST_REPAIR_WAIT_MS * 2 ** count) }
-      stopForEveryone(kind, device)
+      // Another app may still have it. Then the one that is on is all there is.
+      if (options.opens && !await options.opens(kind)) {
+        if (devices.get(kind) === device) say(false)
+        return
+      }
+      if (inPlace()) stopForEveryone(kind, device)
     }
     // A call, or another app, can take a device away and leave it live but
     // silent for good. LiveKit repairs that only for a device it owns, and
     // mostly only on a phone (an iPad usually says it is a Mac).
     const check = async (): Promise<void> => {
       if (!inPlace()) return
-      if (source.muted) return repair()
+      if (source.muted) return void await repair()
       if (kind === 'audio' && await isSilent(source)) {
-        if (inPlace()) repair()
+        if (inPlace()) await repair()
         return
       }
+      if (!inPlace() || source.muted) return
+      say(true)
       repairs[kind] = { count: 0, notBefore: 0 }
     }
     const checkSoon = (): void => {
@@ -138,6 +173,7 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
     const device: Device = {
       source,
       copies: new Map(),
+      works: () => say(true),
       forget: () => {
         clearTimeout(timer)
         clearInterval(often)
@@ -152,6 +188,7 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
     source.addEventListener('unmute', checkSoon)
     document.addEventListener('visibilitychange', checkSoon)
     devices.set(kind, device)
+    if (doubted.has(kind)) checkSoon()
     return device
   }
 
@@ -247,6 +284,13 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
         turnOff(kind, device)
       }
       maybeOff()
+    },
+    gives: async kind => {
+      const source = devices.get(kind)?.source
+      if (!source || source.muted || (kind === 'audio' && await isSilent(source))) return false
+      if (devices.get(kind)?.source !== source || source.muted) return false
+      devices.get(kind)!.works()
+      return true
     },
     inUse
   }

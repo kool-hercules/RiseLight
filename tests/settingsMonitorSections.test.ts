@@ -93,6 +93,31 @@ describe('NurserySection', () => {
     wrapper.unmount()
   })
 
+  it('says in setup and in Settings that this browser is not for overnight use, and nothing in Safari', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get')
+    const open = () => mount(NurserySection, { props: { enabled: true, state: 'connected', viewerCount: 0, cameraFacing: 'user' }, global: { stubs } })
+    try {
+      agent.mockReturnValue('Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0 Mobile/15E148 Safari/604.1')
+      const chrome = open()
+      expect(chrome.get('[data-testid="asks-again"]').text()).toContain('Not for overnight use')
+      chrome.unmount()
+      const nursery = family.credential.value
+      family.credential.value = null
+      const setup = mount(NurserySection, { props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs } })
+      await setup.find('input[aria-label="Baby monitor"]').setValue(true)
+      await flushPromises()
+      expect(setup.get('[data-testid="set-up-choice"]').text()).toContain('Not for overnight use')
+      setup.unmount()
+      family.credential.value = nursery
+      agent.mockReturnValue('Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1')
+      const safari = open()
+      expect(safari.find('[data-testid="asks-again"]').exists()).toBe(false)
+      safari.unmount()
+    } finally {
+      agent.mockRestore()
+    }
+  })
+
   // The iPad's browser can lose its saved setup. Turning the monitor on used to
   // start a separate nursery at once, which no phone in the family can see.
   describe('with no saved setup', () => {

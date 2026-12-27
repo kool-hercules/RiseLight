@@ -15,6 +15,8 @@ export interface RoomFacts {
   /** Sound is arriving. */
   sound: boolean
   microphone: Microphone
+  /** What this phone does with it. */
+  speaker: 'playing' | 'muted' | 'blocked'
   /** Sound has arrived since this view opened. */
   heardBefore: boolean
 }
@@ -34,7 +36,8 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.microphone === 'dead') return { label: 'Microphone is silent', tone: 'bad' }
   // It knows better than this phone can guess. Any sound still arriving is
   // shown next to this, not instead of it.
-  if (facts.capture === 'ask' || facts.capture === 'blocked') return { label: 'Needs camera permission', tone: 'bad' }
+  if (facts.capture === 'ask') return { label: 'Needs someone to tap Allow', tone: 'bad' }
+  if (facts.capture === 'blocked') return { label: 'Needs camera permission', tone: 'bad' }
   if (facts.capture === 'camera-blocked') return { label: 'Camera blocked', tone: 'bad' }
   if (facts.capture === 'camera') return { label: 'Camera failed', tone: 'bad' }
   if (facts.capture === 'failed') return { label: 'Camera or microphone failed', tone: 'bad' }
@@ -45,6 +48,8 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
       return { label: facts.microphone === 'live' ? 'Picture not checked' : 'Picture and microphone not checked', tone: 'waiting' }
     }
     if (facts.picture !== 'moving') return { label: 'Sound only, no picture', tone: 'waiting' }
+    if (facts.speaker === 'blocked') return { label: 'No sound yet', tone: 'bad' }
+    if (facts.speaker === 'muted') return { label: facts.microphone === 'live' ? 'Muted' : 'Muted, microphone not checked', tone: 'waiting' }
     return facts.microphone === 'live' ? { label: 'Live', tone: 'good' } : { label: 'Microphone not checked', tone: 'waiting' }
   }
   const seen = facts.picture === 'moving' || facts.picture === 'unchecked'
@@ -68,8 +73,8 @@ export interface RoomReport {
   gone: boolean
   /** iPhone app: its warnings can't reach a locked phone. */
   notificationsOff: boolean
-  /** The browser's own alarm, for a room on the home Wi-Fi. Always off in the iPhone app, whose alarm is native. */
-  alarm: 'off' | 'ready' | 'blocked'
+  /** The browser's own alarm; 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
+  alarm: 'off' | 'ready' | 'blocked' | 'unable'
 }
 
 export interface RoomHeard {

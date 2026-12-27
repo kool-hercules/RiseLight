@@ -69,16 +69,20 @@ const status = computed(() => roomStatus({
   picture: viewer.picture.value,
   sound: arriving.value,
   microphone: roomWatch.microphone.value,
+  speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? 'blocked' : 'playing',
   heardBefore: roomWatch.everReceived.value
 }))
-// Playing over the home Wi-Fi: the alarm watches too, heard or not, through every retry.
-// Never in the iPhone app, whose sound is LiveKit's and whose alarm is native.
+// Over the home Wi-Fi at once, on LiveKit once its sound is here and may play:
+// the alarm watches too, heard or not, through every retry. Never in the iPhone
+// app, whose sound is LiveKit's and whose alarm is native.
 const alarmOn = ref(false)
-watch(viewer.homeStreaming, home => { if (home) alarmOn.value = true }, { immediate: true })
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen], ([home, state, sound, held, chosen]) => {
+  if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!held || !chosen)))) alarmOn.value = true
+}, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
-const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.blocked.value ? 'blocked' : 'ready')
-/** Home Wi-Fi: no sound since a moment ago, too short for the alarm. */
+const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
+/** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
   ? `${name.value}: ${roomWatch.everReceived.value ? 'no sound' : 'nothing heard'} since ${formatClockTime(roomWatch.lostSince.value as Date)}`

@@ -6,7 +6,7 @@ import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
-import { shouldUseHomeScreen } from '../../utils/capturePermission'
+import { asksAgain, shouldUseHomeScreen } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
 import { captureNotice, type NurseryStatus } from '../../utils/nurseryStatus'
 import NurseryNameForm from '../monitor/NurseryNameForm.vue'
@@ -95,6 +95,7 @@ const turnOn = async (): Promise<boolean> => {
 // watching a room this device is no longer in, so somebody has to say which.
 const choosing = ref(false)
 const homeScreenFirst = shouldUseHomeScreen()
+const overnight = asksAgain()
 const joinFamily = ref<InstanceType<typeof JoinFamily> | null>(null)
 const startNew = async (): Promise<void> => {
   if (!await turnOn()) return
@@ -243,15 +244,19 @@ onBeforeUnmount(() => {
 
     <div v-if="asksWhich && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-choice">
       <p class="font-medium">Has this nursery been set up before?</p>
-      <div v-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
+      <p v-if="overnight" class="text-sm text-amber-200 mt-2">{{ overnight }}</p>
+      <div v-else-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
         <p>The RiseLight iPad app is the most reliable: it keeps this setup and asks for the camera only once. If you have it, set up there instead.</p>
-        <p>Without it, first tap Share, then Add to Home Screen, and set up from there. In Safari, this setup can be erased after 7 days without a tap here.</p>
+        <p>Without it, stay in Safari. After setting up, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Otherwise Safari asks again when a parent starts watching, and so does the Home Screen version.</p>
+        <p>Safari can erase this setup after 7 days without a tap here.</p>
       </div>
       <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="reconnect">Yes, reconnect it</button>
       <p class="text-xs text-gray-400 mt-1">You'll scan a code with an owner's or admin's phone, and choose which nursery this is.</p>
       <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="askAboutNew">No, set up a new nursery</button>
       <p class="text-xs text-gray-400 mt-1">It starts with no phones. You link one next.</p>
     </div>
+
+    <p v-if="overnight && enabled && isSetUp && !removed" class="rounded-2xl border border-amber-700/50 bg-amber-900/30 p-4 mt-4 text-sm text-amber-200" data-testid="asks-again">{{ overnight }}</p>
 
     <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureUnsure ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
       <p class="text-sm">{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>

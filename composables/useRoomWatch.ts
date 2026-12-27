@@ -1,6 +1,9 @@
-import { onBeforeUnmount, readonly, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createSoundEvidence, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
+
+/** What is known of a room's sound as it arrives here, played or not. */
+export type Heard = 'live' | 'silent' | 'unknown' | 'none'
 
 const LOOK_EVERY_MS = 1_000
 /** A loss this long is still told after the sound is back, for whoever wasn't looking. */
@@ -91,6 +94,7 @@ export const useRoomWatch = (room: {
   })
 
   return {
+    heard: computed<Heard>(() => microphone.value === 'dead' ? 'silent' : !arriving.value ? 'none' : microphone.value === 'live' ? 'live' : 'unknown'),
     arriving: readonly(arriving),
     microphone: readonly(microphone),
     lostSince: readonly(lostSince),

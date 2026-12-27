@@ -590,6 +590,74 @@ describe('camera permission on the nursery', () => {
     }
   })
 
+  it('does not say its microphone is on while nothing from it is sent', async () => {
+    const { publisher, room } = await mountNursery()
+    vi.useFakeTimers()
+    try {
+      let bytes = 0
+      let more = 40
+      const microphone = liveKit.module.createLocalAudioTrack.getMockImplementation()!
+      liveKit.module.createLocalAudioTrack.mockImplementation(async () => Object.assign(await microphone(), { getSenderStats: async () => ({ bytesSent: bytes += more }) }) as never)
+      room.remoteParticipants.set(phone, {})
+      room.emit('join')
+      room.state = 'connected'
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 6)
+      expect(light(publisher)).toContain('Streaming')
+      more = 0
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 5)
+      expect(light(publisher)).toContain('Camera or microphone failed')
+      expect(publisher.cameraOnly.value).toBe(false)
+      expect(told(room).at(-1)).toBe('failed')
+      more = 40
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 2)
+      expect(light(publisher)).toContain('Streaming')
+      expect(told(room).at(-1)).toBe('ready')
+      liveKit.module.createLocalAudioTrack.mockImplementation(microphone)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('remembers after the last parent leaves that its microphone sent nothing, until one is heard sending', async () => {
+    const { publisher, room } = await mountNursery()
+    vi.useFakeTimers()
+    const microphone = liveKit.module.createLocalAudioTrack.getMockImplementation()!
+    try {
+      let bytes = 0
+      let more = 0
+      liveKit.module.createLocalAudioTrack.mockImplementation(async () => Object.assign(await microphone(), { getSenderStats: async () => ({ bytesSent: bytes += more }) }) as never)
+      const join = () => { room.remoteParticipants.set(phone, {}); room.emit('join') }
+      const leave = () => { room.remoteParticipants.clear(); room.emit('leave') }
+      room.state = 'connected'
+      join()
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 5)
+      expect(publisher.failed.value).toBe(true)
+      leave()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(light(publisher)).toContain('Camera or microphone failed')
+      // Opening it again proves nothing.
+      join()
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 2)
+      expect(publisher.failed.value).toBe(true)
+      expect(publisher.cameraOnly.value).toBe(false)
+      leave()
+      await vi.advanceTimersByTimeAsync(WAITING_MS)
+      // It works again, and nobody touches the iPad.
+      more = 40
+      join()
+      await vi.advanceTimersByTimeAsync(WAITING_MS * 3)
+      expect(publisher.failed.value).toBe(false)
+      expect(light(publisher)).toContain('Streaming')
+      leave()
+      await vi.advanceTimersByTimeAsync(WAITING_MS)
+      expect(publisher.failed.value).toBe(false)
+    } finally {
+      liveKit.module.createLocalAudioTrack.mockImplementation(microphone)
+      vi.useRealTimers()
+    }
+  })
+
   it('stops saying Ready when the permission lapses while nobody watches', async () => {
     browser(false)
     const query = vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'granted' } as PermissionStatus)
@@ -629,9 +697,19 @@ describe('camera permission on the nursery', () => {
     try {
       room.remoteParticipants.set(phone, {})
       room.emit('join')
+      await vi.advanceTimersByTimeAsync(1_600)
+      expect(told(room)).toEqual(['ask'])
+      // One who joins while it waits hears so at once too.
+      const before = told(room).length
+      room.remoteParticipants.set('9b1d0e52-3f0c-4e6a-8a55-0c5d6f1e2a34', {})
+      room.emit('join')
+      await vi.advanceTimersByTimeAsync(10)
+      expect(told(room).length).toBe(before + 1)
       await vi.advanceTimersByTimeAsync(WAITING_MS * 2 + 100)
       expect(publisher.publishing.value).toBe(false)
-      expect(told(room)).toEqual(['ask', 'ask'])
+      // Each time it is seen anew, and at once.
+      expect(told(room).length).toBeGreaterThanOrEqual(2)
+      expect(new Set(told(room))).toEqual(new Set(['ask']))
     } finally {
       vi.useRealTimers()
     }

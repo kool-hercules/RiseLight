@@ -5,6 +5,45 @@ import { createListenContext, setPlaybackAudioSession } from './listenBoost'
 // closing can't take the audio session away from another that is still playing.
 
 let context: AudioContext | null = null
+const LOOK_AT_LEAST_MS = 800
+/** Not looked at for longer: the page may have been asleep, clock and all. */
+const LOOK_AT_MOST_MS = 5_000
+let looked = { at: 0, clock: 0 }
+let stuck = false
+
+/**
+ * Whether anything given to the shared context comes out of the speaker. A
+ * phone can leave one "running" with its clock standing still after a call or
+ * a lock, and then nothing does.
+ */
+export const listenContextPlays = (): boolean => {
+  if (!context || context.state !== 'running') {
+    looked = { at: 0, clock: 0 }
+    stuck = false
+    return false
+  }
+  const at = performance.now()
+  if (!looked.at || at - looked.at > LOOK_AT_MOST_MS) looked = { at, clock: context.currentTime }
+  else if (at - looked.at >= LOOK_AT_LEAST_MS) {
+    stuck = context.currentTime === looked.clock
+    looked = { at, clock: context.currentTime }
+  }
+  return !stuck
+}
+
+let restarting: Promise<void> | null = null
+/** Call it from a tap where one may be needed: it asks before anything is awaited. */
+export const resumeListenContext = (): Promise<void> => {
+  if (!context) return Promise.resolve()
+  const own = context
+  if (!stuck) return own.resume().catch(() => undefined)
+  // It says it is running, so resume() alone would do nothing.
+  restarting ??= (async () => {
+    await Promise.race([own.suspend().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 500))])
+    await own.resume().catch(() => undefined)
+  })().finally(() => { restarting = null })
+  return restarting
+}
 /** Everyone keeping it open, with what to call when it starts, stops or is interrupted. */
 const holders = new Map<object, (() => void) | null>()
 
@@ -16,7 +55,11 @@ const syncHandler = (): void => {
 
 /** The shared context, kept open for `holder` until it lets go. Null where Web Audio can't be used. */
 export const holdListenContext = (holder: object, changed: () => void): AudioContext | null => {
-  context ??= createListenContext()
+  if (!context) {
+    context = createListenContext()
+    looked = { at: 0, clock: 0 }
+    stuck = false
+  }
   if (!context) return null
   holders.set(holder, changed)
   syncHandler()
