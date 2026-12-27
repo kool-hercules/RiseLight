@@ -23,7 +23,7 @@ import { createTrust } from '../utils/direct/soundPath'
 const track = (id: string) => ({ kind: 'audio', id }) as unknown as MediaStreamTrack
 vi.stubGlobal('MediaStream', class { })
 
-const room = (liveKitNow = false) => {
+const room = (liveKitNow = false, pictureOnly = false) => {
   const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
   const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
@@ -36,14 +36,15 @@ const room = (liveKitNow = false) => {
   const sent: string[] = []
   const source = createHomeSource({
     nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check, open: () => line.open },
-    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, liveKitNow, playing, closed, off,
+    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, pictureOnly, liveKitNow, playing, closed, off,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
       liveKit.events = told
       return {
         join: async () => { liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
         leave: () => { liveKit.left++ }, startAudio: async () => undefined, setPictureWanted: vi.fn(),
-        soundBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes)
+        soundBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
+        pictureBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes)
       }
     }
   }, events)
@@ -345,4 +346,69 @@ describe('a room that plays directly when it can', () => {
     expect(home.events.track).not.toHaveBeenCalled()
     expect(home.events.lost).not.toHaveBeenCalled()
   })
+})
+
+describe("the iPhone app's picture, which sleeps whenever the app isn't open", () => {
+  let home: ReturnType<typeof room>
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    links.length = 0
+    home = room(false, true)
+    directSound()
+    await pass(2_000)
+    expect(home.playing).toHaveBeenLastCalledWith('direct')
+  })
+  afterEach(() => { home.source.leave(); vi.useRealTimers(); vi.restoreAllMocks() })
+  /** Frozen: the clock moves, and nothing runs. */
+  const sleep = (ms: number) => vi.setSystemTime(Date.now() + ms)
+  const hide = (hidden: boolean) => vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible')
+
+  it('opens a new direct connection on return, without asking LiveKit', async () => {
+    links.at(-1)!.sound = false
+    sleep(60_000)
+    await pass(200)
+    expect(links).toHaveLength(2)
+    directSound()
+    await pass(5_000)
+    expect(home.liveKit.joined).toBe(0)
+    expect(home.events.switching).not.toHaveBeenCalled()
+  })
+
+  it('opens just one if the iPad had ended it meanwhile', async () => {
+    const link = links.at(-1)!
+    sleep(60_000)
+    link.options.ended('ended')
+    await pass(200)
+    expect(links).toHaveLength(2)
+    expect(home.liveKit.joined).toBe(0)
+  })
+
+  it('uses LiveKit if direct does not come back in a moment', async () => {
+    links.at(-1)!.sound = false
+    sleep(60_000)
+    await pass(2_000)
+    expect(home.liveKit.joined).toBe(0)
+    await pass(1_500)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  })
+
+  it('uses LiveKit when the picture stops, but not while nobody sees it', async () => {
+    hide(true)
+    links.at(-1)!.sound = false
+    await pass(20_000)
+    expect(home.liveKit.joined).toBe(0)
+    hide(false)
+    await pass(1_000)
+    expect(home.liveKit.joined).toBe(1)
+  })
+
+  it('leaves an iPad that cannot send them apart alone for half an hour', async () => {
+    links.at(-1)!.options.ended('apart')
+    await pass(10 * 60_000)
+    window.dispatchEvent(new Event('online'))
+    home.presence(true)
+    await pass(10 * 60_000)
+    expect(links).toHaveLength(1)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  }, 30_000)
 })

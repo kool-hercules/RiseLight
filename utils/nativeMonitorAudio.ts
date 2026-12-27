@@ -45,10 +45,17 @@ export interface NativeMonitorAudioStatus {
   heardBefore?: boolean
   /** While `alerting`: when it was last heard, or began to be expected (ms since 1970). */
   lostSince?: number
+  /** The sound comes straight from the iPad over the home Wi-Fi. Absent while it is LiveKit's. */
+  direct?: boolean
+  /** iOS doesn't let RiseLight reach the iPad over the home Wi-Fi, so LiveKit plays. */
+  localNetworkBlocked?: boolean
 }
 
 /** What to tell a parent whose settings keep the monitor's warnings from a locked phone. */
 export const NOTIFICATIONS_OFF = "RiseLight's notifications are off, hidden from the Lock Screen, or not Time Sensitive, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
+
+/** Everything still works, through the internet. */
+export const LOCAL_NETWORK_OFF = "This phone doesn't let RiseLight use your home Wi-Fi directly, so the nursery plays through the internet instead. To change that, turn on Local Network in Settings > Apps > RiseLight."
 
 export interface MonitorAudioPlugin {
   /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */

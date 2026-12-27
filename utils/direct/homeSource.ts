@@ -35,6 +35,12 @@ export const LONGEST_RETRY_MS = 30 * 60_000
 /** Each try asks our server for a token, which counts towards the site's monthly calls. */
 const LONGEST_LIVEKIT_RETRY_MS = 60_000
 const GOOD_LIVEKIT_MS = 30_000
+/** The iPad says once a second that it sends no picture, so a pause shorter than this means nothing. */
+const PICTURE_STALE_MS = 3_000
+/** Not looked at for this long, the app was asleep: what it missed says nothing about the path. */
+const ASLEEP_MS = 2_000
+/** After this long asleep the iPad has let go of it, or is about to (GONE_AFTER_MS). */
+const LONG_ASLEEP_MS = 8_000
 /** Hints that the network is back come in bunches. */
 const HURRY_EVERY_MS = 2_000
 
@@ -48,6 +54,8 @@ export interface HomeSourceOptions {
   grant: (accepted: boolean) => void
   trust: Trust
   pictureWanted: () => boolean
+  /** Only the picture, which decides the path in the sound's place. The app that shows it sleeps whenever it isn't open. */
+  pictureOnly?: boolean
   /** Asks for a token and makes a source from it, not yet joined. */
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
   /** Join LiveKit at once instead of giving direct a moment first. */
@@ -84,7 +92,8 @@ const directTrack = (mediaStreamTrack: MediaStreamTrack): RoomTrack => {
 }
 
 export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceEvents): RoomSource => {
-  const { trust, signal } = options
+  const { trust, signal, pictureOnly = false } = options
+  const newArrival = () => createArrival(pictureOnly ? PICTURE_STALE_MS : undefined)
   const now = (): number => performance.now()
 
   let left = false
@@ -92,14 +101,14 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   let moving = false
   let link: DirectLink | null = null
   let linkSince = 0
-  let arrival = createArrival()
+  let arrival = newArrival()
   let retryIn = FIRST_RETRY_MS
   let retryAt = 0
   let liveKit: RoomSource | null = null
   let liveKitJoined = false
   let liveKitSince = 0
   let liveKitWanted = false
-  let liveKitArrival = createArrival()
+  let liveKitArrival = newArrival()
   let liveKitAttempt = 0
   let liveKitFailures = 0
   let liveKitAt = 0
@@ -148,19 +157,29 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     link = null
     closing?.close()
     for (const track of [...tracks.direct]) gone('direct', track)
-    arrival = createArrival()
+    arrival = newArrival()
   }
   // Whatever the reason, LiveKit is next; if this phone has lost its access, it hears so there.
   let off = false
+  /** When the iPad showed it can't send them apart. Asking it again would only end the sound, whatever else hints that direct may work. */
+  let apartAt = -Infinity
   const linkEnded = (why: LinkEnd, cause?: unknown): void => {
     if (why === 'grant') options.grant(false)
     if (isDirectOff(cause)) {
       off = true
       options.off()
     }
+    // The iPad ended it while the app slept: only a new one can tell.
+    const ended = link
+    if (!off && wokeUp()) {
+      if (link !== ended) return
+      closeLink()
+      return openLink()
+    }
     link = null
     for (const track of [...tracks.direct]) gone('direct', track)
-    arrival = createArrival()
+    arrival = newArrival()
+    if (why === 'apart') apartAt = now()
     retryAt = now() + retryIn
     retryIn = Math.min(LONGEST_RETRY_MS, retryIn * 2)
     if (playing === 'direct') directStopped()
@@ -168,13 +187,14 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (playing !== 'livekit') needLiveKit()
   }
   const openLink = (): void => {
-    if (off) return
+    if (off || now() - apartAt < LONGEST_RETRY_MS) return
     linkSince = now()
     link = createDirectLink({
       nurseryId: options.nurseryId,
       signal,
       identity: options.identity,
       pictureWanted: options.pictureWanted,
+      pictureOnly,
       track: track => {
         options.grant(true)
         arrived('direct', directTrack(track))
@@ -224,12 +244,36 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     else if (!iPadReady && !playing) needLiveKit()
   })
   // While the page was away nothing was looked at: look first, then judge.
-  const visible = (): void => { if (document.visibilityState === 'visible') setTimeout(online, LOOK_MS * 5) }
+  const visible = (): void => {
+    if (document.visibilityState !== 'visible') return
+    wokeUp()
+    setTimeout(online, LOOK_MS * 5)
+  }
+  // The app's page is frozen while the app isn't open, and the iPad lets go of it
+  // meanwhile. Direct gets the moment it had at first, or every return to the
+  // app would ask for LiveKit. By the clock: the browser's own may stand still.
+  let lookedAt = Date.now()
+  let graceUntil = -Infinity
+  const wokeUp = (): boolean => {
+    const slept = Date.now() - lookedAt
+    lookedAt = Date.now()
+    if (!pictureOnly || slept < ASLEEP_MS) return false
+    if (playing !== 'direct' || moving) return false
+    graceUntil = now() + DIRECT_FIRST_MS
+    signal.check?.()
+    if (slept >= LONG_ASLEEP_MS) {
+      closeLink()
+      openLink()
+    }
+    return true
+  }
 
   // --- LiveKit
   const needLiveKit = (): void => {
     if (left) return
     liveKitWanted = true
+    // Nobody sees it. It joins once someone does.
+    if (pictureOnly && document.visibilityState === 'hidden') return
     if (now() - askedAt >= NEED_REPEAT_MS * 2 ** Math.min(liveKitFailures, 6) && !liveKitJoined) {
       askedAt = now()
       signal.send({ type: 'need-livekit' })
@@ -245,7 +289,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     liveKit = null
     closing?.leave()
     for (const track of [...tracks.livekit]) gone('livekit', track)
-    liveKitArrival = createArrival()
+    liveKitArrival = newArrival()
   }
   const liveKitFailed = (): void => {
     liveKitFailures++
@@ -328,12 +372,13 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
 
   // --- Ten times a second: did sound really arrive, and is this still the path to play?
   const look = async (): Promise<void> => {
+    wokeUp()
     const [from, over] = [link, liveKit]
     const slow = <T>(asked: Promise<T> | undefined): Promise<T | null> => Promise.race([
       asked?.catch(() => null) ?? null,
       new Promise<null>(resolve => setTimeout(() => resolve(null), LOOK_MS * 2))
     ])
-    const [direct, bytes] = await Promise.all([slow(from?.arrived()), slow(over?.soundBytes())])
+    const [direct, bytes] = await Promise.all([slow(from?.arrived()), slow(pictureOnly ? over?.pictureBytes?.() : over?.soundBytes())])
     if (left) return
     const at = now()
     if (from === link) arrival.record(at, direct)
@@ -350,7 +395,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       trust.settle(at)
     } else if (playing === 'direct') {
       if (!directFresh) {
-        directStopped()
+        if (at >= graceUntil) directStopped()
       } else if (moving && !liveKitArrival.fresh(at)) {
         // Back before LiveKit was there. LiveKit still comes, and stays ready
         // until direct has been steady for a while.
@@ -380,7 +425,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       const heard = arrival.lastAt() !== null
       const replaceable = liveKitJoined || (signal.open?.() ?? false)
       const limit = !heard ? LINK_LIMIT_MS + REPLACE_AFTER_MS : replaceable ? REPLACE_AFTER_MS : GIVE_UP_AFTER_MS
-      if (quiet > limit) {
+      if (quiet > limit && at >= graceUntil) {
         closeLink()
         // One that did work: with nothing else playing, don't wait to try another.
         retryAt = heard && !liveKitJoined ? at : at + retryIn

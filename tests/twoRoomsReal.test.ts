@@ -680,8 +680,27 @@ describe('two rooms with real viewers', () => {
         for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id) : native.playing)
         await pass(5_000)
         expect(page.text()).not.toMatch(browserAlarm)
+        // On for the browser alone: the app doesn't try, whatever it kept from a build before it could.
         expect(home.open).not.toHaveBeenCalled()
         expect(home.ring).not.toHaveBeenCalled()
+      })
+
+      it.each([['one room', openPage], ['two rooms', openTwo]])('leaves them to native too where it is on for the app, and takes only the picture from there, with %s', async (_, open) => {
+        const token = api.token.getMockImplementation()!
+        api.token.mockImplementation(async (...asked: unknown[]) => ({ ...await token(...asked), directInApp: true }))
+        const page = await open()
+        await pass(60_000)
+        expect(home.open.mock.calls.map(([options]) => [options.nurseryId, options.pictureOnly])).toEqual(expect.arrayContaining(
+          open === openTwo ? [['maya', true], ['leo', true]] : [['maya', true]]))
+        for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id, lost) : { ...native.playing, ...lost })
+        await pass(5_000)
+        expect(page.text()).not.toMatch(browserAlarm)
+        expect(home.ring).not.toHaveBeenCalled()
+        // The next opening needs no token for the picture.
+        page.unmount()
+        api.token.mockClear()
+        await openPage()
+        expect(api.token).not.toHaveBeenCalled()
       })
 
       it('says only that nothing listens to a room, for no number of seconds', async () => {
@@ -710,6 +729,10 @@ describe('two rooms with real viewers', () => {
       native.emit(about('leo', { notificationsAllowed: false }))
       await pass(100)
       expect(page.text()).toContain("RiseLight's notifications are off")
+      expect(page.text()).not.toContain('Local Network')
+      native.emit(about('leo', { localNetworkBlocked: true }))
+      await pass(100)
+      expect(page.text()).toContain('turn on Local Network in Settings > Apps > RiseLight')
       // The single view's own notices are about a sound that isn't playing.
       expect(page.find('.monitor-audio-notice').exists()).toBe(false)
     })

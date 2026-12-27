@@ -1,3 +1,4 @@
+import type { CaptureKind } from '../nurseryCapture'
 import type { CaptureReport } from '../nurseryStatus'
 import type { NurseryMessage as ToService, PhoneServiceMessage } from '../connectionProtocol'
 
@@ -35,12 +36,29 @@ export type LinkMessage =
   | { type: 'grant'; grant: string }
   /** Once a second from the iPad: how loud its microphone is, before encoding. 0 is a dead one, not a quiet room. */
   | { type: 'microphone'; level: number }
+  /** Once a second from the iPad where only the picture was asked for: whether it is being sent. Without it, silence would look like a broken path. */
+  | { type: 'picture'; sent: boolean }
   /** Why the picture or sound is missing, as phones in the LiveKit room are told. */
   | { type: 'capture'; capture: CaptureReport }
   /** The iPad ends the stream: don't wait to miss the sound. */
   | { type: 'bye' }
 
 export const LINK_CHANNEL = 'link'
+
+/** What an offer asks for. The iPhone app asks for the sound and the picture apart. */
+export const kindsIn = (sdp: string): CaptureKind[] => (['audio', 'video'] as const).filter(kind => sdp.includes(`m=${kind} `))
+
+/**
+ * In an iPad's answer to an offer for one of the two: it keeps both going for
+ * one phone. An iPad from before that ends the one for the other, for ever, so
+ * without this line the app stays on LiveKit. Also in MonitorCore's
+ * DirectMessages.swift.
+ */
+const APART = 'a=x-riselight-apart\r\n'
+export const sayApart = (sdp: string): string => sdp + APART
+export const isApart = (sdp: string): boolean => sdp.includes(APART)
+/** Browsers refuse lines they don't know. */
+export const withoutApart = (sdp: string): string => sdp.replace(APART, '')
 
 export const parseMessage = <T extends { type: string }>(data: unknown): T | null => {
   if (typeof data !== 'string') return null

@@ -109,8 +109,9 @@ const soundLabel = computed(() => {
   return checked.value ? 'Sound on' : 'Playing'
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value
+const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
+watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })

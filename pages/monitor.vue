@@ -15,7 +15,7 @@ import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
-import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
+import { LOCAL_NETWORK_OFF, NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -220,6 +220,9 @@ const notificationsOffNotice = computed(() =>
     ? NOTIFICATIONS_OFF
     : null
 )
+
+const localNetworkOff = computed(() =>
+  viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.localNetworkBlocked === true)
 
 const stopScan = (): void => {
   scannerControls?.stop()
@@ -552,6 +555,7 @@ onBeforeUnmount(() => {
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
         <RoomAlarm v-if="alarmOn" :key="viewer.nurseryId.value ?? ''" :viewer="viewer" @sound="value => { heard = value }" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
+        <p v-if="localNetworkOff" class="monitor-hint" role="status">{{ LOCAL_NETWORK_OFF }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
           {{ viewer.muted.value ? 'Unmute' : 'Mute' }}

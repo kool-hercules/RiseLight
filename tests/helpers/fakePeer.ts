@@ -3,7 +3,7 @@ import { vi } from 'vitest'
 // A phone's connection as the iPad sees it, which always works.
 
 export const print = (first: string) => `${first}${':0A'.repeat(31)}`
-export const describeAs = (fingerprint: string) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\nm=audio 9 x\r\na=candidate:1 1 udp 1 192.168.1.20 5000 typ host\r\n`
+export const describeAs = (fingerprint: string, kinds = ['audio', 'video']) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\n${kinds.map(kind => `m=${kind} 9 x\r\n`).join('')}a=candidate:1 1 udp 1 192.168.1.20 5000 typ host\r\n`
 
 export class FakePeer extends EventTarget {
   static all: FakePeer[] = []
@@ -20,7 +20,10 @@ export class FakePeer extends EventTarget {
   }))
   constructor() { super(); FakePeer.all.push(this) }
   getTransceivers() { return this.transceivers }
-  async setRemoteDescription({ sdp }: { sdp: string }) { this.remote = sdp }
+  async setRemoteDescription({ sdp }: { sdp: string }) {
+    this.remote = sdp
+    this.transceivers = this.transceivers.filter(({ receiver }) => sdp.includes(`m=${receiver.track.kind} `))
+  }
   async setLocalDescription() {}
   stats = new Map<string, Record<string, unknown>>()
   async getStats() { return this.stats }

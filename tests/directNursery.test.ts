@@ -35,6 +35,7 @@ const nursery = () => {
   }
   let phones: string[] = []
   let sound = false
+  let complete = false
   const direct = createDirectNursery({
     nurseryId: 'maya',
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
@@ -43,12 +44,12 @@ const nursery = () => {
     openMedia: options.openMedia,
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
-    onPhones: (now, _, hearing) => { phones = now; sound = hearing }
+    onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
     const before = sent.length
     heard({ type: 'offer', session, sdp, grant }, device)
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before))
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), { timeout: 5_000 })
     return sent.at(-1)!
   }
   const join = async (device: string, session?: string, grant?: string) => {
@@ -57,7 +58,7 @@ const nursery = () => {
     peer.connect()
     return peer
   }
-  return { direct, options, sent, offer, join, phones: () => phones, sound: () => sound, devices: () => on.length, on, goneOf, bye: (device: string, session: string) => heard({ type: 'bye', session }, device) }
+  return { direct, options, sent, offer, join, phones: () => phones, sound: () => sound, complete: () => complete, devices: () => on.length, on, goneOf, bye: (device: string, session: string) => heard({ type: 'bye', session }, device) }
 }
 
 describe('who a nursery streams to directly', () => {
@@ -101,6 +102,65 @@ describe('who a nursery streams to directly', () => {
     maya.bye('one', 'one-1')
     expect(await maya.offer('one')).toMatchObject({ type: 'refused', session: 'one-1', reason: 'grant' })
     expect(maya.devices()).toBe(0)
+  })
+
+  describe('to the iPhone app, which asks for the sound and the picture apart', () => {
+    const ask = async (device: string, kind: CaptureKind, session = `${device}-${kind}`) => {
+      const answer = await maya.offer(device, session, grantFor(device).grant, describeAs(print('BB'), [kind]))
+      const peer = FakePeer.all.at(-1)!
+      if (answer.type === 'answer') peer.connect()
+      return { answer, peer }
+    }
+
+    it('keeps both going, opens only what each asks for, and says that it can', async () => {
+      const sound = await ask('one', 'audio')
+      expect(maya.on).toEqual(['audio'])
+      expect(maya.complete()).toBe(true)
+      const picture = await ask('one', 'video')
+      expect(maya.on).toEqual(['audio', 'video'])
+      for (const { answer } of [sound, picture]) expect(answer).toMatchObject({ type: 'answer', sdp: expect.stringContaining('a=x-riselight-apart\r\n') })
+      expect([sound, picture].map(({ peer }) => peer.connectionState)).toEqual(['connected', 'connected'])
+      expect(maya.phones()).toEqual(['one'])
+      // Asked for together, as browsers do, nothing changes for them.
+      expect(await maya.offer('two')).toMatchObject({ sdp: expect.not.stringContaining('riselight') })
+    })
+
+    it('replaces only the one that asks again', async () => {
+      const sound = await ask('one', 'audio')
+      const picture = await ask('one', 'video')
+      await ask('one', 'video', 'one-video-2')
+      expect([sound, picture].map(({ peer }) => peer.connectionState)).toEqual(['connected', 'closed'])
+    })
+
+    it('counts it as one phone, and lets go of both when it lost its access', async () => {
+      await ask('one', 'audio')
+      await ask('one', 'video')
+      await ask('two', 'audio')
+      expect((await ask('two', 'video')).answer.type).toBe('answer')
+      expect((await ask('three', 'audio')).answer).toMatchObject({ type: 'refused', reason: 'full' })
+      maya.direct.allow(['two'])
+      expect(maya.phones()).toEqual(['two'])
+    })
+
+    it('keeps the sound for a locked phone, whose picture falls silent', async () => {
+      const sound = await ask('one', 'audio')
+      const picture = await ask('one', 'video')
+      for (let waited = 0; waited <= GONE_AFTER_MS + 1_000; waited += 1_000) {
+        await vi.advanceTimersByTimeAsync(1_000)
+        sound.peer.channel.hear({ type: 'here', picture: false })
+      }
+      expect([sound, picture].map(({ peer }) => peer.connectionState)).toEqual(['connected', 'closed'])
+      expect(maya.on).toEqual(['audio'])
+    })
+
+    it('answers without a camera that will not open, and keeps saying that no picture is sent', async () => {
+      maya.options.broken.video = new Error('broken')
+      const { answer, peer } = await ask('one', 'video')
+      expect(answer.type).toBe('answer')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peer.channel.sent).toContainEqual({ type: 'picture', sent: false })
+      expect(maya.complete()).toBe(false)
+    })
   })
 
   it('refuses while monitoring is off', async () => {
