@@ -4,10 +4,13 @@ import { timeAgo, type CaptureReport } from '../utils/nurseryStatus'
 import { useNurseries } from './useNurseries'
 
 const SLOW_CAMERA_MS = 10_000
+/** On top of the 3 seconds after which sound counts as stopped, so a short gap doesn't change the words. */
+const NO_SOUND_MS = 5_000
 
 /**
  * Why one room shows no picture, by its name, and what to do about it. Null
  * while there is a picture or nothing is known. One per room on screen.
+ * `sound`: what this phone gets, whatever the nursery says of its microphone.
  */
 export const useNoPictureReason = (room: {
   state: Readonly<{ value: MonitorConnectionState }>
@@ -16,6 +19,10 @@ export const useNoPictureReason = (room: {
   nurseryId: Readonly<{ value: string | null }>
   nurseryName: Readonly<{ value: string | null }>
   nurseryCapture: Readonly<{ value: CaptureReport | null }>
+}, sound: {
+  arriving: Readonly<{ value: boolean }>
+  /** The alarm is on. */
+  lost: Readonly<{ value: boolean }>
 }) => {
   const nurseries = useNurseries()
   const waiting = computed(() => room.state.value === 'connected' && !room.videoAvailable.value && !room.nurseryUnavailable.value)
@@ -26,7 +33,16 @@ export const useNoPictureReason = (room: {
     slow.value = false
     timer = isWaiting ? setTimeout(() => { slow.value = true }, SLOW_CAMERA_MS) : null
   }, { immediate: true })
-  onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
+  const noSound = ref(false)
+  let soundTimer: ReturnType<typeof setTimeout> | null = null
+  watch([sound.arriving, () => room.nurseryId.value], ([isArriving]) => {
+    if (soundTimer) clearTimeout(soundTimer)
+    noSound.value = false
+    soundTimer = isArriving ? null : setTimeout(() => { noSound.value = true }, NO_SOUND_MS)
+  }, { immediate: true })
+  // A moment of sound doesn't end the alarm.
+  const soundLost = computed(() => sound.lost.value || noSound.value)
+  onBeforeUnmount(() => { for (const pending of [timer, soundTimer]) if (pending) clearTimeout(pending) })
 
   return computed<{ title: string; detail: string } | null>(() => {
     if (!waiting.value) return null
@@ -35,10 +51,10 @@ export const useNoPictureReason = (room: {
       return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
     }
     if (room.nurseryCapture.value === 'camera-blocked') {
-      return { title: `No picture from ${name}`, detail: 'Its camera is blocked, but its microphone is working. On that device, tap the screen, then tap Allow camera and microphone.' }
+      return { title: `No picture from ${name}`, detail: `Its camera is blocked, ${soundLost.value ? 'and no sound arrives either' : 'but its microphone is working'}. On that device, tap the screen, then tap Allow camera and microphone.` }
     }
     if (room.nurseryCapture.value === 'camera') {
-      return { title: `No picture from ${name}`, detail: "Its camera isn't working, but its microphone is. Check that device." }
+      return { title: `No picture from ${name}`, detail: `Its camera isn't working, ${soundLost.value ? 'and no sound arrives either' : 'but its microphone is'}. Check that device.` }
     }
     if (room.nurseryCapture.value === 'failed') {
       return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }

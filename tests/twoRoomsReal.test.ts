@@ -9,15 +9,15 @@ import { computed, defineComponent, ref } from 'vue'
 const platform = vi.hoisted(() => ({ name: 'web' }))
 /** The iPhone app's native sound. */
 const native = vi.hoisted(() => {
-  let listener: ((status: unknown) => void) | null = null
+  const listeners = new Set<(status: unknown) => void>()
   const playing = { state: 'connected', muted: false, nurseryPresent: true, alerting: false, accessRemoved: false }
   const done = () => vi.fn(async () => undefined)
   return {
     playing,
-    start: vi.fn(async () => playing), stop: done(), recheck: done(), setMuted: done(), setNurseryName: done(),
+    start: vi.fn(async (_options: { nurseryId?: string; alongside?: boolean; muted?: boolean }): Promise<object> => playing), stop: done(), recheck: done(), setMuted: done(), setNurseryName: done(),
     setBackgroundAudio: done(), setBoost: done(), setAudioMode: done(),
-    addListener: vi.fn(async (_event: string, heard: (status: unknown) => void) => { listener = heard; return { remove: done() } }),
-    emit: (status: unknown) => listener?.(status)
+    addListener: vi.fn(async (_event: string, heard: (status: unknown) => void) => { listeners.add(heard); return { remove: async () => { listeners.delete(heard) } } }),
+    emit: (status: unknown) => { for (const heard of [...listeners]) heard(status) }
   }
 })
 vi.mock('@capacitor/core', () => ({
@@ -71,10 +71,16 @@ vi.mock('../utils/monitorApi', async original => ({
   getNurseries: api.list
 }))
 
+// The home Wi-Fi, for a browser: a room that connects and never sends anything.
+const home = vi.hoisted(() => ({ open: vi.fn(), ring: vi.fn(() => () => undefined) }))
+vi.mock('../utils/direct/homeRoom', async original => ({ ...await original<typeof import('../utils/direct/homeRoom')>(), openHomeRoom: home.open }))
+vi.mock('../utils/roomAlarm', async original => ({ ...await original<typeof import('../utils/roomAlarm')>(), ring: home.ring }))
+
 const phone = { deviceId: 'phone', secret: 's', role: 'member', monitorId: 'm', householdId: 'h', displayName: 'Phone' }
 const credential = ref<typeof phone | null>(phone)
+const clearCredential = vi.fn()
 vi.mock('../composables/useMonitorCredential', () => ({
-  useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined, save: vi.fn(), clear: vi.fn() })
+  useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined, save: vi.fn(), clear: clearCredential })
 }))
 vi.mock('../composables/useMonitorFamily', () => ({
   useMonitorFamily: () => ({ busy: ref(false), pending: ref([]), devices: ref([]), error: ref(null), refresh: vi.fn(), forget: vi.fn() })
@@ -179,7 +185,7 @@ describe('two rooms with real viewers', () => {
     const audio = { kind: 'audio', bytes: 0, mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: audio.bytes += 100 }) }
     const room = roomOf(name.toLowerCase())
     room.emit('trackSubscribed', video, { kind: 'video' })
-    room.emit('trackSubscribed', audio, { kind: 'audio' })
+    room.emit('trackSubscribed', audio, { kind: 'audio', setSubscribed: vi.fn() })
     return { element, video, audio }
   }
 
@@ -405,6 +411,307 @@ describe('two rooms with real viewers', () => {
         expect(native.recheck).not.toHaveBeenCalled()
         expect(page.text()).toContain(lost)
       })
+    })
+  })
+
+  describe('in the iPhone app', () => {
+    /** Native's word about one of two rooms. */
+    const about = (id: string, extra: object = {}) => ({
+      ...native.playing, alongside: true, nurseryId: id, heard: true, heardBefore: true, microphoneSilent: false, notificationsAllowed: true, ...extra
+    })
+    const lostAt = new Date(2026, 11, 24, 3, 7)
+    const lost = { nurseryPresent: false, heard: false, alerting: true, lostSince: lostAt.getTime() }
+    const summary = (page: Page) => page.get('.two-rooms__summary').text()
+    beforeEach(() => {
+      platform.name = 'ios'
+      localStorage.removeItem('riselight-monitor-background-sound')
+      native.start.mockImplementation(async options => options.alongside ? about(options.nurseryId!, { muted: options.muted }) : native.playing)
+    })
+    afterEach(() => { native.start.mockImplementation(async () => native.playing) })
+    const openBoth = async () => {
+      const page = await openTwo()
+      await arrive(page, 'Maya')
+      await arrive(page, 'Leo')
+      await pass(1_500)
+      return page
+    }
+    const starts = () => native.start.mock.calls.map(([options]) => options)
+
+    it('starts each room next to the other, named, after everything before them has stopped', async () => {
+      await openBoth()
+      expect(native.stop.mock.calls).toEqual([[undefined]])
+      const both = starts().filter(options => options.alongside)
+      expect(both).toEqual([
+        expect.objectContaining({ nurseryId: 'maya', nurseryName: 'Maya', muted: false }),
+        expect.objectContaining({ nurseryId: 'leo', nurseryName: 'Leo', muted: false })
+      ])
+      expect(native.stop.mock.invocationCallOrder[0]).toBeLessThan(native.start.mock.invocationCallOrder.at(-2)!)
+    })
+
+    it('goes by what native says of each room, never by the other', async () => {
+      const page = await openBoth()
+      expect([status(page, 'Maya'), status(page, 'Leo')]).toEqual(['Live', 'Live'])
+      expect(summary(page)).toBe('Hearing Maya and Leo')
+      native.emit(about('leo', lost))
+      await pass(100)
+      expect(status(page, 'Leo')).toBe('No sound arriving')
+      expect(tile(page, 'Leo').get('[role=alert]').text()).toMatch(/^Leo: no sound since .*3:07/)
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(tile(page, 'Maya').find('[role=alert]').exists()).toBe(false)
+      expect(summary(page)).toBe('No sound from Leo. Hearing Maya')
+      // Good news about one is no news about the other.
+      native.emit(about('maya'))
+      await pass(100)
+      expect(tile(page, 'Leo').find('[role=alert]').exists()).toBe(true)
+      native.emit(about('leo', { heard: false, microphoneSilent: true }))
+      await pass(100)
+      expect(status(page, 'Leo')).toBe('Microphone is silent')
+      native.emit(about('leo'))
+      await pass(100)
+      expect(status(page, 'Leo')).toBe('Live')
+      expect(tile(page, 'Leo').find('[role=alert]').exists()).toBe(false)
+    })
+
+    describe('a room that sends only sound', () => {
+      const says = (id: string, capture: string) => roomOf(id).emit('data', new TextEncoder().encode(JSON.stringify({ capture })), undefined, undefined, 'riselight-capture')
+
+      it.each([['camera', 'Camera failed', "Its camera isn't working"], ['camera-blocked', 'Camera blocked', 'Its camera is blocked']])('says so (%s), is heard, and warns only when its sound stops', async (capture, label, reason) => {
+        const page = await openTwo()
+        await arrive(page, 'Leo')
+        says('maya', capture)
+        await pass(1_500)
+        const maya = tile(page, 'Maya')
+        expect(status(page, 'Maya')).toBe(label)
+        expect(maya.get('.room-tile__sound').text()).toBe('Sound on')
+        expect(maya.get('.room-tile__reason').text()).toContain(`${reason}, but its microphone is`)
+        expect(maya.find('[role=alert]').exists()).toBe(false)
+        expect(summary(page)).toBe('Hearing Maya and Leo')
+        expect(status(page, 'Leo')).toBe('Live')
+        const words = () => maya.get('.room-tile__reason').text()
+        const silent = { nurseryPresent: false, heard: false }
+        // A short gap changes nothing; a longer one does, well before the alarm.
+        native.emit(about('maya', silent))
+        await pass(4_000)
+        expect(words()).toContain('but its microphone is')
+        native.emit(about('maya'))
+        await pass(3_000)
+        expect(words()).toContain('but its microphone is')
+        // A call on this phone says nothing about the room.
+        native.emit(about('maya', { heard: false }))
+        says('maya', capture)
+        await pass(8_000)
+        expect(words()).toContain('but its microphone is')
+        native.emit(about('maya', silent))
+        says('maya', capture)
+        await pass(6_000)
+        expect(maya.find('[role=alert]').exists()).toBe(false)
+        expect(words()).toContain(`${reason}, and no sound arrives either`)
+        native.emit(about('maya'))
+        await pass(100)
+        expect(words()).toContain('but its microphone is')
+        native.emit(about('maya', lost))
+        await pass(100)
+        // Moments of sound don't end the alarm, nor what is said about it.
+        native.emit(about('maya', { ...lost, nurseryPresent: true, heard: true }))
+        await pass(100)
+        expect(maya.get('[role=alert]').text()).toContain('Maya: no sound')
+        expect(maya.get('.room-tile__reason').text()).toContain(`${reason}, and no sound arrives either`)
+      })
+
+      it('says so on its own too', async () => {
+        const page = await openPage()
+        says('maya', 'camera')
+        await pass(6_000)
+        expect(page.text()).toContain("Its camera isn't working, but its microphone is.")
+        expect(page.find('.monitor-audio-notice').exists()).toBe(false)
+        native.emit({ ...native.playing, nurseryPresent: false })
+        says('maya', 'camera')
+        await pass(4_000)
+        expect(page.text()).toContain('but its microphone is.')
+        await pass(2_000)
+        expect(page.text()).toContain('and no sound arrives either.')
+        native.emit(native.playing)
+        await pass(100)
+        expect(page.text()).toContain('but its microphone is.')
+        native.emit({ ...native.playing, nurseryPresent: false, alerting: true })
+        await pass(100)
+        expect(page.text()).toContain("Its camera isn't working, and no sound arrives either.")
+        expect(page.get('.monitor-audio-notice').text()).toContain('audio lost')
+      })
+    })
+
+    it('mutes one room only, and an older report does not undo it', async () => {
+      const page = await openBoth()
+      await press(page, 'Leo')
+      expect(native.setMuted).toHaveBeenLastCalledWith({ muted: true, nurseryId: 'maya' })
+      expect(native.setMuted).not.toHaveBeenCalledWith({ muted: true, nurseryId: 'leo' })
+      native.emit(about('maya', { muted: false }))
+      await pass(100)
+      expect(tile(page, 'Maya').get('.room-tile__sound').text()).toBe('Muted')
+      // Not heard by choice, but still watched.
+      native.emit(about('maya', { muted: true, ...lost }))
+      await pass(100)
+      expect(tile(page, 'Maya').get('[role=alert]').text()).toContain('Maya: no sound')
+    })
+
+    it('stops only the room that leaves, and goes back to one on its own', async () => {
+      const page = await openBoth()
+      native.stop.mockClear()
+      await press(page, 'One room')
+      expect(native.stop.mock.calls).toEqual([[{ nurseryId: 'maya' }], [{ nurseryId: 'leo' }]])
+      const last = starts().at(-1)!
+      expect(last).toMatchObject({ nurseryId: 'maya', muted: false })
+      expect(last).not.toHaveProperty('alongside')
+      expect(native.start.mock.invocationCallOrder.at(-1)).toBeGreaterThan(native.stop.mock.invocationCallOrder.at(-1)!)
+    })
+
+    it('shows a removed room as gone and leaves the other playing', async () => {
+      const page = await openBoth()
+      native.stop.mockClear()
+      native.emit(about('leo', { state: 'stopped', nurseryPresent: false, heard: false, nurseryRemoved: true, nurseryName: 'Leo' }))
+      await pass(100)
+      expect(tile(page, 'Leo').get('[role=alert]').text()).toContain('Leo was removed')
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(native.stop).not.toHaveBeenCalledWith({ nurseryId: 'maya' })
+    })
+
+    describe('leaving the family', () => {
+      const leave = async (page: Page) => {
+        await press(page, 'Leave this family')
+        await press(page, 'Leave')
+      }
+      // As native does: everything ends, and each room says so.
+      const endAll = async (options?: { nurseryId: string }) => {
+        for (const id of options ? [options.nurseryId] : ['maya', 'leo']) native.emit(about(id, { state: 'stopped', heard: false, nurseryPresent: false }))
+      }
+      beforeEach(() => { native.stop.mockImplementation(endAll as never) })
+      afterEach(() => { native.stop.mockImplementation(async () => undefined); clearCredential.mockReset() })
+
+      it('that fails starts both rooms again, as they were', async () => {
+        const page = await openBoth()
+        await press(page, 'Leo')
+        let fail = (_: Error): void => undefined
+        clearCredential.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+        native.start.mockClear()
+        await leave(page)
+        // Nothing listens while the phone is still trying.
+        for (const name of ['Maya', 'Leo']) expect(tile(page, name).get('[role=alert]').text()).toBe(`${name}: not listening`)
+        expect(starts()).toEqual([])
+        fail(new Error('keychain busy'))
+        await pass(500)
+        expect(page.text()).toContain('Could not leave this family')
+        expect(starts()).toEqual([
+          expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }),
+          expect.objectContaining({ nurseryId: 'leo', alongside: true, muted: false })
+        ])
+        for (const name of ['Maya', 'Leo']) expect(tile(page, name).find('[role=alert]').exists()).toBe(false)
+        expect(summary(page)).toBe('Hearing Leo only')
+      })
+
+      it('that works leaves nothing playing', async () => {
+        const page = await openBoth()
+        clearCredential.mockImplementationOnce(async () => { credential.value = null })
+        native.start.mockClear()
+        await leave(page)
+        await pass(5_000)
+        expect(page.find('.room-tile').exists()).toBe(false)
+        expect(native.start).not.toHaveBeenCalled()
+      })
+    })
+
+    it('has native look again at the one room the server says is gone', async () => {
+      await openBoth()
+      api.token.mockRejectedValue(new MonitorApiError(410, 'gone', 'nursery_removed', 'Leo'))
+      roomOf('leo').emit('disconnected', 5)
+      await pass(1_500)
+      expect(native.recheck.mock.calls).toEqual([[{ nurseryId: 'leo' }]])
+    })
+
+    it('ends both once native is refused', async () => {
+      const page = await openBoth()
+      for (const id of ['maya', 'leo']) native.emit(about(id, { state: 'stopped', accessRemoved: true, heard: false, nurseryPresent: false }))
+      await pass(500)
+      expect(page.find('.room-tile').exists()).toBe(false)
+      expect(page.text()).toContain('This device no longer has access')
+      expect(rooms()).toHaveLength(0)
+    })
+
+    it('leaves a refused half-minute check to native, which can notify a locked phone', async () => {
+      await openBoth()
+      native.stop.mockClear()
+      api.list.mockRejectedValue(new MonitorApiError(401, 'no'))
+      await pass(66_000)
+      expect(native.recheck).toHaveBeenCalledWith({ nurseryId: 'maya' })
+      expect(native.recheck).toHaveBeenCalledWith({ nurseryId: 'leo' })
+      expect(native.stop).not.toHaveBeenCalled()
+    })
+
+    it('says so when nothing listens to a room, even one that is muted, and a tap starts it', async () => {
+      const page = await openBoth()
+      await press(page, 'Leo')
+      native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
+      await pass(100)
+      expect(tile(page, 'Maya').get('[role=alert]').text()).toBe('Maya: not listening')
+      native.start.mockClear()
+      await page.get('.two-rooms__unblock').trigger('click')
+      await pass(100)
+      expect(starts()).toContainEqual(expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }))
+      expect(tile(page, 'Maya').find('[role=alert]').exists()).toBe(false)
+    })
+
+    describe('of a family that streams over the home Wi-Fi', () => {
+      const browserAlarm = /alarm can't sound|Stop .*alarm|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      beforeEach(() => {
+        localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
+        api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>
+          ({ token: id, wsUrl: 'wss://test', nursery: id === 'leo' ? leo : maya, nurseryCount: 2, direct: true }))
+        home.open.mockImplementation(() => ({ join: async () => undefined, leave: () => undefined, startAudio: async () => undefined, setPictureWanted: () => undefined, soundBytes: async () => null }))
+      })
+
+      it.each([['one room', openPage], ['two rooms', openTwo]])('leaves sound and alarm to native, with %s', async (_, open) => {
+        const page = await open()
+        await pass(2_000)
+        for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id, lost) : { ...native.playing, ...lost })
+        for (let waited = 0; waited < 90; waited += 5) {
+          await pass(5_000)
+          expect(page.text()).not.toMatch(browserAlarm)
+        }
+        expect(page.text()).toMatch(open === openTwo ? /Maya: no sound since/ : /audio lost/i)
+        for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id) : native.playing)
+        await pass(5_000)
+        expect(page.text()).not.toMatch(browserAlarm)
+        expect(home.open).not.toHaveBeenCalled()
+        expect(home.ring).not.toHaveBeenCalled()
+      })
+
+      it('says only that nothing listens to a room, for no number of seconds', async () => {
+        const page = await openTwo()
+        native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
+        await pass(100)
+        expect(tile(page, 'Maya').get('[role=alert]').text()).toBe('Maya: not listening')
+      })
+
+      it.each([['one room', openPage], ['two rooms', openTwo]])('which a browser does itself, with %s', async (_, open) => {
+        platform.name = 'web'
+        const page = await open()
+        await pass(60_000)
+        expect(home.open).toHaveBeenCalled()
+        expect(page.text()).toMatch(browserAlarm)
+      })
+    })
+
+    it('says what Background sound does for both, and when notifications are off', async () => {
+      const page = await openBoth()
+      expect(page.text()).toContain('Both rooms keep playing, each with its own alarm')
+      expect(page.text()).not.toContain('only while this page is open')
+      await press(page, 'Background sound: On')
+      expect(native.setBackgroundAudio).toHaveBeenLastCalledWith({ enabled: false })
+      expect(page.text()).toContain('only while RiseLight is open')
+      native.emit(about('leo', { notificationsAllowed: false }))
+      await pass(100)
+      expect(page.text()).toContain("RiseLight's notifications are off")
+      // The single view's own notices are about a sound that isn't playing.
+      expect(page.find('.monitor-audio-notice').exists()).toBe(false)
     })
   })
 

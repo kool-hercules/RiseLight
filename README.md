@@ -184,17 +184,19 @@ A family can have several nurseries, each with its own device:
   Owners and admins rename nurseries under **•••**, which also shows which are
   on or when they were last seen. **Which iPad is this?** makes that device show
   its name large for ten seconds.
-- **See two at once.** In a browser, **See both rooms** (or **See two rooms**,
+- **See two at once.** In a browser or the iPhone app, **See both rooms** (or **See two rooms**,
   with a choice of which) shows two pictures together: stacked in portrait, side
   by side in landscape. Tap one to enlarge it, and drag it to see the edges. You
   hear both unless you pick one, and the page says which rooms are really being
   heard. Each room has its own connection and is checked every second, heard or
   not; after 30 seconds without sound it is outlined in red with its name. A room
   with no picture says why: it needs permission, its camera failed, or it is off
-  and when it was last seen. The 30-second
-  warning is only on the screen, and only while the page is open. The iPhone and
-  Android apps don't offer this yet, because the iPhone app's native sound and
-  alarm follow one room (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
+  and when it was last seen. In a
+  browser the 30-second warning is only on the screen, and only while the page is open.
+  In the iPhone app each room also has the drop alarm and a notification with
+  its name, with the phone locked too. The Android app doesn't offer this, because
+  nothing there would watch the rooms with the screen off (`TWO_ROOMS_IN_APPS`
+  in `composables/useTwoRooms.ts`).
 - **What "Live" means.** New frames are arriving. After 5 seconds without one,
   the monitor says **Picture frozen**. With two rooms it also means that the
   microphone was really heard; where a browser can't measure that (before the

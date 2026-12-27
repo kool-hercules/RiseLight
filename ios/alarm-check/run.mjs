@@ -4,7 +4,7 @@
 // Needs `brew install livekit`. See "Checking the alarm" in CAPACITOR.md.
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +19,8 @@ const SIMULATOR = process.env.SIMULATOR ?? 'alarm-check'
 const LIVE = -50 // dBFS RMS: a room with somebody in it
 const QUIET = -88 // an iPad's own noise in a silent room, without automatic gain
 const ROOMS = { first: '00000000-0000-4000-8000-000000000001', second: '00000000-0000-4000-8000-000000000002' }
+
+const [FIRST, SECOND] = [ROOMS.first, ROOMS.second]
 
 /** Seconds to wait for an alarm that should have come. */
 const GIVE_UP = Number(process.env.GIVE_UP ?? 90)
@@ -35,11 +37,18 @@ const cleanup = []
 const host = process.env.HOST ?? Object.entries(networkInterfaces()).filter(([name]) => name.startsWith('en'))
   .flatMap(([, list]) => list).find(({ family, internal }) => family === 'IPv4' && !internal)?.address ?? '127.0.0.1'
 const secret = randomBytes(32).toString('hex')
-const liveKit = spawn('livekit-server', ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
-  port: PORT + 1, keys: { check: secret }, rtc: { tcp_port: 0, udp_port: PORT + 2, use_external_ip: false }, logging: { level: 'error' }
-})], { stdio: ['ignore', 'ignore', 'inherit'] })
-cleanup.push(() => { liveKit.kill('SIGCONT'); liveKit.kill('SIGKILL') })
-const wsUrl = `ws://${host}:${PORT + 1}`
+// One for each room, so that the phone can lose one of them.
+const serve = port => {
+  const server = spawn('livekit-server', ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
+    port, keys: { check: secret }, rtc: { tcp_port: 0, udp_port: port + 1, use_external_ip: false }, logging: { level: 'error' }
+  })], { stdio: ['ignore', 'ignore', 'inherit'] })
+  cleanup.push(() => { server.kill('SIGCONT'); server.kill('SIGKILL') })
+  return server
+}
+const portOf = { [ROOMS.first]: PORT + 1, [ROOMS.second]: PORT + 3 }
+const liveKit = serve(portOf[ROOMS.first])
+serve(portOf[ROOMS.second])
+const urlOf = room => `ws://${host}:${portOf[room]}`
 const tokenFor = (room, identity, role) => {
   const token = new AccessToken('check', secret, { identity, metadata: JSON.stringify({ role }) })
   token.addGrant({ roomJoin: true, room, canPublish: role === 'monitor', canSubscribe: role !== 'monitor' })
@@ -48,26 +57,48 @@ const tokenFor = (room, identity, role) => {
 
 // Stand-in for our API, and the line to the parent page.
 const statuses = []
+/** The same for rooms next to each other, by room. */
+const roomStatuses = { [ROOMS.first]: [], [ROOMS.second]: [] }
+const NAMES = { [ROOMS.first]: 'First room', [ROOMS.second]: 'Second room' }
 const commands = []
+/** What the real monitor page showed. */
+const pages = []
+/** Who loaded a page of another site, and what the frames put into the app's page show. */
+const outside = []
+const frames = []
 let removed = null
 let joins = 0
+const joinsOf = { [ROOMS.first]: 0, [ROOMS.second]: 0 }
 const server = createServer(async (request, response) => {
   response.setHeader('access-control-allow-origin', '*')
+  if (request.method === 'OPTIONS') { response.writeHead(204, { 'access-control-allow-headers': '*, authorization', 'access-control-allow-methods': '*' }); return response.end() }
   let body = ''
   for await (const chunk of request) body += chunk
   const json = (value, status = 200) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)) }
   const file = (path, type) => { response.writeHead(200, { 'content-type': type }); response.end(readFileSync(path)) }
+  if (request.url.startsWith('/outside')) {
+    outside.push({ what: request.url.split('?')[1], safari: /Safari\//.test(request.headers['user-agent']) })
+    response.writeHead(200, { 'content-type': 'text/html' })
+    return response.end('outside')
+  }
   switch (request.url) {
     case '/nursery': return file(join(HERE, 'nursery.html'), 'text/html')
     case '/livekit-client.mjs': return file(join(HERE, '../../node_modules/livekit-client/dist/livekit-client.esm.mjs'), 'text/javascript')
-    case '/status': statuses.push({ at: Date.now(), ...JSON.parse(body) }); return json({})
+    case '/status': {
+      const status = { at: Date.now(), ...JSON.parse(body) }
+      ;(status.alongside ? roomStatuses[status.nurseryId] : statuses).push(status)
+      return json({})
+    }
+    case '/frame': frames.push(JSON.parse(body)); return json({})
+    case '/page': pages.push({ at: Date.now(), ...JSON.parse(body) }); return json({})
+    case '/nurseries': return json({ familyName: '', homeNurseryId: FIRST, canManage: true, nurseries: Object.entries(NAMES).filter(([id]) => id !== removed).map(([id, displayName]) => ({ id, displayName, online: true })) })
     case '/commands': return json(commands.splice(0))
     case '/media-token': {
-      joins++
-      const id = JSON.parse(body || '{}').nurseryId ?? ROOMS.first
+      const { nurseryId: id = ROOMS.first, purpose = 'audio' } = JSON.parse(body || '{}')
       if (id === removed) return json({ reason: 'nursery_removed', nurseryName: 'Second room' }, 410)
-      const name = id === ROOMS.first ? 'First room' : 'Second room'
-      return json({ token: await tokenFor(id, 'phone:audio', 'owner'), wsUrl, nursery: { id, displayName: name }, nurseryCount: 2 })
+      if (purpose === 'audio') { joins++; joinsOf[id]++ }
+      const name = NAMES[id]
+      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2 })
     }
     default: response.writeHead(404); response.end()
   }
@@ -79,13 +110,13 @@ const browser = await chromium.launch({ channel: 'chromium', args: [
   ...(process.env.CAPTURE ? ['--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${process.env.CAPTURE}`] : [])
 ] })
 cleanup.push(() => browser.close())
-const openNursery = async (room, { dtx = false, level = LIVE, capture = false } = {}) => {
+const openNursery = async (room, { dtx = false, level = LIVE, capture = false, video = false } = {}) => {
   const context = await browser.newContext({ permissions: ['microphone', 'camera'] })
   const page = await context.newPage()
   page.on('pageerror', error => log('nursery page:', error.message))
   await page.goto(`http://localhost:${PORT}/nursery`)
   await page.waitForFunction(() => window.nursery)
-  await page.evaluate(options => window.nursery.start(options), { url: wsUrl, token: await tokenFor(room, `${room}:nursery`, 'monitor'), dtx, capture })
+  await page.evaluate(options => window.nursery.start(options), { url: urlOf(room), token: await tokenFor(room, `${room}:nursery`, 'monitor'), dtx, capture, video: video && NAMES[room] })
   const call = (method, ...args) => page.evaluate(([name, values]) => window.nursery[name](...values), [method, args])
   if (!capture) await call('setLevel', level)
   return { call }
@@ -96,7 +127,16 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  writeFileSync(join(copy, 'public/index.html'), readFileSync(join(HERE, 'parent.html'), 'utf8').replace('SERVER', `http://localhost:${PORT}`))
+  if (['two-rooms-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
+    if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
+    rmSync(join(copy, 'public'), { recursive: true })
+    cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
+    const page = readFileSync(join(copy, 'public/index.html'), 'utf8')
+    const helper = readFileSync(join(HERE, 'page.js'), 'utf8').replace('SERVER', `http://localhost:${PORT}`).replace('START', check === 'held-notifications' ? '/' : '/monitor/').replace('ROOMS', JSON.stringify(Object.entries(NAMES).map(([id, displayName]) => ({ id, displayName }))))
+    writeFileSync(join(copy, 'public/index.html'), page.replace('<head>', () => `<head><script>${helper}</script>`))
+  } else {
+    writeFileSync(join(copy, 'public/index.html'), readFileSync(join(HERE, 'parent.html'), 'utf8').replace('SERVER', `http://localhost:${PORT}`))
+  }
   execFileSync('plutil', ['-replace', 'NSAppTransportSecurity', '-json', '{"NSAllowsLocalNetworking":true}', join(copy, 'Info.plist')])
   const devices = Object.values(JSON.parse(simctl('list', 'devices', '-j')).devices).flat()
   const found = devices.find(device => device.name === SIMULATOR)
@@ -111,53 +151,609 @@ const prepareApp = () => {
 const device = prepareApp()
 const shim = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'shim.dylib')
 cleanup.push(() => rmSync(join(shim, '..'), { recursive: true }))
-execFileSync('xcrun', ['--sdk', 'iphonesimulator', 'clang', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios15.0-simulator`, '-dynamiclib', '-fobjc-arc', '-framework', 'Foundation', '-framework', 'AVFAudio', join(HERE, 'shim.m'), '-o', shim])
+execFileSync('xcrun', ['--sdk', 'iphonesimulator', 'clang', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios15.0-simulator`, '-dynamiclib', '-fobjc-arc', '-framework', 'Foundation', '-framework', 'AVFAudio', '-framework', 'UserNotifications', join(HERE, 'shim.m'), '-o', shim])
 const dropFlag = join(shim, '../drop')
 /** Loses the audio packets on their way into the phone; everything stays connected. */
 const losePackets = lose => lose ? writeFileSync(dropFlag, '') : rmSync(dropFlag, { force: true })
 /** Loses everything the phone receives over UDP, like a network outage that spares signaling. */
 const cutNetwork = cut => cut ? writeFileSync(`${dropFlag}-udp`, '') : rmSync(`${dropFlag}-udp`, { force: true })
+/** The same for one room only: the phone gets nothing from its server. */
+const cutRoom = (room, cut) => cut ? writeFileSync(`${dropFlag}-udp-${portOf[room] + 1}`, '') : rmSync(`${dropFlag}-udp-${portOf[room] + 1}`, { force: true })
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
-const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag } })
+const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }) } })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
-const latest = () => statuses.at(-1)
-const until = async (test, timeout) => {
+const seen = room => room ? roomStatuses[room] : statuses
+const latest = room => seen(room).at(-1)
+const until = async (test, timeout, room) => {
   const from = Date.now()
-  for (; Date.now() - from < timeout; await wait(50)) if (latest() && test(latest())) return latest().at
+  for (; Date.now() - from < timeout; await wait(50)) if (latest(room) && test(latest(room))) return latest(room).at
   return null
 }
+/** What the shim wrote: notifications, and the alarm's sound. */
+const events = () => existsSync(`${dropFlag}-log`) ? readFileSync(`${dropFlag}-log`, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+/** The notifications that are up now, by id. */
+const notifications = () => {
+  const up = {}
+  for (const event of events()) {
+    if (event.removed) delete up[event.removed]
+    else if (event.posted && !event.later) up[event.posted] = event
+  }
+  return up
+}
+/** The process of one of this simulator's own iOS services; undefined if it isn't running. */
+const serviceNamed = name => {
+  const processes = execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n').map(line => line.trim().split(/\s+/))
+  const simulator = processes.find(([, , ...command]) => command.join(' ').includes('launchd_sim') && command.join(' ').includes(device))[0]
+  const found = processes.find(([, parent, ...command]) => parent === simulator && command.join(' ').includes(name))
+  return found && Number(found[0])
+}
+const alarmSounds = () => events().findLast(event => event.alarm)?.alarm === 'play'
 const results = []
 // Leave no LiveKit server behind on the port when interrupted.
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { for (const undo of cleanup.reverse()) await undo(); process.exit(1) })
 const expect = (what, ok, detail = '') => { results.push(ok); log(ok ? 'PASS' : 'FAIL', what, detail) }
-const hearing = async (what = 'hears the nursery') => {
-  const at = await until(status => status.nurseryPresent && !status.alerting, 120_000)
+const hearing = async (what = 'hears the nursery', room) => {
+  const at = await until(status => status.nurseryPresent && !status.alerting, 120_000, room)
   if (at === null) throw new Error(`never ${what}`)
   expect(what, true)
 }
 const screenshot = name => simctl('io', device, 'screenshot', join(process.env.SHOTS ?? tmpdir(), `alarm-${check}-${name}.png`))
 /** The alarm goes off `min` to `max` seconds after `from`. */
-const alarms = async (what, from, min, max) => {
-  const at = await until(status => status.alerting, GIVE_UP * 1000)
+const alarms = async (what, from, min, max, room) => {
+  const at = await until(status => status.alerting, GIVE_UP * 1000, room)
   const took = at === null ? null : (at - from) / 1000
-  expect(`${what}: alarm in ${min} to ${max} s`, took !== null && took >= min && took <= max, took === null ? `none after ${GIVE_UP} s, status ${JSON.stringify(latest())}` : `after ${took.toFixed(1)} s`)
+  expect(`${what}: alarm in ${min} to ${max} s`, took !== null && took >= min && took <= max, took === null ? `none after ${GIVE_UP} s, status ${JSON.stringify(latest(room))}` : `after ${took.toFixed(1)} s`)
   if (at !== null) screenshot('alarm')
 }
-const quiet = async (what, ms) => {
-  const from = statuses.length
+const quiet = async (what, ms, room) => {
+  const from = seen(room).length
   await wait(ms)
-  const seen = statuses.slice(from)
-  expect(`${what}: no alarm in ${seconds(ms)}`, !latest().alerting && !seen.some(status => status.alerting), `(${seen.filter(s => !s.nurseryPresent).length} moments not heard)`)
+  const since = seen(room).slice(from)
+  expect(`${what}: no alarm in ${seconds(ms)}`, !latest(room).alerting && !since.some(status => status.alerting), `(${since.filter(s => !s.nurseryPresent).length} moments not heard)`)
 }
-const clears = async (what, from) => {
-  const at = await until(status => !status.alerting && status.nurseryPresent, 20_000)
+const clears = async (what, from, room) => {
+  const at = await until(status => !status.alerting && status.nurseryPresent, 20_000, room)
   expect(`${what}: alarm clears`, at !== null, at === null ? '' : `after ${seconds(at - from)}`)
 }
 
+// Two rooms at once. Only the second is played, and on this Mac's speakers.
+const startNextTo = (nurseryId, muted) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName: NAMES[nurseryId], muted, alongside: true })
+const startBoth = async options => {
+  const nurseries = { [FIRST]: await openNursery(FIRST, options), [SECOND]: await openNursery(SECOND, options) }
+  startNextTo(FIRST, true)
+  startNextTo(SECOND, false)
+  await hearing('hears the first room', FIRST)
+  await hearing('hears the second room', SECOND)
+  await wait(10_000)
+  return nurseries
+}
+/** Whether a room was heard without a break since `from`. */
+const heardSince = (room, from) => latest(room).heard && !roomStatuses[room].some(status => status.at > from && (!status.heard || status.alerting))
+const undisturbed = (what, room, from) => expect(`${what}: ${NAMES[room]} heard without a break`, heardSince(room, from),
+  JSON.stringify(roomStatuses[room].filter(status => status.at > from).map(({ at, state, heard, alerting }) => ({ after: at - from, state, heard, alerting }))))
+const dropId = room => `riselight-monitor-drop-${room}`
+/** Exactly these rooms have an alarm up, each named, and it sounds if there are any. */
+const alarmsUp = async (what, ...rooms) => {
+  await wait(1000)
+  const up = notifications()
+  const drops = Object.keys(up).filter(id => id.startsWith('riselight-monitor-drop'))
+  const right = drops.length === rooms.length && rooms.every(room => up[dropId(room)]?.title === `${NAMES[room]}: monitor lost`)
+  expect(`${what}: ${rooms.length ? `alarm sounds, notification for ${rooms.map(room => NAMES[room]).join(' and ')}` : 'silent, no notification'}`,
+    right && alarmSounds() === rooms.length > 0, JSON.stringify(drops.map(id => `${up[id].title} | ${up[id].body}`)))
+}
+/** Alarms logged by the app, for when its web view is frozen. */
+const loggedAlarm = async (room, from, min, max, what) => {
+  let at = null
+  while (at === null && Date.now() - from < GIVE_UP * 1000) {
+    await wait(500)
+    if (notifications()[dropId(room)]) at = Date.now()
+  }
+  const took = (at - from) / 1000
+  expect(`${what}: alarm in ${min} to ${max} s`, at !== null && took >= min && took <= max, at === null ? 'none' : `after about ${took.toFixed(1)} s`)
+}
+
+/** The app says of each of these that nothing listens to it. */
+const saysStopped = async (what, ...rooms) => {
+  for (const room of rooms) {
+    const at = await until(status => status.state === 'stopped', 3000, room)
+    expect(`${what}: ${NAMES[room]} is reported as stopped`, at !== null && !latest(room).heard && !latest(room).alerting, JSON.stringify(latest(room)))
+  }
+}
+
+/** The real page shows this. */
+const shows = async (what, test, timeout = 60_000) => {
+  const from = Date.now()
+  while (!(pages.length && test(pages.at(-1))) && Date.now() - from < timeout) await wait(100)
+  const now = pages.at(-1)
+  const ok = Boolean(now && test(now))
+  expect(what, ok, `after ${seconds(Date.now() - from)}${ok ? '' : `: ${JSON.stringify(now)}`}`)
+}
+const tap = label => command('tap', label)
+
 const CHECKS = {
+  async 'two-rooms'() {
+    const nursery = await startBoth()
+    let from = Date.now()
+    await wait(45_000)
+    undisturbed('muted here', FIRST, from)
+    undisturbed('played here', SECOND, from)
+    await alarmsUp('both fine')
+
+    log('the microphone in the first room, which is muted here, dies')
+    await nursery[FIRST].call('setLevel', null)
+    from = Date.now()
+    await alarms('first room dead', from, 36, 48, FIRST)
+    expect('says that its microphone is silent', latest(FIRST).microphoneSilent && !latest(FIRST).heard && latest(FIRST).lostSince > 0)
+    undisturbed('the other alarms', SECOND, from)
+    await alarmsUp('first room dead', FIRST)
+
+    log('the second room stops sending while the alarm is on')
+    await nursery[SECOND].call('setSending', false)
+    await alarms('second room dead too', Date.now(), 28, 38, SECOND)
+    await alarmsUp('both dead', FIRST, SECOND)
+
+    await nursery[FIRST].call('setLevel', QUIET)
+    from = Date.now()
+    await clears('first room back', from, FIRST)
+    await wait(1000)
+    from = Date.now()
+    await wait(30_000)
+    expect('the second room still alarms', latest(SECOND).alerting)
+    undisturbed('the second room rejoins', FIRST, from)
+    await alarmsUp('first room back', SECOND)
+    expect('rejoined the second room only', joinsOf[FIRST] === 1 && joinsOf[SECOND] > 1, JSON.stringify(Object.values(joinsOf)))
+    await nursery[SECOND].call('setSending', true)
+    await clears('second room back', Date.now(), SECOND)
+    await alarmsUp('both back')
+
+    await wait(5000)
+    from = Date.now()
+    command('setMuted', { nurseryId: FIRST, muted: false })
+    command('setMuted', { nurseryId: SECOND, muted: true })
+    await wait(15_000)
+    expect('hearing the other room instead', !latest(FIRST).muted && latest(SECOND).muted)
+    expect('changes nothing about what is checked', [FIRST, SECOND].every(room => roomStatuses[room].filter(status => status.at > from).every(status => status.heard)))
+
+    removed = SECOND
+    from = Date.now()
+    command('recheck', { nurseryId: SECOND })
+    const gone = await until(status => status.nurseryRemoved, 10_000, SECOND)
+    expect('second room removed from the family: it stops', gone !== null && !latest(SECOND).alerting)
+    await wait(45_000)
+    undisturbed('the other was removed', FIRST, from)
+    const note = notifications()[`riselight-monitor-nursery-removed-${SECOND}`]
+    expect('says which was removed and which goes on', note?.title === 'Second room was removed' && note.body.includes('still listening to First room'), note?.body)
+    const stopped = events().findLast(event => event.posted === 'riselight-monitor-stopped')
+    expect('the warning for a stopped app names only what is left', stopped?.title === 'First room: monitor stopped', stopped?.title)
+    await nursery[FIRST].call('setSending', false)
+    await alarms('the room that is left dies', Date.now(), 28, 38, FIRST)
+    await alarmsUp('the room that is left dies', FIRST)
+  },
+  // Leaving one of two, going back to one, and rooms that never came on.
+  async 'two-rooms-changes'() {
+    const nursery = await startBoth()
+    let from = Date.now()
+    command('stop', { nurseryId: SECOND })
+    await saysStopped('closed', SECOND)
+    await nursery[SECOND].call('setLevel', null)
+    await wait(50_000)
+    undisturbed('second room closed here', FIRST, from)
+    await alarmsUp('no alarm for a room that was closed')
+    from = Date.now()
+    startNextTo(SECOND, true)
+    await alarms('a room opened with a dead microphone', from, 28, 45, SECOND)
+    undisturbed('a room joins it', FIRST, from)
+    command('stop', { nurseryId: SECOND })
+    await alarmsUp('closing the room that alarms')
+    await nursery[SECOND].call('stop')
+    from = Date.now()
+    startNextTo(SECOND, true)
+    await until(status => !status.alerting, 5000, SECOND)
+    await alarms('a room that is off', from, 28, 40, SECOND)
+    undisturbed('the other is off', FIRST, from)
+    await alarmsUp('a room that is off', SECOND)
+    log('back to one room')
+    start(FIRST, 'First room')
+    await saysStopped('one room takes over', FIRST, SECOND)
+    await until(status => status.nurseryId === FIRST && status.nurseryPresent, 20_000)
+    await alarmsUp('one room again')
+    await quiet('one room again', 45_000)
+    const one = latest()
+    expect('reports as one room always did', one.alongside === undefined && one.heard === undefined && one.nurseryPresent, JSON.stringify(one))
+    await nursery[FIRST].call('setSending', false)
+    await alarms('one room again, lost', Date.now(), 28, 38)
+    const drops = Object.keys(notifications()).filter(id => id.startsWith('riselight-monitor-drop'))
+    expect('with its own notification', drops.length === 1 && drops[0] === 'riselight-monitor-drop', drops.join())
+    startNextTo(FIRST, true)
+    startNextTo(SECOND, true)
+    for (const room of [FIRST, SECOND]) await until(status => status.state !== 'stopped', 5000, room)
+    command('stop', {})
+    await saysStopped('everything stops', FIRST, SECOND)
+    await alarmsUp('everything stops')
+  },
+  // What the rooms share: the network, the engine and calls.
+  async 'two-rooms-shared'() {
+    const nursery = await startBoth()
+    let from = Date.now()
+    cutNetwork(true)
+    log('no network for 45 s')
+    await alarms('no network', from, 28, 38, FIRST)
+    await alarms('no network', from, 28, 38, SECOND)
+    await alarmsUp('no network', FIRST, SECOND)
+    await wait(45_000 - (Date.now() - from))
+    cutNetwork(false)
+    from = Date.now()
+    for (const room of [FIRST, SECOND]) {
+      const back = await until(status => status.heard && !status.alerting, 90_000, room)
+      expect(`${NAMES[room]} returns by itself`, back !== null, back === null ? '' : `after ${seconds(back - from)}`)
+    }
+    await alarmsUp('network back')
+
+    await wait(20_000)
+    from = Date.now()
+    writeFileSync(`${dropFlag}-engine`, '')
+    log('the audio engine stops')
+    await until(status => !status.heard, 5000, FIRST)
+    for (const room of [FIRST, SECOND]) {
+      const back = await until(status => status.heard, 25_000, room)
+      expect(`${NAMES[room]} plays again after the engine stopped`, back !== null && !roomStatuses[room].some(status => status.at > from && status.alerting), back === null ? JSON.stringify(latest(room)) : `after ${seconds(back - from)}`)
+    }
+    const stops = () => events().filter(event => event.engine).length
+    expect('the engine did stop', stops() > 0)
+
+    // Long enough for the engine to count as steady again.
+    await wait(70_000)
+    cutRoom(SECOND, true)
+    const cut = Date.now()
+    await until(status => status.state === 'reconnecting', 25_000, SECOND)
+    log('the engine stops while the second room is', latest(SECOND).state)
+    const before = stops()
+    writeFileSync(`${dropFlag}-engine`, '')
+    from = Date.now()
+    await until(status => !status.heard, 5000, FIRST)
+    const again = await until(status => status.heard, 25_000, FIRST)
+    expect('First room plays again, whatever the other does', stops() > before && again !== null && !roomStatuses[FIRST].some(status => status.at > from && status.alerting), again === null ? JSON.stringify(latest(FIRST)) : `after ${seconds(again - from)}`)
+    await alarms('the other stays lost', cut, 28, 38, SECOND)
+    cutRoom(SECOND, false)
+    expect('and returns by itself', await until(status => status.heard && !status.alerting, 90_000, SECOND) !== null)
+    // Steady, so that these gaps don't count towards the next alarm.
+    await wait(15_000)
+
+    phoneCall(true)
+    await wait(1000)
+    from = Date.now()
+    await wait(25_000)
+    const wrong = room => roomStatuses[room].some(status => status.at > from && status.microphoneSilent)
+    expect('a call says nothing about the microphones', !wrong(FIRST) && !wrong(SECOND) && !latest(FIRST).heard, JSON.stringify([latest(FIRST), latest(SECOND)]))
+    phoneCall(false)
+    for (const room of [FIRST, SECOND]) await until(status => status.heard, 25_000, room)
+    await wait(12_000)
+    expect('nor does its end', !wrong(FIRST) && !wrong(SECOND) && latest(FIRST).heard && latest(SECOND).heard)
+
+    await wait(10_000)
+    phoneCall(true)
+    await wait(1000)
+    from = Date.now()
+    const paused = events().findLast(event => event.posted === 'riselight-monitor-paused')
+    expect('a call: names both rooms', paused?.title === 'First room and Second room: audio paused', paused?.title)
+    losePackets(true)
+    await wait(60_000)
+    expect('nothing arrives during a call: no alarm', ![FIRST, SECOND].some(room => roomStatuses[room].some(status => status.at > from && status.alerting)))
+    phoneCall(false)
+    from = Date.now()
+    await alarms('still nothing after the call', from, 28, 38, FIRST)
+    await alarms('still nothing after the call', from, 28, 38, SECOND)
+    losePackets(false)
+    await clears('sound again', Date.now(), FIRST)
+    await clears('sound again', Date.now(), SECOND)
+
+    // Long enough for the gaps so far not to count.
+    await wait(15_000)
+    await nursery[FIRST].call('setMuted', true)
+    from = Date.now()
+    await alarms('microphone switched off in the first room', from, 28, 38, FIRST)
+    undisturbed('the other switched its microphone off', SECOND, from + 1000)
+  },
+  // The app in the background, as with the phone locked, and Background sound off.
+  async 'two-rooms-background'() {
+    command('setBackgroundAudio', { enabled: true })
+    const nursery = await startBoth()
+    simctl('launch', device, 'com.apple.Preferences')
+    log('app in the background')
+    await wait(60_000)
+    await alarmsUp('both fine in the background')
+    await nursery[SECOND].call('setLevel', null)
+    await loggedAlarm(SECOND, Date.now(), 36, 48, 'second room dies in the background')
+    await alarmsUp('one dead in the background', SECOND)
+    await nursery[FIRST].call('setSending', false)
+    await loggedAlarm(FIRST, Date.now(), 28, 38, 'first room too')
+    await alarmsUp('both dead in the background', FIRST, SECOND)
+    await nursery[SECOND].call('setLevel', LIVE)
+    await wait(8000)
+    await alarmsUp('second room back in the background', FIRST)
+    await nursery[FIRST].call('setSending', true)
+    await wait(15_000)
+    await alarmsUp('both back in the background')
+    launch()
+    await wait(3000)
+    expect('both heard on return', latest(FIRST).heard && latest(SECOND).heard)
+
+    command('setBackgroundAudio', { enabled: false })
+    await wait(1000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(3000)
+    const paused = notifications()['riselight-monitor-suspended']
+    expect('Background sound off: names both rooms', paused?.title === 'First room and Second room: monitor paused', paused?.title)
+    await nursery[SECOND].call('setLevel', null)
+    await wait(45_000)
+    await alarmsUp('Background sound off: silent while away')
+    launch()
+    const from = Date.now()
+    await wait(1500)
+    await alarms('second room lost while away', from, 28, 45, SECOND)
+    expect('the first room is heard again', latest(FIRST).heard && !roomStatuses[FIRST].some(status => status.at > from && status.alerting))
+    await alarmsUp('second room lost while away', SECOND)
+  },
+  // The real monitor page on top of the real native audio.
+  async 'two-rooms-page'() {
+    const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
+    await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room')
+    await shows('with moving pictures', page => page.rooms.every(room => room.status === 'Live'), 20_000)
+    await wait(2000)
+    screenshot('both')
+    tap('Second room')
+    await shows('hears one of them', page => page.summary === 'Hearing Second room only')
+    await nursery[FIRST].call('setLevel', null)
+    await shows('the muted room dies: it says so', page => page.rooms[0].status === 'Microphone is silent', 20_000)
+    await shows('and warns by name', page => /^First room: no sound since/.test(page.rooms[0].alert ?? ''))
+    await alarmsUp('the muted room is dead', FIRST)
+    expect('the other is untouched', pages.at(-1).rooms[1].alert === null && pages.at(-1).summary === 'Hearing Second room only', JSON.stringify(pages.at(-1)))
+    screenshot('one-lost')
+    await nursery[FIRST].call('setLevel', LIVE)
+    await shows('it is back', page => page.rooms[0].alert === null)
+    tap('Both')
+    await shows('hears both again', page => page.summary === 'Hearing First room and Second room')
+    // The phone can't delete its secret, so it stays in the family.
+    command('failKeychain', true)
+    tap('Leave this family')
+    await wait(1000)
+    const joined = joins
+    tap('Leave')
+    await shows('leaving fails, and says so', page => page.text.includes('Could not leave this family'))
+    await shows('both rooms start again', page => joins >= joined + 2 && page.summary === 'Hearing First room and Second room' && page.rooms.every(room => !room.alert), 20_000)
+    screenshot('could-not-leave')
+    tap('Cancel')
+    await nursery[FIRST].call('setSending', false)
+    await nursery[SECOND].call('setSending', false)
+    await wait(42_000)
+    await alarmsUp('both lost after that', FIRST, SECOND)
+    await nursery[FIRST].call('setSending', true)
+    await nursery[SECOND].call('setSending', true)
+    await shows('both back', page => page.summary === 'Hearing First room and Second room' && page.rooms.every(room => !room.alert), 130_000)
+
+    removed = SECOND
+    await shows('a removed room says so', page => page.rooms[1]?.alert?.includes('Second room was removed'), 45_000)
+    expect('and the other goes on', pages.at(-1).summary.includes('Hearing First room'), pages.at(-1).summary)
+    screenshot('removed')
+    tap('OK, show one room')
+    await shows('one room', page => page.rooms.length === 0 && page.text.includes('Live'))
+    await wait(3000)
+    screenshot('one')
+    await nursery[FIRST].call('setSending', false)
+    await wait(40_000)
+    const drops = Object.keys(notifications()).filter(id => id.startsWith('riselight-monitor-drop'))
+    expect('and its alarm works', alarmSounds() && drops.join() === 'riselight-monitor-drop', drops.join())
+  },
+  // Nurseries whose camera fails go on with the sound alone.
+  async 'sound-only'() {
+    const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND, { video: true }) }
+    const silent = async what => {
+      await alarmsUp(what)
+      expect(`${what}: never alarmed, never rejoined`, !alarmLog() && !events().some(event => event.alarm === 'play') && joinsOf[FIRST] === joined, `${alarmLog()} ${joinsOf[FIRST]} joins`)
+    }
+    await nursery[FIRST].call('say', 'camera')
+    const works = "Its camera isn't working, but its microphone is."
+    await shows('one without a camera: says so, and both are heard', page => page.rooms[0]?.status === 'Camera failed' && page.rooms[0].sound === 'Sound on' &&
+      page.rooms[1].status === 'Live' && page.summary === 'Hearing First room and Second room' && page.text.includes(works))
+    let joined = joinsOf[FIRST]
+    await wait(2000)
+    screenshot('two')
+    await wait(60_000)
+    await silent('two rooms, a minute of sound only')
+    await nursery[FIRST].call('say', 'camera-blocked')
+    await shows('a refused camera', page => page.rooms[0].status === 'Camera blocked' && page.rooms[0].sound === 'Sound on' && page.text.includes('Its camera is blocked, but its microphone is working.'), 10_000)
+    await nursery[SECOND].call('showPicture', null)
+    await nursery[SECOND].call('say', 'camera')
+    await shows('the other loses its camera too', page => page.rooms[1].status === 'Camera failed' && page.summary === 'Hearing First room and Second room', 10_000)
+    await nursery[FIRST].call('showPicture', NAMES[FIRST])
+    await nursery[FIRST].call('say', null)
+    await shows('a camera comes back', page => page.rooms[0].status === 'Live', 20_000)
+    await nursery[FIRST].call('showPicture', null)
+    await nursery[FIRST].call('say', 'camera')
+    await shows('and fails again', page => page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'Sound on', 10_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(60_000)
+    await silent('a minute in the background')
+    simctl('launch', device, BUNDLE)
+    await wait(5000)
+
+    const lost = "Its camera isn't working, and no sound arrives either."
+    let before = pages.length
+    await nursery[FIRST].call('setLevel', QUIET)
+    await wait(20_000)
+    await nursery[FIRST].call('setSending', false)
+    await wait(4000)
+    await nursery[FIRST].call('setSending', true)
+    await wait(10_000)
+    expect('a quiet room and a short gap leave the words alone', pages.slice(before).every(page => page.text.includes(works) && !page.text.includes(lost)))
+    await nursery[FIRST].call('setSending', false)
+    let from = Date.now()
+    await shows('its sound stops too: the words say so before the alarm', page => page.text.includes(lost) && page.rooms[0].alert === null, 15_000)
+    await wait(42_000 - (Date.now() - from))
+    await alarmsUp('its sound stops too', FIRST)
+    await shows('and the words say so', page => /^First room: no sound since/.test(page.rooms[0].alert ?? '') && page.text.includes(lost) && page.rooms[1].alert === null, 5000)
+    screenshot('two-lost')
+    await nursery[FIRST].call('setSending', true)
+    await shows('it is back', page => page.rooms[0].alert === null && page.text.includes(works), 60_000)
+
+    tap('One room')
+    await shows('one room, sound only', page => page.rooms.length === 0 && page.text.includes('No picture from First room') && page.text.includes(works) && !/audio/i.test(page.text.replace(/camera and microphone/gi, '')), 20_000)
+    const plays = events().filter(event => event.alarm === 'play').length
+    joined = joinsOf[FIRST]
+    await wait(2000)
+    screenshot('one')
+    await wait(60_000)
+    await alarmsUp('a minute of one room')
+    expect('one room: never alarmed, never rejoined', events().filter(event => event.alarm === 'play').length === plays && joinsOf[FIRST] === joined)
+    await nursery[FIRST].call('setSending', false)
+    from = Date.now()
+    await shows('one room, its sound stops: the words say so before the alarm', page => page.text.includes(lost) && !/audio lost/i.test(page.text), 15_000)
+    await wait(42_000 - (Date.now() - from))
+    expect('one room, its sound stops: alarm', alarmSounds() && Boolean(notifications()['riselight-monitor-drop']))
+    await shows('and the words say so', page => /audio lost/i.test(page.text) && page.text.includes(lost), 5000)
+  },
+  // iOS's notification service answers nothing, as it may for a minute after the
+  // phone started, while the app is opened and the rooms are silent.
+  async 'held-notifications'() {
+    const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
+    command('open', '/monitor/')
+    await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room')
+    const service = serviceNamed('usernotificationsd')
+    const hold = on => process.kill(service, on ? 'SIGSTOP' : 'SIGCONT')
+    cleanup.push(() => { try { hold(false) } catch {} })
+    const reopen = async (what, ready, ...drops) => {
+      simctl('terminate', device, BUNDLE)
+      for (const room of [FIRST, SECOND]) await nursery[room].call('setSending', false)
+      hold(true)
+      const seen = events().length
+      const plays = () => events().slice(seen).some(event => event.alarm === 'play')
+      pages.length = 0
+      joins = 0
+      launch()
+      const from = Date.now()
+      await shows(`${what}, service held: the app opens`, page => page.text !== '', 15_000)
+      command('open', '/monitor/')
+      await shows(`${what}: the monitor starts`, page => ready(page) && joins > 0, 10_000)
+      const monitoring = Date.now()
+      while (!plays() && Date.now() - from < GIVE_UP * 1000) await wait(100)
+      const took = (Date.now() - monitoring) / 1000
+      expect(`${what}: the alarm sounds in 28 to 38 s`, plays() && took >= 24 && took <= 38, `after ${took.toFixed(1)} s`)
+      screenshot(drops.length > 1 ? 'two' : 'one')
+      // Notifications aren't kept while the app is on screen.
+      simctl('launch', device, 'com.apple.Preferences')
+      await wait(Math.max(5000, 60_000 - (Date.now() - from)))
+      expect(`${what}: the service said nothing all along`, !events().slice(seen).some(event => event.delivered))
+      hold(false)
+      await wait(10_000)
+      const up = events().slice(seen).findLast(event => event.delivered)?.delivered ?? []
+      expect(`${what}, service back: the alarm's notification is up, not taken down by the older clear`, drops.every(id => up.includes(id)), JSON.stringify(up))
+      const order = events().slice(seen).filter(event => drops.includes(event.posted) || drops.includes(event.removed)).map(event => event.posted ? 'posted' : 'removed')
+      expect(`${what}: nothing after the alarm took it down`, order.at(-1) === 'posted', order.join())
+      for (const room of [FIRST, SECOND]) await nursery[room].call('setSending', true)
+      simctl('launch', device, BUNDLE)
+    }
+    await reopen('two rooms', page => page.rooms.length === 2, dropId(FIRST), dropId(SECOND))
+    await shows('both back', page => page.summary === 'Hearing First room and Second room', 130_000)
+    command('tap', 'One room')
+    await shows('one room', page => page.rooms.length === 0 && page.text.includes('See both rooms'), 20_000)
+    await wait(5000)
+    await reopen('one room', page => page.text.includes('See both rooms'), 'riselight-monitor-drop')
+  },
+  // The parent stops listening during an alarm, while iOS's notification service
+  // answers nothing: the warning must not stay. Without a second go it did in
+  // about two of three tries, hence four.
+  async 'held-stop'() {
+    const nursery = await openNursery(FIRST)
+    await openNursery(SECOND)
+    const service = serviceNamed('usernotificationsd')
+    const hold = on => process.kill(service, on ? 'SIGSTOP' : 'SIGCONT')
+    cleanup.push(() => { try { hold(false) } catch {} })
+    for (let time = 1; time <= 4; time++) {
+      await shows(`${time}: both heard`, page => page.summary === 'Hearing First room and Second room')
+      await wait(5000)
+      const seen = events().length
+      const since = () => events().slice(seen)
+      hold(true)
+      await nursery.call('setSending', false)
+      for (const from = Date.now(); !since().some(event => event.alarm === 'play') && Date.now() - from < GIVE_UP * 1000;) await wait(100)
+      await wait(3000)
+      command('stop', {})
+      await wait(3000)
+      hold(false)
+      await wait(10_000)
+      const up = since().findLast(event => event.delivered)?.delivered
+      expect(`${time}: stopped during the alarm, service held: no warning stays`, since().some(event => event.posted === dropId(FIRST)) && up && !up.includes(dropId(FIRST)), JSON.stringify(up))
+      await nursery.call('setSending', true)
+      simctl('terminate', device, BUNDLE)
+      pages.length = 0
+      launch()
+    }
+  },
+  // Another site can't be shown inside the app's page; its links open in Safari.
+  async 'frames'() {
+    await openNursery(FIRST)
+    await openNursery(SECOND)
+    await shows('both heard', page => page.summary === 'Hearing First room and Second room')
+    const site = `http://localhost:${PORT}/outside`
+    command('frame', `${site}?frame`)
+    command('frame', 'data:text/html,other')
+    command('frame', '/icons/icon-192.png')
+    await wait(6000)
+    const shown = asked => frames.find(frame => frame.asked === asked)?.shows
+    expect("another site's frame is refused", !outside.length && shown(`${site}?frame`) === 'about:blank', JSON.stringify([outside, frames]))
+    expect('and so is a made-up one', shown('data:text/html,other') === 'about:blank', shown('data:text/html,other'))
+    expect("the app's own frame isn't", shown('/icons/icon-192.png')?.endsWith('://localhost/icons/icon-192.png'), shown('/icons/icon-192.png'))
+    command('link', `${site}?link`)
+    await wait(8000)
+    expect('a link opens in Safari', outside.some(({ what, safari }) => what === 'link' && safari) && outside.every(({ safari }) => safari), JSON.stringify(outside))
+    simctl('launch', device, BUNDLE)
+    pages.length = 0
+    await shows("the app's page is still there, both heard", page => page.summary === 'Hearing First room and Second room')
+    command('open', '/join/')
+    await shows('the page for invitations opens', page => page.path.startsWith('/join') && page.text !== '', 15_000)
+  },
+  // Safari's check for fraudulent websites answers nothing, as it may for minutes
+  // on a new device. WebKit then holds back every prompt(), and Capacitor's
+  // first script begins with one.
+  async 'held-website-check'() {
+    await openNursery(FIRST)
+    await openNursery(SECOND)
+    await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room', 180_000)
+    simctl('terminate', device, BUNDLE)
+    const held = new Set()
+    cleanup.push(() => { for (const service of held) try { process.kill(service, 'SIGCONT') } catch {} })
+    const hold = () => {
+      const service = serviceNamed('Safari.SafeBrowsing.Service')
+      if (service && !held.has(service)) { process.kill(service, 'SIGSTOP'); held.add(service) }
+    }
+    hold()
+    pages.length = 0
+    launch()
+    const from = Date.now()
+    while (Date.now() - from < 30_000 && !pages.length) { hold(); await wait(20) }
+    expect('service held: the app opens within 10 s', pages.length > 0 && Date.now() - from < 10_000, `${pages.length ? `after ${((Date.now() - from) / 1000).toFixed(1)} s` : 'not in 30 s'}, ${held.size ? 'service held' : 'the service was never asked'}`)
+    await shows('and both rooms are heard', page => page.summary === 'Hearing First room and Second room', 30_000)
+  },
+  async 'two-rooms-quiet'() {
+    const nursery = await startBoth({ dtx: Boolean(process.env.DTX), level: -20 })
+    await nursery[FIRST].call('setLevel', QUIET)
+    await nursery[SECOND].call('setLevel', QUIET)
+    const total = Number(minutes) * 60_000
+    const from = Date.now()
+    await wait(total / 2)
+    undisturbed(`${minutes / 2} minutes, app open`, FIRST, from)
+    undisturbed(`${minutes / 2} minutes, app open`, SECOND, from)
+    simctl('launch', device, 'com.apple.Preferences')
+    log('app in the background')
+    await wait(total / 2)
+    expect(`${minutes / 2} minutes in the background: no alarm in either room`, !alarmLog() && !events().some(event => event.alarm === 'play'), alarmLog())
+    await nursery[SECOND].call('setSending', false)
+    await loggedAlarm(SECOND, Date.now(), 28, 38, 'and the alarm still works')
+    await alarmsUp('one lost at the end', SECOND)
+  },
   async 'no-packets'() {
     await openNursery(ROOMS.first)
     start()
