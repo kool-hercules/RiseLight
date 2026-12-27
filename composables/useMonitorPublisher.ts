@@ -101,6 +101,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     open: kind => openFresh(kind, sharedAnswered),
     opening: () => readySession(),
     mayReopen: kind => canOpenQuietly(kind),
+    opens: kind => opens(kind),
     silenced: (kind, silent) => { if (silent) silenced.add(kind); else silenced.delete(kind) },
     allOff: () => {
       // After leaving the page, another publisher may have opened them again.
@@ -389,9 +390,22 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   /** What LiveKit sends and the system gives nothing for. */
   const deadKinds = (): CaptureKind[] => (['audio', 'video'] as const).filter(kind =>
     (kind === 'audio' && unsent.value) || (interrupted.value !== null && (kind === 'audio' ? audioTrack : videoTrack)?.mediaStreamTrack?.muted))
+  // While a call or another app has it, letting go of what is there would cost
+  // the picture too, and what the system may yet give back.
+  const opens = async (kind: CaptureKind): Promise<boolean> => {
+    const failedBefore = failures.has(kind)
+    try {
+      (await openFresh(kind, () => undefined)).stop()
+      return true
+    } catch {
+      // The one that is on may yet work again, and what is known of it stays.
+      if (!failedBefore) failures.delete(kind)
+      return false
+    }
+  }
   /** Closes them, for whoever sends next to open afresh. */
-  const closeDead = async (): Promise<void> => {
-    for (const kind of deadKinds()) {
+  const closeDead = async (kinds: CaptureKind[]): Promise<void> => {
+    for (const kind of kinds) {
       if (direct) owner.renew(kind)
       else await stopPublishingNow(false, kind)
     }
@@ -399,6 +413,19 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     interrupted.value = null
     mutedChecks = 0
     lastSent = null
+  }
+  /** Opens afresh those that do open. The other device goes on either way. */
+  const reopenDead = async (): Promise<void> => {
+    const dead = (): CaptureKind[] => [...new Set([...deadKinds(), ...silenced])].filter(kind => !direct || owner.inUse(kind))
+    const ready: CaptureKind[] = []
+    for (const kind of dead()) if (await opens(kind)) ready.push(kind)
+    // Some may have come back meanwhile.
+    const closing = dead().filter(kind => ready.includes(kind))
+    if (!closing.length) return
+    // Until it runs again, even if the parent leaves first.
+    for (const kind of closing) if (deadKinds().includes(kind)) failures.add(kind)
+    await closeDead(closing)
+    await syncPublishingNow()
   }
   // Nobody may be there to tap Try. Only where no question can come up, and
   // less and less often while it changes nothing.
@@ -417,13 +444,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (direct || now < repairAt) return
     if (!(await Promise.all(deadKinds().map(kind => canOpenQuietly(kind)))).every(Boolean)) return
     repairAt = now + Math.min(LONGEST_REPAIR_MS, FIRST_REPAIR_MS * 2 ** repairs++)
-    await serial(async () => {
-      if (!deadKinds().length) return
-      // Until it runs again, even if the parent leaves first.
-      for (const kind of deadKinds()) failures.add(kind)
-      await closeDead()
-      await syncPublishingNow()
-    })
+    await serial(reopenDead)
   }
   const tellWatching = (): void => {
     void checkSent().then(repairDead).catch(() => undefined)
@@ -942,10 +963,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const allowCapture = (): Promise<void> => {
     owner.askAgain()
     // Somebody is here to answer now.
-    for (const kind of [...silenced]) owner.renew(kind)
     forgetRequests()
     // checkBoth() leaves alone what seems to be running.
-    if (deadKinds().length) void serial(closeDead).catch(() => undefined)
+    void serial(reopenDead).catch(() => undefined)
     return checkBoth(2)
   }
 

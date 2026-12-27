@@ -9,7 +9,7 @@ import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, listenContextPlays, quietListenContext, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
-import { peakAtHome, type SoundReceived } from '../utils/soundEvidence'
+import { roomPeak, type SoundReceived } from '../utils/soundEvidence'
 import {
   createListenGraph,
   nativeBoostGain,
@@ -848,10 +848,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       // Measured in our own graph: WebRTC's figures read zero in Chrome while
       // the element is muted, which it always is next to the graph.
       const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
-      if (!homeStreaming.value) return { bytes, peak }
+      if (!homeStreaming.value) return { bytes, peak: roomPeak(peak, null) }
       const said = source?.microphoneLevel?.() ?? null
       noteOutput(peak, said)
-      return { bytes, peak: peakAtHome(peak, said) }
+      return { bytes, peak: roomPeak(peak, said) }
     }
   }
 }

@@ -12,18 +12,19 @@ export const MICROPHONE_WINDOW_MS = 10_000
 export const WARN_AFTER_MS = 30_000
 /**
  * The peak (1 is full scale) a live microphone exceeds even in a silent room.
- * Sound arrives as 16-bit samples: a dead microphone decodes to exact zeros in
- * Chromium and WebKit, and noise at -88 dBFS, like an iPad's in a silent room
+ * Sound arrives as 16-bit samples: a dead microphone decodes to exact zeros, or
+ * to what roomPeak() makes zeros, and noise at -88 dBFS, like an iPad's in a silent room
  * without automatic gain, peaks at several steps of 1/32767.
  */
 export const MICROPHONE_FLOOR = 0.5 / 32767
 
 /**
- * The peak of a room on the home Wi-Fi. Encoded, the zeros of a dead microphone
- * come out as a constant 1/32767, which would pass for a very quiet room, so
- * what the iPad `said` of its microphone counts for more than what was decoded.
+ * The peak of a room. Encoded, the zeros of a dead microphone may come out as a
+ * constant 1/32767 (from Safari on the iPad), which would pass for a very quiet
+ * room. What the iPad `said` of its microphone, which it does only on the home
+ * Wi-Fi, counts for more than what was decoded.
  */
-export const peakAtHome = (decoded: number | null, said: number | null): number | null => {
+export const roomPeak = (decoded: number | null, said: number | null): number | null => {
   if (said !== null) return said > 0 ? 1 : 0
   return decoded !== null && decoded < 1.5 / 32767 ? 0 : decoded
 }

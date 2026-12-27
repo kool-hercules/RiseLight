@@ -25,6 +25,8 @@ export interface CaptureOptions {
   opening?(): Promise<void>
   /** Whether opening this device again by itself is sure not to put a question on the screen. */
   mayReopen(kind: CaptureKind): Promise<boolean>
+  /** Opens it for a moment, beside the one that gives nothing, to see whether it would open again. */
+  opens?(kind: CaptureKind): Promise<boolean>
   /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it was found to work. Turning it off changes neither. */
   silenced?(kind: CaptureKind, silent: boolean): void
   /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
@@ -141,7 +143,12 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       const { count, notBefore } = repairs[kind]
       if (Date.now() < notBefore) return
       repairs[kind] = { count: count + 1, notBefore: Date.now() + Math.min(LONGEST_REPAIR_WAIT_MS, FIRST_REPAIR_WAIT_MS * 2 ** count) }
-      stopForEveryone(kind, device)
+      // Another app may still have it. Then the one that is on is all there is.
+      if (options.opens && !await options.opens(kind)) {
+        if (devices.get(kind) === device) say(false)
+        return
+      }
+      if (inPlace()) stopForEveryone(kind, device)
     }
     // A call, or another app, can take a device away and leave it live but
     // silent for good. LiveKit repairs that only for a device it owns, and
