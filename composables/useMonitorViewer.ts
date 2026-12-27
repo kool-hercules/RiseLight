@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
+import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
 import type { MediaTokenResponse } from '../types/monitor'
@@ -528,17 +529,21 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     const wasWatching = state.value !== 'disabled'
     disconnect()
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
+    let moved: AlreadyInFamilyError | null = null
     try {
       await credentials.clear()
     } catch (cause) {
+      if (cause instanceof AlreadyInFamilyError) moved = cause
       // The secret is still stored, so this device is still in the family:
       // go back to watching (native audio included) if it was, and let the
       // caller say that leaving failed.
-      nativeStarted = false
-      nativeStatus.value = null
-      nativeError.value = null
-      if (wasWatching) void connect()
-      throw cause
+      if (!moved) {
+        nativeStarted = false
+        nativeStatus.value = null
+        nativeError.value = null
+        if (wasWatching) void connect()
+        throw cause
+      }
     }
     state.value = 'disabled'
     connectionError.value = null
@@ -555,7 +560,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nurseryCount.value = 1
     nurseryUnavailable.value = false
     removedNursery.value = null
-    nurseries.forget()
+    nurseries.forget(moved !== null)
+    // Nothing was left: another tab had put this device in another family.
+    if (moved) throw moved
   }
 
   const pictureWanted = (): boolean => document.visibilityState === 'visible'

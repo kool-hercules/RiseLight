@@ -18,6 +18,7 @@ import NurserySection from '../components/settings/NurserySection.vue'
 import PeopleSection from '../components/settings/PeopleSection.vue'
 import PairingSlot from '../components/settings/PairingSlot.vue'
 import { useNurseryIdentity } from '../composables/useNurseryIdentity'
+import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { MonitorApiError } from '../utils/monitorApi'
 import { DECISION_CONFIRMATION_MS } from '../utils/pairingSlot'
 
@@ -34,7 +35,7 @@ const family = {
   busy: ref(false),
   error: ref<string | null>(null),
   loadCredential: vi.fn(async () => undefined),
-  initialize: vi.fn(async () => undefined),
+  initialize: vi.fn(async () => true),
   refresh: vi.fn(async () => undefined),
   makeInvite: vi.fn(async () => undefined),
   decide: vi.fn(async (_id: string, _action: string, _code?: string): Promise<boolean | void> => undefined),
@@ -123,6 +124,11 @@ describe('NurserySection', () => {
     const show = () => mount(NurserySection, {
       props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
     })
+    const setUpNew = async (wrapper: ReturnType<typeof show>) => {
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      await buttonNamed(wrapper, 'No, this is our first nursery')!.trigger('click')
+      await flushPromises()
+    }
     const nursery = family.credential.value
     beforeEach(() => { family.credential.value = null })
     afterEach(() => { family.credential.value = nursery })
@@ -137,6 +143,16 @@ describe('NurserySection', () => {
 
       await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
       await flushPromises()
+      // Once more, saying what a new one means. Nothing is made yet.
+      const separate = wrapper.find('[data-testid="separate-family"]')
+      expect(separate.text()).toContain('starts a separate family, and phones that watch your other rooms won\'t see it')
+      expect(separate.findAll('button').map(button => button.text())).toEqual(['Add to my family', 'No, this is our first nursery', 'Back'])
+      expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(false)
+      expect(family.initialize).not.toHaveBeenCalled()
+      await buttonNamed(wrapper, 'Back')!.trigger('click')
+      expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(true)
+
+      await setUpNew(wrapper)
       expect(family.initialize).toHaveBeenCalledTimes(1)
       expect(wrapper.emitted('update-enabled')).toEqual([[true]])
       // While somebody is there to tap Allow.
@@ -147,7 +163,7 @@ describe('NurserySection', () => {
     it('keeps asking when the family code is not used, and leaves no nursery that looks set up', async () => {
       const wrapper = show()
       await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
-      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery; return true })
       await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
       await flushPromises()
       expect(api.createNurseryClaim).toHaveBeenCalledTimes(1)
@@ -166,10 +182,37 @@ describe('NurserySection', () => {
       await buttonNamed(wrapper, 'Cancel')!.trigger('click')
       askedAgain()
 
-      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
-      await flushPromises()
+      await setUpNew(wrapper)
       expect(useNurseryIdentity().unfinished.value).toBe(false)
       expect(wrapper.find('[data-testid="nursery-name"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('does not question a setup that another tab has finished', async () => {
+      const wrapper = show()
+      await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
+      // Found on the way to the code: this tab made nothing.
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery; return false })
+      api.createNurseryClaim.mockResolvedValueOnce({ qrPayload: 'https://riselight.test/monitor/?claim=x', expiresInSeconds: 300 })
+      await buttonNamed(wrapper, 'Yes, reconnect it')!.trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="join-family"]').attributes('data-view')).toBe('code'))
+      await buttonNamed(wrapper, 'Cancel')!.trigger('click')
+      expect(useNurseryIdentity().unfinished.value).toBe(false)
+      expect(wrapper.find('[data-testid="set-up-choice"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="nursery-name"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('shows the code for the family when that is chosen after all', async () => {
+      const wrapper = show()
+      await wrapper.find('input[aria-label="Baby monitor"]').setValue(true)
+      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery; return true })
+      api.createNurseryClaim.mockResolvedValueOnce({ qrPayload: 'https://riselight.test/monitor/?claim=x', expiresInSeconds: 300 })
+      await buttonNamed(wrapper, 'Add to my family')!.trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="join-family"]').attributes('data-view')).toBe('code'))
+      expect(useNurseryIdentity().unfinished.value).toBe(true)
+      expect(wrapper.find('[data-testid="separate-family"]').exists()).toBe(false)
       wrapper.unmount()
     })
 
@@ -177,9 +220,8 @@ describe('NurserySection', () => {
       const wrapper = mount(NurserySection, {
         props: { enabled: true, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs }
       })
-      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery })
-      await buttonNamed(wrapper, 'No, set up a new nursery')!.trigger('click')
-      await flushPromises()
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = nursery; return true })
+      await setUpNew(wrapper)
       expect(wrapper.emitted('allow-capture')).toHaveLength(1)
       wrapper.unmount()
     })
@@ -221,6 +263,17 @@ describe('NurserySection', () => {
       expect(family.forget).toHaveBeenCalledTimes(1)
       expect(wrapper.emitted('update-enabled')).toEqual([[false]])
       expect(buttonNamed(wrapper, 'Add to an existing family')).toBeTruthy()
+      wrapper.unmount()
+    })
+
+    it('keeps a newer setup from another tab, and says so', async () => {
+      const wrapper = await show(refused)
+      credentials.clear.mockRejectedValueOnce(new AlreadyInFamilyError())
+      await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('already set up again in another tab, so nothing was cleared')
+      expect(buttonNamed(wrapper, 'Set up this device again')).toBeUndefined()
+      expect(wrapper.emitted('update-enabled')).toBeUndefined()
       wrapper.unmount()
     })
 

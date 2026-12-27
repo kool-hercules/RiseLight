@@ -107,6 +107,10 @@ test('a phone already in a family does not spend the invitation', async ({ page 
   await page.addInitScript(credential => localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify(credential)), JOINED)
   await page.goto(LINK)
   await expect(page.getByRole('heading', { name: 'You’re already in a family' })).toBeVisible()
+  // No names to be had: it warns all the same.
+  await expect(page.getByText('would stop showing every room in your family')).toBeVisible()
+  await expect(page.getByText('ask your family’s owner or an admin')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add the iPad to my family instead' })).toHaveCount(0)
   expect(page.url()).not.toContain(TOKEN)
   expect(api.redeemed).toEqual([])
 })
