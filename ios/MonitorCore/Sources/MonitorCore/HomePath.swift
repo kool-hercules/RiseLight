@@ -72,6 +72,9 @@ public struct HomePath {
     private var retryIn = HomePath.firstRetry
     private var retryAt: TimeInterval = 0
     private var isOff = false
+    /// When the iPad showed that it can't send sound and picture apart. Asking
+    /// again only ends the picture, whatever else hints that direct may work.
+    private var oldNurseryAt = -TimeInterval.infinity
     private var isNurseryReady = true
 
     private var startedAt: TimeInterval = 0
@@ -112,7 +115,7 @@ public struct HomePath {
         answer {
             if why == .off { $0.isOff = true }
             guard $0.isLinkOpen else { return }
-            if why == .oldNursery { $0.retryIn = Self.longestRetry }
+            if why == .oldNursery { $0.oldNurseryAt = now }
             $0.forgetLink()
             $0.retryAt = now + $0.retryIn
             $0.retryIn = min(Self.longestRetry, $0.retryIn * 2)
@@ -123,7 +126,7 @@ public struct HomePath {
     }
 
     private mutating func openLink(_ now: TimeInterval) {
-        guard !isOff, !isLinkOpen else { return }
+        guard !isOff, !isLinkOpen, now - oldNurseryAt >= Self.longestRetry else { return }
         isLinkOpen = true
         linkSince = now
         actions.append(.openDirect)

@@ -216,8 +216,13 @@ final class HomePathTests: XCTestCase {
         home.directUp = false
         home.start()
         home.take(home.path.linkEnded(.oldNursery, now: home.now))
-        home.run(25 * 60)
-        XCTAssertEqual(home.times(.openDirect), 1 + 1) // LiveKit joining allows one early look.
+        home.run(10 * 60)
+        home.take(home.path.networkChanged(now: home.now))
+        home.take(home.path.presence(direct: true, now: home.now))
+        home.run(15 * 60)
+        XCTAssertEqual(home.times(.openDirect), 1)
+        home.run(6 * 60)
+        XCTAssertGreaterThan(home.times(.openDirect), 1)
     }
 
     func testALostLiveKitIsJoinedAgainWithGrowingWaits() {
