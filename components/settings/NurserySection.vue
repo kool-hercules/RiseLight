@@ -98,9 +98,11 @@ const startNew = async (): Promise<void> => {
   // One left over from a code that was never used will do.
   identity.setUnfinished(false)
   choosing.value = false
+  confirmingNew.value = false
   await family.refresh()
 }
 const reconnect = async (): Promise<void> => {
+  confirmingNew.value = false
   await joinFamily.value?.start()
 }
 // The code needs an identity to show it. That alone makes no nursery anybody
@@ -111,7 +113,17 @@ const prepareCode = async (): Promise<boolean> => {
   if (reconnecting) identity.setUnfinished(true)
   return true
 }
-const asksWhich = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
+const undecided = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
+// A family with another room can answer "No" to that and end up with two
+// families without noticing, so a new one is asked about once more.
+const confirmingNew = ref(false)
+const separateHeading = ref<HTMLElement | null>(null)
+const askAboutNew = async (): Promise<void> => {
+  confirmingNew.value = true
+  await nextTick()
+  separateHeading.value?.focus()
+}
+const asksWhich = computed(() => undecided.value && !confirmingNew.value)
 
 const toggle = async (event: Event): Promise<void> => {
   const enabled = (event.target as HTMLInputElement).checked
@@ -217,8 +229,16 @@ onBeforeUnmount(() => {
       </div>
       <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="reconnect">Yes, reconnect it</button>
       <p class="text-xs text-gray-400 mt-1">You'll scan a code with an owner's or admin's phone, and choose which nursery this is.</p>
-      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="startNew">No, set up a new nursery</button>
+      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="askAboutNew">No, set up a new nursery</button>
       <p class="text-xs text-gray-400 mt-1">It starts with no phones. You link one next.</p>
+    </div>
+
+    <div v-if="undecided && confirmingNew && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" role="group" aria-labelledby="separate-family-heading" data-testid="separate-family">
+      <p id="separate-family-heading" ref="separateHeading" tabindex="-1" class="font-medium outline-none">Do your phones already watch another room?</p>
+      <p class="text-sm text-gray-300 mt-2">Then add this one to your family. Setting it up as new starts a separate family, and phones that watch your other rooms won't see it.</p>
+      <button class="set-up-primary mt-3" :disabled="family.busy.value" @click="reconnect">Add to my family</button>
+      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="startNew">No, this is our first nursery</button>
+      <button class="block mx-auto mt-1 px-4 min-h-[44px] text-sm text-blue-300" :disabled="family.busy.value" @click="confirmingNew = false">Back</button>
     </div>
 
     <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureUnsure ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
@@ -284,6 +304,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.set-up-primary { @apply w-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50; min-height: 48px; }
 /* Two lines kept for the status or an error, whichever is showing. */
 .monitor-status {
   @apply text-xs mt-1;
