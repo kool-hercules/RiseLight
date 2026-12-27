@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The whole iPad side of leaving LiveKit and coming back, with a stand-in for
 // LiveKit, our server and the connection service.
@@ -33,7 +33,7 @@ const liveKit = vi.hoisted(() => {
     emit(event: string, ...args: unknown[]) { for (const handler of this.handlers.get(event) ?? []) handler(...args) }
   }
   return {
-    FakeRoom, opened: vi.fn(),
+    FakeRoom, track, opened: vi.fn(),
     module: {
       Room: FakeRoom, RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected' },
       DisconnectReason: { CLIENT_INITIATED: 1 }, Track: { Source: {} }, TrackEvent: {}, VideoPresets: { h720: { resolution: {} } },
@@ -172,6 +172,39 @@ describe('an iPad nobody watches', () => {
     expect(publisher.state.value).toBe('connected')
     await pass(3 * TICK_MS)
     expect(publisher.state.value).toBe('asleep')
+  })
+
+  it('stays in LiveKit once its microphone was found to send nothing, and leaves after one that works was heard', async () => {
+    let [bytes, more] = [0, 0]
+    liveKit.module.createLocalAudioTrack.mockImplementation(async () => Object.assign(liveKit.track('audio'), { getSenderStats: async () => ({ bytesSent: bytes += more }) }))
+    onTestFinished(() => { liveKit.module.createLocalAudioTrack.mockImplementation(async () => liveKit.track('audio')) })
+    const { publisher } = await nursery()
+    const watched = async (ms: number) => {
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      await pass(ms)
+      room().remoteParticipants.clear()
+      room().emit('leave', {}, 1)
+    }
+    await watched(30_000)
+    expect(publisher.failed.value).toBe(true)
+    await pass(2 * UNSEEN_MS)
+    expect(publisher.state.value).toBe('connected')
+    expect(said()).not.toContain('sleep')
+    more = 40
+    await watched(30_000)
+    expect(publisher.failed.value).toBe(false)
+    await pass(2 * UNSEEN_MS)
+    expect(publisher.state.value).toBe('asleep')
+    // Asleep it sends nothing on purpose: no fault, then or when it is called.
+    expect(publisher.failed.value).toBe(false)
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(1_000)
+    room().remoteParticipants.set('phone:video', {})
+    room().emit('join')
+    await pass(30_000)
+    expect(publisher.failed.value).toBe(false)
+    expect(publisher.publishing.value).toBe(true)
   })
 
   it('waits longer after a phone that LiveKit lost', async () => {

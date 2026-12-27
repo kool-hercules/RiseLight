@@ -26,7 +26,7 @@ const open = (nursery: Partial<Nursery>) => {
   let reason!: ReturnType<typeof useNoPictureReason>
   const wrapper = mount(defineComponent({
     setup() {
-      reason = useNoPictureReason(Object.fromEntries(Object.keys(room).map(key => [key, toRef(room, key as never)])) as never)
+      reason = useNoPictureReason(Object.fromEntries(Object.keys(room).map(key => [key, toRef(room, key as never)])) as never, { arriving: ref(false), lost: ref(false) })
       return () => null
     }
   }))

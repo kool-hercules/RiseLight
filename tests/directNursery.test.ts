@@ -317,6 +317,24 @@ describe('who a nursery streams to directly', () => {
     expect(maya.devices()).toBe(0)
   })
 
+  it('sends a waiting phone to LiveKit while the microphone waits for Allow, and answers again after', async () => {
+    let allow = () => {}
+    const opening = maya.options.openMedia.getMockImplementation()!
+    maya.options.openMedia.mockImplementationOnce(async (kind, gone) => { await new Promise<void>(resolve => { allow = resolve }); return opening(kind, gone) })
+    const waiting = maya.offer('one')
+    await vi.waitFor(() => expect(maya.options.openMedia).toHaveBeenCalled())
+    maya.direct.asking(true)
+    expect(await waiting).toMatchObject({ type: 'refused', session: 'one-1', reason: 'camera' })
+    expect(await maya.offer('two')).toMatchObject({ type: 'refused', reason: 'camera' })
+    expect(maya.options.openMedia).toHaveBeenCalledTimes(1)
+    maya.direct.asking(false)
+    allow()
+    await maya.join('one', 'one-2')
+    expect(maya.phones()).toEqual(['one'])
+    // The late answer to the first request is not kept on.
+    expect(maya.devices()).toBe(2)
+  })
+
   it.each(['audio', 'video'] as const)('asks only once for %s that was refused, where asking could put up a prompt', async kind => {
     const peer = await maya.join('one')
     stay(peer)

@@ -127,6 +127,8 @@ export const useDirectStreams = (options: {
     sound: readonly(sound),
     /** Why the picture or sound is missing. */
     tell: (report: CaptureReport): void => { running?.nursery?.tell(report) },
+    /** The microphone waits for a tap on Allow here, or no longer. */
+    asking: (now: boolean): void => { running?.nursery?.asking(now) },
     start,
     stop,
     /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */

@@ -3,9 +3,9 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref, type Ref } from 'vue'
 
-const platform = vi.hoisted(() => ({ name: 'web' }))
+const platform = vi.hoisted(() => ({ name: 'web', plugin: true }))
 vi.mock('@capacitor/core', () => ({
-  Capacitor: { getPlatform: () => platform.name, isNativePlatform: () => platform.name !== 'web', isPluginAvailable: () => false },
+  Capacitor: { getPlatform: () => platform.name, isNativePlatform: () => platform.name !== 'web', isPluginAvailable: () => platform.plugin },
   registerPlugin: () => ({})
 }))
 vi.mock('../utils/monitorApi', async original => ({
@@ -42,6 +42,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       nurseryUnavailable: ref(false), nurseryId: ref(nursery.id), nurseryName: ref(nursery.displayName), nurseryCapture: ref(null), accessRemovedMessage: 'refused',
       picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(),
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
+      nativeAudio: false, nativeAudioStopped: ref(false), nativeError: ref(null), nativeStatus: ref(null),
       connect: vi.fn(async () => undefined), setMuted: vi.fn(), setListenBoost: vi.fn(),
       setVideoElement: vi.fn(), setAudioElement: vi.fn(), enableAudio: vi.fn(async () => undefined),
       soundReceived: async () => {
@@ -117,9 +118,13 @@ describe('two rooms on one screen', () => {
     viewer('maya').audioBlocked.value = true
     viewer('leo').audioBlocked.value = true
     await nextTick()
-    expect(summary(wrapper)).toBeNull()
+    expect(summary(wrapper)).toBe('Sound is off until you tap')
     expect(tile(wrapper, 'Leo').get('.room-tile__sound').text()).toBe('Tap to hear')
-    await wrapper.get('.two-rooms__unblock').trigger('click')
+    expect(status(wrapper, 'Leo')).toBe('No sound yet')
+    expect(wrapper.text()).not.toContain('Live')
+    const over = wrapper.get('.two-rooms__tiles [data-testid=tap-to-listen]')
+    expect(over.text()).toContain('No sound yet. Tap to listen')
+    await over.trigger('click')
     expect(viewer('maya').enableAudio).toHaveBeenCalled()
     expect(viewer('leo').enableAudio).toHaveBeenCalled()
   })
@@ -130,14 +135,14 @@ describe('two rooms on one screen', () => {
     viewer('maya').stalled = true
     await pass(5_000)
     expect(status(wrapper, 'Maya')).toBe('No sound arriving')
-    expect(tile(wrapper, 'Maya').find('[role=alert]').exists()).toBe(false)
+    expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toContain('Maya: no sound')
     await pass(28_000)
     expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toMatch(/^Maya: no sound since /)
     expect(status(wrapper, 'Leo')).toBe('Live')
     expect(tile(wrapper, 'Leo').find('[role=alert]').exists()).toBe(false)
     viewer('maya').stalled = false
     await pass(2_000)
-    expect(status(wrapper, 'Maya')).toBe('Live')
+    expect(status(wrapper, 'Maya')).toBe('Muted')
     expect(tile(wrapper, 'Maya').find('[role=alert]').exists()).toBe(false)
   })
 
@@ -248,7 +253,7 @@ describe('two rooms on one screen', () => {
 })
 
 describe('which two rooms', () => {
-  beforeEach(() => { localStorage.clear(); platform.name = 'web' })
+  beforeEach(() => { localStorage.clear(); platform.name = 'web'; platform.plugin = true })
 
   it('pairs the current room with the next one, and comes back after a reload', () => {
     const first = useTwoRooms()
@@ -281,10 +286,18 @@ describe('which two rooms', () => {
     }
   })
 
-  it.each(['ios', 'android'])('stays off in the %s app, even if it was left on', name => {
+  it('is on in the iPhone app', () => {
+    platform.name = 'ios'
+    expect(twoRoomsAvailable()).toBe(true)
+    expect(useTwoRooms().start('phone', 'maya', family)).toBe(true)
+    expect(useTwoRooms().restore('phone')).toBe(true)
+  })
+
+  it.each([['android', true], ['ios', false]])('stays off in the %s app (native audio: %s), even if it was left on', (name, plugin) => {
     useTwoRooms().start('phone', 'maya', family)
     platform.name = name
-    expect(TWO_ROOMS_IN_APPS).toBe(false)
+    platform.plugin = plugin
+    expect(TWO_ROOMS_IN_APPS.android).toBe(false)
     expect(twoRoomsAvailable()).toBe(false)
     expect(useTwoRooms().restore('phone')).toBe(false)
     expect(useTwoRooms().start('phone', 'maya', family)).toBe(false)

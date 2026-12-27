@@ -108,7 +108,7 @@ vi.mock('../composables/useDirectStreams', () => ({
     directPhone.phones = ref([])
     directPhone.complete = ref(false)
     directPhone.sound = ref(false)
-    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), arrived: vi.fn(), lineOpen: () => false, say: () => false, captureWorks: directPhone.works, opened: directPhone.opened }
+    return { phones: directPhone.phones, complete: directPhone.complete, sound: directPhone.sound, tell: directPhone.tell, asking: vi.fn(), start: directPhone.start, stop: directPhone.stop, recheck: directPhone.recheck, online: vi.fn(), arrived: vi.fn(), lineOpen: () => false, say: () => false, captureWorks: directPhone.works, opened: directPhone.opened }
   }
 }))
 const silent = vi.hoisted(() => ({ now: false }))
@@ -156,10 +156,10 @@ afterEach(() => { vi.useRealTimers() })
 
 type Opening = (kind: CaptureKind) => Promise<never>
 const opened = (kind: CaptureKind) => (kind === 'video' ? liveKit.module.createLocalVideoTrack({}) : liveKit.module.createLocalAudioTrack({})) as Promise<never>
-const owner = (open: Opening = opened) => {
-  const [opening, allOff] = [vi.fn(async () => undefined), vi.fn()]
+const owner = (open: Opening = opened, mayReopen = async (_kind: CaptureKind) => true) => {
+  const [opening, allOff, silenced] = [vi.fn(async () => undefined), vi.fn(), vi.fn()]
   const asked = vi.fn(open)
-  return { capture: createNurseryCapture({ open: asked, opening, allOff }), asked, opening, allOff }
+  return { capture: createNurseryCapture({ open: asked, opening, mayReopen, silenced, allOff }), asked, opening, allOff, silenced }
 }
 /** Opens that wait to be let through, one by one. */
 const slowly = () => {
@@ -332,6 +332,35 @@ describe('one owner for the camera and microphone', () => {
     expect(asked).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(60 * 60_000)
     expect(asked.mock.calls.length).toBeLessThan(15)
+    capture.closeAll()
+  })
+
+  it.each(['muted', 'silent'])('never asks for a %s microphone again where the browser could ask, but keeps it and says so', async how => {
+    vi.useFakeTimers()
+    let sure = false
+    const { capture, asked, silenced } = owner(opened, async () => sure)
+    const gone = vi.fn()
+    const copy = await capture.borrow('audio', gone)
+    const [source] = [...hardware.opened[0].tracks] as (EventTarget & { muted: boolean })[]
+    const quiet = (now: boolean) => {
+      if (how === 'silent') silent.now = now
+      else { source.muted = now; source.dispatchEvent(new Event(now ? 'mute' : 'unmute')) }
+    }
+    quiet(true)
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(gone).not.toHaveBeenCalled()
+    expect(copy.track.readyState).toBe('live')
+    expect(silenced.mock.calls).toEqual([['audio', true]])
+    // The call ends and the system gives it back.
+    quiet(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(silenced).toHaveBeenLastCalledWith('audio', false)
+    // Where it is sure not to ask, it does open it again.
+    sure = true
+    quiet(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(gone).toHaveBeenCalledTimes(1)
     capture.closeAll()
   })
 
@@ -587,7 +616,7 @@ describe('the nursery with direct streaming on', () => {
     vi.useFakeTimers()
     const works = liveKit.module.createLocalVideoTrack.getMockImplementation()!
     liveKit.module.createLocalVideoTrack.mockImplementation(() => new Promise<never>(() => undefined))
-    vi.stubGlobal('navigator', Object.create(navigator, { permissions: { value: { query: async ({ name }: { name: string }) => ({ state: name === 'camera' ? 'prompt' : 'granted' }) } } }))
+    vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: navigator.userAgent }, permissions: { value: { query: async ({ name }: { name: string }) => ({ state: name === 'camera' ? 'prompt' : 'granted' }) } } }))
     try {
       mount(defineComponent({ setup() { useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
       await vi.advanceTimersByTimeAsync(100)
@@ -728,6 +757,203 @@ describe('the nursery with direct streaming on', () => {
     expect(hardware.on()).toEqual(['audio'])
   })
 
+  it('keeps the picture and tells phones when a call silences the microphone and the browser could ask', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: navigator.userAgent }, permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+    try {
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+      await vi.advanceTimersByTimeAsync(100)
+      const room = liveKit.FakeRoom.last
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(hardware.opened).toHaveLength(2)
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(3 * 60_000)
+      expect(hardware.opened).toHaveLength(2)
+      expect(hardware.on()).toEqual(['audio', 'video'])
+      expect(publisher.failed.value).toBe(true)
+      expect(publisher.cameraOnly.value).toBe(false)
+      expect(directPhone.tell).toHaveBeenLastCalledWith('failed')
+      // Somebody taps Try: now it may ask.
+      silent.now = false
+      const allowed = publisher.allowCapture()
+      await vi.advanceTimersByTimeAsync(2_000)
+      await allowed
+      expect(hardware.opened.filter(({ kind }) => kind === 'audio').length).toBeGreaterThan(1)
+      expect(publisher.failed.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(['a phone in LiveKit', 'Try'])('remembers a silenced microphone after everyone leaves, until %s finds it working', async how => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/143.0 Safari/537.36' }, permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+    try {
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+      await vi.advanceTimersByTimeAsync(100)
+      const room = liveKit.FakeRoom.last
+      const join = () => { room.remoteParticipants.set(`${phone}:video`, {}); room.emit('join') }
+      join()
+      await vi.advanceTimersByTimeAsync(100)
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(publisher.failed.value).toBe(true)
+      leave(room)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(hardware.on()).toEqual([])
+      expect(publisher.failed.value).toBe(true)
+      // Still silent for whoever comes next, or taps Try.
+      await publisher.allowCapture()
+      expect(publisher.failed.value).toBe(true)
+      silent.now = false
+      if (how === 'Try') await publisher.allowCapture()
+      else join()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(publisher.failed.value).toBe(false)
+      // And it is noticed the next time, too.
+      if (how === 'Try') join()
+      await vi.advanceTimersByTimeAsync(1_000)
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(publisher.failed.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  // LiveKit alone: its tracks are its own, and nobody else looks after them.
+  describe('a microphone that gives nothing, for a family on LiveKit alone', () => {
+    const start = async (permission: 'granted' | 'prompt', direct?: true) => {
+      media.direct = direct
+      vi.useFakeTimers()
+      vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/143.0 Safari/537.36' }, permissions: { value: { query: async () => ({ state: permission }) } } }))
+      let publisher!: ReturnType<typeof useMonitorPublisher>
+      mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+      await vi.advanceTimersByTimeAsync(100)
+      const room = liveKit.FakeRoom.last
+      room.remoteParticipants.set(`${phone}:video`, {})
+      room.emit('join')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(hardware.on()).toEqual(['audio', 'video'])
+      return { publisher, opens: () => hardware.opened.filter(({ kind }) => kind === 'audio').length }
+    }
+    const mute = () => { for (const track of hardware.opened.filter(({ kind }) => kind === 'audio').at(-1)!.tracks) (track as { muted: boolean }).muted = true }
+    afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+    it.each(['zeros', 'muted'])('is opened afresh by Try, and the camera goes on (%s)', async how => {
+      const { publisher, opens } = await start('prompt')
+      if (how === 'zeros') silent.now = true
+      else mute()
+      await vi.advanceTimersByTimeAsync(3 * 60_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(publisher.cameraOnly.value).toBe(false)
+      // The browser could ask, so not by itself.
+      expect(opens()).toBe(1)
+      silent.now = false
+      const allowed = publisher.allowCapture()
+      // Until it has been seen sending.
+      await vi.advanceTimersByTimeAsync(7_000)
+      await allowed
+      expect(opens()).toBeGreaterThan(1)
+      expect(publisher.failed.value).toBe(false)
+      expect(publisher.publishing.value).toBe(true)
+      expect(hardware.on()).toEqual(['audio', 'video'])
+      expect(hardware.opened.filter(({ kind }) => kind === 'video')).toHaveLength(1)
+    })
+
+    it.each([
+      ['by itself', undefined], ['by Try', undefined], ['by itself', true], ['by Try', true]
+    ] as const)('keeps the picture while another app has the microphone (%s, home Wi-Fi: %s)', async (how, direct) => {
+      const { publisher } = await start(how === 'by Try' ? 'prompt' : 'granted', direct)
+      const camera = hardware.opened.find(({ kind }) => kind === 'video')!
+      const old = hardware.opened.find(({ kind }) => kind === 'audio')!
+      const tracks = () => [...old.tracks] as (EventTarget & { muted: boolean })[]
+      const microphone = liveKit.module.createLocalAudioTrack
+      const works = microphone.getMockImplementation()!
+      const busy = vi.fn(async () => { throw Object.assign(new Error('in use'), { name: 'NotReadableError' }) })
+      microphone.mockImplementation(busy as never)
+      try {
+        for (const track of tracks()) { track.muted = true; track.dispatchEvent(new Event('mute')) }
+        await vi.advanceTimersByTimeAsync(60_000)
+        if (how === 'by Try') {
+          await publisher.allowCapture()
+          await vi.advanceTimersByTimeAsync(1_000)
+        }
+        expect(busy).toHaveBeenCalled()
+        expect(publisher.failed.value).toBe(true)
+        expect(camera.tracks.size).toBeGreaterThan(0)
+        expect(old.tracks.size).toBeGreaterThan(0)
+        expect(liveKit.FakeRoom.last.published.size).toBe(2)
+        // The call ends, and the system gives it back.
+        microphone.mockImplementation(works)
+        for (const track of tracks()) { track.muted = false; track.dispatchEvent(new Event('unmute')) }
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(publisher.failed.value).toBe(false)
+        expect(hardware.on()).toEqual(['audio', 'video'])
+        expect(hardware.opened.filter(({ kind }) => kind === 'video')).toHaveLength(1)
+      } finally {
+        microphone.mockImplementation(works)
+      }
+    })
+
+    it('opens the microphone again while the camera is still busy', async () => {
+      const { publisher, opens } = await start('granted')
+      const camera = hardware.opened.find(({ kind }) => kind === 'video')!
+      const works = liveKit.module.createLocalVideoTrack.getMockImplementation()!
+      liveKit.module.createLocalVideoTrack.mockImplementation(async () => { throw Object.assign(new Error('in use'), { name: 'NotReadableError' }) })
+      try {
+        for (const { tracks } of hardware.opened) for (const track of tracks) (track as { muted: boolean }).muted = true
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(opens()).toBeGreaterThan(1)
+        expect(hardware.on()).toEqual(['audio', 'video'])
+        expect(camera.tracks.size).toBeGreaterThan(0)
+        expect(publisher.cameraOnly.value).toBe(true)
+      } finally {
+        liveKit.module.createLocalVideoTrack.mockImplementation(works)
+      }
+    })
+
+    it('keeps saying so after the parent leaves, until Try finds it working', async () => {
+      const { publisher } = await start('prompt')
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(60_000)
+      leave(liveKit.FakeRoom.last)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(hardware.on()).toEqual([])
+      expect(publisher.failed.value).toBe(true)
+      await publisher.allowCapture()
+      expect(publisher.failed.value).toBe(true)
+      silent.now = false
+      await publisher.allowCapture()
+      expect(publisher.failed.value).toBe(false)
+      expect(hardware.on()).toEqual([])
+    })
+
+    it('opens it again by itself where no question can come up, less and less often', async () => {
+      const { publisher, opens } = await start('granted')
+      silent.now = true
+      await vi.advanceTimersByTimeAsync(40_000)
+      // Once to see whether it opens, once to send.
+      expect(opens()).toBe(3)
+      await vi.advanceTimersByTimeAsync(60 * 60_000)
+      expect(opens()).toBeGreaterThan(8)
+      expect(opens()).toBeLessThan(30)
+      silent.now = false
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(publisher.failed.value).toBe(false)
+      const before = opens()
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+      expect(opens()).toBe(before)
+      expect(hardware.on()).toEqual(['audio', 'video'])
+    })
+  })
+
   describe('when only the camera is gone', () => {
     const broken = (name = 'NotReadableError') => liveKit.module.createLocalVideoTrack.mockRejectedValue(Object.assign(new Error('no camera'), { name }))
     afterEach(() => { liveKit.module.createLocalVideoTrack.mockReset().mockImplementation(async (options: unknown) => new liveKit.module.LocalVideoTrack(hardware.open('video', options))) })
@@ -790,7 +1016,7 @@ describe('the nursery with direct streaming on', () => {
     // A real session on the iPad, with a phone whose connection always works.
     const session = async () => {
       vi.stubGlobal('RTCPeerConnection', FakePeer)
-      vi.stubGlobal('navigator', Object.create(navigator, { permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
+      vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: navigator.userAgent }, permissions: { value: { query: async () => ({ state: 'prompt' }) } } }))
       const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
       const { grant, publicKey } = signGrant(key, { kind: 'member', nursery: 'maya', device: 'one', fingerprint: print('BB'), at: Date.now(), accessEndsAt: null })
       let hear!: (message: PhoneMessage, from: string) => void

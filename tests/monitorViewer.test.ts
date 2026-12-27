@@ -107,6 +107,7 @@ vi.mock('../utils/monitorApi', async original => ({
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { useNurseries } from '../composables/useNurseries'
 import { MonitorApiError } from '../utils/monitorApi'
+import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
 import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
 
@@ -518,6 +519,7 @@ describe('parent viewer on the web: listening boost', () => {
   class FakeContext {
     static created: FakeContext[] = []
     static startState: AudioContextState = 'running'
+    static loudness = 0.1
     state: AudioContextState = FakeContext.startState
     currentTime = 0
     destination = new FakeNode()
@@ -531,9 +533,10 @@ describe('parent viewer on the web: listening boost', () => {
     createGain() { const node = new FakeGain(); this.gains.push(node); return node }
     createDynamicsCompressor() { return new FakeCompressor() }
     createWaveShaper() { return new FakeShaper() }
+    createAnalyser() { return Object.assign(new FakeNode(), { fftSize: 0, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(FakeContext.loudness) }) }
   }
 
-  const audioTrack = () => ({ kind: 'audio', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() })
+  const audioTrack = () => ({ kind: 'audio', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: 1 }) })
   const element = () => {
     const audio = document.createElement('audio')
     audio.play = vi.fn(async () => undefined)
@@ -550,6 +553,7 @@ describe('parent viewer on the web: listening boost', () => {
     platform.name = 'web'
     FakeContext.created = []
     FakeContext.startState = 'running'
+    FakeContext.loudness = 0.1
     vi.stubGlobal('AudioContext', FakeContext)
     vi.stubGlobal('MediaStream', class { constructor(public tracks: unknown[]) {} })
   })
@@ -612,6 +616,49 @@ describe('parent viewer on the web: listening boost', () => {
     context.state = 'interrupted' as AudioContextState
     context.onstatechange?.()
     expect(viewer.audioBlocked.value).toBe(true)
+  })
+
+  it('notices sound taken away with no word from the phone, when it next looks or the page returns', async () => {
+    const { viewer, context } = await listen()
+    FakeContext.startState = 'suspended'
+    context.state = 'interrupted' as AudioContextState
+    await viewer.soundReceived()
+    expect(viewer.audioBlocked.value).toBe(true)
+    context.state = 'running'
+    await viewer.soundReceived()
+    expect(viewer.audioBlocked.value).toBe(false)
+    context.state = 'interrupted' as AudioContextState
+    context.resume.mockClear()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(viewer.audioBlocked.value).toBe(true)
+    expect(context.resume).toHaveBeenCalled()
+  })
+
+  it('takes the constant that zeros from the iPad decode to on LiveKit for a dead microphone, and a very quiet room for a live one', async () => {
+    const { viewer } = await listen()
+    for (const [steps, silent] of [[0, true], [1, true], [2, false]] as const) {
+      FakeContext.loudness = steps / 32767
+      const evidence = createSoundEvidence()
+      for (let at = 0; at <= MICROPHONE_WINDOW_MS + 1_000; at += 1_000) evidence.record({ bytes: at + 1, peak: (await viewer.soundReceived())!.peak }, at)
+      expect(evidence.microphone(MICROPHONE_WINDOW_MS + 1_000)).toBe(silent ? 'dead' : 'live')
+    }
+  })
+
+  it('does not believe a context that says it runs while its clock stands still', async () => {
+    vi.useFakeTimers()
+    try {
+      const { viewer, context } = await listen()
+      for (const clock of [1, 2]) {
+        context.currentTime = clock
+        await viewer.soundReceived()
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(viewer.audioBlocked.value).toBe(false)
+      }
+      await viewer.soundReceived()
+      expect(viewer.audioBlocked.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('tears the graph down when the track goes away', async () => {

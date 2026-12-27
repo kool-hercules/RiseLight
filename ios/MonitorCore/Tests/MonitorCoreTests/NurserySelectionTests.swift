@@ -43,6 +43,18 @@ final class NurserySelectionTests: XCTestCase {
         XCTAssertEqual(MonitorAlertText.nurseryRemoved(room: "Leo").title, "Leo was removed")
         XCTAssertTrue(MonitorAlertText.nurseryRemoved(room: "Leo").body.contains("not listening"))
         XCTAssertEqual(MonitorAlertText.nurseryRemoved(room: nil).title, "Nursery removed")
+        XCTAssertEqual(
+            MonitorAlertText.nurseryRemoved(room: "Leo", stillListening: "Maya").body,
+            "Your family removed Leo from RiseLight. This phone is still listening to Maya."
+        )
+    }
+
+    func testAWarningAboutSeveralRoomsNamesThemAll() {
+        XCTAssertNil(MonitorAlertText.names([]))
+        XCTAssertNil(MonitorAlertText.names([nil]))
+        XCTAssertEqual(MonitorAlertText.names(["Maya"]), "Maya")
+        XCTAssertEqual(MonitorAlertText.names(["Maya", "Leo"]), "Maya and Leo")
+        XCTAssertEqual(MonitorAlertText.stopped(room: MonitorAlertText.names(["Maya", "Leo"])).title, "Maya and Leo: monitor stopped")
     }
 
     func testAsksOnceAboutARoomWithNoNurseryInIt() {
