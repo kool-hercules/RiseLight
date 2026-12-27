@@ -21,11 +21,15 @@ const api = vi.hoisted(() => {
 })
 
 vi.mock('../utils/monitorApi', () => api)
+const NURSERY = { deviceId: 'monitor', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }
+const credential = ref<unknown>(NURSERY)
+const recheck = vi.fn(async () => false)
 vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => ({
-    credential: ref({ deviceId: 'monitor', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Nursery' }),
+    credential,
     ready: ref(true),
     load: vi.fn(),
+    recheck,
     save: vi.fn()
   })
 }))
@@ -219,5 +223,18 @@ describe('useMonitorFamily.decide', () => {
     api.decidePairing.mockResolvedValueOnce(undefined)
     await family.decide('request-1', 'reject')
     expect(api.decidePairing).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('setting up a new nursery in a browser that joined a family in another tab', () => {
+  it.each([['owner', 'This browser is already in a family.'], ['monitor', null]])('makes no second family (%s)', async (role, message) => {
+    credential.value = null
+    recheck.mockImplementationOnce(async () => { credential.value = { ...NURSERY, role }; return true })
+    const family = useMonitorFamily()
+    const failed = await family.initialize().then(made => { expect(made).toBe(false); return null }, (cause: Error) => cause.message)
+    expect(failed).toBe(message)
+    expect(family.error.value).toBe(message)
+    expect(api.bootstrapMonitor).not.toHaveBeenCalled()
+    credential.value = NURSERY
   })
 })

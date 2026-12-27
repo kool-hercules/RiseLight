@@ -852,6 +852,8 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       says({ connectedDevice: null, asleep: false })
       liveKit.rooms.set(await roomOf(nursery), [[nursery.id, 'monitor']])
       expect(await listed(phone)).toMatchObject({ online: true })
+      // Asked for next to LiveKit, and not waited for: it must not end up in the next test.
+      await vi.waitFor(() => expect(service).toHaveBeenCalledOnce())
     })
 
     it('never says that one is on its way where the switch is off, even as it joins', async () => {

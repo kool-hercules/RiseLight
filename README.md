@@ -182,6 +182,13 @@ A family can have several nurseries, each with its own device:
   the phone. Only that confirmation lets the device in, because a nursery
   device can add and remove people. It then moves to the family by itself and
   says whether its camera connected. Codes work only by scanning, not as links.
+- **Not a second family by accident.** Setting up a new nursery asks once more
+  whether your phones already watch another room, because a new one starts a
+  separate family that those phones can't see. A phone is in one family at a
+  time. Leaving names the rooms it will stop showing, and a link opened while in
+  a family is left unused, says the same, and offers an owner or admin to add
+  that iPad to the family instead. Each browser, and the app, keeps its own
+  setup, so none of them can tell what another one is linked to.
 - **Replace a lost or swapped device.** The same steps, choosing "The new
   device for ..." instead of a new name. The room keeps its name and viewers,
   and the old device is signed out. To use the old one again, open its

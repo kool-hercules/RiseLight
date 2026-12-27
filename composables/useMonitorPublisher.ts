@@ -58,7 +58,18 @@ const WAITING_FOR_PERMISSION = 'The camera or microphone is waiting for permissi
 /** Why a request ends that somebody here has replaced: Monitor switched off, or Allow tapped. */
 const FORGOTTEN = new Error(WAITING_FOR_PERMISSION)
 
+// The iPad has one audio session, and a page that was left switches it back a
+// moment later. By then the next one may have its microphone on, which that
+// would silence: only who asked for the microphone last may switch it back.
+let sessionUser: symbol | null = null
+
 export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
+  const self = Symbol('publisher')
+  const setAudioMode = (mode: 'light' | 'nursery'): Promise<void> => {
+    if (mode === 'nursery') sessionUser = self
+    else if (sessionUser && sessionUser !== self) return Promise.resolve()
+    return setNativeAudioMode(mode)
+  }
   const credentials = useMonitorCredential()
   const devices = useMonitorDevices()
   const identity = useNurseryIdentity()
@@ -126,14 +137,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // After leaving the page, another publisher may have opened them again.
       if (!disposed) released()
       void serial(async () => {
-        if (!owner.inUse() && !videoTrack && !audioTrack && !previewTrack) await setNativeAudioMode('light')
+        if (!owner.inUse() && !videoTrack && !audioTrack && !previewTrack) await setAudioMode('light')
       })
     }
   })
   // iOS: microphone capture needs the record-capable audio session. Left alone
   // while the microphone runs, for LiveKit or for a phone on the home Wi-Fi.
   const readySession = async (): Promise<void> => {
-    if (!audioTrack && !owner.inUse('audio')) await setNativeAudioMode('nursery')
+    if (!audioTrack && !owner.inUse('audio')) await setAudioMode('nursery')
   }
   const streams = useDirectStreams({
     wanted: () => wantsDirect(),
@@ -562,7 +573,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     // Here, so a slow unpublish can't delay it.
     if (video || audio) released()
     if (from) await unpublish(from, [video, audio])
-    if (releaseSession && !videoTrack && !audioTrack && !previewTrack && !owner.inUse()) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack && !previewTrack && !owner.inUse()) await setAudioMode('light')
   }
 
   // LiveKit reopens the camera and microphone to publish them again after a full
@@ -955,7 +966,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     try {
       const { createLocalVideoTrack, VideoPresets } = await liveKit()
       await stopCameraPreviewNow(false)
-      await setNativeAudioMode('nursery')
+      await setAudioMode('nursery')
       previewElement = element
       previewTrack = await openPreview(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
       previewTrack.attach(element)
@@ -978,7 +989,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     previewTrack = null
     previewElement = null
     if (previewed) released()
-    if (releaseSession && !videoTrack && !audioTrack && !owner.inUse()) await setNativeAudioMode('light')
+    if (releaseSession && !videoTrack && !audioTrack && !owner.inUse()) await setAudioMode('light')
   }
 
   /** Somebody here wants to know whether it works. With nobody watching, nothing is sent to tell by. */
@@ -1005,7 +1016,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const answered = (): void => { if (repeats > 0) void checkBoth(repeats - 1) }
     try {
       if (!audioTrack) {
-        await setNativeAudioMode('nursery')
+        await setAudioMode('nursery')
         await tryOut('audio', await openDevice('audio', answered))
       }
       if (!wanted()) return released()
