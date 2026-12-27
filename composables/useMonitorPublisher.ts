@@ -46,10 +46,10 @@ let sessionUser: symbol | null = null
 
 export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const self = Symbol('publisher')
-  const setAudioMode = async (mode: 'light' | 'nursery'): Promise<void> => {
+  const setAudioMode = (mode: 'light' | 'nursery'): Promise<void> => {
     if (mode === 'nursery') sessionUser = self
-    else if (sessionUser && sessionUser !== self) return
-    await setNativeAudioMode(mode)
+    else if (sessionUser && sessionUser !== self) return Promise.resolve()
+    return setNativeAudioMode(mode)
   }
   const credentials = useMonitorCredential()
   const devices = useMonitorDevices()
