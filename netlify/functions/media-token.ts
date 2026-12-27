@@ -2,7 +2,7 @@ import { AccessToken } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
-import { directService, wakeNursery } from './_lib/connection'
+import { directService, directServiceFor, isPhoneApp, wakeNursery } from './_lib/connection'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
@@ -61,9 +61,10 @@ export default endpoint(async (request, context) => {
   // An iPad nobody was watching may have left LiveKit: call it back. This holds
   // the token up for two seconds at worst, and not at all where the connection
   // service is off. If the call fails, it goes on after the response.
-  const [token, direct] = await Promise.all([
+  const [token, direct, directInApp] = await Promise.all([
     access.toJwt(),
     directService(device.household_id),
+    device.kind === 'member' && isPhoneApp(request) ? directServiceFor(request, device) : null,
     device.kind === 'member' ? wakeNursery(device.household_id, nursery.id, context) : undefined
   ])
 
@@ -78,6 +79,8 @@ export default endpoint(async (request, context) => {
     nursery: { id: nursery.id, displayName: nursery.display_name },
     nurseryCount: nursery.nursery_count,
     // So a phone asks about direct streaming only where it is on.
-    ...(direct && { direct: true })
+    ...(direct && { direct: true }),
+    // The iPhone app goes by this alone. Its builds from before it ignore both.
+    ...(directInApp && { directInApp: true })
   })
 })

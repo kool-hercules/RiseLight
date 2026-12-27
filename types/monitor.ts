@@ -135,6 +135,8 @@ export interface MediaTokenResponse {
   nurseryCount?: number
   /** Streaming directly on the home Wi-Fi is on for this family. Absent when it is off. */
   direct?: true
+  /** The same for the iPhone app, which has a switch of its own. Only the app is told. */
+  directInApp?: true
 }
 
 export interface Nursery {
