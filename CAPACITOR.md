@@ -403,6 +403,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `direct` | One room straight from the iPad: LiveKit unused, away from home and back, dead microphone, nothing sent |
 | `direct-calls` | Opening the app five times: what it asks of our server and LiveKit |
 | `direct-off`, `direct-switched-off` | On for the browser alone, and switched off for the app |
+| `direct-old-ipad` | An iPad on an older page: LiveKit, and no repeated tries. Needs `IPAD`, `direct-nursery.ts` in a checkout from before |
 | `direct-shared` | The audio engine stops, and a call |
 | `direct-two-rooms`, `direct-background` | One of two loses its direct stream or its iPad; both in the background, away from home and back |
 | `direct-page` | The real page with two rooms, both pictures direct too: background, reopening, and on to LiveKit. Needs `WEB` |

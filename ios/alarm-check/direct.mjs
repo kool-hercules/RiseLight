@@ -11,7 +11,8 @@ const HOURS_12 = 12 * 60 * 60_000
 export const openDirect = async ({ app }) => {
   await start()
   const bundle = await build({
-    entryPoints: [fileURLToPath(new URL('direct-nursery.ts', import.meta.url))], bundle: true, write: false, format: 'esm',
+    // IPAD: the same file in a checkout of an earlier version, for an iPad that still runs that.
+    entryPoints: [process.env.IPAD ?? fileURLToPath(new URL('direct-nursery.ts', import.meta.url))], bundle: true, write: false, format: 'esm',
     define: { 'process.env.NODE_ENV': '"production"' }
   })
   const state = { app }

@@ -413,6 +413,17 @@ const CHECKS = {
     expect('and stays off', !latest().direct && !calls.some(call => call.at >= from), JSON.stringify(calls.filter(call => call.at >= from)))
     expect('with nothing sent directly', (await nursery.call('straight')).length === 0)
   },
+  // With IPAD: an iPad whose page is from before it could send sound and picture apart.
+  async 'direct-old-ipad'() {
+    if (!process.env.IPAD) throw new Error('IPAD: direct-nursery.ts in a checkout from before the iPhone app streamed directly')
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onLiveKit('an older iPad', undefined, 60_000)
+    await wait(5000)
+    const from = Date.now()
+    await quiet('an older iPad', 60_000)
+    expect('is left alone after one try', !statuses.some(status => status.at > from && status.direct) && (await nursery.call('straight')).length === 0 && !calls.some(call => call.at >= from), JSON.stringify(calls))
+  },
   // Calls, and the engine that plays direct sound.
   async 'direct-shared'() {
     await openNursery(FIRST)
