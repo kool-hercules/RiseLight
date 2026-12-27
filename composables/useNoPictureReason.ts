@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
 import { timeAgo, type CaptureReport } from '../utils/nurseryStatus'
+import { useCallAgain } from './useCallAgain'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useNurseries } from './useNurseries'
 
@@ -8,7 +9,8 @@ const SLOW_CAMERA_MS = 10_000
 
 /**
  * Why one room shows no picture, by its name, and what to do about it. Null
- * while there is a picture or nothing is known. One per room on screen.
+ * while there is a picture or nothing is known. One per room on screen. An iPad
+ * that was called and doesn't come is called again meanwhile.
  */
 export const useNoPictureReason = (room: {
   state: Readonly<{ value: MonitorConnectionState }>
@@ -21,21 +23,30 @@ export const useNoPictureReason = (room: {
   const nurseries = useNurseries()
   const credentials = useMonitorCredential()
   const waiting = computed(() => room.state.value === 'connected' && !room.videoAvailable.value && !room.nurseryUnavailable.value)
+  /** The room whose picture is taking long. */
+  const slowRoom = ref<string | null>(null)
   const slow = ref(false)
   const listed = computed(() => nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value))
   /** Outside LiveKit when last seen, so it was called and has to come first. */
   const called = computed(() => Boolean(listed.value?.asleep || listed.value?.returning))
   let timer: ReturnType<typeof setTimeout> | null = null
-  watch([waiting, () => room.nurseryId.value], ([isWaiting]) => {
+  watch([waiting, () => room.nurseryId.value], ([isWaiting, id]) => {
     if (timer) clearTimeout(timer)
     slow.value = false
+    slowRoom.value = null
     timer = isWaiting ? setTimeout(() => {
       slow.value = true
+      slowRoom.value = id
       // Where is it now? It may be off, or there and waiting for a tap.
       if (called.value) void nurseries.refresh(credentials.credential.value).catch(() => undefined)
     }, SLOW_CAMERA_MS) : null
   }, { immediate: true })
   onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
+  useCallAgain({
+    room: () => slowRoom.value === room.nurseryId.value ? slowRoom.value : null,
+    away: () => called.value,
+    credential: () => credentials.credential.value
+  })
 
   return computed<{ title: string; detail: string } | null>(() => {
     if (!waiting.value) return null

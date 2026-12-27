@@ -29,6 +29,10 @@ phone starts to watch directly. After trouble it waits longer before it leaves
 again, up to an hour.
 
 Phones need to know nothing about it: asking for a LiveKit token calls the iPad.
+A page that shows no picture after 10 seconds asks again while the room is still
+away and the page is on screen: after 20, 40, 80 and 160 more seconds, then every
+5 minutes. That is 15 calls in the first hour and 12 in each one after, and none
+if the iPad comes in time. The iPhone app's own sound connection asks once more.
 
 - `src/index.ts` checks every request. A stranger's never reaches an object.
 - `src/nurseryConnection.ts` is one Durable Object per nursery: the iPad's
