@@ -3,8 +3,9 @@ import Foundation
 /// What the parent should do with a /media-token response.
 public enum MediaTokenResult: Equatable {
     /// `nursery` is the room the token opens; nil from servers before nurseries
-    /// could be chosen.
-    case token(token: String, wsUrl: String, nursery: TokenNursery?)
+    /// could be chosen. `directInApp`: this app may also stream straight from the
+    /// iPad on the home Wi-Fi.
+    case token(token: String, wsUrl: String, nursery: TokenNursery?, directInApp: Bool = false)
     /// 401/403: the device was revoked or is unknown. Never retry.
     case accessRemoved
     /// 410: the nursery was removed from the family, on purpose, while this
@@ -26,13 +27,14 @@ public enum MediaTokenResult: Equatable {
                 let wsUrl: String
                 let nursery: Nursery?
                 let nurseryCount: Int?
+                let directInApp: Bool?
             }
             if let payload = try? JSONDecoder().decode(Payload.self, from: body), !payload.token.isEmpty,
                // Never play another room under the chosen one's name.
                nurseryId == nil || payload.nursery?.id == nurseryId {
                 self = .token(token: payload.token, wsUrl: payload.wsUrl, nursery: payload.nursery.map {
                     TokenNursery(id: $0.id, name: $0.displayName, isOnlyOne: (payload.nurseryCount ?? 1) <= 1)
-                })
+                }, directInApp: payload.directInApp == true)
             } else {
                 self = .retry
             }
