@@ -32,8 +32,12 @@ const OPEN_LIMIT_MS = 10_000
 export const SLOW_RETURN_MS = 10_000
 /** An answer that takes longer won't come. Without a limit one lost answer would keep a called iPad away for good. */
 export const TOKEN_LIMIT_MS = 15_000
-/** More than LiveKit's own limits (15 s for each of its two steps), which don't cover every request it makes. */
-export const ROOM_LIMIT_MS = 45_000
+/**
+ * Only a backstop, for a request of LiveKit's own that is never answered. One
+ * connect() tries several regions, each with its own limits and pauses, and a
+ * new room starts again at the first: cut off too soon, it would never get in.
+ */
+export const ROOM_LIMIT_MS = 3 * 60_000
 /** Rejects after `limit`, having called `giveUp`. Whatever `work` comes to later changes nothing. */
 const inLimit = <T>(work: Promise<T>, limit: number, giveUp: () => void): Promise<T> => new Promise((resolve, reject) => {
   const timer = setTimeout(() => {
@@ -762,11 +766,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // LiveKit prepares a peer connection before it reaches the server, and
       // leaves it open if it never does. Each retry would add one.
       const { engine } = opened
-      await inLimit(opened.connect(media.wsUrl, media.token, { autoSubscribe: false }), ROOM_LIMIT_MS, () => {
+      const entering = opened.connect(media.wsUrl, media.token, { autoSubscribe: false })
+      // Only an iPad that is called back to LiveKit depends on it.
+      await (idle ? inLimit(entering, ROOM_LIMIT_MS, () => {
         // It could still get in by itself, next to the room that replaces it.
         if (room === opened) room = null
         opened.disconnect()
-      }).catch(cause => {
+      }) : entering).catch(cause => {
         void engine?.pcManager?.close().catch(() => undefined)
         throw cause
       })

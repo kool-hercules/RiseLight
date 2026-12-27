@@ -257,6 +257,35 @@ describe('an iPad nobody watches', () => {
     expect(publisher.state.value).toBe('connected')
   })
 
+  it('lets LiveKit take its time, as it does when it tries one region after another', async () => {
+    const { publisher } = await sleeping()
+    let let_in = (): void => undefined
+    liveKit.FakeRoom.hold = new Promise(resolve => { let_in = resolve })
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(2 * 60_000)
+    const slow = room()
+    let_in()
+    await pass(0)
+    expect(publisher.state.value).toBe('connected')
+    expect(room()).toBe(slow)
+    await pass(ROOM_LIMIT_MS)
+    expect(slow.disconnect).not.toHaveBeenCalled()
+  })
+
+  it('never cuts LiveKit off where the family is not listed', async () => {
+    api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' } })
+    let let_in = (): void => undefined
+    liveKit.FakeRoom.hold = new Promise(resolve => { let_in = resolve })
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+    await pass(10 * ROOM_LIMIT_MS)
+    expect(liveKit.FakeRoom.all).toHaveLength(1)
+    expect(room().disconnect).not.toHaveBeenCalled()
+    let_in()
+    await pass(0)
+    expect(publisher.state.value).toBe('connected')
+  })
+
   it.each<[string, () => void, number]>([
     ['the service restarts', () => Service.last.crash(), 100],
     ['someone loses access', () => Service.last.onclose?.({ code: 4003 }), 100],
