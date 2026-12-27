@@ -15,7 +15,10 @@ import { presenceLabel } from '../../utils/nurseryStatus'
 
 const props = defineProps<{
   credential: DeviceCredential | null
+  /** Straight to scanning, without the button. */
+  startOpen?: boolean
 }>()
+const emit = defineEmits<{ closed: [] }>()
 
 const POLL_MS = 2000
 // How many polls the confirmation's own answer gets: longer than the server
@@ -77,6 +80,7 @@ const open = (room = NEW_ROOM): void => {
 const close = (): void => {
   reset()
   step.value = 'closed'
+  emit('closed')
 }
 
 const useCode = (payload: string): void => {
@@ -247,10 +251,12 @@ const submit = async (): Promise<void> => {
 
 // Closing or reloading the family sheet leaves a request waiting: carry on with it.
 onMounted(async () => {
+  if (props.startOpen) step.value = 'scan'
   if (!props.credential) return
   const mine = attempt
   const { request } = await getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch(() => ({ request: null }))
-  if (!request || mine !== attempt) return
+  if (!request || mine !== attempt || code.value) return
+  stopScan()
   requestId = request.id
   added.value = request.nurseryName
   replacing.value = request.replaces

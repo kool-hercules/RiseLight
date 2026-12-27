@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useJoinFamily, type JoinProblem } from '../composables/useJoinFamily'
-import { joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite } from '../utils/joinInvite'
+import { useFamilyRooms } from '../composables/useFamilyRooms'
+import { addNurseryWanted, joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite } from '../utils/joinInvite'
 
 // Where an invited adult lands: from the link in a message (web, or the iOS app
 // through a universal link), or by typing the short code. Nothing is sent, and
 // the invitation isn't used, until they tap Ask to join.
 
 const join = useJoinFamily()
+const rooms = useFamilyRooms()
 const router = useRouter()
 
 const name = ref('')
@@ -65,6 +67,12 @@ const onHashChange = async (hash: string): Promise<void> => {
 }
 watch(() => router.currentRoute.value.hash, hash => { void onHashChange(hash) })
 
+watch(join.step, step => { if (step === 'member') void rooms.load() })
+const addNursery = (): void => {
+  addNurseryWanted.value = true
+  void router.push('/monitor/')
+}
+
 // Each step replaces the last, so tell screen readers where they are now.
 watch(join.step, async () => {
   await nextTick()
@@ -85,8 +93,11 @@ watch(join.step, async () => {
 
       <template v-else-if="join.step.value === 'member'">
         <h1 ref="heading" tabindex="-1" class="join-title">You’re already in a family</h1>
-        <p class="join-text">To use a new invitation on this phone, leave the family you’re in first, then open the invitation again. It hasn’t been used.</p>
-        <NuxtLink to="/monitor/" class="join-primary">Go to the nursery</NuxtLink>
+        <p v-if="join.tooLate.value" class="join-text">Another tab put this phone in a family first, so it stays there. The family that just approved it still lists this phone.</p>
+        <p v-else class="join-text break-words">The invitation hasn’t been used. To use it, this phone would have to leave your family, and would {{ rooms.lost.value }}.</p>
+        <p class="join-text">If it’s for another room of yours, {{ rooms.canAdd.value ? 'add that room’s iPad to your family instead.' : 'ask your family’s owner or an admin to add that room’s iPad instead.' }}</p>
+        <button v-if="rooms.canAdd.value" class="join-primary" @click="addNursery">Add the iPad to my family instead</button>
+        <NuxtLink to="/monitor/" :class="rooms.canAdd.value ? 'join-secondary' : 'join-primary'">Go to the nursery</NuxtLink>
       </template>
 
       <template v-else-if="join.step.value === 'enter'">

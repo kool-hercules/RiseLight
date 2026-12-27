@@ -32,3 +32,10 @@ export const nurseryNameIn = (link: string): string | null => {
     return null
   }
 }
+
+/** What leaving a family does to a phone. Without names it still says that every room goes. */
+export const roomsLost = (names: readonly string[]): string => {
+  if (!names.length) return 'stop showing every room in your family'
+  const last = names[names.length - 1]
+  return `stop showing ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${last}` : last}`
+}

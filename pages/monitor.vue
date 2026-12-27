@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
+import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
@@ -10,14 +11,17 @@ import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { nurseryNameIn } from '../utils/nurseryNames'
 import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
+import { useFamilyRooms } from '../composables/useFamilyRooms'
+import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
-import { offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
+import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
 import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
@@ -105,6 +109,11 @@ let linkedTimer: ReturnType<typeof setTimeout> | null = null
 // Set when it was opened from the code a new nursery device shows.
 const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
+const familyRooms = useFamilyRooms()
+const askToLeave = (): void => {
+  confirmingLeave.value = true
+  void familyRooms.load()
+}
 let scannerControls: IScannerControls | null = null
 let pairingPoll: PairingPoll | null = null
 // Bumped whenever a pairing attempt is abandoned (leave, unmount) so a redeem
@@ -121,6 +130,26 @@ const cancelPairing = (): void => {
 const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only works by scanning. If the device is in front of you, open this on an owner's or admin's phone, tap •••, then Add a nursery. If someone sent you the link, ignore it."
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
+
+// A link to a nursery, opened on a phone that is in a family. It is never used
+// here: linking would take the phone's other rooms away. Not once the family
+// has removed this phone, which then has nothing to lose.
+/** Approved, but another tab had linked this phone by then. */
+const linkedTooLate = ref(false)
+const refusesLink = computed(() => Boolean(viewer.credential.value) && !pairing.value && !confirmingLeave.value &&
+  viewer.error.value !== viewer.accessRemovedMessage && (linkInvite.value !== null || linkedTooLate.value))
+watch(refusesLink, refuses => { if (refuses) void familyRooms.load() })
+const dismissLink = (): void => {
+  linkInvite.value = null
+  invitedBy.value = null
+  linkedTooLate.value = false
+}
+const addInstead = (): void => {
+  dismissLink()
+  addNurseryWanted.value = true
+}
+const closeAdding = (): void => { addNurseryWanted.value = false }
+watch(addNurseryWanted, wanted => { if (wanted) showFamily.value = false })
 
 // A browser stops the picture and sound when the screen turns off, so keep it
 // on. Not in the iPhone app: its sound and alarm go on with the phone locked.
@@ -259,6 +288,15 @@ const submitInvite = async (payload: string): Promise<void> => {
   pairingError.value = null
   const secret = randomSecret()
   try {
+    // Another tab may have linked this phone since: find out before the invitation is spent.
+    const taken = await useMonitorCredential().recheck()
+    if (attempt !== pairingAttempt) return
+    if (taken) {
+      linkInvite.value = invite
+      pairing.value = false
+      await openRooms()
+      return
+    }
     const response = await redeemPairingInvite(invite, deviceName.value, secret)
     if (attempt !== pairingAttempt) return
     fingerprint.value = response.fingerprint
@@ -274,6 +312,7 @@ const submitInvite = async (payload: string): Promise<void> => {
         // Left the page while the credential was saving: keep it, but don't
         // open a connection nobody is watching.
         if (!stillWanted()) return
+        linkInvite.value = null
         pairing.value = false
         fingerprint.value = null
         justLinked.value = true
@@ -311,6 +350,12 @@ const startOver = (): void => {
 
 const handlePairingError = (cause: unknown): void => {
   pairing.value = false
+  if (cause instanceof AlreadyInFamilyError) {
+    startOver()
+    linkedTooLate.value = true
+    void openRooms()
+    return
+  }
   pairingError.value = cause instanceof Error ? cause.message : 'Pairing failed'
 }
 
@@ -349,8 +394,9 @@ const leaveFamily = async (): Promise<void> => {
   family.forget()
   familyInvites.forget()
   confirmingLeave.value = false
-  linkInvite.value = null
-  invitedBy.value = null
+  // A link that was waiting for this can be used now; it asks first, by name.
+  linkedTooLate.value = false
+  addNurseryWanted.value = false
   pairingError.value = null
   pairing.value = false
   fingerprint.value = null
@@ -361,6 +407,11 @@ const leaveFamily = async (): Promise<void> => {
 const toggleFamily = async (): Promise<void> => {
   showFamily.value = !showFamily.value
   if (showFamily.value) await family.refresh()
+}
+
+const openRooms = async (): Promise<void> => {
+  if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
+  if (!twoRooms.restore(viewer.credential.value.deviceId)) await viewer.connect()
 }
 
 onMounted(async () => {
@@ -386,10 +437,10 @@ onMounted(async () => {
     await navigateTo('/join/', { replace: true })
     return
   }
-  if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
-  if (!twoRooms.restore(viewer.credential.value.deviceId)) await viewer.connect()
+  await openRooms()
 })
 onBeforeUnmount(() => {
+  addNurseryWanted.value = false
   stopScan()
   cancelPairing()
   if (silentTimer) clearTimeout(silentTimer)
@@ -532,7 +583,7 @@ onBeforeUnmount(() => {
         <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
         <span v-if="!twoRooms.rooms.value" class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
         <span class="flex items-center gap-2">
-          <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="confirmingLeave = true">Leave this family</button>
+          <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="askToLeave">Leave this family</button>
           <button class="monitor-icon-button relative" aria-label="Family access" @click="toggleFamily">
             •••
             <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
@@ -541,12 +592,22 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
-        <p class="text-sm">Leave this family? This phone stops watching. The nursery can remove it from its list.</p>
+        <p class="font-medium">Leave this family?</p>
+        <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. To watch again, it has to be invited again.</p>
         <div class="flex gap-2 mt-3">
           <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily">Leave</button>
           <button class="monitor-round-button flex-1" @click="confirmingLeave = false; leaveError = null">Cancel</button>
         </div>
         <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
+      </div>
+
+      <div v-if="refusesLink" class="monitor-leave" role="group" aria-labelledby="link-refused" data-testid="link-refused">
+        <p id="link-refused" class="font-medium" role="alert">You’re already in a family</p>
+        <p v-if="linkedTooLate" class="text-sm mt-1">Another tab linked this phone first, so it stays in that family. The nursery that just approved it still lists this phone.</p>
+        <p v-else class="text-sm mt-1 break-words">The link hasn’t been used. To link to {{ invitedBy ?? 'that nursery' }}, this phone would have to leave your family, and would {{ familyRooms.lost.value }}.</p>
+        <p v-if="!familyRooms.canAdd.value" class="text-sm mt-2">To watch that iPad too, ask your family’s owner or an admin to add it.</p>
+        <button v-if="familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary w-full mt-3" @click="addInstead">Add this iPad to my family instead</button>
+        <button class="monitor-round-button w-full mt-2" @click="dismissLink">{{ familyRooms.canAdd.value ? 'Not now' : 'OK' }}</button>
       </div>
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
@@ -572,6 +633,14 @@ onBeforeUnmount(() => {
         <button v-if="canSeeTwo" class="monitor-round-button" @click="seeTwo">{{ roomCount > 2 ? 'See two rooms' : 'See both rooms' }}</button>
         <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
       </footer>
+
+      <aside v-if="addNurseryWanted && familyRooms.canAdd.value" class="family-sheet" aria-label="Add a nursery" data-testid="add-instead">
+        <div class="flex justify-between items-center mb-4">
+          <h2 class="text-lg font-semibold">Add a nursery</h2>
+          <button class="min-h-[44px] px-2" @click="closeAdding">Done</button>
+        </div>
+        <NurseryAdd :credential="viewer.credential.value" start-open @closed="closeAdding" />
+      </aside>
 
       <aside v-if="showFamily" class="family-sheet">
         <div class="flex justify-between items-center mb-4">
