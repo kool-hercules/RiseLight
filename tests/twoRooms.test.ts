@@ -118,9 +118,13 @@ describe('two rooms on one screen', () => {
     viewer('maya').audioBlocked.value = true
     viewer('leo').audioBlocked.value = true
     await nextTick()
-    expect(summary(wrapper)).toBeNull()
+    expect(summary(wrapper)).toBe('Sound is off until you tap')
     expect(tile(wrapper, 'Leo').get('.room-tile__sound').text()).toBe('Tap to hear')
-    await wrapper.get('.two-rooms__unblock').trigger('click')
+    expect(status(wrapper, 'Leo')).toBe('No sound yet')
+    expect(wrapper.text()).not.toContain('Live')
+    const over = wrapper.get('.two-rooms__tiles [data-testid=tap-to-listen]')
+    expect(over.text()).toContain('No sound yet. Tap to listen')
+    await over.trigger('click')
     expect(viewer('maya').enableAudio).toHaveBeenCalled()
     expect(viewer('leo').enableAudio).toHaveBeenCalled()
   })
@@ -131,14 +135,14 @@ describe('two rooms on one screen', () => {
     viewer('maya').stalled = true
     await pass(5_000)
     expect(status(wrapper, 'Maya')).toBe('No sound arriving')
-    expect(tile(wrapper, 'Maya').find('[role=alert]').exists()).toBe(false)
+    expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toContain('Maya: no sound')
     await pass(28_000)
     expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toMatch(/^Maya: no sound since /)
     expect(status(wrapper, 'Leo')).toBe('Live')
     expect(tile(wrapper, 'Leo').find('[role=alert]').exists()).toBe(false)
     viewer('maya').stalled = false
     await pass(2_000)
-    expect(status(wrapper, 'Maya')).toBe('Live')
+    expect(status(wrapper, 'Maya')).toBe('Muted')
     expect(tile(wrapper, 'Maya').find('[role=alert]').exists()).toBe(false)
   })
 

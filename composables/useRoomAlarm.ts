@@ -1,5 +1,5 @@
 import { onBeforeUnmount, readonly, ref, watch } from 'vue'
-import { holdListenContext, releaseListenContext } from '../utils/listenContext'
+import { holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { createAlarmRule, ring } from '../utils/roomAlarm'
 
 const LOOK_EVERY_MS = 1_000
@@ -23,6 +23,8 @@ export const useRoomAlarm = (room: {
   const ringing = ref(false)
   /** The browser would not let it sound now. */
   const blocked = ref(false)
+  /** This browser has nothing to ring with, whatever is tapped. */
+  const unable = ref(false)
   const holder = {}
   let context: AudioContext | null = null
   let silence: (() => void) | null = null
@@ -30,7 +32,8 @@ export const useRoomAlarm = (room: {
   let timer: ReturnType<typeof setInterval> | null = null
 
   const sync = (): void => {
-    blocked.value = room.on.value && context?.state !== 'running'
+    blocked.value = room.on.value && context !== null && !listenContextPlays()
+    unable.value = room.on.value && context === null
     if (ringing.value && context && !silence) silence = ring(context, room.place)
     if (!ringing.value && silence) {
       silence()
@@ -39,8 +42,8 @@ export const useRoomAlarm = (room: {
   }
   /** Call it from a tap. */
   const unlock = (): void => {
-    if (!context || context.state === 'running') return
-    void context.resume().catch(() => undefined).finally(sync)
+    if (!context || listenContextPlays()) return
+    void resumeListenContext().finally(sync)
   }
   const look = (): void => {
     ringing.value = rule.look(Boolean(room.lostSince.value) && (!room.ended.value || ringing.value), Date.now())
@@ -56,7 +59,7 @@ export const useRoomAlarm = (room: {
     ringing.value = false
     sync()
     context = null
-    blocked.value = false
+    blocked.value = unable.value = false
     releaseListenContext(holder)
   }
 
@@ -76,6 +79,7 @@ export const useRoomAlarm = (room: {
   return {
     ringing: readonly(ringing),
     blocked: readonly(blocked),
+    unable: readonly(unable),
     unlock,
     stop: (): void => {
       rule.stop()

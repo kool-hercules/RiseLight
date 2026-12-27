@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { hearingSummary, isChosen, roomStatus, type RoomFacts } from '../utils/roomStatus'
 
 const facts = (extra: Partial<RoomFacts> = {}): RoomFacts =>
-  ({ state: 'connected', off: false, picture: 'moving', sound: true, microphone: 'live', heardBefore: true, ...extra })
+  ({ state: 'connected', off: false, picture: 'moving', sound: true, microphone: 'live', speaker: 'playing', heardBefore: true, ...extra })
 
 describe('what a room says about itself', () => {
   it.each<[string, Partial<RoomFacts>]>([
@@ -14,12 +14,16 @@ describe('what a room says about itself', () => {
     ['Picture not checked', { picture: 'unchecked' }],
     ['Picture and microphone not checked', { picture: 'unchecked', microphone: 'unknown' }],
     ['Microphone not checked', { microphone: 'unknown' }],
+    ['No sound yet', { speaker: 'blocked' }],
+    ['Muted', { speaker: 'muted' }],
+    ['Muted, microphone not checked', { speaker: 'muted', microphone: 'unknown' }],
+    ['Microphone is silent', { speaker: 'muted', microphone: 'dead' }],
     ['No sound arriving', { sound: false }],
     ['Waiting for sound', { sound: false, heardBefore: false }],
     ['Waiting for the iPad', { sound: false, picture: 'none', heardBefore: false }],
     ['Microphone is silent', { sound: false, microphone: 'dead' }],
     ['Off', { off: true, sound: false, picture: 'none' }],
-    ['Needs camera permission', { capture: 'ask', sound: false, picture: 'none' }],
+    ['Needs someone to tap Allow', { capture: 'ask', sound: false, picture: 'none' }],
     ['Needs camera permission', { capture: 'blocked', sound: false, picture: 'none', off: true }],
     ['Camera or microphone failed', { capture: 'failed', picture: 'none' }],
     ['Camera or microphone failed', { capture: 'failed' }],
@@ -35,11 +39,11 @@ describe('what a room says about itself', () => {
     ['Not monitoring', { state: 'error' }]
   ])('%s', (label, extra) => expect(roomStatus(facts(extra)).label).toBe(label))
 
-  it('is only ever good when the picture moves and a working microphone is heard', () => {
+  it('is only ever good when the picture moves and a working microphone is heard from this phone', () => {
     for (const state of ['connected', 'connecting', 'reconnecting', 'offline', 'error', 'disabled'] as const) {
-      for (const picture of ['none', 'waiting', 'missing', 'frozen', 'unchecked', 'moving'] as const) for (const sound of [true, false]) for (const microphone of ['live', 'dead', 'unknown'] as const) {
-        const good = roomStatus(facts({ state, picture, sound, microphone })).tone === 'good'
-        expect(good).toBe(state === 'connected' && picture === 'moving' && sound && microphone === 'live')
+      for (const picture of ['none', 'waiting', 'missing', 'frozen', 'unchecked', 'moving'] as const) for (const sound of [true, false]) for (const microphone of ['live', 'dead', 'unknown'] as const) for (const speaker of ['playing', 'muted', 'blocked'] as const) {
+        const good = roomStatus(facts({ state, picture, sound, microphone, speaker })).tone === 'good'
+        expect(good).toBe(state === 'connected' && picture === 'moving' && sound && microphone === 'live' && speaker === 'playing')
       }
     }
   })

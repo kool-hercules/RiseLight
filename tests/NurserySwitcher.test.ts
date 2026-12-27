@@ -62,10 +62,12 @@ describe('nursery switcher', () => {
     expect((await mountSwitcher({ state: 'connecting', videoAvailable: false })).text()).toContain('Connecting')
     expect((await mountSwitcher({ videoAvailable: false })).text()).toContain('No picture yet')
     expect((await mountSwitcher({ state: 'reconnecting' })).text()).not.toContain('Live')
-    const silent = await mountSwitcher({ picture: 'moving', unheard: true })
+    const silent = await mountSwitcher({ picture: 'moving', sound: 'unknown' })
     expect(silent.text()).toContain('Sound not checked')
     expect(silent.text()).not.toContain('Live')
     expect(silent.find('.nursery-switcher__dot--live').exists()).toBe(false)
+    expect((await mountSwitcher({ picture: 'moving', sound: 'none' })).text()).toMatch(/Maya\s*No sound/)
+    expect((await mountSwitcher({ picture: 'moving', sound: 'silent' })).text()).toContain('Microphone is silent')
   })
 
   it('checks which cameras are on again when the room changes, so "Camera off" is not left over', async () => {

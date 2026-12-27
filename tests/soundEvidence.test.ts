@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSoundEvidence, MICROPHONE_WINDOW_MS, peakAtHome } from '../utils/soundEvidence'
+import { createSoundEvidence, MICROPHONE_WINDOW_MS, roomPeak } from '../utils/soundEvidence'
 
 const QUIET = 4 / 32767
 
@@ -71,7 +71,7 @@ describe('proof that a room can be heard', () => {
 describe('a room on the home Wi-Fi', () => {
   const after = (decoded: number | null, said: number | null) => {
     const evidence = createSoundEvidence()
-    for (let at = 0; at <= MICROPHONE_WINDOW_MS + 1_000; at += 1_000) evidence.record({ bytes: at + 1, peak: peakAtHome(decoded, said) }, at)
+    for (let at = 0; at <= MICROPHONE_WINDOW_MS + 1_000; at += 1_000) evidence.record({ bytes: at + 1, peak: roomPeak(decoded, said) }, at)
     return evidence.microphone(MICROPHONE_WINDOW_MS + 1_000)
   }
   it('knows a dead microphone by what the iPad says, and by the constant its zeros decode to', () => {

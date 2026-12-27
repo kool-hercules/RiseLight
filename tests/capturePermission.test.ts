@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const native = vi.hoisted(() => ({ platform: 'web', answer: { camera: 'granted', microphone: 'granted' } }))
 vi.mock('@capacitor/core', () => ({
@@ -12,7 +12,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
-  canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS
+  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS, willAsk
 } from '../utils/capturePermission'
 
 const SAFARI = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
@@ -160,4 +160,42 @@ it('knows of each device by itself whether trying again can ask anything', async
   native.platform = 'ios'
   native.answer = { camera: 'denied', microphone: 'granted' }
   expect(await quiet()).toEqual([false, true])
+})
+
+describe('browsers that ask again', () => {
+  const CHROME_IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.92 Mobile/15E148 Safari/604.1'
+  const CHROME_IPAD_DESKTOP = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143 Version/11.1.1 Safari/605.1.15'
+  const EDGE_IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/143.0 Mobile/15E148 Safari/604.1'
+  const homeScreen = (on: boolean) => Object.defineProperty(navigator, 'standalone', { configurable: true, value: on })
+  afterEach(() => { Reflect.deleteProperty(navigator, 'standalone') })
+
+  it.each([CHROME_IPAD, CHROME_IPAD_DESKTOP, EDGE_IPAD])('says that %s is not for overnight use, and what is', agent => {
+    browser(agent)
+    expect(asksAgain()).toMatch(/Not for overnight use.*Safari.*Allow.*Website Settings.*app/)
+    // Safari's own advice would be wrong there.
+    expect(captureHelp('ask') ?? '').not.toContain('Website Settings')
+  })
+
+  it('says the same of the Home Screen version, and nothing of Safari, computers or the app', () => {
+    homeScreen(true)
+    expect(asksAgain()).toContain('Home Screen')
+    homeScreen(false)
+    expect(asksAgain()).toBeNull()
+    browser(CHROME)
+    expect(asksAgain()).toBeNull()
+    browser(CHROME_IPAD)
+    native.platform = 'ios'
+    expect(asksAgain()).toBeNull()
+  })
+
+  it('expects a question once nothing was captured for a minute, as WebKit does', () => {
+    expect(willAsk()).toBe(true)
+    captureOpened()
+    expect(willAsk()).toBe(false)
+    captureClosed()
+    expect(willAsk(Date.now() + 30_000)).toBe(false)
+    expect(willAsk(Date.now() + 61_000)).toBe(true)
+    browser(CHROME)
+    expect(willAsk(Date.now() + 61_000)).toBe(false)
+  })
 })
