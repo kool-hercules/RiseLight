@@ -803,6 +803,25 @@ describe('nursery publishing', () => {
     expect(modes).toEqual(['nursery'])
   })
 
+  it('keeps its microphone when the page before it finishes closing', async () => {
+    const watched = async () => {
+      const mounted = await mountNursery()
+      mounted.room.remoteParticipants.set(`${phone}:video`, {})
+      mounted.room.emit('join')
+      await vi.waitFor(() => expect(mounted.room.localParticipant.publishTrack).toHaveBeenCalledTimes(2))
+      return mounted
+    }
+    const before = await watched()
+    before.wrapper.unmount()
+    liveKit.FakeRoom.last = null
+    const { wrapper } = await watched()
+    // Longer than the old page waits before it switches the session back.
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect(modes.at(-1)).toBe('nursery')
+    wrapper.unmount()
+    await vi.waitFor(() => expect(modes.at(-1)).toBe('light'))
+  })
+
   it('leaves the record-capable audio session alone during a camera flip', async () => {
     const { publisher, room } = await mountNursery()
     room.remoteParticipants.set(`${phone}:video`, {})
