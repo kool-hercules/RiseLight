@@ -1,19 +1,18 @@
 // When a room's alarm rings, and the sound it makes. A room is "lost" when no
-// real sound has arrived for half a minute (soundEvidence.ts), whichever path
-// it should have come by and whether or not the parent is hearing that room.
+// real sound has arrived for 2 minutes (soundEvidence.ts), whichever path it
+// should have come by and whether or not the parent is hearing that room.
 
 /** Looks this far apart mean the page itself was stopped: hidden, or the device asleep. */
 const GAP_MS = 5_000
 /** After which the room gets this long to be heard again before it counts as lost. */
 export const GRACE_MS = 8_000
 
-/** Rings until real sound arrives or the parent stops it, and then not again before sound has been back. */
+/** Rings until the room is no longer lost. */
 export const createAlarmRule = (begin: number) => {
   let looked = begin
   let gapAt = -Infinity
   let lostFrom: { at: number; afterGap: boolean } | null = null
   let ringing = false
-  let stopped = false
   return {
     /** One look at the room, about every second. Returns whether the alarm rings. */
     look(lost: boolean, now: number): boolean {
@@ -21,17 +20,12 @@ export const createAlarmRule = (begin: number) => {
       looked = now
       if (!lost) {
         lostFrom = null
-        ringing = stopped = false
+        ringing = false
         return false
       }
       lostFrom ??= { at: now, afterGap: now - gapAt < GAP_MS }
-      if (!stopped && (!lostFrom.afterGap || now - lostFrom.at >= GRACE_MS)) ringing = true
+      if (!lostFrom.afterGap || now - lostFrom.at >= GRACE_MS) ringing = true
       return ringing
-    },
-    /** The parent has heard it. */
-    stop(): void {
-      stopped = true
-      ringing = false
     }
   }
 }
@@ -82,4 +76,13 @@ export const ring = (context: AudioContext, room: number): (() => void) => {
     source.disconnect()
     level.disconnect()
   }
+}
+
+/** The same three beeps once. Resolves when they are over. */
+export const ringOnce = (context: AudioContext): Promise<void> => {
+  const silence = ring(context, 0)
+  return new Promise(resolve => setTimeout(() => {
+    silence()
+    resolve()
+  }, (BEEPS_S.at(-1)! + BEEP_S + 0.2) * 1_000))
 }

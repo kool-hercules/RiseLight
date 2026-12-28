@@ -16,8 +16,20 @@ export interface NativeMonitorAudioStatus {
   muted: boolean
   /** The nursery is in the room and sending audio. */
   nurseryPresent: boolean
-  /** The drop alarm is sounding (nursery or connection gone for over 30s). */
+  /** The nursery or the connection has been gone for over 30s: the parent was sent a notification. Builds without `lostSoundRing` also ring from here on. */
   alerting: boolean
+  /** The alarm sounds for this room: gone for 2 minutes, and `lostSoundRing` is on. */
+  ringing?: boolean
+  /**
+   * "Ring if the sound stays gone for 2 minutes", as the app has it stored.
+   * Absent: an older build, which always rings after 30s and has no setting.
+   */
+  lostSoundRing?: boolean
+  /**
+   * Whether iOS shows RiseLight's notifications. 'unanswered': the parent hasn't
+   * answered iOS's question. Absent from older builds, and until iOS has said.
+   */
+  notifications?: 'allowed' | 'unanswered' | 'off'
   /** The server refused this device (401/403); the plugin stopped for good. */
   accessRemoved: boolean
   /** `nurseryId` was removed from the family; the plugin stopped, without an alarm. */
@@ -84,6 +96,16 @@ export interface MonitorAudioPlugin {
    * (+20 dB). Native backs it off whenever a loud sound would clip.
    */
   setBoost(options: { gain: number }): Promise<void>
+  /**
+   * "Ring if the sound stays gone for 2 minutes" on this device. The app keeps
+   * both; never sent means off. A `nursery` never makes a sound, whatever
+   * `enabled` says. Older builds don't have it (see `lostSoundRing`).
+   */
+  setLostSoundRing(options: { enabled: boolean; nursery: boolean }): Promise<void>
+  /** The alarm's three beeps once, next to the room's sound. Nothing on a nursery. Not in older builds. */
+  playRingSample(): Promise<{ played: boolean }>
+  /** Asks iOS's question about notifications, or once it is answered opens RiseLight's page in Settings. Not in older builds. */
+  allowNotifications(): Promise<void>
   /** Of the only room; rooms next to each other are reported by `statusChange`. */
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */

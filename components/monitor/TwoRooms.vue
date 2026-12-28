@@ -6,6 +6,7 @@ import { useNurseries, type NurseryChoice } from '../../composables/useNurseries
 import { hearingSummary, isChosen, type RoomReport, type SoundChoice } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
 import { NOTIFICATIONS_OFF } from '../../utils/nativeMonitorAudio'
+import LostSoundRing from './LostSoundRing.vue'
 import RoomTile from './RoomTile.vue'
 import TapToListen from './TapToListen.vue'
 
@@ -53,6 +54,8 @@ const report = computed(() => props.rooms.map(room => ({
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
 const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
+/** iPhone app: false for a build that always rings, about which the page says what it always did. */
+const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
 const summary = computed(() => hearingSummary(report.value))
 
@@ -127,10 +130,13 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
+      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" />
       <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
       <p v-if="nativeAudio" class="two-rooms__note">
         {{ backgroundSound
-          ? 'Both rooms keep playing, each with its own alarm, when you leave the app or lock your phone.'
+          ? ringSetting
+            ? 'Both rooms keep playing, each checked by itself, when you leave the app or lock your phone.'
+            : 'Both rooms keep playing, each with its own alarm, when you leave the app or lock your phone.'
           : 'Background sound is off: both rooms are watched only while RiseLight is open.' }}
       </p>
       <p v-else class="two-rooms__note">

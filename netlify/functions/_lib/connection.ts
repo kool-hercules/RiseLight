@@ -10,8 +10,9 @@ import { isUuid } from './server'
 // iPad stays connected to while it is out of LiveKit, and which carries what an
 // iPad and a phone say to set up a direct stream. Off unless both variables
 // below are set and the family is listed in CONNECTION_HOUSEHOLDS; direct
-// streaming also needs it listed in DIRECT_HOUSEHOLDS. Nothing here may ever
-// keep a phone from its media token.
+// streaming also needs it listed in DIRECT_HOUSEHOLDS, and an iPad only leaves
+// LiveKit where it is listed in IDLE_HOUSEHOLDS. Nothing here may ever keep a
+// phone from its media token.
 
 const CALL_LIMIT_MS = 2_000
 const ATTEMPTS = 2
@@ -48,6 +49,10 @@ export const connectionService = async (householdId: string): Promise<Service | 
 /** The service, if this family's phones may also be streamed to directly. */
 export const directService = async (householdId: string): Promise<Service | null> =>
   isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
+
+/** The service, if this family's iPads may also leave LiveKit while nobody watches. */
+export const idleService = async (householdId: string): Promise<Service | null> =>
+  isListed(process.env.IDLE_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
 
 const nurseryPath = (nurseryId: string): string => `/v1/nurseries/${nurseryId.toLowerCase()}`
 
@@ -109,17 +114,17 @@ export const phonesAllowed = async (householdId: string, nurseryId: string): Pro
   [householdId, nurseryId]
 )).map(({ id }) => id)
 
-type Action = 'wake' | 'check' | 'access-changed' | 'access'
+type Action = 'wake' | 'check' | 'access-changed' | 'access' | 'status'
 /** What a call says besides its name. `at` is when what it reports happened. */
 type Details = Partial<Pick<ServerCall, 'at' | 'device' | 'devices'>>
 
 const callOnce = async ({ url, key }: Service, nurseryId: string, action: Action, details: Details = {}): Promise<Response> => {
-  const path = `${nurseryPath(nurseryId)}/${action}`
+  const [method, path] = action === 'status' ? ['GET', nurseryPath(nurseryId)] : ['POST', `${nurseryPath(nurseryId)}/${action}`]
   const statement = await signStatement(key, {
-    aud: 'server', method: 'POST', path, at: Date.now(), ...details, exp: Date.now() + SERVER_CALL_LIFETIME_MS
+    aud: 'server', method, path, at: Date.now(), ...details, exp: Date.now() + SERVER_CALL_LIFETIME_MS
   })
   const response = await fetch(`${url}${path}`, {
-    method: 'POST',
+    method,
     headers: { authorization: `Bearer ${statement}` },
     signal: AbortSignal.timeout(CALL_LIMIT_MS / ATTEMPTS)
   })
@@ -163,6 +168,17 @@ export const wakeNursery = async (householdId: string, nurseryId: string, later:
   } catch (error) {
     report('wake', error)
   }
+}
+
+/**
+ * What the service knows of each nursery's iPad, by nursery ID; null for one it
+ * couldn't say anything about. Null altogether where iPads never leave LiveKit.
+ * Takes two seconds at most and never throws.
+ */
+export const outsideLiveKit = async (householdId: string, nurseryIds: string[]): Promise<Map<string, NurseryStatus | null> | null> => {
+  const service = await idleService(householdId)
+  return service && new Map(await Promise.all(nurseryIds.map(async (id): Promise<[string, NurseryStatus | null]> =>
+    [id, (await call(service, id, 'status'))?.status ?? null])))
 }
 
 /** Nurseries where someone may have lost access, and the families they belong or belonged to. */
@@ -270,7 +286,7 @@ export const checkNursery = async (pass: string): Promise<boolean | 'limited' | 
   }
   const statement = await readStatement(key, pass, 'check')
   if (!statement) return null
-  const service = await connectionService(statement.household)
+  const service = await idleService(statement.household)
   const answer = service && await call(service, statement.nursery, 'check', { device: statement.device })
   if (!answer) return false
   return answer.status ? answer.status.connectedDevice === statement.device : 'limited'

@@ -122,8 +122,8 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    the build refuses to run without it.
 
 Optional, and off by default: `services/connection` is a small Cloudflare Worker
-that will let a nursery iPad leave LiveKit while nobody watches, and let phones
-set up a direct stream with it on the home Wi-Fi. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
+that lets a nursery iPad leave LiveKit while nobody watches, and lets phones
+set up a direct stream with it on the home Wi-Fi. Each has its own switch. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
 
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
@@ -210,7 +210,7 @@ A family can have several nurseries, each with its own device:
   heard. Each room has its own connection and is checked every second, heard or
   not; after 30 seconds without sound it is outlined in red with its name. A room
   with no picture says why: it needs permission, its camera failed, or it is off
-  and when it was last seen. In a browser each room also has the page's alarm,
+  and when it was last seen. In a browser each room also has the page's ring,
   below, and only while the page is open. In the iPhone app each room has
   its own notification, and its own 2 minutes before the ring, with the phone locked too. The
   Android app doesn't offer this, because nothing there would watch the rooms
@@ -219,16 +219,24 @@ A family can have several nurseries, each with its own device:
   heard, and this phone is playing it. After 5 seconds without a frame, the
   monitor says **Picture frozen**. While the browser blocks sound (before the
   first tap, or after a call or a lock), **No sound yet. Tap to listen** covers
-  the picture, and that tap turns on the sound and the alarm. A room the parent
+  the picture, and that tap turns on the sound, and the ring if it is on. A room the parent
   muted says **Muted**. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
-- **The alarm in a browser.** After about half a minute without sound the phone
-  rings, on the home Wi-Fi and on LiveKit, muted or not. On LiveKit it starts
-  once the room's sound is there and may play, so a room that is off when the
-  page opens doesn't ring. It can ring only while the page is open on the
-  screen. The iPhone app has its own alarm, below.
+- **When the sound is lost.** After 30 seconds the page says so in red, and the
+  iPhone app sends a notification. A browser page can't notify, and says that
+  beforehand. Nothing rings unless someone turned on **Ring if the sound stays
+  gone for 2 minutes** on that device. It is off by default, and turning it on
+  plays three beeps, so they know the browser lets them through.
+- **The ring in a browser** works on the home Wi-Fi and on LiveKit, muted or
+  not. On LiveKit it needs the room's sound to have been there once, so a room
+  that is off when the page opens doesn't ring. It can ring only while the page
+  is open on the screen. The 2 minutes count from the last sound, and only 10
+  seconds of steady sound start them over, so a room that keeps dropping out
+  still rings (`createLossCount` in `utils/soundEvidence.ts`).
+- **A nursery never rings** and has no switch, also in a tab opened before the
+  device became one (`composables/useLostSoundRing.ts`).
 - **The screen stays on** while a browser or the Android app has the monitor
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.

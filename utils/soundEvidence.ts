@@ -10,6 +10,12 @@ export const ARRIVAL_WINDOW_MS = 3_000
 export const MICROPHONE_WINDOW_MS = 10_000
 /** How long a room may go unheard before the parent is warned. */
 export const WARN_AFTER_MS = 30_000
+/** How long the sound may be lost before it rings, where someone turned that on. */
+export const RING_AFTER_MS = 120_000
+/** How long real sound must last to end a loss. The same number as the iOS app's (DropAlertTimer.swift). */
+export const STEADY_MS = 10_000
+/** Looks further apart than this: the phone had stopped the page. */
+export const STOPPED_AFTER_MS = 10_000
 /**
  * The peak (1 is full scale) a live microphone exceeds even in a silent room.
  * Sound arrives as 16-bit samples: a dead microphone decodes to exact zeros, or
@@ -42,6 +48,8 @@ export interface SoundEvidence {
   /** One look at the sound received so far, at `now` (ms). Null: there is no sound track. */
   record(sample: SoundReceived | null, now: number): void
   isArriving(now: number): boolean
+  /** The latest look found real sound: louder than digital silence, or arriving where loudness can't be measured. */
+  isReal(): boolean
   /** What is known of the microphone. Unknown until it is heard, and wherever loudness can't be measured. */
   microphone(now: number): Microphone
 }
@@ -52,11 +60,13 @@ export const createSoundEvidence = (): SoundEvidence => {
   let silentSince: number | null = null
   /** Something louder than digital silence came, and nothing since has put it in doubt. */
   let heard = false
+  let real = false
 
   const isArriving = (now: number): boolean => lastArrival !== null && now - lastArrival <= ARRIVAL_WINDOW_MS
 
   return {
     record(sample, now) {
+      real = false
       if (!sample) {
         lastArrival = null
         silentSince = null
@@ -68,6 +78,7 @@ export const createSoundEvidence = (): SoundEvidence => {
       // stream, which proves nothing yet.
       if (sample.bytes > previousBytes) lastArrival = now
       previousBytes = sample.bytes
+      real = isArriving(now) && (sample.peak === null || sample.peak > MICROPHONE_FLOOR)
       if (sample.peak === null || !isArriving(now)) {
         silentSince = null
         heard = false
@@ -79,9 +90,56 @@ export const createSoundEvidence = (): SoundEvidence => {
       }
     },
     isArriving,
+    isReal: () => real,
     microphone: now => {
       if (silentSince !== null && now - silentSince >= MICROPHONE_WINDOW_MS) return 'dead'
       return heard ? 'live' : 'unknown'
+    }
+  }
+}
+
+/**
+ * Since when a room has been lost, for the ring. Kept apart from the warning,
+ * because a moment of sound now and then must not start the 2 minutes over: only
+ * sound that lasts `STEADY_MS` does. `begin`: when the room began to be watched.
+ */
+export const createLossCount = (begin: number) => {
+  let from = begin
+  let looked = begin
+  /** How much of the time since `from` had no sound. */
+  let gone = 0
+  let stretchFrom = 0
+  let lastReal: number | null = null
+  // The first sound ever, or after the page was stopped: nothing before it is
+  // known to have been a loss.
+  let fresh = true
+  /** This stretch of sound ends the loss before it, however short it is. */
+  let ends = false
+  return {
+    look(real: boolean, now: number): void {
+      const passed = now - looked
+      looked = now
+      if (passed >= STOPPED_AFTER_MS) fresh = true
+      const paused = lastReal === null || now - lastReal > ARRIVAL_WINDOW_MS
+      if (!real) {
+        if (paused) gone += passed
+        return
+      }
+      if (paused) {
+        stretchFrom = now
+        ends = fresh
+        fresh = false
+      }
+      if (ends || now - stretchFrom >= STEADY_MS) {
+        from = now
+        gone = 0
+      }
+      lastReal = now
+    },
+    /** Null while there is sound, or when most of the time there was. */
+    since(now: number): number | null {
+      if (lastReal !== null && now - lastReal <= ARRIVAL_WINDOW_MS) return null
+      return gone * 2 >= now - from - ARRIVAL_WINDOW_MS ? from : null
     }
   }
 }

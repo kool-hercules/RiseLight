@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
-import { createSoundEvidence, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
+import { createLossCount, createSoundEvidence, RING_AFTER_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
 
 /** What is known of a room's sound as it arrives here, played or not. */
 export type Heard = 'live' | 'silent' | 'unknown' | 'none'
@@ -9,8 +9,6 @@ const LOOK_EVERY_MS = 1_000
 /** A loss this long is still told after the sound is back, for whoever wasn't looking. */
 const TOLD_AFTER_MS = 3_000
 const TOLD_FOR_MS = 20_000
-/** Looks further apart than this: the phone had stopped the page. */
-const STOPPED_AFTER_MS = 10_000
 
 /**
  * Checks once a second that one room's sound is still arriving, heard or not.
@@ -27,6 +25,8 @@ export const useRoomWatch = (room: {
   const microphone = ref<Microphone>('unknown')
   /** Since when nothing has been received, once that is long enough to warn about. */
   const lostSince = ref<Date | null>(null)
+  /** Since when the room has been lost for the ring, which moments of sound don't start over (createLossCount). */
+  const goneSince = ref<number | null>(null)
   /** It was received at some point since this view opened. */
   const everReceived = ref(false)
   /** For how many seconds there has been no sound, from the first moment; null while there is, or before the first. */
@@ -37,6 +37,7 @@ export const useRoomWatch = (room: {
   const gap = ref<{ kind: 'lost' | 'unchecked'; from: number; until: number | null } | null>(null)
   let quietSince: number | null = null
   let toldUntil = 0
+  const loss = createLossCount(Date.now())
   let lastReceived = Date.now()
   let lastLook = Date.now()
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -74,16 +75,21 @@ export const useRoomWatch = (room: {
     evidence.record(room.state.value === 'connected' ? sample : null, now)
     microphone.value = evidence.microphone(now)
     arriving.value = evidence.isArriving(now) && microphone.value !== 'dead'
+    loss.look(evidence.isReal(), now)
+    goneSince.value = loss.since(now)
+    // Not for the zeros a dead microphone sends for a while after a reconnect.
+    if (evidence.isReal()) lastReceived = now
     if (arriving.value) {
-      lastReceived = now
       everReceived.value = true
       soundBack(now)
     } else {
       quietSince ??= everReceived.value ? lastReceived : null
       quiet(now)
     }
-    if (now - lastReceived < WARN_AFTER_MS) lostSince.value = null
-    else if (lostSince.value?.getTime() !== lastReceived) lostSince.value = new Date(lastReceived)
+    // Sound that comes and goes is told as lost too, once it would ring.
+    const since = now - lastReceived >= WARN_AFTER_MS ? lastReceived : goneSince.value !== null && now - goneSince.value >= RING_AFTER_MS ? goneSince.value : null
+    if (since === null) lostSince.value = null
+    else if (lostSince.value?.getTime() !== since) lostSince.value = new Date(since)
     timer = setTimeout(look, LOOK_EVERY_MS)
   }
   void look()
@@ -98,6 +104,7 @@ export const useRoomWatch = (room: {
     arriving: readonly(arriving),
     microphone: readonly(microphone),
     lostSince: readonly(lostSince),
+    goneSince: readonly(goneSince),
     everReceived: readonly(everReceived),
     quietFor: readonly(quietFor),
     wasQuietFor: readonly(wasQuietFor),
