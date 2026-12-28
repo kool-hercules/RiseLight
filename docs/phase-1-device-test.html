@@ -10,23 +10,25 @@
   body { max-width: 34rem; min-height: 100dvh; margin: 0 auto; padding: max(1rem, env(safe-area-inset-top)) 1.1rem 0; display: flex; flex-direction: column; }
   main { flex: 1; padding-bottom: 1.5rem; }
   h1 { font-size: 1rem; font-weight: 600; margin: 0; }
-  h2 { font-size: .95rem; font-weight: 600; margin: 1.5rem 0 .3rem; }
+  h2 { font-size: .9rem; font-weight: 600; margin: .9rem 0 .2rem; }
   p { margin: .5rem 0; }
-  .bar { height: .4rem; border-radius: 1rem; background: var(--line); overflow: hidden; margin: .5rem 0 1rem; }
+  .bar { height: .4rem; border-radius: 1rem; background: var(--line); overflow: hidden; margin: .4rem 0 .6rem; }
   .bar i { display: block; height: 100%; background: var(--blue); }
-  .do { font-size: 1.45rem; line-height: 1.3; font-weight: 700; margin: .25rem 0; }
-  .see { border-left: .3rem solid var(--blue); padding: .1rem 0 .1rem .8rem; font-size: 1.15rem; margin: 0; }
+  .do { font-size: 1.25rem; line-height: 1.3; font-weight: 700; margin: .25rem 0; }
+  .see { border-left: .3rem solid var(--blue); padding: .1rem 0 .1rem .8rem; font-size: 1.1rem; line-height: 1.35; margin: 0; }
   .small { font-size: .88rem; opacity: .8; }
   .tag { display: inline-block; font-size: .8rem; font-weight: 600; border: 2px solid var(--amber); border-radius: 2rem; padding: .1rem .7rem; margin: 0 0 .6rem; }
   .bad { background: var(--red); color: #fff; font-weight: 600; border-radius: .8rem; padding: .8rem 1rem; }
   .clock { font-size: 2.6rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
   .due { font-size: 1.1rem; min-height: 1.5rem; margin: 0; }
-  footer { position: sticky; bottom: 0; z-index: 1; background: Canvas; border-top: 1px solid var(--line); padding: .8rem 0 max(.8rem, env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+  footer { position: sticky; bottom: 0; z-index: 1; background: Canvas; border-top: 1px solid var(--line); padding: .5rem 0 max(.4rem, env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr 1fr; gap: .3rem .6rem; }
   button { font: inherit; font-weight: 600; min-height: 3.4rem; width: 100%; padding: .4rem .8rem; border-radius: .9rem; border: 2px solid var(--line); background: transparent; color: inherit; touch-action: manipulation; }
   button.main { background: var(--blue); border-color: var(--blue); color: #fff; }
   button.link { min-height: 2.75rem; border: 0; font-weight: 500; text-decoration: underline; opacity: .85; }
   button:focus-visible, textarea:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
   .wide { grid-column: 1 / -1; }
+  .more { display: grid; grid-template-columns: 1fr 1fr 1.6fr; }
+  .more button { padding: 0; font-size: .95rem; }
   textarea { font: inherit; width: 100%; border: 2px solid var(--line); border-radius: .8rem; padding: .6rem .8rem; background: transparent; color: inherit; }
   #results { font: 14px/1.45 ui-monospace, monospace; min-height: 14rem; }
   @media (max-width: 350px) { :root { font-size: 16.5px; } }
@@ -100,32 +102,48 @@ const parts = [
     { min: 1, clock: [[20, 'dots out by now']], do: 'Close the RiseLight page on the iPhone. Look at the top edge of both iPads.',
       see: 'The green or orange dot goes out within 20 seconds on both.', why: 'The dot means that the camera or microphone is on.' }
   ] },
-  { name: 'Part 2: in the app', note: 'About 7 minutes, today or another day. Needs the new TestFlight build on the iPhone. The iPads stay in Safari.', start: 'Start part 2', app: true, before: [
+  { name: 'Part 2: in the app', note: 'About 10 minutes, today or another day. Needs the new TestFlight build on the iPhone. The iPads stay in Safari.', start: 'Start part 2', app: true, before: [
+    ['Less time?', [
+      'Do steps 1 to 7, about 7 minutes, and tap Stop the test. They matter most.'
+    ]],
+    ['Set up once', [
+      'Install the new TestFlight build on the iPhone and open RiseLight there. Show both rooms. If it asks about your local network or notifications, tap Allow.',
+      'In the app, turn off “Ring if the sound stays gone for 2 minutes”, if it is on.'
+    ]],
     ['Just before', [
-      'The new TestFlight build is on the iPhone.',
       'Do this while no child is asleep, and keep watching them another way.',
+      'Have someone ready to call the iPhone twice.',
       'VPN off on the iPhone and both iPads.',
       'On each iPad: volume up, plugged in, RiseLight open in Safari. Both have to say Ready. If one says “Camera not confirmed yet”, leave it alone for 15 minutes.',
       'On the iPhone: close the RiseLight page in Safari. Volume up, silent mode off, and Focus off, Sleep too.',
       'Nobody else may be watching, on any phone or computer.'
     ]]
   ], steps: [
-    { min: 1, stop: true, do: 'Open the RiseLight app on the iPhone and show both rooms. If it asks about devices on your local network, or about notifications, tap Allow.',
+    { min: 1.5, stop: true, do: 'Restart the iPhone and unlock it. Open the RiseLight app at once and show both rooms.',
       see: 'You hear both rooms with your own ears.' },
-    { min: 1.5, off: APP_CABLE_STEP !== 'do', clock: [[30, 'words on the iPads about now, give it 10 more seconds'], [40, 'long enough']], leaves: ['cable'], mends: ['cable'], do: 'Pull the router’s internet cable out for 40 seconds. Leave the Wi-Fi on.',
-      see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.',
-      then: 'Plug the cable in. Wait until neither iPad says “On the home Wi-Fi only” any more.' },
-    { min: .5, stop: true, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. If it is already on, turn it off and on again. Then lock the iPhone.',
+    { min: .5, clock: [[15, 'long enough']], do: 'Stay in the app for 15 seconds and look above the ring switch.',
+      see: 'No yellow box says that iOS hasn’t said yet whether notifications are allowed.',
+      why: 'If it does, answer No and write down how long it stays. Until it goes, a notification may come late. The ring doesn’t wait for it.' },
+    { min: .5, stop: true, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. Then lock the iPhone.',
       see: 'You hear three beeps, and both rooms go on playing with the screen off.' },
     { min: 1, stop: true, clock: [[30, 'notification about now, give it 10 more seconds']], leaves: ['pad', 'silent'], do: 'Leave the iPhone locked. Turn on silent mode with its switch or Action button. Then close the RiseLight page on iPad 2.',
       see: 'After about 30 seconds one notification names that room and says “monitor lost”, without a sound of its own. The other room goes on playing.' },
-    { min: 2, stop: true, clock: [[95, 'ringing about now, give it 10 more seconds']], do: 'Keep waiting, with the iPhone locked and silent.',
+    { min: 1.5, stop: true, clock: [[90, 'ringing about now, give it 10 more seconds']], do: 'Keep waiting, with the iPhone locked and silent.',
       see: 'About 2 minutes after you closed the page the iPhone rings loudly anyway. Both iPads stay silent.' },
+    { min: 1, stop: true, do: 'While it rings, have someone call the iPhone. Answer, talk for 10 seconds, and hang up. Do not open the app.',
+      see: 'Right after the call the iPhone rings again by itself, and you hear the other room.' },
     { min: .5, stop: true, clock: [[30, 'heard by now']], mends: ['pad', 'silent'], do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
       see: 'The ringing stops by itself and you hear the room again.',
-      then: 'Turn silent mode off on the iPhone.' },
-    { min: 1, stop: true, do: 'Have someone call the locked iPhone. Answer, talk for a few seconds, and hang up. Do not open the app.',
-      see: 'Both rooms are heard again within 15 seconds.' }
+      why: 'A few extra seconds of ringing after a call are normal.',
+      then: 'Turn silent mode off on the iPhone. Listen to both rooms for 15 seconds more.' },
+    { min: 2.5, stop: true, clock: [[95, 'have them call now, and answer'], [125, 'hang up now'], [150, 'ringing about now, give it 10 more seconds']], leaves: ['pad'], do: 'With the iPhone locked, close the RiseLight page on iPad 2 and start the clock. Take a short call just before the 2 minutes, when the clock says so.',
+      see: 'Within about half a minute after you hang up, the iPhone rings loudly.',
+      why: 'The 2 minutes wait during a call, so the ring comes later by as long as the call took.' },
+    { min: .5, stop: true, clock: [[30, 'heard by now']], mends: ['pad'], do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
+      see: 'The ringing stops by itself and you hear both rooms.' },
+    { min: 1.5, off: APP_CABLE_STEP !== 'do', clock: [[30, 'words on the iPads about now, give it 10 more seconds'], [40, 'long enough']], leaves: ['cable'], mends: ['cable'], do: 'Pull the router’s internet cable out for 40 seconds. Leave the Wi-Fi on.',
+      see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.',
+      then: 'Plug the cable in. Wait until neither iPad says “On the home Wi-Fi only” any more.' }
   ] }
 ]
 // However the test ends, also halfway. Each with what a tick puts back.
@@ -143,7 +161,7 @@ const steps = parts.flatMap((part, p) => {
 })
 
 // Where it is: 'ready' or 'ready-app', a step's index, or 'results'. In the address too, for a browser that stores nothing.
-const KEY = 'riselight-phase-1-test-3'
+const KEY = 'riselight-phase-1-test-4'
 const fresh = () => ({ at: 'ready', clock: null, ring: null, open: [], tonight: tonight.map(() => false), runs: steps.map(() => ({ answer: null, note: '', when: null })) })
 const valid = value => value?.runs?.length === steps.length && value.tonight?.length === tonight.length && value.open ? value : null
 const read = text => { try { return valid(JSON.parse(text)) } catch { return null } }
@@ -219,7 +237,7 @@ const drawReady = p => {
   const part = parts[p], main = $('main')
   $('where').textContent = part.app ? `${part.name} · before you start` : 'Before you start'
   if (part.app) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
-  else main.append(make('p', 'About 12 minutes of doing, after 20 minutes of waiting. A second part of 7 minutes is for the app, also on another day.'))
+  else main.append(make('p', 'About 12 minutes of doing, after 20 minutes of waiting. A second part of 10 minutes is for the app, also on another day.'))
   main.append(make('p', 'Read this on another phone or a computer, not on the iPhone you test with. There, leaving RiseLight to read would spoil some steps.', { className: 'do small-do' }),
     make('p', 'If you stop early, tap Stop the test. It lists what to put back before the night.'))
   for (const [title, lines] of part.before) {
@@ -237,8 +255,8 @@ const drawStep = at => {
   const main = $('main')
   if (part.app) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
   main.append(make('h2', 'Do this'), make('p', step.do, { className: 'do' }), make('h2', 'This should happen'), make('p', step.see, { className: 'see' }))
-  if (step.why) main.append(make('p', step.why, { className: 'small' }))
   if (step.clock) main.append(stepClock(step.clock))
+  if (step.why) main.append(make('p', step.why, { className: 'small' }))
   if (step.then) main.append(make('h2', 'Then, before you answer'), make('p', step.then))
   const answer = value => { run.answer = value; run.when = Date.now(); if (value === 'Yes') putBack(step.mends ?? []); save() }
   const foot = $('foot')
@@ -253,7 +271,9 @@ const drawStep = at => {
     return
   }
   foot.append(button('No', '', () => { answer('No'); draw() }), button('Yes, it did', 'main', () => { answer('Yes'); next(at) }))
-  foot.append(button('Back', 'link', () => back(at)), button('Skip', 'link', () => { answer('Skipped'); next(at) }), button('Stop the test', 'link wide', () => go('results')))
+  const more = make('div', '', { className: 'wide more' })
+  more.append(button('Back', 'link', () => back(at)), button('Skip', 'link', () => { answer('Skipped'); next(at) }), button('Stop the test', 'link', () => go('results')))
+  foot.append(more)
 }
 const drawTonight = () => {
   const main = $('main')
