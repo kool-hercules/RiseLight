@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RiseLight test</title>
+<style>
+  :root { color-scheme: light dark; --line: #8886; --blue: #1d4ed8; --red: #b91c1c; --amber: #f59e0b; font: 19px/1.45 system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+  * { box-sizing: border-box; }
+  body { max-width: 34rem; min-height: 100dvh; margin: 0 auto; padding: max(1rem, env(safe-area-inset-top)) 1.1rem 0; display: flex; flex-direction: column; }
+  main { flex: 1; padding-bottom: 1.5rem; }
+  h1 { font-size: 1rem; font-weight: 600; margin: 0; }
+  h2 { font-size: .95rem; font-weight: 600; margin: 1.5rem 0 .3rem; }
+  p { margin: .5rem 0; }
+  .bar { height: .4rem; border-radius: 1rem; background: var(--line); overflow: hidden; margin: .5rem 0 1rem; }
+  .bar i { display: block; height: 100%; background: var(--blue); }
+  .do { font-size: 1.45rem; line-height: 1.3; font-weight: 700; margin: .25rem 0; }
+  .see { border-left: .3rem solid var(--blue); padding: .1rem 0 .1rem .8rem; font-size: 1.15rem; margin: 0; }
+  .small { font-size: .88rem; opacity: .8; }
+  .tag { display: inline-block; font-size: .8rem; font-weight: 600; border: 2px solid var(--amber); border-radius: 2rem; padding: .1rem .7rem; margin: 0 0 .6rem; }
+  .bad { background: var(--red); color: #fff; font-weight: 600; border-radius: .8rem; padding: .8rem 1rem; }
+  .clock { font-size: 2.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  footer { position: sticky; bottom: 0; z-index: 1; background: Canvas; border-top: 1px solid var(--line); padding: .8rem 0 max(.8rem, env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+  button { font: inherit; font-weight: 600; min-height: 3.4rem; width: 100%; padding: .4rem .8rem; border-radius: .9rem; border: 2px solid var(--line); background: transparent; color: inherit; touch-action: manipulation; }
+  button.main { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.link { min-height: 2.75rem; border: 0; font-weight: 500; text-decoration: underline; opacity: .85; }
+  button:focus-visible, textarea:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+  .wide { grid-column: 1 / -1; }
+  textarea { font: inherit; width: 100%; border: 2px solid var(--line); border-radius: .8rem; padding: .6rem .8rem; background: transparent; color: inherit; }
+  #results { font: 14px/1.45 ui-monospace, monospace; min-height: 14rem; }
+  @media (max-width: 350px) { :root { font-size: 16.5px; } }
+  li { margin: .5rem 0; } ul { padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<header><h1 id="where" tabindex="-1"></h1><div class="bar" aria-hidden="true"><i id="done"></i></div></header>
+<main id="main"></main>
+<footer id="foot"></footer>
+<script>
+// What only real devices can show, for two nursery iPads and one iPhone. The
+// lab (lab/README.md) covers the rest. Worst faults first. Nothing leaves this page.
+// `do`: one action. `see`: the one thing that should happen. `min`: how long it takes.
+// `wait`: seconds, offered as a clock. `stop`: a "No" here means nobody should rely on RiseLight tonight.
+const parts = [
+  { name: 'Part 1: in Safari', note: 'About 13 minutes. No TestFlight build is needed.', steps: [
+    { min: 1, stop: true, needs: 'Leave the iPads alone for 20 minutes first. Without that, still do this step, but it says nothing about waking them.',
+      do: 'On the iPhone, open RiseLight in Safari and tap See both rooms. Tap the screen if it asks you to.',
+      see: 'Both rooms show a picture within 10 seconds and say Live.',
+      why: 'The iPads had disconnected to save money. This wakes them.' },
+    { min: 1, stop: true, do: 'Send someone into each room to talk, or leave a radio on in one and then in the other. Listen on the iPhone.',
+      see: 'You hear both rooms with your own ears.' },
+    { min: .5, do: 'Turn on “Ring if the sound stays gone for 2 minutes” on the iPhone.',
+      see: 'You hear three beeps from the iPhone, and nothing from the iPads.' },
+    { min: 1, stop: true, wait: 30, do: 'On iPad 2, close the RiseLight page in Safari. Then look at the iPhone.',
+      see: 'After about 30 seconds the iPhone names iPad 2’s room in red, with “no sound since” and the time. You still hear the other room.' },
+    { min: 2, stop: true, wait: 95, do: 'Keep waiting. Leave everything as it is.',
+      see: 'About 2 minutes after you closed the page the iPhone rings loudly. Both iPads stay silent.' },
+    { min: 1, stop: true, wait: 30, do: 'On iPad 2, open RiseLight in Safari again. Do not touch the iPhone.',
+      see: 'The ringing stops by itself and you hear the room again, without anyone tapping Allow on the iPad.',
+      why: 'If Safari asks on the iPad, answer No here. Then set Camera and Microphone to Allow: page button beside the address, Website Settings.' },
+    { min: 1.5, wait: 60, do: 'Pull the internet cable out of the router. Leave the Wi-Fi on. Listen for a minute, then plug it in again.',
+      see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.',
+      why: 'Those words mean that the sound comes straight over your Wi-Fi. A gap of a few seconds is fine.' },
+    { min: 1, stop: true, wait: 30, do: 'Turn Wi-Fi off in the iPhone’s Settings, not in Control Center. Go straight back to RiseLight.',
+      see: 'Both rooms are heard again within 30 seconds.' },
+    { min: 1, wait: 30, do: 'Turn Wi-Fi on again in Settings, and go back to RiseLight.',
+      see: 'Both rooms are heard, with no gap longer than a few seconds.' },
+    { min: 1, wait: 30, do: 'Lock the iPhone with its side button. Wait half a minute, then unlock it.',
+      see: 'Both rooms are heard within 10 seconds of unlocking, or RiseLight tells you to tap.',
+      why: 'Safari may go silent while the phone is locked. That is known, and the reason for the app.' },
+    { min: 1, stop: true, do: 'Have someone call the iPhone. Answer, talk for a few seconds, hang up, and go back to RiseLight.',
+      see: 'Both rooms are heard again within 15 seconds, or RiseLight tells you to tap.' },
+    { min: 1, wait: 20, do: 'Close the RiseLight page on the iPhone. Look at the top edge of both iPads.',
+      see: 'The green or orange dot goes out within 20 seconds on both.', why: 'The dot means that the camera or microphone is on.' }
+  ] },
+  { name: 'Part 2: in the app', note: 'About 7 minutes. Needs the new TestFlight build on the iPhone. The iPads stay in Safari.', steps: [
+    { min: 1, stop: true, do: 'Open the RiseLight app on the iPhone and show both rooms. If it asks about devices on your local network, or about notifications, tap Allow.',
+      see: 'You hear both rooms with your own ears.' },
+    { min: 1, wait: 40, needs: 'Only if direct streaming is switched on for the app. Otherwise tap Skip.', do: 'Pull the router’s internet cable out for 40 seconds, then plug it in again.',
+      see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.' },
+    { min: .5, stop: true, wait: 20, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. Then lock the iPhone.',
+      see: 'Both rooms go on playing with the screen off.' },
+    { min: 1, stop: true, wait: 30, do: 'Leave the iPhone locked. Turn its ring switch, or Silent Mode, to silent. Close the RiseLight page on iPad 2.',
+      see: 'After about 30 seconds one notification names that room. The other room goes on playing.' },
+    { min: 2, stop: true, wait: 95, do: 'Keep waiting, with the iPhone locked and silent.',
+      see: 'About 2 minutes after you closed the page the iPhone rings loudly anyway. Both iPads stay silent.' },
+    { min: .5, stop: true, wait: 20, do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
+      see: 'The ringing stops by itself and you hear the room again.' },
+    { min: 1, stop: true, do: 'Have someone call the locked iPhone. Answer, talk for a few seconds, and hang up. Do not open the app.',
+      see: 'Both rooms are heard again within 15 seconds.' }
+  ] }
+]
+const before = [
+  'Do this while no child is asleep, and keep watching them another way.',
+  'VPN off on the iPhone and both iPads.',
+  'If an iPad has mobile data, turn that off. Leave it on for the iPhone.',
+  'On each iPad: Settings, Apps, FaceTime: turn off Calls from iPhone. Else the iPads ring with your phone, which isn’t RiseLight.',
+  'On each iPad: volume up, plugged in, RiseLight open in Safari. Reload the page once. It has to say Ready.',
+  'On the iPhone: close every RiseLight page and the app. Volume up.',
+  'Someone has switched on for your family what this test is about, and told you so.',
+  'Now leave everything alone for 20 minutes. Come back when the time is up.'
+]
+const IDLE_S = 20 * 60
+const steps = parts.flatMap((part, p) => part.steps.map((step, i) => ({ ...step, part: p, number: i + 1, of: part.steps.length })))
+
+// Where it is: 'ready', a step's index, or 'results'. In the address too, for a browser that stores nothing.
+const KEY = 'riselight-phase-1-test-1'
+const fresh = () => ({ at: 'ready', clock: null, runs: steps.map(() => ({ answer: null, note: '', when: null })) })
+const valid = value => value?.runs?.length === steps.length ? value : null
+const read = text => { try { return valid(JSON.parse(text)) } catch { return null } }
+let state = fresh()
+try { state = read(localStorage.getItem(KEY)) ?? state } catch { /* The address may have it. */ }
+if (state.at === 'ready' && !state.clock) try { state = read(decodeURIComponent(location.hash.slice(1))) ?? state } catch { /* Not ours. */ }
+const save = () => {
+  const text = JSON.stringify(state)
+  try { localStorage.setItem(KEY, text) } catch { /* The address has it. */ }
+  try { history.replaceState(null, '', `#${encodeURIComponent(text)}`) } catch { /* Then storage has it. */ }
+}
+
+const $ = id => document.getElementById(id)
+const make = (tag, text = '', more = {}) => Object.assign(document.createElement(tag), { textContent: text, ...more })
+const button = (text, className, onclick) => make('button', text, { type: 'button', className, onclick })
+const minutes = list => Math.round(list.reduce((sum, { min }) => sum + min, 0))
+const count = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+const go = at => { state.at = at; state.clock = null; save(); draw(); scrollTo(0, 0); $('where').focus({ preventScroll: true }) }
+const next = at => {
+  const to = at + 1
+  // The app's part waits for its build, so it is started by hand.
+  go(to < steps.length && steps[to].part === steps[at].part ? to : 'results')
+}
+const partIsDone = p => steps.every((step, i) => step.part !== p || state.runs[i].answer)
+
+const clock = seconds => {
+  const box = make('div')
+  const face = make('div', '', { className: 'clock', id: 'clock' })
+  face.setAttribute('role', 'timer')
+  face.dataset.wait = seconds
+  if (state.clock) box.append(face)
+  else box.append(button(seconds >= 600 ? 'Start the 20 minutes' : 'Start a clock', '', () => { state.clock = Date.now(); save(); draw() }))
+  return box
+}
+const tick = () => {
+  const face = $('clock')
+  if (!face || !state.clock) return
+  const gone = (Date.now() - state.clock) / 1000, wait = Number(face.dataset.wait)
+  face.textContent = wait >= 600 ? gone < wait ? `${count(wait - gone)} left` : 'Time is up' : `${count(gone)}${gone >= wait ? ' · look now' : ''}`
+}
+
+const report = () => {
+  const lines = []
+  const wrong = steps.filter((_, i) => state.runs[i].answer === 'No')
+  lines.push(wrong.length ? `${wrong.length} went wrong, ${wrong.filter(({ stop }) => stop).length} of them serious` : 'Nothing went wrong so far')
+  parts.forEach((part, p) => {
+    lines.push('', part.name)
+    steps.forEach((step, i) => {
+      if (step.part !== p) return
+      const { answer, note, when } = state.runs[i]
+      lines.push(`${step.number}. ${answer ?? 'not done'}${answer === 'No' && step.stop ? ' (SERIOUS)' : ''}${when ? `, ${new Date(when).toLocaleTimeString()}` : ''}: ${step.see}${note ? `\n   Note: ${note}` : ''}`)
+    })
+  })
+  return lines.join('\n')
+}
+
+const drawReady = () => {
+  $('where').textContent = 'Before you start'
+  $('main').append(make('p', 'About 20 minutes of doing, after 20 minutes of waiting. Easiest is to read it on another phone or a computer. On the same iPhone it works too: read the step, go to RiseLight, wait there and not here, then come back. It keeps its place.'))
+  const list = make('ul')
+  for (const line of before) list.append(make('li', line))
+  $('main').append(list, clock(IDLE_S))
+  $('foot').append(button('Start part 1', 'main wide', () => go(0)))
+}
+const drawStep = at => {
+  const step = steps[at], run = state.runs[at], part = parts[step.part]
+  $('where').textContent = `${part.name} · step ${step.number} of ${step.of} · ${Math.max(1, minutes(steps.filter((other, i) => other.part === step.part && i >= at)))} min left`
+  const main = $('main')
+  if (step.part === 1) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
+  if (step.needs) main.append(make('p', step.needs, { className: 'small' }))
+  main.append(make('h2', 'Do this'), make('p', step.do, { className: 'do' }), make('h2', 'This should happen'), make('p', step.see, { className: 'see' }))
+  if (step.why) main.append(make('p', step.why, { className: 'small' }))
+  if (step.wait) main.append(clock(step.wait))
+  const answer = value => { run.answer = value; run.when = Date.now(); save() }
+  const foot = $('foot')
+  if (run.answer === 'No') {
+    main.append(make('p', step.stop ? 'That is serious. Don’t rely on RiseLight tonight. You can go on testing, or stop and send the results.' : 'Noted. Go on with the next step.', { className: step.stop ? 'bad' : '', role: 'status' }))
+    main.append(make('h2', 'What happened instead?'))
+    const note = make('textarea', '', { value: run.note, rows: 3, oninput: () => { run.note = note.value; save() } })
+    note.setAttribute('aria-label', 'What happened instead?')
+    main.append(note)
+    foot.append(button('Go on', 'main', () => next(at)), button('Stop here', '', () => go('results')))
+    foot.append(button('It did happen after all', 'link wide', () => { answer('Yes'); next(at) }))
+    return
+  }
+  foot.append(button('No', '', () => { answer('No'); draw() }), button('Yes, it did', 'main', () => { answer('Yes'); next(at) }))
+  foot.append(button('Back', 'link', () => go(at && steps[at - 1].part === step.part ? at - 1 : step.part ? 'results' : 'ready')), button('Skip', 'link', () => { answer('Skipped'); next(at) }))
+}
+const drawResults = () => {
+  $('where').textContent = 'Results'
+  const text = make('textarea', '', { id: 'results', value: report(), readOnly: true })
+  text.setAttribute('aria-label', 'Results')
+  $('main').append(make('p', 'Copy this and send it back.'), text)
+  const copy = button('Copy the results', 'main wide', () => {
+    text.select()
+    const copied = navigator.clipboard?.writeText(text.value) ?? Promise.reject(new Error('no clipboard'))
+    copied.then(() => { copy.textContent = 'Copied' }, () => { copy.textContent = document.execCommand('copy') ? 'Copied' : 'Hold the text above to copy it' })
+  })
+  parts.forEach((part, p) => {
+    const first = steps.findIndex((step, i) => step.part === p && !state.runs[i].answer)
+    $('main').append(make('h2', part.name), make('p', part.note, { className: 'small' }))
+    $('main').append(button(partIsDone(p) ? 'Look through it again' : first === steps.findIndex(step => step.part === p) ? 'Start' : 'Go on', '', () => go(partIsDone(p) ? steps.findIndex(step => step.part === p) : first)))
+  })
+  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then open “Sound losses in the last 24 hours” on the iPhone and send what it lists. Feel whether the iPads are hot.', { className: 'small' }))
+  $('main').append(button('Erase everything and start again', 'link', () => { if (confirm('Erase these results?')) { state = fresh(); save(); draw() } }))
+  $('foot').append(copy)
+}
+const draw = () => {
+  $('main').replaceChildren()
+  $('foot').replaceChildren()
+  if (state.at === 'ready') drawReady()
+  else if (state.at === 'results') drawResults()
+  else drawStep(state.at)
+  $('done').style.width = `${100 * state.runs.filter(({ answer }) => answer).length / steps.length}%`
+  tick()
+}
+// Counted from when it was started, so a reload or a sleeping phone changes nothing.
+setInterval(tick, 500)
+draw()
+</script>
+</body>
+</html>
