@@ -377,6 +377,8 @@ describe('what the watching page says of its ring', () => {
     expect(ringBox(view).text()).not.toContain('can’t notify you')
     expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('on')
     expect(view.text()).toContain('It can ring only while')
+    await pass(20_000)
+    expect(ringBox(view).text()).toBe('Ring if the sound stays gone for 2 minutes On')
     await view.get('[role=switch]').trigger('click')
     expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('off')
   })

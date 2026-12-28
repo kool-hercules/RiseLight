@@ -7,13 +7,15 @@ import { ringOnce } from '../utils/roomAlarm'
 import { isStoredAsNursery } from './useMonitorCredential'
 
 const SAMPLE_ANSWER_MS = 1_000
+/** How long the page asks whether the sample was heard. */
+const SAMPLE_TOLD_MS = 20_000
 
 const ring = ref(false)
 const nursery = ref(false)
 /** False: storage refused it, so the choice ends with this page. */
 const kept = ref(true)
 const newsTold = ref(false)
-/** What came of the latest sample, until the next choice. */
+/** What came of the latest sample, for a while. */
 const sample = ref<'played' | 'blocked' | null>(null)
 /** What storage said last; null until it has answered. */
 let stored: ReturnType<typeof readRingChoice> = null
@@ -108,6 +110,7 @@ export const useLostSoundRing = () => {
       newsTold.value = true
       noteRingNewsTold()
       const current = ++choice
+      setTimeout(() => { if (current === choice) sample.value = null }, SAMPLE_TOLD_MS)
       const told = tellApp()
       if (!on) return
       if (usesNativeMonitorAudio()) void told.then(() => playSample(current)).catch(() => undefined)
