@@ -17,11 +17,11 @@ export interface Arrived {
 }
 
 /** Did sound really arrive on one path? Fed the receiver's running totals. */
-export const createArrival = () => {
+export const createArrival = (staleAfter = STALE_MS) => {
   let before: Arrived | null = null
   let last: number | null = null
   let since = 0
-  const fresh = (now: number): boolean => last !== null && now - last <= STALE_MS
+  const fresh = (now: number): boolean => last !== null && now - last <= staleAfter
   return {
     record: (now: number, totals: Arrived | null): void => {
       // No answer in time says nothing about the sound.

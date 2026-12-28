@@ -37,6 +37,7 @@ final class NurseryAudioController: NSObject {
     private nonisolated static let stoppedNotificationId = "riselight-monitor-stopped"
 
     private static let knownRoomsKey = "riselight-monitor-known-rooms"
+    private static let directKey = "riselight-monitor-direct"
     private static let ringKey = "riselight-monitor-lost-sound-ring"
 
     /// Every change, for one room at a time.
@@ -68,12 +69,25 @@ final class NurseryAudioController: NSObject {
     private var tick: Timer?
     /// Rejoins (which restart a stopped playout engine) with their own backoff.
     private var playoutRestarts = PlayoutRestartPolicy()
+    /// Whether this app may stream straight from the iPad, and what each room
+    /// keeps for that. Nil while our server hasn't said so: LiveKit alone.
+    private var directMemory: DirectMemory?
+    private var directRooms: [String: DirectRoom] = [:]
+    /// The engine for that sound is another one than LiveKit's. While it is
+    /// stopped the sound comes through LiveKit.
+    private var directRestarts = PlayoutRestartPolicy(grace: 2)
+    /// Until then, sound that isn't decoded says nothing about the connection.
+    private var decodingExpectedFrom = -TimeInterval.infinity
+    private let localNetwork = LocalNetworkCheck()
+    private var isLocalNetworkBlocked = false
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
     private var interruption = InterruptionTracker()
     private var observers: [NSObjectProtocol] = []
     private let path = NWPathMonitor()
     private(set) var isNetworkAvailable = true
+    /// Its interfaces and routers, which tell one network from another.
+    private var network: [String]?
     private var alarmPlayer: AVAudioPlayer?
     /// The parent's choice for this device, and whether it is a nursery.
     private var ring = LostSoundRing(stored: UserDefaults.standard.data(forKey: NurseryAudioController.ringKey))
@@ -94,9 +108,14 @@ final class NurseryAudioController: NSObject {
         super.init()
         path.pathUpdateHandler = { [weak self] update in
             let available = update.status == .satisfied
-            Task { @MainActor in self?.networkChanged(available: available) }
+            let network = update.availableInterfaces.map(\.name) + update.gateways.map { "\($0)" }
+            Task { @MainActor in self?.networkChanged(available: available, network: network) }
         }
         path.start(queue: .global(qos: .utility))
+        localNetwork.onAnswer = { [weak self] blocked in
+            self?.isLocalNetworkBlocked = blocked
+            self?.rooms.forEach { $0.setLocalNetworkBlocked(blocked) }
+        }
     }
 
     // MARK: - Notifications
@@ -155,6 +174,7 @@ final class NurseryAudioController: NSObject {
         // quietly as on a first start.
         if switchingRooms { remember(nurseryId) }
         armIfKnown(room)
+        room.setLocalNetworkBlocked(isLocalNetworkBlocked)
         room.connect()
         // Started already in the background with Background sound off: no
         // background transition is coming, so suspend now (resumes on return).
@@ -191,6 +211,7 @@ final class NurseryAudioController: NSObject {
         var startAction: BackgroundPolicy.Action?
         if rooms.count == 1 { startAction = begin(account) }
         armIfKnown(room)
+        room.setLocalNetworkBlocked(isLocalNetworkBlocked)
         renameWatchdog()
         // Suspended: `resume` connects it with the others.
         if isRunning { room.connect() }
@@ -207,6 +228,8 @@ final class NurseryAudioController: NSObject {
         generation += 1
         let action = policy.started(inBackground: UIApplication.shared.applicationState == .background)
         knownRooms = KnownRooms(stored: UserDefaults.standard.data(forKey: Self.knownRoomsKey), deviceId: account.deviceId)
+        directMemory = DirectMemory(stored: UserDefaults.standard.data(forKey: Self.directKey), deviceId: account.deviceId)
+        directRestarts.reset()
         playoutRestarts.reset()
         // A warning from an earlier run (the app was killed, or this device was
         // removed and re-paired) no longer applies.
@@ -446,11 +469,14 @@ final class NurseryAudioController: NSObject {
         rooms.forEach { $0.resume() }
     }
 
-    private func networkChanged(available: Bool) {
+    private func networkChanged(available: Bool, network: [String]) {
         let regained = available && !isNetworkAvailable
+        let moved = regained || (self.network != nil && self.network != network)
         isNetworkAvailable = available
+        self.network = network
         guard isRunning else { return }
         rooms.forEach { $0.networkChanged(available: available, regained: regained) }
+        if moved { rooms.forEach { $0.networkMoved() } }
     }
 
     // MARK: - Once a second
@@ -506,6 +532,7 @@ final class NurseryAudioController: NSObject {
             // The engine is meant to be stopped meanwhile: once the call ends,
             // WebRTC gets the full grace to restart it before we rejoin.
             _ = playoutRestarts.update(expected: false, running: false, now: now)
+            _ = directRestarts.update(expected: false, running: false, now: now)
             rooms.forEach { $0.rejoinIfNothingArrives(interrupted: true) }
             guard interruption.shouldProbe(now: now),
                   (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
@@ -513,13 +540,18 @@ final class NurseryAudioController: NSObject {
             return
         }
         if silencePlayer?.isPlaying == false { silencePlayer?.play() }
+        let engines = rooms.map(\.directEngine).filter(\.isNeeded)
+        if directRestarts.update(expected: isDecodingExpected && !engines.isEmpty, running: engines.contains { $0.isRunning }, now: now) {
+            activatePlaybackSession()
+            DirectEngine.restart()
+        }
         // Backs off on its own: rejoining cannot fix an engine that can't run,
         // and the drop alarm already tells the parent.
         if playoutRestarts.update(expected: rooms.contains(where: \.needsPlayout), running: playout.isRunning, now: now) {
             activatePlaybackSession()
             // Also one that is reconnecting: what it still holds would keep the
             // stopped engine from being replaced.
-            rooms.forEach { $0.connect() }
+            rooms.forEach { $0.rejoin() }
             return
         }
         rooms.forEach { $0.rejoinIfNothingArrives(interrupted: false) }
@@ -732,6 +764,8 @@ final class NurseryAudioController: NSObject {
                 self.perform(self.policy.didReturnToForeground())
                 // Back from Settings, maybe with notifications turned on.
                 self.refreshNotificationPermission()
+                // Or with Local Network turned on.
+                if self.isRunning { self.rooms.forEach { $0.networkMoved() } }
                 guard self.interruption.isInterrupted else { return }
                 self.resumeAfterInterruption()
             }
@@ -746,6 +780,7 @@ final class NurseryAudioController: NSObject {
                 self.isRinging = false
                 self.activatePlaybackSession()
                 self.startSilence()
+                DirectEngine.restart()
                 self.updateRing()
                 self.rooms.forEach { $0.connect() }
             }
@@ -789,6 +824,8 @@ final class NurseryAudioController: NSObject {
         startSilence()
         updateRing()
         playoutRestarts.allowRestartAfterRouteChange()
+        directRestarts.allowRestartAfterRouteChange()
+        expectDecoding(after: 3)
     }
 
     private func clearPausedNotification() {
@@ -808,6 +845,12 @@ final class NurseryAudioController: NSObject {
         // WebRTC gets the policy's grace to restart its own engine; after that
         // a rejoin forces it, without waiting out earlier backoff.
         playoutRestarts.allowRestartNow()
+        directRestarts.allowRestartNow()
+        expectDecoding(after: 5)
+    }
+
+    private func expectDecoding(after seconds: TimeInterval) {
+        decodingExpectedFrom = max(decodingExpectedFrom, ProcessInfo.processInfo.systemUptime + seconds)
     }
 
     // MARK: - Teardown
@@ -826,6 +869,7 @@ final class NurseryAudioController: NSObject {
         let ended = rooms
         rooms = []
         account = nil
+        localNetwork.stop()
         // Leaving takes a moment; none is heard meanwhile.
         let old = ended.compactMap { $0.end() }
         policy.stopped()
@@ -855,6 +899,41 @@ final class NurseryAudioController: NSObject {
 extension NurseryAudioController: RoomMonitorHost {
     var isInterrupted: Bool { interruption.isInterrupted }
     var isPlayoutRunning: Bool { playout.isRunning }
+    var isDecodingExpected: Bool { !isInterrupted && ProcessInfo.processInfo.systemUptime >= decodingExpectedFrom }
+
+    func direct(for nurseryId: String?) -> (room: DirectMemory.Home, with: DirectRoom, isAway: Bool)? {
+        guard let account, let directMemory, let home = directMemory.room(for: nurseryId) else { return nil }
+        let key = "\(account.deviceId)/\(home.id)"
+        let room = directRooms[key] ?? DirectRoom(identity: DirectIdentity(account: account, nurseryId: home.id))
+        directRooms[key] = room
+        return (home, room, directMemory.isAway)
+    }
+
+    func directIs(on: Bool, home: DirectMemory.Home?) {
+        guard on, let account else { return setDirect(nil) }
+        var memory = directMemory ?? DirectMemory(deviceId: account.deviceId)
+        memory.home = home ?? memory.home
+        setDirect(memory)
+    }
+
+    func played(directly: Bool) {
+        var memory = directMemory
+        memory?.isAway = !directly
+        setDirect(memory)
+    }
+
+    func foundNursery(host: String, port: UInt16) { localNetwork.look(at: host, port: port) }
+
+    private func setDirect(_ memory: DirectMemory?) {
+        guard memory != directMemory else { return }
+        directMemory = memory
+        if memory == nil {
+            localNetwork.stop()
+            isLocalNetworkBlocked = false
+            rooms.forEach { $0.setLocalNetworkBlocked(false) }
+        }
+        UserDefaults.standard.set(memory?.data, forKey: Self.directKey)
+    }
 
     func statusChanged(of room: RoomMonitor) {
         guard rooms.contains(where: { $0 === room }) else { return }
@@ -874,6 +953,7 @@ extension NurseryAudioController: RoomMonitorHost {
         guard let account else { return }
         refusedDeviceIds.insert(account.deviceId)
         UserDefaults.standard.removeObject(forKey: Self.knownRoomsKey)
+        setDirect(nil)
         let last = status
         let ended = rooms
         teardown(reports: false)
@@ -901,6 +981,7 @@ extension NurseryAudioController: RoomMonitorHost {
     func nurseryRemoved(_ room: RoomMonitor, name: String?) {
         guard rooms.contains(where: { $0 === room }) else { return }
         let removedId = room.nurseryId ?? room.status.nurseryId
+        if room.nurseryId == nil { setDirect(directMemory.map { DirectMemory(deviceId: $0.deviceId) }) }
         knownRooms?.remove(room.nurseryId)
         if let removedId { knownRooms?.remove(removedId) }
         UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)

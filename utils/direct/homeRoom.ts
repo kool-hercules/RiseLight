@@ -1,6 +1,7 @@
 import type { DeviceCredential } from '../../types/monitor'
 import type { NurseryChoice } from '../../composables/useNurseries'
 import { getDirectGrant } from '../monitorApi'
+import { usesNativeMonitorAudio } from '../nativeMonitorAudio'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../safeStorage'
 import type { RoomSource, RoomSourceEvents } from '../roomSource'
 import { createIdentity } from './grant'
@@ -12,6 +13,9 @@ import { createTrust, type Trust } from './soundPath'
 // connection to a room and the next.
 
 export const DIRECT_STORAGE_KEY = 'riselight-monitor-direct-v1'
+/** The iPhone app's. Its builds from before it streamed directly wrote the other one, which says nothing about the app. */
+export const DIRECT_APP_STORAGE_KEY = 'riselight-monitor-direct-app-v1'
+const storageKey = (): string => usesNativeMonitorAudio() ? DIRECT_APP_STORAGE_KEY : DIRECT_STORAGE_KEY
 
 /**
  * Our server said, with the last media token, whether direct streaming is on
@@ -21,17 +25,17 @@ export const DIRECT_STORAGE_KEY = 'riselight-monitor-direct-v1'
 export const rememberDirect = (deviceId: string, on: boolean, home?: NurseryChoice): void => {
   const storage = getBrowserStorage()
   if (!on) {
-    if (safeGetItem(storage, DIRECT_STORAGE_KEY) !== null) safeRemoveItem(storage, DIRECT_STORAGE_KEY)
+    if (safeGetItem(storage, storageKey()) !== null) safeRemoveItem(storage, storageKey())
     return
   }
   const before = directRemembered(deviceId)
-  safeSetItem(storage, DIRECT_STORAGE_KEY, JSON.stringify({ deviceId, home: home ?? before?.home ?? null, away: before?.away ?? false }))
+  safeSetItem(storage, storageKey(), JSON.stringify({ deviceId, home: home ?? before?.home ?? null, away: before?.away ?? false }))
 }
 
 /** Away from home, the next visit shouldn't wait for direct first. */
 const rememberAway = (deviceId: string, away: boolean): void => {
   const before = directRemembered(deviceId)
-  if (before && before.away !== away) safeSetItem(getBrowserStorage(), DIRECT_STORAGE_KEY, JSON.stringify({ deviceId, ...before, away }))
+  if (before && before.away !== away) safeSetItem(getBrowserStorage(), storageKey(), JSON.stringify({ deviceId, ...before, away }))
 }
 
 /**
@@ -40,7 +44,7 @@ const rememberAway = (deviceId: string, away: boolean): void => {
  */
 export const directRemembered = (deviceId: string): { home: NurseryChoice | null; away: boolean } | null => {
   try {
-    const stored = JSON.parse(safeGetItem(getBrowserStorage(), DIRECT_STORAGE_KEY) ?? 'null') as
+    const stored = JSON.parse(safeGetItem(getBrowserStorage(), storageKey()) ?? 'null') as
       { deviceId?: unknown; home?: Partial<NurseryChoice> | null; away?: unknown } | null
     if (stored?.deviceId !== deviceId) return null
     const { id, displayName } = stored.home ?? {}
@@ -73,6 +77,8 @@ export const openHomeRoom = (options: {
   credential: DeviceCredential
   nurseryId: string
   pictureWanted: () => boolean
+  /** Native audio plays the sound, and finds its own way (HomeSoundSource.swift). */
+  pictureOnly?: boolean
   /** Join LiveKit right away rather than wait for direct: its token is here already, or direct didn't work last time. */
   liveKitNow: boolean
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
@@ -87,6 +93,7 @@ export const openHomeRoom = (options: {
     grant: accepted => accepted ? identity.accepted() : identity.outdated(),
     trust,
     pictureWanted: options.pictureWanted,
+    pictureOnly: options.pictureOnly,
     liveKitNow: options.liveKitNow,
     liveKit: options.liveKit,
     playing: path => rememberAway(options.credential.deviceId, path === 'livekit'),

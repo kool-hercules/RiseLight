@@ -13,8 +13,9 @@
 // connected and subscribed. While the same name with "-udp" exists, everything
 // over UDP vanishes: a network that lets nothing but signaling through. TCP is
 // read with recv(), which this leaves alone. With "-udp-<port>", only what comes
-// from that port: each room's LiveKit server has its own.
-static const char *dropFlag, *udpFlag;
+// from that port: each room's LiveKit server has its own. With "-home", what comes
+// from anywhere but the ports in ALARM_CHECK_LIVEKIT: the phone left the home Wi-Fi.
+static const char *dropFlag, *udpFlag, *homeFlag, *liveKitPorts;
 
 static int portOf(const struct sockaddr *from) {
     if (!from) return 0;
@@ -31,6 +32,11 @@ static BOOL dropped(int fd, const uint8_t *packet, ssize_t length, const struct 
     char room[1024];
     snprintf(room, sizeof room, "%s-%d", udpFlag, portOf(from));
     if (access(room, F_OK) == 0) return YES;
+    if (homeFlag && access(homeFlag, F_OK) == 0) {
+        char port[16];
+        snprintf(port, sizeof port, ",%d,", portOf(from));
+        if (!strstr(liveKitPorts, port)) return YES;
+    }
     // RTP version 2 and not RTCP (RFC 5761).
     if (length < 12 || packet[0] >> 6 != 2 || (packet[1] >= 192 && packet[1] <= 223)) return NO;
     return access(dropFlag, F_OK) == 0;
@@ -40,6 +46,10 @@ __attribute__((constructor)) static void readFlags(void) {
     const char *flag = getenv("ALARM_CHECK_DROP");
     if (!flag) return;
     asprintf((char **)&udpFlag, "%s-udp", flag);
+    if (getenv("ALARM_CHECK_LIVEKIT")) {
+        liveKitPorts = strdup(getenv("ALARM_CHECK_LIVEKIT"));
+        asprintf((char **)&homeFlag, "%s-home", flag);
+    }
     dropFlag = strdup(flag);
 }
 

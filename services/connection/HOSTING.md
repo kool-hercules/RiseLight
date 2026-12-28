@@ -3,8 +3,8 @@
 Expected cost: $0 (see "Cost"). These steps put the service online and give the site its
 address and key. They **turn it on for nobody**: every family's monitor works as
 before until a family is listed in `CONNECTION_HOUSEHOLDS`. Direct streaming also
-needs it in `DIRECT_HOUSEHOLDS`, and leaving LiveKit in `IDLE_HOUSEHOLDS`. That
-comes later:
+needs it in `DIRECT_HOUSEHOLDS`, and in the iPhone app in `DIRECT_APP_HOUSEHOLDS`
+too; leaving LiveKit needs it in `IDLE_HOUSEHOLDS`. That comes later:
 [Switching a family on](#switching-a-family-on).
 
 It needs a free Cloudflare account with two-factor sign-in, and a Mac where the
@@ -165,14 +165,39 @@ keeps the page it has open until it is reloaded.
 5. **Start a production deploy** and wait until it is live. Changed settings do
    nothing before that.
 6. **Reload RiseLight on the iPad first, then on the phone.** Both must use the
-   website in the browser. An installed app has its own older copy of the pages, and
-   the iPhone app always uses LiveKit.
+   website in the browser. The iPhone app stays on LiveKit until it is
+   [switched on too](#the-iphone-app).
 7. Open the room on the phone, with both on the home Wi-Fi and no VPN. Under the
    picture it must say that an alarm rings if the sound is lost. If it doesn't, the
    family isn't on: check steps 4 to 6.
 8. For the first family, go through `docs/home-wifi-device-test.html` on a computer
    beside you. Its step without the internet is what proves that the sound comes
    directly. If an answer means stop, switch the family off.
+
+## The iPhone app
+
+It has a switch of its own, and does nothing new without it. Do this once the family
+streams directly in the browser:
+
+1. **Install a version of the app that can do it** on the phones. An older one
+   ignores the switch and stays on LiveKit.
+2. **Reload RiseLight on the iPad**, once the website is at least as new as the app.
+   An iPad with an older page can't send the app its sound and picture apart, so the
+   app stays on LiveKit. That includes an iPad that runs RiseLight as an installed
+   app: it needs the new version too.
+3. **On Netlify**, set `DIRECT_APP_HOUSEHOLDS` to the family's ID, for **Production
+   only**, and start a production deploy. The ID must stay in `CONNECTION_HOUSEHOLDS`
+   and `DIRECT_HOUSEHOLDS`; without them this one does nothing.
+4. **Close the app fully and open it at home.** The first opening still starts with
+   LiveKit, which is where the app hears that direct is on. iOS then asks about the
+   local network: tap **Allow**.
+5. To prove it, unplug the router's internet for a minute and leave the Wi-Fi on. The
+   sound goes on. Then go through the steps for a real phone in `CAPACITOR.md`.
+
+To switch only the app off, take the family out of `DIRECT_APP_HOUSEHOLDS`, start a
+production deploy and, once it is live, close and open the app on each phone. An app
+that stays open goes on until it next needs something from our server, 12 hours at
+most.
 
 ## Letting its iPads leave LiveKit
 
@@ -208,8 +233,8 @@ production deploy.
 
 **First, direct streaming:**
 
-1. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` **only**, and start a
-   production deploy.
+1. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` **only** (this also ends
+   it in the iPhone app), and start a production deploy.
 2. Once it is live, reload RiseLight on the iPad, then on the phones. The first
    ends any direct stream at once, and the phones go to LiveKit. Without the reload
    a stream ends within about an hour, when the iPad next asks our server. An iPad

@@ -3,7 +3,7 @@ import { checkGrant, type Identity } from './grant'
 import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import type { CaptureKind, Copy } from '../nurseryCapture'
-import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
+import { kindsIn, LINK_CHANNEL, parseMessage, sayApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
 
 // The nursery's side of direct streaming: answers phones our server vouches
 // for, sends each a copy of the camera and microphone, and stops the moment a
@@ -26,6 +26,8 @@ const RECENT_GRANT_MS = 60_000
  * Not more often: each time counts towards the site's monthly calls.
  */
 export const RECHECK_MS = 60 * 60_000
+/** A picture asked for alone may wait this long for the camera, or its answer goes without. */
+const CAMERA_FIRST_MS = 3_000
 const FIRST_RETRY_MS = 1_000
 const LONGEST_RETRY_MS = 5 * 60_000
 /** A device is tried again more often: that asks nothing of our server. */
@@ -46,7 +48,7 @@ export interface DirectNurseryOptions {
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
   /** Every device that may watch now, by our server's word. */
   allowed: () => Promise<string[]>
-  /** The phones being streamed to, and whether each has both the camera and the microphone. */
+  /** The phones being streamed to, and whether each has all it asked for of the camera and the microphone. */
   onPhones: (devices: string[], complete: boolean, sound: boolean) => void
 }
 
@@ -54,6 +56,8 @@ interface Session {
   id: string
   device: string
   peer: RTCPeerConnection
+  /** Usually both. The iPhone app has a session for each. */
+  asks: CaptureKind[]
   /** Each comes and goes by itself: trouble with the camera must never cost the sound. */
   media: Record<CaptureKind, Copy | null>
   /** Ends the wait before a device is tried again. */
@@ -78,7 +82,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   const report = (): void => {
     const streamed = [...sessions.values()].filter(({ media }) => media.audio || media.video)
-    options.onPhones([...new Set(streamed.map(({ device }) => device))], streamed.length > 0 && streamed.every(({ media }) => media.audio && media.video),
+    options.onPhones([...new Set(streamed.map(({ device }) => device))], streamed.length > 0 && streamed.every(({ asks, media }) => asks.every(kind => media[kind])),
       streamed.some(({ media, connected }) => connected && media.audio))
   }
 
@@ -209,17 +213,23 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     if (closed || !options.wanted()) return refuse(offer.session, 'off')
     if (microphoneAsks) return refuse(offer.session, 'camera')
     if (sessions.has(offer.session)) return
+    const asks = kindsIn(offer.sdp)
+    if (!asks.length) return refuse(offer.session, 'grant')
     // A phone that asks again has lost its last connection, whatever this end thinks.
-    for (const other of [...sessions.values()]) if (other.device === device) drop(other, false)
-    if (sessions.size >= MAX_PHONES) {
-      const quiet = [...sessions.values()].find(({ connected, heardAt }) => connected && performance.now() - heardAt > YIELD_AFTER_MS)
-      if (quiet) drop(quiet)
+    for (const other of [...sessions.values()]) {
+      if (other.device === device && other.asks.some(kind => asks.includes(kind))) drop(other, false)
     }
-    if (sessions.size >= MAX_PHONES) return refuse(offer.session, 'full')
+    const others = (): string[] => [...new Set([...sessions.values()].map(session => session.device))].filter(other => other !== device)
+    if (others().length >= MAX_PHONES) {
+      const of = (phone: string): Session[] => [...sessions.values()].filter(session => session.device === phone)
+      const quiet = others().find(phone => of(phone).every(({ connected, heardAt }) => connected && performance.now() - heardAt > YIELD_AFTER_MS))
+      if (quiet) of(quiet).forEach(session => drop(session))
+    }
+    if (others().length >= MAX_PHONES) return refuse(offer.session, 'full')
 
     const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', certificates: [own.certificate] })
     const session: Session = {
-      id: offer.session, device, peer, media: { audio: null, video: null }, wake: {}, energy: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
+      id: offer.session, device, peer, asks, media: { audio: null, video: null }, wake: {}, energy: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
     }
     sessions.set(session.id, session)
     grantedTo.set(session, grant.fingerprint)
@@ -229,15 +239,25 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     try {
       // Before the answer: with the microphone on, a browser gives its real address
       // instead of a stand-in name that some routers don't pass on.
-      try {
-        if (!await openMedia(session, 'audio')) return
-      } catch {
-        refuse(session.id, 'camera')
-        return drop(session, false)
+      if (asks.includes('audio')) {
+        try {
+          if (!await openMedia(session, 'audio')) return
+        } catch {
+          refuse(session.id, 'camera')
+          return drop(session, false)
+        }
+        report()
       }
-      report()
-      // Joins in when it is ready, or whenever it works again.
-      void reopen(session, 'video')
+      if (asks.includes('video')) {
+        // Joins in when it is ready, or whenever it works again.
+        const opened = reopen(session, 'video')
+        if (!asks.includes('audio')) {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          await Promise.race([opened, new Promise<void>(resolve => { timer = setTimeout(resolve, CAMERA_FIRST_MS) })])
+          clearTimeout(timer)
+          if (!here()) return
+        }
+      }
       peer.ondatachannel = ({ channel }) => {
         if (channel.label !== LINK_CHANNEL || session.link) return
         session.link = channel
@@ -274,7 +294,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       const sdp = onlyHomeAddresses(await gathered(peer))
       if (!here()) return
       if (!hasAddress(sdp)) return drop(session)
-      session.answer = { type: 'answer', session: session.id, sdp, grant: own.grant }
+      session.answer = { type: 'answer', session: session.id, sdp: asks.length === 1 ? sayApart(sdp) : sdp, grant: own.grant }
       signal.send(session.answer)
       session.timers.connect = setTimeout(() => { if (!session.connected) drop(session) }, CONNECT_LIMIT_MS)
     } catch {
@@ -339,6 +359,10 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   // Once encoded, a dead microphone sounds almost like a very quiet room. Only
   // this end can tell them apart.
   const sayLevel = async (session: Session): Promise<void> => {
+    if (!session.asks.includes('audio')) {
+      if (session.link?.readyState === 'open') session.link.send(JSON.stringify({ type: 'picture', sent: Boolean(session.media.video) && session.picture } satisfies LinkMessage))
+      return
+    }
     const said = microphoneLevel(await session.peer.getStats(), session.energy)
     session.energy = said.energy
     if (said.level === null || !session.media.audio || session.link?.readyState !== 'open') return

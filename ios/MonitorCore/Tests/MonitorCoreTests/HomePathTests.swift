@@ -1,0 +1,291 @@
+import XCTest
+@testable import MonitorCore
+
+/// A room at home: packets come over the paths that are up, a quarter of a second at a time.
+private struct Home {
+    var path: HomePath
+    var now: TimeInterval = 100
+    var directUp = true
+    var liveKitUp = true
+    /// Joined, but the iPad sends nothing there.
+    var isLiveKitSilent = false
+    /// How long either takes to come about.
+    var directTakes: TimeInterval = 0.5
+    var liveKitTakes: TimeInterval = 1.5
+    var isLineOpen = true
+    var isDecoding = true
+
+    var actions: [(at: TimeInterval, action: HomePath.Action)] = []
+    private var directSince: TimeInterval?
+    private var liveKitSince: TimeInterval?
+    private var packets: UInt64 = 0
+    private var samples: UInt64 = 0
+    private var bytes: UInt64 = 0
+    private var hasJoined = false
+
+    init(trust: DirectTrust = DirectTrust()) { path = HomePath(trust: trust) }
+
+    mutating func take(_ new: [HomePath.Action]) {
+        for action in new {
+            actions.append((now, action))
+            switch action {
+            case .openDirect: directSince = now; packets = 0; samples = 0
+            case .closeDirect: directSince = nil
+            case .joinLiveKit: liveKitSince = now; bytes = 0; hasJoined = false
+            case .leaveLiveKit: liveKitSince = nil
+            default: break
+            }
+        }
+    }
+
+    mutating func start(liveKitNow: Bool = false) { take(path.start(liveKitNow: liveKitNow, now: now)) }
+
+    mutating func run(_ seconds: TimeInterval) {
+        for _ in 0 ..< Int(seconds * 4) {
+            now += 0.25
+            if let since = liveKitSince, liveKitUp, path.isLiveKitInUse, now - since >= liveKitTakes {
+                if !hasJoined { hasJoined = true; take(path.liveKitJoined(now: now)) }
+                if !isLiveKitSilent { bytes += 100 }
+            }
+            if let since = directSince, directUp, now - since >= directTakes {
+                packets += 12
+                if isDecoding { samples += 12_000 }
+            }
+            let hasLiveKit = hasJoined && path.isLiveKitInUse
+            take(path.look(direct: directSince == nil ? nil : .init(packets: packets, samples: isDecoding ? samples : nil), liveKit: hasLiveKit ? bytes : nil, isLineOpen: isLineOpen, now: now))
+        }
+    }
+
+    func times(_ action: HomePath.Action) -> Int { actions.filter { $0.action == action }.count }
+    mutating func forget() { actions = [] }
+}
+
+final class HomePathTests: XCTestCase {
+    func testPlaysDirectlyWithoutEverAskingForLiveKit() {
+        var home = Home()
+        home.start()
+        home.run(8 * 60 * 60)
+        XCTAssertEqual(home.actions.map(\.action), [.openDirect, .play(.direct), .settled])
+    }
+
+    func testAsksForLiveKitWhenDirectTakesTooLong() {
+        var home = Home()
+        home.directUp = false
+        home.start()
+        home.run(2)
+        XCTAssertEqual(home.times(.joinLiveKit), 0)
+        home.run(5)
+        XCTAssertEqual(home.times(.callNursery), 1)
+        XCTAssertEqual(home.times(.joinLiveKit), 1)
+        XCTAssertEqual(home.path.playing, .liveKit)
+        XCTAssertEqual(home.times(.settled), 1)
+    }
+
+    func testAwayFromHomeLiveKitComesAtOnce() {
+        var home = Home()
+        home.directUp = false
+        home.start(liveKitNow: true)
+        XCTAssertEqual(home.times(.joinLiveKit), 1)
+    }
+
+    func testMovesToLiveKitWhenDirectStopsAndBackOnceItIsSteady() {
+        var home = Home()
+        home.start()
+        home.run(60)
+        home.forget()
+        home.directUp = false
+        let lost = home.now
+        home.run(10)
+        XCTAssertEqual(home.path.playing, .liveKit)
+        XCTAssertLessThanOrEqual(home.actions.first { $0.action == .moving }!.at - lost, 1.5)
+        XCTAssertLessThanOrEqual(home.actions.first { $0.action == .play(.liveKit) }!.at - lost, 3.5)
+        XCTAssertFalse(home.path.isMoving)
+
+        home.forget()
+        home.directUp = true
+        let back = home.now
+        home.run(60)
+        XCTAssertEqual(home.path.playing, .direct)
+        XCTAssertGreaterThanOrEqual(home.actions.first { $0.action == .play(.direct) }!.at - back, 5)
+        XCTAssertFalse(home.path.isLiveKitInUse)
+        XCTAssertEqual(home.times(.leaveLiveKit), 1)
+        XCTAssertEqual(home.times(.moving), 0)
+    }
+
+    func testAnEngineThatPlaysNothingMovesTheSoundToo() {
+        var home = Home()
+        home.start()
+        home.run(30)
+        home.isDecoding = false
+        // Packets still count while a call stops all decoding.
+        home.run(30)
+        XCTAssertEqual(home.path.playing, .direct)
+        // Not once decoding is expected again.
+        var path = home.path
+        var moved: [HomePath.Action] = []
+        for step in 1 ... 8 {
+            moved += path.look(direct: .init(packets: 1_000_000 + UInt64(step), samples: 5), liveKit: nil, isLineOpen: true, now: home.now + Double(step) / 4)
+        }
+        XCTAssertTrue(moved.contains(.moving))
+    }
+
+    func testAwayFromHomeItTriesLessAndLessUntilTheNetworkChanges() {
+        var home = Home()
+        home.directUp = false
+        home.start(liveKitNow: true)
+        home.run(8 * 60 * 60)
+        XCTAssertLessThan(home.times(.openDirect), 30)
+        XCTAssertEqual(home.times(.joinLiveKit), 1)
+        home.forget()
+        home.directUp = true
+        home.take(home.path.networkChanged(now: home.now))
+        XCTAssertEqual(home.times(.openDirect), 1)
+        home.run(10)
+        XCTAssertEqual(home.path.playing, .direct)
+        XCTAssertFalse(home.path.isLiveKitInUse)
+    }
+
+    func testAnUnsteadyWiFiIsTrustedLessEachTime() {
+        var home = Home()
+        home.start()
+        home.run(10)
+        for _ in 0 ..< 4 {
+            home.directUp = false
+            home.run(20)
+            home.directUp = true
+            home.take(home.path.networkChanged(now: home.now))
+            home.run(20)
+        }
+        XCTAssertGreaterThanOrEqual(home.path.trust.hold, 45)
+        XCTAssertEqual(home.path.playing, .liveKit)
+        home.run(15 * 60)
+        XCTAssertEqual(home.path.playing, .direct)
+        XCTAssertEqual(home.path.trust.hold, 0)
+    }
+
+    func testKeepsTryingBothWithoutAnyNetwork() {
+        var home = Home()
+        home.start()
+        home.run(10)
+        home.forget()
+        home.directUp = false
+        home.liveKitUp = false
+        // Every attempt to join fails after a second.
+        for _ in 0 ..< 600 {
+            home.run(1)
+            home.take(home.path.liveKitFailed(now: home.now))
+        }
+        XCTAssertTrue(home.path.isMoving)
+        XCTAssertGreaterThan(home.times(.joinLiveKit), 5)
+        XCTAssertLessThan(home.times(.joinLiveKit), 20)
+        home.forget()
+        home.directUp = true
+        home.take(home.path.networkChanged(now: home.now))
+        home.run(10)
+        XCTAssertEqual(home.path.playing, .direct)
+        XCTAssertFalse(home.path.isMoving)
+    }
+
+    func testALinkWaitsForTheWiFiWhileNothingCanReplaceIt() {
+        var home = Home()
+        home.start()
+        home.run(10)
+        home.forget()
+        home.isLineOpen = false
+        home.directUp = false
+        home.liveKitUp = false
+        home.run(20)
+        XCTAssertEqual(home.times(.closeDirect), 0)
+        home.directUp = true
+        home.run(1)
+        XCTAssertEqual(home.path.playing, .direct)
+        XCTAssertFalse(home.path.isMoving)
+    }
+
+    func testSwitchedOffIsNeverTriedAgain() {
+        var home = Home()
+        home.directUp = false
+        home.start()
+        home.take(home.path.linkEnded(.off, now: home.now))
+        XCTAssertEqual(home.times(.joinLiveKit), 1)
+        home.run(3 * 60 * 60)
+        home.take(home.path.networkChanged(now: home.now))
+        XCTAssertEqual(home.times(.openDirect), 1)
+        XCTAssertEqual(home.path.playing, .liveKit)
+    }
+
+    func testAnOldIPadPageIsAskedHalfHourly() {
+        var home = Home()
+        home.directUp = false
+        home.start()
+        home.take(home.path.linkEnded(.oldNursery, now: home.now))
+        home.run(10 * 60)
+        home.take(home.path.networkChanged(now: home.now))
+        home.take(home.path.presence(direct: true, now: home.now))
+        home.run(15 * 60)
+        XCTAssertEqual(home.times(.openDirect), 1)
+        home.run(6 * 60)
+        XCTAssertGreaterThan(home.times(.openDirect), 1)
+    }
+
+    func testALostLiveKitIsJoinedAgainWithGrowingWaits() {
+        var home = Home()
+        home.directUp = false
+        home.start(liveKitNow: true)
+        home.run(5)
+        home.forget()
+        for _ in 0 ..< 100 {
+            home.run(3)
+            home.take(home.path.liveKitLost(now: home.now))
+        }
+        XCTAssertLessThan(home.times(.joinLiveKit), 12)
+        home.run(120)
+        XCTAssertEqual(home.path.playing, .liveKit)
+        XCTAssertFalse(home.path.isMoving)
+    }
+
+    func testASilentLiveKitIsRejoinedWhereItPlays() {
+        var home = Home()
+        home.start()
+        home.run(5)
+        XCTAssertEqual(home.path.rejoinLiveKit(now: home.now), [])
+        home.directUp = false
+        home.run(20)
+        home.forget()
+        home.take(home.path.rejoinLiveKit(now: home.now))
+        XCTAssertEqual(home.times(.leaveLiveKit), 1)
+        XCTAssertEqual(home.times(.joinLiveKit), 1)
+        home.run(10)
+        XCTAssertFalse(home.path.isMoving)
+    }
+
+    func testASilentLiveKitIsKeptWhileDirectComesAndGoes() {
+        for (on, off) in [(6.0, 2.0), (1.5, 1.5), (20, 3)] {
+            var home = Home()
+            home.isLiveKitSilent = true
+            home.start()
+            home.run(30)
+            home.forget()
+            let end = home.now + 60 * 60
+            while home.now < end {
+                home.directUp = false
+                home.run(off)
+                home.directUp = true
+                home.run(on)
+            }
+            XCTAssertLessThan(home.times(.joinLiveKit), 10, "\(on) s on, \(off) s off")
+            // Steady again, it is left, and direct is what plays.
+            home.run(20 * 60)
+            XCTAssertEqual(home.path.playing, .direct)
+            XCTAssertFalse(home.path.isLiveKitInUse)
+        }
+    }
+
+    func testAnIPadThatCantStreamDirectlyIsNotWaitedFor() {
+        var home = Home()
+        home.directUp = false
+        home.start()
+        home.take(home.path.presence(direct: false, now: home.now))
+        XCTAssertEqual(home.times(.joinLiveKit), 1)
+    }
+}

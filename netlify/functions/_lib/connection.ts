@@ -4,15 +4,15 @@ import {
   SERVER_CALL_LIFETIME_MS, signStatement, TICKET_LIFETIME_MS, type Grant, type NurseryStatus, type PhoneTicket, type ServerCall
 } from '../../../utils/connectionProtocol'
 import { query } from './db'
-import { isUuid } from './server'
+import { clientVersion, isUuid } from './server'
 
 // Our side of the connection service (services/connection), which a nursery
 // iPad stays connected to while it is out of LiveKit, and which carries what an
 // iPad and a phone say to set up a direct stream. Off unless both variables
 // below are set and the family is listed in CONNECTION_HOUSEHOLDS; direct
-// streaming also needs it listed in DIRECT_HOUSEHOLDS, and an iPad only leaves
-// LiveKit where it is listed in IDLE_HOUSEHOLDS. Nothing here may ever keep a
-// phone from its media token.
+// streaming also needs it listed in DIRECT_HOUSEHOLDS, and the iPhone app's in
+// DIRECT_APP_HOUSEHOLDS too, and an iPad only leaves LiveKit where it is listed in
+// IDLE_HOUSEHOLDS. Nothing here may ever keep a phone from its media token.
 
 const CALL_LIMIT_MS = 2_000
 const ATTEMPTS = 2
@@ -49,6 +49,19 @@ export const connectionService = async (householdId: string): Promise<Service | 
 /** The service, if this family's phones may also be streamed to directly. */
 export const directService = async (householdId: string): Promise<Service | null> =>
   isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
+
+/** Asked by the iPhone app, native or its pages. Android's and the browser's say otherwise. */
+export const isPhoneApp = (request: Request): boolean => /^riselight-ios\b/.test(clientVersion(request) ?? '')
+
+/**
+ * The same for the device that asks. The iPhone app needs its family listed once
+ * more, so that direct streaming in the browser never turns it on there. A
+ * nursery iPad is never held back: it answers browsers too.
+ */
+export const directServiceFor = async (request: Request, device: { kind: string; household_id: string }): Promise<Service | null> =>
+  device.kind === 'member' && isPhoneApp(request) && !isListed(process.env.DIRECT_APP_HOUSEHOLDS, device.household_id)
+    ? null
+    : directService(device.household_id)
 
 /** The service, if this family's iPads may also leave LiveKit while nobody watches. */
 export const idleService = async (householdId: string): Promise<Service | null> =>

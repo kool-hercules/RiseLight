@@ -144,8 +144,28 @@ native apps are an additional target that reuses 100% of it.
   a single room, which works as it always did. A room that is no longer listened
   to, for whatever reason, is reported once more as `stopped`, so that its tile
   can't go on saying Live. A room's sound comes from a
-  `RoomSoundSource` (`RoomSoundSource.swift`), today always LiveKit;
-  `RoomMonitor.makeSource` is the only place that picks one.
+  `RoomSoundSource` (`RoomSoundSource.swift`): `LiveKitSoundSource`, or
+  `HomeSoundSource` where streaming on the home Wi-Fi is on.
+- **Straight from the iPad on the home Wi-Fi** (off until a family is switched on
+  for it, see `services/connection/HOSTING.md`). The app does what the browser
+  does (`utils/direct`), with two connections to the iPad: native for the sound
+  (`DirectLink.swift`) and the web view for the picture (`pictureOnly`). The iPad
+  says in its answer that it can keep both (`a=x-riselight-apart`); without that
+  the app stays on LiveKit and asks again after half an hour.
+  - `HomeSoundSource` plays direct while its sound really arrives **and is
+    decoded**, and joins LiveKit when it doesn't. LiveKit is left again a second
+    after direct has proved itself. The rules are `HomePath` in
+    `ios/MonitorCore`; the room's alarm goes by the same evidence on either path.
+  - `DirectLine.swift` is the app's own line to the connection service. Whether
+    direct is on, and for which home nursery, is kept in `UserDefaults`
+    (`DirectMemory`), so that an opening at home needs no media token.
+  - It uses the WebRTC that LiveKit ships (`LiveKitWebRTC`), pinned in the Xcode
+    project to the version LiveKit asks for: **update both together**. LiveKit
+    keeps its connection factory to itself, so `DirectEngine.swift` has one of its
+    own, and with it a second audio engine, restarted by itself if it stops.
+  - iOS asks once whether RiseLight may use the local network. If the parent
+    refuses, LiveKit plays and the monitor says where to change it
+    (`LocalNetworkCheck.swift`).
 - **Background sound** (a toggle in the parent's bottom toolbar, native iOS
   only, default on, saved per device; `MonitorAudio.setBackgroundAudio`,
   called before `start` and on every change). On: audio keeps playing with
@@ -371,6 +391,15 @@ call, on AirPods, in airplane mode for 2 minutes, and with Background sound off.
 Remove one room while the phone is locked: a notification says which was removed
 and which goes on. Force-quit the app: the "monitor stopped" notification names both.
 
+With streaming on the home Wi-Fi on (`services/connection/HOSTING.md`), only a real
+iPhone and iPad can show these. Open the monitor at home and allow Local Network.
+Lock the phone and turn Wi-Fi off: the sound goes on through mobile data within
+seconds. Turn it on again: it comes back by itself. Repeat during and after a phone
+call, on AirPods, and with two rooms. Turn Local Network off in Settings > Apps >
+RiseLight: the sound goes on, and the monitor says why it uses the internet. Unplug
+the internet from the router and leave the Wi-Fi on: the sound goes on, which proves
+that it comes straight from the iPad. Then leave the phone locked for a night.
+
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
 
@@ -412,9 +441,22 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. With the ring off, the page says that nothing may alert anyone until iOS answers. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
+| `direct` | One room straight from the iPad: LiveKit unused, away from home and back, dead microphone, nothing sent |
+| `direct-calls` | Opening the app five times: what it asks of our server and LiveKit |
+| `direct-off`, `direct-switched-off` | On for the browser alone, and switched off for the app |
+| `direct-old-ipad` | An iPad on an older page: LiveKit, and no repeated tries. Needs `IPAD`, `direct-nursery.ts` in a checkout from before |
+| `direct-shared` | The audio engine stops, and a call |
+| `direct-ring`, `direct-ring-calls` | The notification and the ring while streaming directly: off, on, on a nursery, moments of sound, a dead microphone, and calls |
+| `direct-two-rooms`, `direct-background` | One of two loses its direct stream or its iPad; both in the background, away from home and back |
+| `direct-page` | The real page with two rooms, both pictures direct too: background, reopening, and on to LiveKit. Needs `WEB` |
 | `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
 
-`two-rooms-page`, `ring-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
+The `direct` checks also run the real connection service, so they need `npm ci` in
+`services/connection` and its Node version, for example `npx -p node@24 node
+ios/alarm-check/run.mjs ...`. Its measure of LiveKit is who is in the room, asked
+every second.
+
+`two-rooms-page`, `ring-page`, `direct-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

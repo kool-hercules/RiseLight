@@ -52,6 +52,19 @@ protocol RoomSoundSource: AnyObject {
     func resubscribe()
     /// Makes sure that the meter gets the sound.
     func reattachMeter()
+    /// Whether an audio engine other than LiveKit's plays it now; nil if LiveKit's does.
+    var isPlaying: Bool? { get }
+    /// It is connected and nothing arrives. True if it sees to that by itself;
+    /// otherwise a new source may help.
+    func rejoin() -> Bool
+    /// Another network, or the app was opened.
+    func networkChanged()
+}
+
+extension RoomSoundSource {
+    var isPlaying: Bool? { nil }
+    func rejoin() -> Bool { false }
+    func networkChanged() {}
 }
 
 /// A nursery's room on a LiveKit server.
