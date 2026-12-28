@@ -29,6 +29,12 @@
   textarea { font: inherit; width: 100%; border: 2px solid var(--line); border-radius: .8rem; padding: .6rem .8rem; background: transparent; color: inherit; }
   #results { font: 14px/1.45 ui-monospace, monospace; min-height: 14rem; }
   @media (max-width: 350px) { :root { font-size: 16.5px; } }
+  .small-do { font-size: 1.1rem; }
+  .big { font-size: 1.25rem; font-weight: 700; margin-top: .5rem; } #results + .big { margin-top: 2rem; }
+  .undo { border: 2px solid var(--amber); border-radius: .8rem; padding: .6rem .8rem; font-size: .95rem; }
+  .tick { display: flex; gap: .8rem; align-items: flex-start; padding: .6rem 0; }
+  .tick input { width: 1.6rem; height: 1.6rem; flex: none; margin: 0; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
   li { margin: .5rem 0; } ul { padding-left: 1.2rem; }
 </style>
 </head>
@@ -37,76 +43,107 @@
 <main id="main"></main>
 <footer id="foot"></footer>
 <script>
+// Before sending this to the owner: 'do' if direct streaming is switched on for
+// the family's iPhone app too, else 'skip'. Changing it later loses no answers.
+const APP_CABLE_STEP = 'skip'
+
 // What only real devices can show, for two nursery iPads and one iPhone. The
 // lab (lab/README.md) covers the rest. Worst faults first. Nothing leaves this page.
-// `do`: one action. `see`: the one thing that should happen. `min`: how long it takes.
-// `wait`: seconds, offered as a clock. `stop`: a "No" here means nobody should rely on RiseLight tonight.
+// `do`: one action. `see`: what should happen. `then`: to do before going on. `min`: how long it takes.
+// `clock`: what should have happened after so many seconds. `stop`: a "No" here means nobody should
+// rely on RiseLight tonight. `leaves`: what isn't as it was from this step on, until one that `mends` it.
+const UNDO = {
+  pad: 'open RiseLight on iPad 2',
+  cable: 'plug the internet cable in',
+  wifi: 'turn Wi-Fi on again on the iPhone',
+  silent: 'turn silent mode off on the iPhone'
+}
 const parts = [
-  { name: 'Part 1: in Safari', note: 'About 13 minutes. No TestFlight build is needed.', steps: [
-    { min: 1, stop: true, needs: 'Leave the iPads alone for 20 minutes first. Without that, still do this step, but it says nothing about waking them.',
-      do: 'On the iPhone, open RiseLight in Safari and tap See both rooms. Tap the screen if it asks you to.',
+  { name: 'Part 1: in Safari', note: 'About 12 minutes. No TestFlight build is needed.', start: 'Start part 1', wait: 20 * 60, before: [
+    ['Set up once', [
+      'VPN off on the iPhone and both iPads.',
+      'If an iPad has mobile data, turn that off. Leave it on for the iPhone.',
+      'On each iPad: Settings, Apps, FaceTime: turn off Calls from iPhone. Else the iPads ring with your phone, which isn’t RiseLight.',
+      'On each iPad, open RiseLight in Safari. Tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow.'
+    ]],
+    ['Just before', [
+      'Start only after you were told that your family is switched on.',
+      'Do this while no child is asleep, and keep watching them another way.',
+      'On each iPad: volume up, plugged in, RiseLight open in Safari. Reload the page once.',
+      'On the iPhone: close every RiseLight page and the app. Volume up, silent mode off.',
+      'Nobody else may be watching, on any phone or computer.',
+      'Now leave everything alone for 20 minutes, with RiseLight on both iPad screens. After that both have to say Ready.'
+    ]]
+  ], steps: [
+    { min: 1, stop: true, do: 'On the iPhone, open RiseLight in Safari. Tap See both rooms, if you don’t see both already. Tap the screen if it asks you to.',
       see: 'Both rooms show a picture within 10 seconds and say Live.',
-      why: 'The iPads had disconnected to save money. This wakes them.' },
+      why: 'After 20 quiet minutes the iPads should have disconnected to save money, and this wakes them. No screen shows whether they had. Whoever switched your family on can see it at LiveKit.' },
     { min: 1, stop: true, do: 'Send someone into each room to talk, or leave a radio on in one and then in the other. Listen on the iPhone.',
       see: 'You hear both rooms with your own ears.' },
-    { min: .5, do: 'Turn on “Ring if the sound stays gone for 2 minutes” on the iPhone.',
+    { min: .5, do: 'Turn on “Ring if the sound stays gone for 2 minutes” on the iPhone. If it is already on, turn it off and on again.',
       see: 'You hear three beeps from the iPhone, and nothing from the iPads.' },
-    { min: 1, stop: true, wait: 30, do: 'On iPad 2, close the RiseLight page in Safari. Then look at the iPhone.',
-      see: 'After about 30 seconds the iPhone names iPad 2’s room in red, with “no sound since” and the time. You still hear the other room.' },
-    { min: 2, stop: true, wait: 95, do: 'Keep waiting. Leave everything as it is.',
-      see: 'About 2 minutes after you closed the page the iPhone rings loudly. Both iPads stay silent.' },
-    { min: 1, stop: true, wait: 30, do: 'On iPad 2, open RiseLight in Safari again. Do not touch the iPhone.',
-      see: 'The ringing stops by itself and you hear the room again, without anyone tapping Allow on the iPad.',
-      why: 'If Safari asks on the iPad, answer No here. Then set Camera and Microphone to Allow: page button beside the address, Website Settings.' },
-    { min: 1.5, wait: 60, do: 'Pull the internet cable out of the router. Leave the Wi-Fi on. Listen for a minute, then plug it in again.',
+    { min: 2.5, stop: true, clock: [[30, 'red words now'], [120, 'ringing now']], leaves: 'pad', do: 'On iPad 2, close the RiseLight page in Safari. Then watch the iPhone for a little over 2 minutes.',
+      see: 'After about 30 seconds the iPhone names that room in red, with “no sound since”. After about 2 minutes it rings loudly. You still hear the other room, and both iPads stay silent.' },
+    { min: 1, stop: true, clock: [[30, 'heard by now']], mends: 'pad', do: 'On iPad 2, open RiseLight in Safari again. Do not touch the iPhone.',
+      see: 'The ringing stops by itself and you hear the room again, without anyone tapping Allow on the iPad.' },
+    { min: 2, clock: [[30, 'words on the iPads now'], [60, 'long enough']], leaves: 'cable', mends: 'cable', do: 'Pull the internet cable out of the router. Leave the Wi-Fi on. Listen for a minute.',
       see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.',
-      why: 'Those words mean that the sound comes straight over your Wi-Fi. A gap of a few seconds is fine.' },
-    { min: 1, stop: true, wait: 30, do: 'Turn Wi-Fi off in the iPhone’s Settings, not in Control Center. Go straight back to RiseLight.',
-      see: 'Both rooms are heard again within 30 seconds.' },
-    { min: 1, wait: 30, do: 'Turn Wi-Fi on again in Settings, and go back to RiseLight.',
-      see: 'Both rooms are heard, with no gap longer than a few seconds.' },
-    { min: 1, wait: 30, do: 'Lock the iPhone with its side button. Wait half a minute, then unlock it.',
-      see: 'Both rooms are heard within 10 seconds of unlocking, or RiseLight tells you to tap.',
-      why: 'Safari may go silent while the phone is locked. That is known, and the reason for the app.' },
+      why: 'Those words mean that the sound comes straight over your Wi-Fi. A gap of a few seconds is fine.',
+      then: 'Plug the cable in. Wait until neither iPad says “On the home Wi-Fi only” any more.' },
+    { min: 2, stop: true, clock: [[30, 'heard by now']], leaves: 'wifi', mends: 'wifi', do: 'Turn Wi-Fi off in the iPhone’s Settings, not in Control Center. Go straight back to RiseLight.',
+      see: 'Both rooms are heard again within 30 seconds.',
+      then: 'Turn Wi-Fi on again in Settings and go back to RiseLight. You must still hear both rooms. If not, answer No.' },
     { min: 1, stop: true, do: 'Have someone call the iPhone. Answer, talk for a few seconds, hang up, and go back to RiseLight.',
       see: 'Both rooms are heard again within 15 seconds, or RiseLight tells you to tap.' },
-    { min: 1, wait: 20, do: 'Close the RiseLight page on the iPhone. Look at the top edge of both iPads.',
+    { min: 1, clock: [[20, 'dots out by now']], do: 'Close the RiseLight page on the iPhone. Look at the top edge of both iPads.',
       see: 'The green or orange dot goes out within 20 seconds on both.', why: 'The dot means that the camera or microphone is on.' }
   ] },
-  { name: 'Part 2: in the app', note: 'About 7 minutes. Needs the new TestFlight build on the iPhone. The iPads stay in Safari.', steps: [
+  { name: 'Part 2: in the app', note: 'About 7 minutes, today or another day. Needs the new TestFlight build on the iPhone. The iPads stay in Safari.', start: 'Start part 2', app: true, before: [
+    ['Just before', [
+      'The new TestFlight build is on the iPhone.',
+      'Do this while no child is asleep, and keep watching them another way.',
+      'VPN off on the iPhone and both iPads.',
+      'On each iPad: volume up, plugged in, RiseLight open in Safari. Both have to say Ready. If one says “Camera not confirmed yet”, leave it alone for 15 minutes.',
+      'On the iPhone: close the RiseLight page in Safari. Volume up, silent mode off, and Focus off, Sleep too.',
+      'Nobody else may be watching, on any phone or computer.'
+    ]]
+  ], steps: [
     { min: 1, stop: true, do: 'Open the RiseLight app on the iPhone and show both rooms. If it asks about devices on your local network, or about notifications, tap Allow.',
       see: 'You hear both rooms with your own ears.' },
-    { min: 1, wait: 40, needs: 'Only if direct streaming is switched on for the app. Otherwise tap Skip.', do: 'Pull the router’s internet cable out for 40 seconds, then plug it in again.',
-      see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.' },
-    { min: .5, stop: true, wait: 20, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. Then lock the iPhone.',
-      see: 'Both rooms go on playing with the screen off.' },
-    { min: 1, stop: true, wait: 30, do: 'Leave the iPhone locked. Turn its ring switch, or Silent Mode, to silent. Close the RiseLight page on iPad 2.',
-      see: 'After about 30 seconds one notification names that room. The other room goes on playing.' },
-    { min: 2, stop: true, wait: 95, do: 'Keep waiting, with the iPhone locked and silent.',
+    { min: 1.5, off: APP_CABLE_STEP !== 'do', clock: [[30, 'words on the iPads now'], [40, 'long enough']], leaves: 'cable', mends: 'cable', do: 'Pull the router’s internet cable out for 40 seconds. Leave the Wi-Fi on.',
+      see: 'You go on hearing both rooms, and within 30 seconds both iPads say “On the home Wi-Fi only”.',
+      then: 'Plug the cable in. Wait until neither iPad says “On the home Wi-Fi only” any more.' },
+    { min: .5, stop: true, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. If it is already on, turn it off and on again. Then lock the iPhone.',
+      see: 'You hear three beeps, and both rooms go on playing with the screen off.' },
+    { min: 1, stop: true, clock: [[30, 'notification now']], leaves: ['pad', 'silent'], do: 'Leave the iPhone locked. Turn on silent mode with its switch or Action button. Then close the RiseLight page on iPad 2.',
+      see: 'After about 30 seconds one notification names that room and says “monitor lost”, without a sound of its own. The other room goes on playing.' },
+    { min: 2, stop: true, clock: [[95, 'ringing now']], do: 'Keep waiting, with the iPhone locked and silent.',
       see: 'About 2 minutes after you closed the page the iPhone rings loudly anyway. Both iPads stay silent.' },
-    { min: .5, stop: true, wait: 20, do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
-      see: 'The ringing stops by itself and you hear the room again.' },
+    { min: .5, stop: true, clock: [[30, 'heard by now']], mends: ['pad', 'silent'], do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
+      see: 'The ringing stops by itself and you hear the room again.',
+      then: 'Turn silent mode off on the iPhone.' },
     { min: 1, stop: true, do: 'Have someone call the locked iPhone. Answer, talk for a few seconds, and hang up. Do not open the app.',
       see: 'Both rooms are heard again within 15 seconds.' }
   ] }
 ]
-const before = [
-  'Do this while no child is asleep, and keep watching them another way.',
-  'VPN off on the iPhone and both iPads.',
-  'If an iPad has mobile data, turn that off. Leave it on for the iPhone.',
-  'On each iPad: Settings, Apps, FaceTime: turn off Calls from iPhone. Else the iPads ring with your phone, which isn’t RiseLight.',
-  'On each iPad: volume up, plugged in, RiseLight open in Safari. Reload the page once. It has to say Ready.',
-  'On the iPhone: close every RiseLight page and the app. Volume up.',
-  'Someone has switched on for your family what this test is about, and told you so.',
-  'Now leave everything alone for 20 minutes. Come back when the time is up.'
+// However the test ends, also halfway.
+const tonight = [
+  'RiseLight is open in Safari on both iPads.',
+  'The router’s internet cable is plugged in.',
+  'The iPhone’s Wi-Fi is on. Its volume and silent mode are as you want them for the night.',
+  'Both rooms say Live on the iPhone, and you have heard both.',
+  'VPN, the iPads’ mobile data, Calls from iPhone and Focus are back as you want them.'
 ]
-const IDLE_S = 20 * 60
-const steps = parts.flatMap((part, p) => part.steps.map((step, i) => ({ ...step, part: p, number: i + 1, of: part.steps.length })))
+const steps = parts.flatMap((part, p) => {
+  let number = 0
+  const of = part.steps.filter(({ off }) => !off).length
+  return part.steps.map(step => ({ ...step, part: p, number: step.off ? null : ++number, of }))
+})
 
-// Where it is: 'ready', a step's index, or 'results'. In the address too, for a browser that stores nothing.
-const KEY = 'riselight-phase-1-test-1'
-const fresh = () => ({ at: 'ready', clock: null, runs: steps.map(() => ({ answer: null, note: '', when: null })) })
-const valid = value => value?.runs?.length === steps.length ? value : null
+// Where it is: 'ready' or 'ready-app', a step's index, or 'results'. In the address too, for a browser that stores nothing.
+const KEY = 'riselight-phase-1-test-2'
+const fresh = () => ({ at: 'ready', clock: null, ring: null, tonight: tonight.map(() => false), runs: steps.map(() => ({ answer: null, note: '', when: null })) })
+const valid = value => value?.runs?.length === steps.length && value.tonight?.length === tonight.length ? value : null
 const read = text => { try { return valid(JSON.parse(text)) } catch { return null } }
 let state = fresh()
 try { state = read(localStorage.getItem(KEY)) ?? state } catch { /* The address may have it. */ }
@@ -122,62 +159,90 @@ const make = (tag, text = '', more = {}) => Object.assign(document.createElement
 const button = (text, className, onclick) => make('button', text, { type: 'button', className, onclick })
 const minutes = list => Math.round(list.reduce((sum, { min }) => sum + min, 0))
 const count = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
-const go = at => { state.at = at; state.clock = null; save(); draw(); scrollTo(0, 0); $('where').focus({ preventScroll: true }) }
-const next = at => {
-  const to = at + 1
-  // The app's part waits for its build, so it is started by hand.
-  go(to < steps.length && steps[to].part === steps[at].part ? to : 'results')
+const go = at => {
+  state.at = at
+  state.clock = null
+  // Whatever was put back may be undone again by this step.
+  if (typeof at === 'number') state.tonight = tonight.map(() => false)
+  save(); draw(); scrollTo(0, 0); $('where').focus({ preventScroll: true })
 }
-const partIsDone = p => steps.every((step, i) => step.part !== p || state.runs[i].answer)
+const indexes = p => steps.flatMap((step, i) => step.part === p && !step.off ? [i] : [])
+const ready = p => parts[p].app ? 'ready-app' : 'ready'
+// Each part is started by hand: the app's waits for its build.
+const next = at => go(indexes(steps[at].part).find(i => i > at) ?? 'results')
+const back = at => go(indexes(steps[at].part).findLast(i => i < at) ?? ready(steps[at].part))
+const partIsDone = p => indexes(p).every(i => state.runs[i].answer)
+/** What may have to be put back if it ends at this step. A skipped step may be half done, so only a Yes mends. */
+const undone = at => {
+  const open = new Set()
+  for (const i of indexes(steps[at].part).filter(i => i <= at)) {
+    for (const thing of [steps[i].leaves ?? []].flat()) open.add(thing)
+    if (i < at && state.runs[i].answer === 'Yes') for (const thing of [steps[i].mends ?? []].flat()) open.delete(thing)
+  }
+  return [...open].map(thing => UNDO[thing])
+}
 
-const clock = seconds => {
+const clock = (label, says) => {
   const box = make('div')
-  const face = make('div', '', { className: 'clock', id: 'clock' })
+  const face = make('div', '', { className: 'clock', id: 'clock', says })
   face.setAttribute('role', 'timer')
-  face.dataset.wait = seconds
   if (state.clock) box.append(face)
-  else box.append(button(seconds >= 600 ? 'Start the 20 minutes' : 'Start a clock', '', () => { state.clock = Date.now(); save(); draw() }))
+  else box.append(button(label, '', () => { state.clock = Date.now(); save(); draw() }))
   return box
 }
 const tick = () => {
   const face = $('clock')
-  if (!face || !state.clock) return
-  const gone = (Date.now() - state.clock) / 1000, wait = Number(face.dataset.wait)
-  face.textContent = wait >= 600 ? gone < wait ? `${count(wait - gone)} left` : 'Time is up' : `${count(gone)}${gone >= wait ? ' · look now' : ''}`
+  if (face && state.clock) face.textContent = face.says((Date.now() - state.clock) / 1000)
 }
+const stepClock = marks => clock('Start a clock', gone => {
+  const due = marks.findLast(([at]) => gone >= at)
+  return `${count(gone)}${due ? ` · ${due[1]}` : ''}`
+})
 
 const report = () => {
   const lines = []
-  const wrong = steps.filter((_, i) => state.runs[i].answer === 'No')
+  const wrong = steps.filter((step, i) => !step.off && state.runs[i].answer === 'No')
   lines.push(wrong.length ? `${wrong.length} went wrong, ${wrong.filter(({ stop }) => stop).length} of them serious` : 'Nothing went wrong so far')
   parts.forEach((part, p) => {
     lines.push('', part.name)
     steps.forEach((step, i) => {
       if (step.part !== p) return
+      if (step.off) return lines.push(`Left out: ${step.do}`)
       const { answer, note, when } = state.runs[i]
       lines.push(`${step.number}. ${answer ?? 'not done'}${answer === 'No' && step.stop ? ' (SERIOUS)' : ''}${when ? `, ${new Date(when).toLocaleTimeString()}` : ''}: ${step.see}${note ? `\n   Note: ${note}` : ''}`)
     })
   })
+  lines.push('', `Before tonight: ${state.tonight.filter(Boolean).length} of ${tonight.length} done. Ring: ${state.ring ?? 'not decided'}`)
   return lines.join('\n')
 }
 
-const drawReady = () => {
-  $('where').textContent = 'Before you start'
-  $('main').append(make('p', 'About 20 minutes of doing, after 20 minutes of waiting. Easiest is to read it on another phone or a computer. On the same iPhone it works too: read the step, go to RiseLight, wait there and not here, then come back. It keeps its place.'))
-  const list = make('ul')
-  for (const line of before) list.append(make('li', line))
-  $('main').append(list, clock(IDLE_S))
-  $('foot').append(button('Start part 1', 'main wide', () => go(0)))
+const drawReady = p => {
+  const part = parts[p], main = $('main')
+  $('where').textContent = part.app ? `${part.name} · before you start` : 'Before you start'
+  if (part.app) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
+  else main.append(make('p', 'About 12 minutes of doing, after 20 minutes of waiting. A second part of 7 minutes is for the app, also on another day.'))
+  main.append(make('p', 'Read this on another phone or a computer, not on the iPhone you test with. There, leaving RiseLight to read would spoil some steps.', { className: 'do small-do' }),
+    make('p', 'If you stop early, tap Stop the test. It lists what to put back before the night.'))
+  for (const [title, lines] of part.before) {
+    const list = make('ul')
+    for (const line of lines) list.append(make('li', line))
+    main.append(make('h2', title), list)
+  }
+  if (part.wait) main.append(clock('Start the 20 minutes', gone => gone < part.wait ? `${count(part.wait - gone)} left` : 'Time is up'))
+  $('foot').append(button(part.start, 'main wide', () => go(indexes(p)[0])))
+  if (part.app) $('foot').append(button('Back to the results', 'link wide', () => go('results')))
 }
 const drawStep = at => {
   const step = steps[at], run = state.runs[at], part = parts[step.part]
-  $('where').textContent = `${part.name} · step ${step.number} of ${step.of} · ${Math.max(1, minutes(steps.filter((other, i) => other.part === step.part && i >= at)))} min left`
+  $('where').textContent = `${part.name} · step ${step.number} of ${step.of} · ${Math.max(1, minutes(indexes(step.part).filter(i => i >= at).map(i => steps[i])))} min left`
   const main = $('main')
-  if (step.part === 1) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
-  if (step.needs) main.append(make('p', step.needs, { className: 'small' }))
+  if (part.app) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
   main.append(make('h2', 'Do this'), make('p', step.do, { className: 'do' }), make('h2', 'This should happen'), make('p', step.see, { className: 'see' }))
   if (step.why) main.append(make('p', step.why, { className: 'small' }))
-  if (step.wait) main.append(clock(step.wait))
+  if (step.clock) main.append(stepClock(step.clock))
+  if (step.then) main.append(make('h2', 'Then, before you answer'), make('p', step.then))
+  const open = undone(at)
+  if (open.length) main.append(make('p', `If you stop or close this page now, first ${open.join(', and ')}.`, { className: 'undo' }))
   const answer = value => { run.answer = value; run.when = Date.now(); save() }
   const foot = $('foot')
   if (run.answer === 'No') {
@@ -186,43 +251,69 @@ const drawStep = at => {
     const note = make('textarea', '', { value: run.note, rows: 3, oninput: () => { run.note = note.value; save() } })
     note.setAttribute('aria-label', 'What happened instead?')
     main.append(note)
-    foot.append(button('Go on', 'main', () => next(at)), button('Stop here', '', () => go('results')))
+    foot.append(button('Go on', 'main', () => next(at)), button('Stop the test', '', () => go('results')))
     foot.append(button('It did happen after all', 'link wide', () => { answer('Yes'); next(at) }))
     return
   }
   foot.append(button('No', '', () => { answer('No'); draw() }), button('Yes, it did', 'main', () => { answer('Yes'); next(at) }))
-  foot.append(button('Back', 'link', () => go(at && steps[at - 1].part === step.part ? at - 1 : step.part ? 'results' : 'ready')), button('Skip', 'link', () => { answer('Skipped'); next(at) }))
+  foot.append(button('Back', 'link', () => back(at)), button('Skip', 'link', () => { answer('Skipped'); next(at) }), button('Stop the test', 'link wide', () => go('results')))
+}
+const drawTonight = () => {
+  const main = $('main')
+  main.append(make('h2', 'Before tonight', { className: 'big' }))
+  if (steps.some((step, i) => !step.off && step.stop && state.runs[i].answer === 'No')) main.append(make('p', 'Something serious went wrong. Don’t rely on RiseLight tonight.', { className: 'bad' }))
+  tonight.forEach((line, i) => {
+    const label = make('label', '', { className: 'tick' })
+    const refresh = () => { state.tonight[i] = box.checked; save(); $('results').value = report() }
+    const box = make('input', '', { type: 'checkbox', checked: state.tonight[i], onchange: refresh })
+    label.append(box, make('span', line))
+    main.append(label)
+  })
+  main.append(make('p', 'Keep the ring for lost sound on this iPhone?'))
+  const pair = make('div', '', { className: 'pair' })
+  for (const choice of ['On', 'Off']) {
+    const pick = button(choice, state.ring === choice ? 'main' : '', () => { state.ring = choice; save(); draw() })
+    pick.setAttribute('aria-pressed', state.ring === choice)
+    pair.append(pick)
+  }
+  main.append(pair, make('p', state.ring ? `Now set “Ring if the sound stays gone for 2 minutes” to ${state.ring} yourself: in Safari, and in the app if you use it. Each has its own switch and remembers it.` : 'This test turned it on. Safari and the app each remember it.', { className: 'small' }))
 }
 const drawResults = () => {
-  $('where').textContent = 'Results'
+  $('where').textContent = 'The end, for now'
+  drawTonight()
   const text = make('textarea', '', { id: 'results', value: report(), readOnly: true })
   text.setAttribute('aria-label', 'Results')
-  $('main').append(make('p', 'Copy this and send it back.'), text)
+  $('main').append(make('h2', 'Results', { className: 'big' }), make('p', 'Copy this and send it back.'), text)
   const copy = button('Copy the results', 'main wide', () => {
     text.select()
     const copied = navigator.clipboard?.writeText(text.value) ?? Promise.reject(new Error('no clipboard'))
     copied.then(() => { copy.textContent = 'Copied' }, () => { copy.textContent = document.execCommand('copy') ? 'Copied' : 'Hold the text above to copy it' })
   })
   parts.forEach((part, p) => {
-    const first = steps.findIndex((step, i) => step.part === p && !state.runs[i].answer)
+    const first = indexes(p).find(i => !state.runs[i].answer)
     $('main').append(make('h2', part.name), make('p', part.note, { className: 'small' }))
-    $('main').append(button(partIsDone(p) ? 'Look through it again' : first === steps.findIndex(step => step.part === p) ? 'Start' : 'Go on', '', () => go(partIsDone(p) ? steps.findIndex(step => step.part === p) : first)))
+    const begun = indexes(p).some(i => state.runs[i].answer)
+    $('main').append(button(partIsDone(p) ? 'Look through it again' : begun ? 'Go on' : 'Start', '', () => go(partIsDone(p) ? indexes(p)[0] : begun ? first : ready(p))))
   })
-  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then open “Sound losses in the last 24 hours” on the iPhone and send what it lists. Feel whether the iPads are hot.', { className: 'small' }))
+  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then write down: did it ring in the night, do both rooms say Live, does one show red words, do you hear both, and are the iPads hot? With two rooms on the screen RiseLight keeps no list of lost sounds, so a short gap that nobody noticed leaves no trace.', { className: 'small' }))
   $('main').append(button('Erase everything and start again', 'link', () => { if (confirm('Erase these results?')) { state = fresh(); save(); draw() } }))
   $('foot').append(copy)
 }
 const draw = () => {
   $('main').replaceChildren()
   $('foot').replaceChildren()
-  if (state.at === 'ready') drawReady()
+  if (state.at === 'ready') drawReady(0)
+  else if (state.at === 'ready-app') drawReady(1)
   else if (state.at === 'results') drawResults()
   else drawStep(state.at)
-  $('done').style.width = `${100 * state.runs.filter(({ answer }) => answer).length / steps.length}%`
+  $('done').style.width = `${100 * state.runs.filter(({ answer }, i) => answer && !steps[i].off).length / steps.filter(({ off }) => !off).length}%`
   tick()
 }
 // Counted from when it was started, so a reload or a sleeping phone changes nothing.
 setInterval(tick, 500)
+if (steps[state.at]?.off) next(state.at)
+// Closing it with something left open: a computer asks first. Phones may not, so each step says it too.
+addEventListener('beforeunload', event => { if (typeof state.at === 'number' && undone(state.at).length) event.preventDefault() })
 draw()
 </script>
 </body>
