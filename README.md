@@ -197,17 +197,17 @@ A family can have several nurseries, each with its own device:
   reopen RiseLight on each phone; the server keeps trying for you.
 - A nursery device that already has phones paired can't be added until those
   phones are removed on it (Settings > People & invites).
-- **Switch.** With more than one nursery, the monitor shows a button for each,
+- **Switch.** With more than one nursery, the monitor shows a tab for each,
   and the picture, sound and alerts all follow the one chosen. Everyone in the
   family sees a new nursery, except members limited to certain nurseries.
-  Owners and admins rename nurseries under **•••**, which also shows which are
+  Owners and admins rename nurseries under **•••** > **Rooms**, which also shows which are
   on or when they were last seen. **Which iPad is this?** makes that device show
   its name large for ten seconds.
-- **See two at once.** In a browser or the iPhone app, **See both rooms** (or **See two rooms**,
-  with a choice of which) shows two pictures together: stacked in portrait, side
+- **See two at once.** In a browser or the iPhone app, the tab **Both** (or **Two**, with a
+  choice of which; rooms that are on come first) shows two pictures together: stacked in portrait, side
   by side in landscape. Tap one to enlarge it, and drag it to see the edges. You
-  hear both unless you pick one, and the page says which rooms are really being
-  heard. Each room has its own connection and is checked every second, heard or
+  hear both unless you mute one with the button above its picture, which also says
+  whether it is really being heard. Each room has its own connection and is checked every second, heard or
   not; after 30 seconds without sound it is outlined in red with its name. A room
   with no picture says why: it needs permission, its camera failed, or it is off
   and when it was last seen. In a browser each room also has the page's ring,
@@ -218,14 +218,21 @@ A family can have several nurseries, each with its own device:
 - **What "Live" means.** New frames are arriving, the microphone was really
   heard, and this phone is playing it. After 5 seconds without a frame, the
   monitor says **Picture frozen**. While the browser blocks sound (before the
-  first tap, or after a call or a lock), **No sound yet. Tap to listen** covers
-  the picture, and that tap turns on the sound, and the ring if it is on. A room the parent
+  first tap, or after a call or a lock), a yellow **Tap to listen**
+  stands at the top, and a tap anywhere turns on the sound, and the ring if it is on. A room the parent
   muted says **Muted**. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
-- **When the sound is lost.** After 30 seconds the page says so in red, and the
-  iPhone app sends a notification. A browser page can't notify, and says that
+- **The watching page** has nothing over a picture. Above it stand the room, whether
+  it is live and whether it is heard. Warnings of lost sound, and **Tap to listen**,
+  have a place at the top that no sheet covers and nothing scrolls away. What to know
+  before the night stays at the foot, a line each: whether this device rings, that a
+  page can't alert a locked phone, a screen that may turn off, a ring that can't
+  sound. The first line opens the ring's switch and when sound was lost in the last
+  24 hours. The rest is under **•••** (`composables/useWatchPlaces.ts`).
+- **When the sound is lost.** The page says so in red from the first second, with
+  the time from 30 seconds, when the iPhone app also sends a notification. A browser page can't notify, and says that
   beforehand. Nothing rings unless someone turned on **Ring if the sound stays
   gone for 2 minutes** on that device. It is off by default, and turning it on
   plays the beeps once, so they know that they can hear them.
@@ -242,7 +249,7 @@ A family can have several nurseries, each with its own device:
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
-  **•••** or in Settings > Nurseries on their phone, and confirms. Its device
+  **•••** > **Rooms** or in Settings > Nurseries on their phone, and confirms. Its device
   loses access, its camera and microphone stop, and it offers **Set up this
   device again**. The room disappears for everyone, and its name can be used
   again. Anyone watching or listening is told it was removed and picks another
@@ -330,7 +337,7 @@ seconds), and the nursery device must stay open and plugged in. Android and
 browser parents hear audio only while the page is in the foreground. See
 CAPACITOR.md for building and shipping to TestFlight (`npm run release:ios`).
 
-The parent's toolbar has **Volume** (Normal, Loud, Louder, Max; default
+Under **•••** is **Volume** (Normal, Loud, Louder, Max; default
 Louder, saved per device) because a nursery's microphone arrives far quieter
 than speech on a call. In a browser each level adds 12 dB ahead of a leveller,
 a limiter and a soft clip, so quiet stirring comes up while a cry stays under
