@@ -32,6 +32,14 @@ const visible = computed(() => rooms.value.length > 1 || (props.unavailable && r
 const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.currentId && !props.unavailable
 const live = computed(() => props.state === 'connected' && props.videoAvailable && (props.sound ?? 'live') === 'live' &&
   !['frozen', 'missing', 'unchecked'].includes(props.picture ?? ''))
+/** The current room was heard since it was opened. */
+const heardBefore = ref(false)
+watch([() => props.currentId, () => props.sound], ([id, sound], [before]) => {
+  heardBefore.value = id === before && (heardBefore.value || (sound !== undefined && sound !== 'none'))
+})
+/** Its iPad was out of LiveKit on purpose and is being called: nothing is missing yet. */
+const called = computed(() => !props.videoAvailable && !heardBefore.value && !nurseries.stale.value &&
+  rooms.value.some(room => isCurrent(room) && (room.asleep || room.returning)))
 const currentStatus = computed(() => {
   if (live.value) return 'Live'
   if (props.state === 'connected' && props.picture === 'frozen') return 'Picture frozen'
@@ -39,7 +47,7 @@ const currentStatus = computed(() => {
   if (props.state === 'connected' && props.sound === 'muted') return 'Muted'
   if (props.state === 'connected' && props.sound === 'blocked') return 'No sound yet'
   if (props.state === 'connected' && props.sound === 'silent') return 'Microphone is silent'
-  if (props.state === 'connected' && props.sound === 'none') return 'No sound'
+  if (props.state === 'connected' && props.sound === 'none') return called.value ? 'No picture yet' : 'No sound'
   if (props.state === 'connected' && (props.sound ?? 'live') !== 'live') return 'Sound not checked'
   if (props.state === 'connected') return 'No picture yet'
   if (props.state === 'offline') return 'Offline'

@@ -33,6 +33,8 @@ export interface ConnectionOptions {
   message: (message: ServiceMessage) => void
   /** Someone's access to this nursery changed; a new socket follows by itself. */
   accessChanged: () => void
+  /** An open line ended or stopped answering, whatever the reason. A new one follows by itself. */
+  lost?: () => void
   /** Our server refuses this device. Nothing more is tried. */
   refused: () => void
 }
@@ -76,11 +78,13 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     clearTimeout(answer)
     clearTimeout(good)
     const dropped = socket
+    const was = welcomed
     socket = null
     welcomed = false
     if (!dropped) return
     dropped.onopen = dropped.onmessage = dropped.onclose = null
     dropped.close()
+    if (was && !closed) options.lost?.()
   }
   const expectAnswer = (limit = ANSWER_LIMIT_MS): void => {
     clearTimeout(answer)

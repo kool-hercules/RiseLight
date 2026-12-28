@@ -6,6 +6,20 @@ const LONG = 'Maximiliana-Alexandrina Montgomeryshire'
 const OTHER = 'Bartholomew Christopherson-Featherstone'
 const id = (last: number) => `0f8a2c1e-0000-4000-8000-00000000000${last}`
 
+/** Off, with everything it says to those who already watch, and on with the question about the beeps. */
+const checkRing = async (page: Page): Promise<void> => {
+  const ring = page.getByRole('switch', { name: 'Ring if the sound stays gone for 2 minutes' })
+  await expect(page.getByText('This page can’t notify you')).toBeAttached()
+  expect(await overlaps(page)).toEqual([])
+  await ring.scrollIntoViewIfNeeded()
+  await expect(ring).toBeInViewport({ ratio: 1 })
+  await ring.click()
+  await expect(page.getByText(/three beeps|test beeps/)).toBeVisible()
+  expect(await overlaps(page)).toEqual([])
+  await ring.click()
+  await expect(ring).toHaveAttribute('aria-checked', 'false')
+}
+
 const overlaps = (page: Page): Promise<string[]> => page.evaluate(() => {
   const words: { element: Element; text: string; box: DOMRect }[] = []
   /** What is left of a text once everything around it has cut it off. */
@@ -51,14 +65,15 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }
       await page.goto('/monitor/')
       await expect(page.getByText('This phone may turn its screen off by itself')).toBeVisible()
       await expect(page.getByText(/reconnecting/i).first()).toBeAttached()
-      expect(await overlaps(page)).toEqual([])
+      await expect(page.getByText('a lost sound no longer rings by itself')).toBeAttached()
+      await checkRing(page)
       const last = page.getByRole('button', { name: 'Full screen' })
       await last.scrollIntoViewIfNeeded()
       await expect(last).toBeInViewport({ ratio: 1 })
       if (rooms === 1) return
       await page.getByRole('button', { name: 'See both rooms' }).click()
       await expect(page.getByRole('region', { name: OTHER })).toBeVisible()
-      expect(await overlaps(page)).toEqual([])
+      await checkRing(page)
     })
   }
 }

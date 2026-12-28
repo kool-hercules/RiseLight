@@ -6,6 +6,7 @@ import { useNurseries, type NurseryChoice } from '../../composables/useNurseries
 import { hearingSummary, isChosen, type RoomReport, type SoundChoice } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
 import { NOTIFICATIONS_OFF } from '../../utils/nativeMonitorAudio'
+import LostSoundRing from './LostSoundRing.vue'
 import RoomTile from './RoomTile.vue'
 import TapToListen from './TapToListen.vue'
 
@@ -53,6 +54,8 @@ const report = computed(() => props.rooms.map(room => ({
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
 const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
+/** iPhone app: false for a build that always rings, about which the page says what it always did. */
+const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
 const summary = computed(() => hearingSummary(report.value))
 
@@ -118,6 +121,8 @@ useNurseriesRefresh(() => props.credential)
       <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" @tap="enableAudio" />
     </div>
     <div class="two-rooms__controls">
+      <!-- First, so it is seen before the night without scrolling. -->
+      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" />
       <p v-if="alarms.includes('unable')" class="two-rooms__unable" role="alert">No alarm: this browser can’t ring one.</p>
       <button v-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
       <p v-else class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -132,7 +137,9 @@ useNurseriesRefresh(() => props.credential)
       <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
       <p v-if="nativeAudio" class="two-rooms__note">
         {{ backgroundSound
-          ? 'Both rooms keep playing, each with its own alarm, when you leave the app or lock your phone.'
+          ? ringSetting
+            ? 'Both rooms keep playing, each checked by itself, when you leave the app or lock your phone.'
+            : 'Both rooms keep playing, each with its own alarm, when you leave the app or lock your phone.'
           : 'Background sound is off: both rooms are watched only while RiseLight is open.' }}
       </p>
       <p v-else class="two-rooms__note">
@@ -183,6 +190,7 @@ useNurseriesRefresh(() => props.credential)
   .two-rooms__summary, .two-rooms__unblock { order: 2; }
   .two-rooms__summary { @apply text-left; }
   .two-rooms__unblock { @apply h-9 max-w-none; }
+  .two-rooms__controls > .lost-ring { order: 3; grid-column: 1 / -1; }
   /* As wide as the buttons above it, never wider: that would squeeze the sound choice. */
   .two-rooms__note { order: 3; width: 0; min-width: 100%; }
 }

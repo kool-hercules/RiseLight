@@ -1,6 +1,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
 import { timeAgo, type CaptureReport } from '../utils/nurseryStatus'
+import { useCallAgain } from './useCallAgain'
+import { useMonitorCredential } from './useMonitorCredential'
 import { useNurseries } from './useNurseries'
 
 const SLOW_CAMERA_MS = 10_000
@@ -9,7 +11,8 @@ const NO_SOUND_MS = 5_000
 
 /**
  * Why one room shows no picture, by its name, and what to do about it. Null
- * while there is a picture or nothing is known. One per room on screen.
+ * while there is a picture or nothing is known. One per room on screen. An iPad
+ * that was called and doesn't come is called again meanwhile.
  * `sound`: what this phone gets, whatever the nursery says of its microphone.
  */
 export const useNoPictureReason = (room: {
@@ -25,14 +28,31 @@ export const useNoPictureReason = (room: {
   lost: Readonly<{ value: boolean }>
 }) => {
   const nurseries = useNurseries()
+  const credentials = useMonitorCredential()
   const waiting = computed(() => room.state.value === 'connected' && !room.videoAvailable.value && !room.nurseryUnavailable.value)
+  /** The room whose picture is taking long. */
+  const slowRoom = ref<string | null>(null)
   const slow = ref(false)
+  const listed = computed(() => nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value))
+  /** Outside LiveKit when last seen, so it was called and has to come first. */
+  const called = computed(() => Boolean(listed.value?.asleep || listed.value?.returning))
   let timer: ReturnType<typeof setTimeout> | null = null
-  watch([waiting, () => room.nurseryId.value], ([isWaiting]) => {
+  watch([waiting, () => room.nurseryId.value], ([isWaiting, id]) => {
     if (timer) clearTimeout(timer)
     slow.value = false
-    timer = isWaiting ? setTimeout(() => { slow.value = true }, SLOW_CAMERA_MS) : null
+    slowRoom.value = null
+    timer = isWaiting ? setTimeout(() => {
+      slow.value = true
+      slowRoom.value = id
+      // Where is it now? It may be off, or there and waiting for a tap.
+      if (called.value) void nurseries.refresh(credentials.credential.value).catch(() => undefined)
+    }, SLOW_CAMERA_MS) : null
   }, { immediate: true })
+  useCallAgain({
+    room: () => slowRoom.value === room.nurseryId.value ? slowRoom.value : null,
+    away: () => called.value,
+    credential: () => credentials.credential.value
+  })
   const noSound = ref(false)
   let soundTimer: ReturnType<typeof setTimeout> | null = null
   watch([sound.arriving, () => room.nurseryId.value], ([isArriving]) => {
@@ -62,9 +82,12 @@ export const useNoPictureReason = (room: {
     if (room.nurseryCapture.value === 'failed') {
       return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
     }
-    const nursery = nurseries.stale.value ? undefined : nurseries.list.value?.nurseries.find(item => item.id === room.nurseryId.value)
+    const nursery = listed.value
     if (nursery?.online === false) {
       return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on that device.` }
+    }
+    if (slow.value && called.value) {
+      return { title: `${name} isn't answering`, detail: 'It was called and should have started by now. Check that RiseLight is open on that device and that it has internet.' }
     }
     if (slow.value) {
       return { title: `${name} hasn't started its camera`, detail: 'Look at that device: it may be asking to use the camera and microphone.' }

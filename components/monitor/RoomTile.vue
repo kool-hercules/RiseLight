@@ -80,8 +80,8 @@ watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBl
   if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!held || !chosen)))) alarmOn.value = true
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
-const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
-const alarmReport = computed(() => !alarmOn.value || ended.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
+const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, ended, place: props.place })
+const alarmReport = computed(() => !alarmOn.value || ended.value || alarm.quiet.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
@@ -113,8 +113,9 @@ const soundLabel = computed(() => {
   return checked.value ? 'Sound on' : 'Playing'
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value
+const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
+watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport, ringSetting], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
@@ -159,7 +160,7 @@ defineExpose({ enableAudio })
 </script>
 
 <template>
-  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--choice': others.length, 'room-tile--explained': noPicture && size !== 'small', 'room-tile--told': soundBack || pictureStuck, 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
+  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--choice': others.length, 'room-tile--told': soundBack || pictureStuck, 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <button
       class="room-tile__picture"
       :aria-label="size === 'large' ? `Make ${name} smaller` : `Enlarge ${name}`"
@@ -219,9 +220,8 @@ defineExpose({ enableAudio })
 </template>
 
 <style scoped>
-.room-tile { @apply relative flex flex-col min-w-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; container-type: size; }
+.room-tile { @apply relative flex flex-col min-w-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; container-type: size; min-height: 8rem; }
 /* Its words stand under each other, and always fit: the page scrolls instead. */
-.room-tile--explained { min-height: 7.5rem; }
 .room-tile--warning, .room-tile--told { min-height: 12rem; }
 .room-tile--large { flex-grow: 4; }
 .room-tile--small { flex-grow: 1; }

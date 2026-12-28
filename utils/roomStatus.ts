@@ -76,6 +76,8 @@ export interface RoomReport {
   notificationsOff: boolean
   /** The browser's own alarm; 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
   alarm: 'off' | 'ready' | 'blocked' | 'unable'
+  /** iPhone app: this build rings only where someone turned that on. Older ones always do. */
+  ringSetting?: boolean
 }
 
 export interface RoomHeard {

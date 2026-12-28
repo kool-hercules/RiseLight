@@ -68,6 +68,8 @@ beforeEach(() => {
   room.muted = ref(false)
   room.enableAudio = vi.fn(async () => { room.blocked.value = false })
   localStorage.clear()
+  // As someone who turned the ring on; what the page is like without is below.
+  localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
   room.home = ref(false)
   room.state = ref('connecting')
   room.capture = ref(null)
@@ -101,13 +103,15 @@ it('lists the losses with their times, also after the page is opened again', asy
 })
 
 describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s', (_, show) => {
-  it.each([['the home Wi-Fi', true], ['LiveKit', false]])('has an alarm that rings after half a minute without sound, on %s', async (_, home) => {
+  it.each([['the home Wi-Fi', true], ['LiveKit', false]])('rings after 2 minutes without sound, on %s', async (_, home) => {
     const view = show()
     await play(home)
     await pass(5_000)
     expect(view.text()).toContain('Live')
     room.arriving = false
-    await pass(25_000)
+    await pass(35_000)
+    expect(view.text()).toMatch(/no sound (from Maya )?since/i)
+    await pass(80_000)
     expect(Context.ringing).toBe(0)
     await pass(12_000)
     expect(Context.ringing).toBe(1)
@@ -129,7 +133,9 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(Context.ringing).toBe(0)
     // The parent turned it on, and still nothing comes.
     room.blocked.value = false
-    await pass(40_000)
+    await pass(115_000)
+    expect(Context.ringing).toBe(0)
+    await pass(10_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -143,6 +149,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
       if (second === 15) expect(view.text()).toContain('Microphone is silent')
       if (second === 15) expect(view.text()).toMatch(/no sound/i)
     }
+    await pass(80_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -179,7 +186,7 @@ it.each([['on its own', page, false], ['as one of two', tile, false], ['on its o
   await play(home)
   await pass(5_000)
   room.arriving = false
-  await pass(120_000)
+  await pass(200_000)
   expect(Context.ringing).toBe(0)
 })
 
@@ -243,7 +250,7 @@ describe('while this phone plays nothing', () => {
     expect(over(view).exists()).toBe(false)
     expect(view.get('header').text()).toContain('Live')
     room.arriving = false
-    await pass(40_000)
+    await pass(125_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -272,7 +279,7 @@ describe('while this phone plays nothing', () => {
     await pass(1_000)
     expect(over(view).exists()).toBe(false)
     room.arriving = false
-    await pass(40_000)
+    await pass(125_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -283,7 +290,7 @@ describe('while this phone plays nothing', () => {
     await play(false)
     await pass(3_000)
     room.arriving = false
-    await pass(40_000)
+    await pass(125_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -410,9 +417,106 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     room.capture.value = 'ask'
     await pass(6_000)
     expect(view.text()).toMatch(/needs someone to tap Allow/i)
-    // The alarm doesn't wait for the answer.
-    await pass(30_000)
+    // The ring doesn't wait for the answer.
+    await pass(110_000)
     expect(Context.ringing).toBe(1)
     expect(view.text()).toMatch(/no sound/i)
+  })
+})
+
+describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s where nobody turned the ring on', (_, show) => {
+  it('shows that the sound is gone, but does not ring', async () => {
+    localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
+    const view = show()
+    await play(true)
+    await pass(5_000)
+    room.arriving = false
+    await pass(300_000)
+    expect(view.text()).toMatch(/no sound/i)
+    expect(view.text()).not.toMatch(/Stop .*alarm/)
+    expect(Context.ringing).toBe(0)
+  })
+})
+
+describe('what the watching page says of its ring', () => {
+  const ringBox = (view: ReturnType<typeof page>) => view.get('[data-testid=lost-sound-ring]')
+  const off = () => localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
+
+  it('says that it can\'t notify, with the switch right there, and only the switch once that is on', async () => {
+    off()
+    const view = page()
+    await play(true)
+    await pass(2_000)
+    expect(ringBox(view).text()).toContain('can’t notify you')
+    expect(view.text()).not.toContain('It can ring only while')
+    const toggle = view.get('[role=switch]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await pass(3_000)
+    expect(ringBox(view).text()).toContain('Did you hear three beeps?')
+    expect(ringBox(view).text()).not.toContain('can’t notify you')
+    expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('on')
+    expect(view.text()).toContain('It can ring only while')
+    await pass(20_000)
+    expect(ringBox(view).text()).toBe('Ring if the sound stays gone for 2 minutes On')
+    await view.get('[role=switch]').trigger('click')
+    expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('off')
+  })
+
+  it('says nothing about a ring that can\'t sound while it is off', async () => {
+    off()
+    Context.allowed = false
+    const view = page()
+    await play(true)
+    await pass(5_000)
+    expect(view.text()).not.toMatch(/alarm can’t ring|No alarm/)
+    await view.get('[role=switch]').trigger('click')
+    await pass(3_000)
+    expect(ringBox(view).text()).toContain('couldn’t play')
+    expect(view.text()).toContain('the alarm can’t ring')
+  })
+
+  it('offers no switch once another tab has made this device a nursery', async () => {
+    const view = page()
+    await play(true)
+    await pass(2_000)
+    localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ deviceId: 'n', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Maya' }))
+    await pass(6_000)
+    expect(ringBox(view).text()).toContain('this device is a nursery')
+    expect(view.find('[role=switch]').exists()).toBe(false)
+    localStorage.clear()
+    await pass(6_000)
+    expect(view.text()).not.toContain('this device is a nursery')
+  })
+
+  it('shows the switch in the iPhone app only for a build that has the setting', async () => {
+    room.nativeAudio = true
+    const view = page()
+    await play(false)
+    await pass(2_000)
+    expect(view.find('[data-testid=lost-sound-ring]').exists()).toBe(false)
+    room.native.value = { state: 'connected', lostSoundRing: false }
+    await nextTick()
+    expect(view.find('[role=switch]').exists()).toBe(true)
+    expect(view.text()).not.toContain('can’t notify you')
+  })
+
+  it('neither rings nor says that nothing is heard while a late first sound arrives', async () => {
+    room.sound.value = false
+    room.arriving = false
+    const start = vi.spyOn(Context.prototype, 'createBufferSource')
+    const view = page()
+    await play(false)
+    await pass(50_000)
+    room.sound.value = true
+    await nextTick()
+    for (let at = 0; at < 2_000; at += 100) {
+      await pass(100)
+      expect(view.text()).not.toContain('Nothing heard')
+    }
+    room.arriving = true
+    await pass(20_000)
+    expect(view.text()).toContain('Live')
+    expect(start).not.toHaveBeenCalled()
   })
 })
