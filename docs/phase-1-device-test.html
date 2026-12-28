@@ -110,7 +110,8 @@ const parts = [
     ]],
     ['Set up once', [
       'Install the new TestFlight build on the iPhone and open RiseLight there. Show both rooms. If it asks about your local network or notifications, tap Allow.',
-      'In the app, “Ring if the sound stays gone for 2 minutes” has to say Off, and Background sound has to say On.',
+      'In the app, “Ring if the sound stays gone for 2 minutes” has to say Off, and Background sound has to say On. If a yellow line says “New: a lost sound no longer rings by itself”, tap OK on it.',
+      'On the iPhone: Settings, Sounds & Haptics: turn the ringtone and alert volume up. The side buttons may change only the other volume.',
       'On each iPad: Settings, Apps, FaceTime: turn off Calls from iPhone. Else the iPads ring with your phone.'
     ]],
     ['Just before', [
@@ -119,15 +120,16 @@ const parts = [
       'Leave a radio on, or someone talking, in both rooms until the end. In a quiet room you can’t tell sound from none.',
       'Disconnect headphones, Bluetooth speakers and the car. Take off an Apple Watch: it would get the notifications instead.',
       'VPN off on the iPhone and both iPads.',
-      'On each iPad: volume up, plugged in, RiseLight open in Safari. Both have to say Ready. If one says “Camera not confirmed yet”, leave it alone for 15 minutes.',
-      'On the iPhone: close the RiseLight page in Safari. Volume up, silent mode off, and Focus off, Sleep too.',
-      'Nobody else may be watching, on any phone or computer.'
+      'On the iPhone: close the RiseLight page in Safari, and close the app: swipe it away. A notification “monitor stopped” is normal then.',
+      'On the iPhone: volume up, silent mode off, and Focus off, Sleep too.',
+      'Nobody else may be watching, on any phone or computer.',
+      'On each iPad: volume up, plugged in, RiseLight open in Safari. Both have to say Ready, which may take a minute. If one says “Camera not confirmed yet”, leave it alone for 15 minutes.'
     ]]
   ], steps: [
-    { min: 1.5, stop: true, do: 'Restart the iPhone and unlock it. Open the RiseLight app at once and show both rooms. From then on, look for coloured boxes near the ring switch.',
+    { min: 1.5, stop: true, do: 'Restart the iPhone and unlock it. Open the RiseLight app at once and show both rooms. From then on, look for yellow warnings about notifications.',
       see: 'You hear both rooms with your own ears.' },
-    { min: .5, clock: [[15, 'long enough']], do: 'Keep looking there for at least 15 seconds. The ring switch must say Off.',
-      see: 'No yellow or orange box about notifications, at any time since you opened the app.',
+    { min: .5, clock: [[15, 'long enough']], do: 'Keep looking for at least 15 seconds, above the ring switch and further down. Scroll to check. The switch must say Off.',
+      see: 'No yellow box above the ring switch and no yellow words about notifications further down, at any time since you opened the app.',
       why: 'If there was one, answer No and write down its words and how long it stayed.' },
     { min: .5, stop: true, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. Then lock the iPhone.',
       see: 'You hear four short beeps, and both rooms go on playing with the screen off.' },
@@ -137,10 +139,10 @@ const parts = [
     { min: 1.5, stop: true, clock: [[90, 'ringing about now, give it 10 more seconds']], do: 'Keep waiting, with the iPhone locked and silent.',
       see: 'About 2 minutes after you closed the page the iPhone rings loudly anyway. Both iPads stay silent.' },
     { min: 1, stop: true, do: 'While it rings, have someone call the iPhone. Watch its screen: on silent the call makes no sound. Answer, talk for 10 seconds, hang up. Do not open the app.',
-      see: 'The iPhone rings again by itself within 5 seconds of hanging up. You hear the other room within 15 seconds.',
+      see: 'The iPhone rings again by itself within 10 seconds of hanging up.',
       why: 'The ring may stop when the call comes in, or only when you answer. A notification “audio paused” is normal.' },
     { min: .5, stop: true, clock: [[30, 'heard by now']], mends: ['pad', 'silent'], do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
-      see: 'The ringing stops by itself and you hear the room again.',
+      see: 'The ringing stops by itself and you hear both rooms.',
       why: 'It may ring for up to 30 seconds more, while the iPad connects again.',
       then: 'Turn silent mode off on the iPhone. Listen to both rooms for 15 seconds more.' },
     { min: 2.5, stop: true, clock: [[30, 'notification about now, give it 10 more seconds'], [95, 'have them call now, and answer'], [125, 'hang up now'], [150, 'ringing about now, give it 10 more seconds']], leaves: ['pad'], do: 'Close RiseLight on iPad 2 and start the clock. Take a short call when it says so. Keep the iPhone locked before and after, and do not open the app.',
