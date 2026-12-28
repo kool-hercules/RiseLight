@@ -1023,7 +1023,8 @@ const CHECKS = {
     await shows('its sound stops too: the words say so before the alarm', page => page.text.includes(lost) && page.rooms[0].alert === null, 15_000)
     await wait(42_000 - (Date.now() - from))
     await alarmsUp('its sound stops too', FIRST)
-    await shows('and the words say so', page => /^First room: no sound since/.test(page.rooms[0].alert ?? '') && page.text.includes(lost) && page.rooms[1].alert === null, 5000)
+    // The reason itself gives way to the red line where the room is small.
+    await shows('and the words say so', page => /^First room: no sound since/.test(page.rooms[0].alert ?? '') && page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'No sound' && page.rooms[1].alert === null, 5000)
     screenshot('two-lost')
     await nursery[FIRST].call('setSending', true)
     await shows('it is back', page => page.rooms[0].alert === null && page.text.includes(works), 60_000)
