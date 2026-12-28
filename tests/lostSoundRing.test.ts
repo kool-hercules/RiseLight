@@ -116,6 +116,8 @@ describe('in the iPhone app', () => {
     await view.get('[role=switch]').trigger('click')
     await vi.waitFor(() => expect(app.beeps).toBe(1))
     expect(app.told.at(-1)).toEqual({ enabled: true, nursery: false })
+    await vi.waitFor(() => expect(view.text()).toContain('The alarm is just as loud.'))
+    expect(view.text()).not.toContain('three beeps')
     await view.get('[role=switch]').trigger('click')
     expect(app.told.at(-1)).toEqual({ enabled: false, nursery: false })
   })

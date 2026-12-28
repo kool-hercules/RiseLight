@@ -201,6 +201,9 @@ final class NurseryAudioController: NSObject {
     /// What starting the first room takes, for all of them.
     private func begin(_ account: MonitorAccount) -> BackgroundPolicy.Action? {
         self.account = account
+        // The nursery's screen isn't open where someone listens. A page that was
+        // reloaded there never said that it closed.
+        isCapturing = false
         generation += 1
         let action = policy.started(inBackground: UIApplication.shared.applicationState == .background)
         knownRooms = KnownRooms(stored: UserDefaults.standard.data(forKey: Self.knownRoomsKey), deviceId: account.deviceId)
@@ -314,9 +317,9 @@ final class NurseryAudioController: NSObject {
     }
 
     /// The alarm's beeps once, over the room's sound, for the parent who just
-    /// turned the ring on. False if none came: never on a nursery.
+    /// turned the ring on. False if none came: never on a nursery, or once it is off again.
     func playRingSample() -> Bool {
-        guard !ring.isNursery, !isCapturing, !interruption.isInterrupted else { return false }
+        guard ring.rings(isCapturing: isCapturing), !interruption.isInterrupted else { return false }
         if isRinging { return true }
         // While listening the session is the monitor's already, and mixes.
         if account == nil { AudioSessionMode.apply(.light) }
@@ -797,6 +800,7 @@ final class NurseryAudioController: NSObject {
         // Opening the app during a call gets here too: it is only over once
         // the session is ours, and the warning stays until then.
         guard activatePlaybackSession() else { return }
+        if interruption.isInterrupted { rooms.forEach { $0.holdLoss() } }
         interruption.ended()
         clearPausedNotification()
         startSilence()

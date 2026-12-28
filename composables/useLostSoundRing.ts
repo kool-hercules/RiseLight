@@ -63,7 +63,7 @@ const recheck = async (): Promise<void> => {
   if (`${ring.value}${nursery.value}` !== before) void tellApp()
 }
 
-/** Three beeps, once, so the parent knows this browser lets them through. Call it from a tap. */
+/** The beeps once, so the parent knows this browser lets them through. Call it from a tap. */
 const playSample = async (current: number): Promise<void> => {
   const wanted = (): boolean => current === choice && quiet.value === null
   if (usesNativeMonitorAudio()) {

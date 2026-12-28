@@ -760,6 +760,50 @@ const CHECKS = {
     command('recheck', {})
     await rings('a dead microphone, also after a reconnect', dead)
   },
+  // The app is told of calls; nothing arrives, though the nursery stays connected.
+  async 'ring-calls'() {
+    const nursery = await openNursery(FIRST)
+    start(FIRST, NAMES[FIRST])
+    setRing(true)
+    await hearing()
+    await wait(12_000)
+    const shortCall = async () => { phoneCall(true); await wait(5000); phoneCall(false) }
+    const back = async what => { await clears(what, Date.now()); await goesSilent(what); await wait(20_000) }
+
+    losePackets(true)
+    await rings('no call', Date.now())
+    for (const time of ['a call', 'another']) {
+      await wait(5000)
+      await shortCall()
+      await wait(1500)
+      const from = events().length
+      const ringing = alarmSounds()
+      await wait(12_000)
+      expect(`${time} while it rings: it rings right after, and goes on`, ringing && alarmSounds() && !events().slice(from).some(event => event.sounding === false))
+      expect(`${time}: the app says so`, latest().ringing === true && latest().alerting, JSON.stringify(latest()))
+    }
+    losePackets(false)
+    await back('sound back')
+
+    losePackets(true)
+    let from = Date.now()
+    await wait(113_000)
+    await shortCall()
+    await rings('a call just before the 2 minutes adds only its length', from, 122, 133)
+    losePackets(false)
+    await back('sound back again')
+
+    await nursery.call('setSending', false)
+    from = Date.now()
+    for (let time = 0; time < 4; time++) {
+      await wait(20_000)
+      await shortCall()
+    }
+    await rings('four calls during the 2 minutes add only theirs', from, 137, 150)
+    await nursery.call('setSending', true)
+    await clears('sound back at last', Date.now())
+    await goesSilent('sound back at last')
+  },
   async 'two-rooms-ring'() {
     const nursery = await startBoth()
     setRing(true)

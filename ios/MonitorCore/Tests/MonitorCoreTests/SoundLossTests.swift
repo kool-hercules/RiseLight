@@ -44,7 +44,7 @@ final class SoundLossTests: XCTestCase {
         XCTAssertEqual(due { $0 == 100 }, 220)
     }
 
-    func testACallOrARoomThatIsNotExpectedYetIsNoLoss() {
+    func testARoomThatIsNotExpectedYetIsNoLoss() {
         var loss = SoundLoss()
         loss.look(sound: 0, now: 0)
         loss.begin(now: 500)
@@ -52,6 +52,58 @@ final class SoundLossTests: XCTestCase {
         XCTAssertFalse(loss.isRingDue(now: 619))
         loss.look(sound: 0, now: 620)
         XCTAssertTrue(loss.isRingDue(now: 620))
+    }
+
+    /// Sound until 20; the seconds the ring is due, with calls in between.
+    private func dueSeconds(until end: Int, calls: (Int) -> Bool) -> [Int] {
+        var loss = SoundLoss()
+        loss.begin(now: -1)
+        return (0 ... end).filter { second in
+            let now = TimeInterval(second)
+            if calls(second) {
+                loss.hold(now: now)
+                return false
+            }
+            loss.look(sound: TimeInterval(min(second, 20)), now: now)
+            return loss.isRingDue(now: now)
+        }
+    }
+
+    func testRingingGoesOnRightAfterAShortCall() {
+        XCTAssertEqual(dueSeconds(until: 300) { (200 ..< 205).contains($0) }, Array(140 ..< 200) + Array(205 ... 300))
+    }
+
+    func testACallBeforeTheRingOnlyAddsItsOwnLength() {
+        XCTAssertEqual(dueSeconds(until: 300) { (135 ..< 140).contains($0) }.first, 145)
+        XCTAssertEqual(dueSeconds(until: 900) { $0 >= 100 && $0 % 100 < 5 }.first, 145, "one every 100 seconds")
+        XCTAssertEqual(dueSeconds(until: 900) { $0 >= 30 && $0 % 10 < 5 }.first, 255, "half of the time")
+    }
+
+    /// iOS may stop the app during a call: then there is one look, at its end.
+    func testARoomThatWasFineBeforeALongCallGetsItsFullTime() {
+        var loss = SoundLoss()
+        loss.begin(now: 0)
+        for second in 1 ... 60 { loss.look(sound: TimeInterval(second), now: TimeInterval(second)) }
+        loss.hold(now: 1000)
+        for second in 1001 ... 1119 {
+            loss.look(sound: 60, now: TimeInterval(second))
+            XCTAssertFalse(loss.isRingDue(now: TimeInterval(second)))
+        }
+        loss.look(sound: 60, now: 1120)
+        XCTAssertTrue(loss.isRingDue(now: 1120))
+    }
+
+    func testSoundAfterACallStartsTheCountAgain() {
+        var loss = SoundLoss()
+        loss.begin(now: 0)
+        loss.look(sound: 1, now: 1)
+        loss.look(sound: 1, now: 100)
+        loss.hold(now: 200)
+        for second in 201 ... 211 { loss.look(sound: TimeInterval(second), now: TimeInterval(second)) }
+        loss.look(sound: 211, now: 330)
+        XCTAssertFalse(loss.isRingDue(now: 330))
+        loss.look(sound: 211, now: 331)
+        XCTAssertTrue(loss.isRingDue(now: 331))
     }
 
     /// A dead microphone's encoded silence, also just after a new connection.

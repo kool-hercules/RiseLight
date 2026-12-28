@@ -429,12 +429,16 @@ final class RoomMonitor {
             status.sound = sound
         }
         guard host.isRunning else { return }
-        if !drop.isArmed || host.isInterrupted {
+        if !drop.isArmed {
             loss.begin(now: now)
+        } else if host.isInterrupted {
+            loss.hold(now: now)
         } else {
             loss.look(sound: heard ? evidence.lastLiveSound : nil, now: now)
         }
         if snapshot?.expectsSound == true { drop.arm() }
+        // A call doesn't end a loss, so the ring goes on right after it.
+        if host.isInterrupted, drop.isAlerting, snapshot?.provesSound != true { return }
         switch drop.update(healthy: present, now: now) {
         case .alarmStarted:
             // Says which part failed, for a parent reporting a false alarm.
@@ -452,6 +456,9 @@ final class RoomMonitor {
 
     /// Its sound has been gone long enough to ring, if the parent wants that.
     var isRingDue: Bool { drop.isAlerting && loss.isRingDue(now: ProcessInfo.processInfo.systemUptime) }
+
+    /// A call ends: iOS may have stopped the app during it, so the last look can be long ago.
+    func holdLoss() { loss.hold(now: ProcessInfo.processInfo.systemUptime) }
 
     func setRinging(_ ringing: Bool) { status.ringing = ringing }
 

@@ -405,6 +405,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
 | `ring` | The ring is off by default; turned on, off and on a nursery; sound back before 2 minutes; at 2 minutes with the app in the background. `DEVICE='<an iPad>'` with a new `SIMULATOR` checks that an iPad's notification is silent |
 | `ring-moments` | Moments of sound, and a dead microphone's silence on a new connection, don't start the 2 minutes again. The sample |
+| `ring-calls` | The app is told of calls with the ring on: it rings on right after one, and calls before the 2 minutes add only their own length |
 | `two-rooms-ring` | Each of two rooms rings on its own count |
 | `no-notifications` | iOS's question about notifications is on the screen, unanswered, and then the parent has refused (made up: the question can't be tapped here): the ring comes on time |
 | `ring-page` | The real page: with notifications unanswered or refused and the ring off, it says that nothing would alert anyone, and its switch turns the ring on, also after iOS cleared the page's storage. Needs `WEB` |

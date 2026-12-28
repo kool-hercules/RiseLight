@@ -39,6 +39,10 @@ public struct ListeningSnapshot: Equatable {
             && (interrupted || (microphoneSubscribed && soundArriving && microphoneAlive && playoutRunning))
     }
 
+    /// Its sound really arrives, also during a call. One that was lost before
+    /// the call isn't back just because nothing can be heard now.
+    public var provesSound: Bool { isHearingNursery && soundArriving && microphoneAlive }
+
     /// The nursery is in the room and says it is sending sound, so not hearing
     /// any must alarm, even if this phone has never heard it or can't subscribe.
     public var expectsSound: Bool {

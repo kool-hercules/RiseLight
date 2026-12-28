@@ -36,6 +36,7 @@ const nothing = computed(() => {
 const allow = (): void => { void MonitorAudio.allowNotifications().catch(() => undefined) }
 const said = computed(() => {
   if (!rings.value) return props.inApp ? null : 'This page can’t notify you if the sound is lost. If you’ll be asleep, turn the ring on.'
+  if (sample.value === 'played' && props.inApp) return 'Did you hear the beeps? If not, turn up the volume. The alarm is just as loud.'
   if (sample.value === 'played') return 'Did you hear three beeps? If not, turn up the volume. The alarm gets louder.'
   if (sample.value === 'blocked') return 'The test beeps couldn’t play. Turn the ring off and on to try again.'
   return null

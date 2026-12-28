@@ -228,7 +228,7 @@ A family can have several nurseries, each with its own device:
   iPhone app sends a notification. A browser page can't notify, and says that
   beforehand. Nothing rings unless someone turned on **Ring if the sound stays
   gone for 2 minutes** on that device. It is off by default, and turning it on
-  plays three beeps, so they know the browser lets them through.
+  plays the beeps once, so they know that they can hear them.
 - **The ring in a browser** works on the home Wi-Fi and on LiveKit, muted or
   not. On LiveKit it needs the room's sound to have been there once, so a room
   that is off when the page opens doesn't ring. It can ring only while the page

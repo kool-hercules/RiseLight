@@ -25,11 +25,22 @@ public struct SoundLoss: Equatable {
 
     public init() {}
 
-    /// Nothing is missing at `now`: sound isn't expected yet, or a call holds the audio.
+    /// Nothing is missing at `now`: sound isn't expected yet.
     public mutating func begin(now: TimeInterval) {
         self = SoundLoss()
         from = now
         looked = now
+    }
+
+    /// Something else has the audio (a call, Siri), so nothing can be known:
+    /// the time until `now` doesn't count, and what was known before stays.
+    public mutating func hold(now: TimeInterval) {
+        guard let from else { return begin(now: now) }
+        let passed = now - looked
+        self.from = from + passed
+        looked = now
+        stretchFrom += passed
+        lastSound = lastSound.map { $0 + passed }
     }
 
     /// Once a second or so. `sound`: when real sound was last heard, on the same clock.

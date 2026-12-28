@@ -107,7 +107,7 @@ export interface MonitorAudioPlugin {
    * `enabled` says. Older builds don't have it (see `lostSoundRing`).
    */
   setLostSoundRing(options: { enabled: boolean; nursery: boolean }): Promise<void>
-  /** The alarm's three beeps once, next to the room's sound. Nothing on a nursery. Not in older builds. */
+  /** The alarm's beeps once, next to the room's sound. Nothing on a nursery, or while the ring is off. Not in older builds. */
   playRingSample(): Promise<{ played: boolean }>
   /** Asks iOS's question about notifications, or once it is answered opens RiseLight's page in Settings. Not in older builds. */
   allowNotifications(): Promise<void>
