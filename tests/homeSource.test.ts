@@ -71,6 +71,32 @@ it('passes on what the iPad says of its camera, by either path', async () => {
   expect(events.renamed).toHaveBeenCalledWith('Leo')
   source.leave()
 })
+/** An iPad whose direct stream is there for `on` and gone for `off`, over and over. */
+const comeAndGo = async (home: ReturnType<typeof room>, on: number, off: number, lasting: number) => {
+  const opened = new Map<object, number>()
+  /** `unused`: the longest that direct was there in all before it played again. */
+  const found = { tokens: 0, links: 0, unused: 0 }
+  const [tokens, before] = [home.liveKit.joined, links.length]
+  let unused = 0
+  for (let at = 0; at < lasting; at += 100) {
+    const up = at % (on + off) >= off
+    const link = links.at(-1)!
+    if (!opened.has(link)) opened.set(link, at)
+    const age = at - opened.get(link)!
+    if (!link.closed) {
+      link.sound = up && (link.packets > 0 || age >= 500)
+      if (link.sound && !link.packets) link.options.track(track('direct'))
+      if (!link.packets && age >= 8_000) { link.closed = true; link.options.ended('unreachable') }
+    }
+    await pass(100)
+    if (home.playing.mock.lastCall?.[0] === 'direct') unused = 0
+    else if (up) unused += 100
+    found.unused = Math.max(found.unused, unused)
+  }
+  found.tokens = home.liveKit.joined - tokens
+  found.links = links.length - before
+  return found
+}
 const heard = (events: ReturnType<typeof room>['events']) => (events.track.mock.lastCall?.[0].mediaStreamTrack as { id?: string } | undefined)?.id
 
 describe('a room that plays directly when it can', () => {
@@ -162,6 +188,37 @@ describe('a room that plays directly when it can', () => {
     await pass(5_000)
     expect(home.liveKit.left).toBe(1)
   })
+
+  it.each([[6_000, 2_000], [1_500, 1_500], [20_000, 3_000]])('stays in a silent LiveKit while direct comes for %i ms and goes for %i ms, instead of asking for tokens', async (on, off) => {
+    home = room()
+    home.liveKit.sound = false
+    await comeAndGo(home, 30_000, 0, 30_000)
+    expect((await comeAndGo(home, on, off, 30 * 60_000)).tokens).toBeLessThan(6)
+    // Steady again, LiveKit is left, and direct is what plays.
+    await comeAndGo(home, 10 * 60_000, 0, 10 * 60_000)
+    expect(home.playing).toHaveBeenLastCalledWith('direct')
+    expect(home.liveKit.left).toBe(home.liveKit.joined)
+  }, 60_000)
+
+  it.each([[30_000, 10_000], [3_000, 10_000]])('uses direct soon after each return while LiveKit is silent: there for %i ms, gone for %i ms', async (on, off) => {
+    home = room()
+    home.liveKit.sound = false
+    await comeAndGo(home, 30_000, 0, 30_000)
+    const { unused, tokens, links: tries } = await comeAndGo(home, on, off, 60 * 60_000)
+    expect(unused).toBeLessThan(5_000)
+    expect(tokens).toBeLessThan(6)
+    // A few tries for each gap, not a stream of them.
+    expect(tries).toBeLessThan(2 * 60 * 60_000 / (on + off))
+  }, 60_000)
+
+  it('stays with a LiveKit that works while direct comes and goes, and tries direct less and less', async () => {
+    home = room()
+    await comeAndGo(home, 30_000, 0, 30_000)
+    const { tokens, links: tries } = await comeAndGo(home, 30_000, 10_000, 60 * 60_000)
+    expect(tokens).toBeLessThan(6)
+    expect(tries).toBeLessThan(20)
+    expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  }, 60_000)
 
   it('tries direct again the moment the network returns, not after the wait', async () => {
     home = room()

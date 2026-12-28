@@ -419,11 +419,17 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       play('direct')
     }
 
+    // LiveKit is joined and brings nothing, so direct is all there is: once it has
+    // been back, the next gap starts with a short wait again, trusted or not.
+    if (directFresh && liveKitJoined && at - liveKitSince >= SILENT_LIVEKIT_MS && !liveKitArrival.fresh(at)) retryIn = FIRST_RETRY_MS
+
     if (rejoining && playing === 'livekit' && liveKitJoined && (liveKitArrival.fresh(at) || at - liveKitSince >= SILENT_LIVEKIT_MS)) play('livekit')
 
     if (leaveOtherAt !== null && at >= leaveOtherAt) {
       leaveOtherAt = null
-      if (playing === 'direct' && !moving) closeLiveKit()
+      // Direct that isn't trusted yet plays only because LiveKit is silent. Left
+      // now, LiveKit would need a new token at every gap.
+      if (playing === 'direct' && !moving && arrival.steadyFor(at) >= trust.hold()) closeLiveKit()
     }
     if (!playing && at - startedAt >= DIRECT_FIRST_MS) needLiveKit()
     if (liveKitWanted) needLiveKit()
