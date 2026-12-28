@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The setting itself, each time as a page that was just opened.
 
-const app = vi.hoisted(() => ({ native: false, told: [] as unknown[], old: false, beeps: 0, asked: 0 }))
+const app = vi.hoisted(() => ({ native: false, told: [] as unknown[], old: false, beeps: 0, asked: 0, has: false }))
 vi.mock('../utils/nativeMonitorAudio', async original => ({
   ...await original<typeof import('../utils/nativeMonitorAudio')>(),
   usesNativeMonitorAudio: () => app.native,
   MonitorAudio: {
     setLostSoundRing: async (options: unknown) => { if (app.old) throw new Error('not implemented'); app.told.push(options) },
+    getStatus: async () => ({ lostSoundRing: app.has }),
     allowNotifications: async () => { app.asked++ },
     playRingSample: async () => { app.beeps++; return { played: true } }
   }
@@ -21,7 +22,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetModules()
   localStorage.clear()
-  Object.assign(app, { native: false, told: [], old: false, beeps: 0, asked: 0 })
+  Object.assign(app, { native: false, told: [], old: false, beeps: 0, asked: 0, has: false })
 })
 const open = async (inApp = false) => {
   const view = mount((await import('../components/monitor/LostSoundRing.vue')).default, { props: { inApp } })
@@ -97,6 +98,22 @@ describe('in the iPhone app', () => {
     localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ ...VIEWER, role: 'monitor' }))
     await (await import('../composables/useLostSoundRing')).useLostSoundRing().recheck()
     await vi.waitFor(() => expect(app.told.at(-1)).toEqual({ enabled: true, nursery: true }))
+  })
+  it('takes the choice back from the app when iOS cleared the page’s storage', async () => {
+    app.native = app.has = true
+    const view = await open(true)
+    await (await import('../composables/useLostSoundRing')).useLostSoundRing().tellApp()
+    expect(app.told).toEqual([{ enabled: true, nursery: false }])
+    expect(view.get('[role=switch]').attributes('aria-checked')).toBe('true')
+    expect(localStorage.getItem(KEY)).toBe('on')
+  })
+  it('but not over a choice made here', async () => {
+    app.native = app.has = true
+    localStorage.setItem(KEY, 'off')
+    const view = await open(true)
+    await (await import('../composables/useLostSoundRing')).useLostSoundRing().tellApp()
+    expect(app.told).toEqual([{ enabled: false, nursery: false }])
+    expect(view.get('[role=switch]').attributes('aria-checked')).toBe('false')
   })
   it('says nothing to it while storage gives no answer, and gets past an older build', async () => {
     app.native = true

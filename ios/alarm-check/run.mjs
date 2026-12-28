@@ -131,7 +131,7 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  if (['two-rooms-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
+  if (['two-rooms-page', 'ring-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
     if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
     rmSync(join(copy, 'public'), { recursive: true })
     cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
@@ -166,7 +166,7 @@ const cutRoom = (room, cut) => cut ? writeFileSync(`${dropFlag}-udp-${portOf[roo
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 let pid = 0
-const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
+const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(['no-notifications', 'ring-page'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
@@ -804,13 +804,58 @@ const CHECKS = {
     await until(() => true, 60_000)
     await ringWithout('refused', 'off')
   },
+  // The real page: what it says while nothing would alert the parent, and its switch.
+  async 'ring-page'() {
+    const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
+    const heard = page => page.summary === 'Hearing First room and Second room'
+    const reopen = async (extra = {}) => {
+      simctl('terminate', device, BUNDLE)
+      await wait(3000)
+      pages.length = 0
+      launch(extra)
+    }
+    await shows('unanswered: says that nothing would alert anyone', page => heard(page) && page.ring === 'false' && page.nobody?.includes('aren’t allowed on this device yet'))
+    screenshot('unanswered')
+    const refuse = { SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' }
+    await reopen(refuse)
+    await shows('refused: says so, once', page => heard(page) && page.nobody?.includes('Notifications are off') && !page.text.includes("RiseLight's notifications are off"))
+    screenshot('two')
+    command('tap', 'One room')
+    await shows('and with one room', page => page.rooms.length === 0 && page.nobody?.includes('Notifications are off'), 20_000)
+    await wait(3000)
+    screenshot('one')
+    command('tap', 'Allow notifications')
+    await wait(6000)
+    screenshot('settings')
+    simctl('launch', device, BUNDLE)
+    await wait(3000)
+    command('ring')
+    await shows('turned on: nothing left to say', page => page.ring === 'true' && page.nobody === null, 10_000)
+    await wait(2000)
+    screenshot('on')
+
+    log("iOS clears the page's storage, and the app is opened again")
+    command('forget')
+    await wait(2000)
+    await reopen(refuse)
+    await shows('still on', page => page.ring === 'true' && page.nobody === null && page.text.includes('Live'))
+    await wait(10_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(3000)
+    for (const room of [FIRST, SECOND]) await nursery[room].call('setSending', false)
+    await rings('in the background', Date.now())
+    for (const room of [FIRST, SECOND]) await nursery[room].call('setSending', true)
+    simctl('launch', device, BUNDLE)
+    await goesSilent('sound back')
+  },
   // iOS's notification service answers nothing, as it may for minutes after the
   // phone started, while the app is opened and the rooms are silent.
   async 'held-notifications'() {
     const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
     command('open', '/monitor/')
     await shows('opens on both rooms, both heard', page => page.summary === 'Hearing First room and Second room')
-    setRing(true)
+    command('ring')
+    await shows('the ring is on', page => page.ring === 'true', 10_000)
     await wait(2000)
     const service = serviceNamed('usernotificationsd')
     const hold = on => process.kill(service, on ? 'SIGSTOP' : 'SIGCONT')

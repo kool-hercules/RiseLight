@@ -402,12 +402,13 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `ring-moments` | Moments of sound, and a dead microphone's silence on a new connection, don't start the 2 minutes again. The sample |
 | `two-rooms-ring` | Each of two rooms rings on its own count |
 | `no-notifications` | iOS's question about notifications is on the screen, unanswered, and then the parent has refused (made up: the question can't be tapped here): the ring comes on time |
+| `ring-page` | The real page: with notifications unanswered or refused and the ring off, it says that nothing would alert anyone, and its switch turns the ring on, also after iOS cleared the page's storage. Needs `WEB` |
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
 | `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
 
-`two-rooms-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
+`two-rooms-page`, `ring-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

@@ -41,6 +41,12 @@ const tellApp = async (): Promise<void> => {
   // Unknown yet: the app keeps what it was told before.
   if (stored === null && !ring.value && !nursery.value) return
   try {
+    // iOS may clear the web view's storage, and the app still knows: that must
+    // not turn the ring off, unless it was chosen here meanwhile.
+    if (stored === 'none' && !choice && (await MonitorAudio.getStatus()).lostSoundRing && !choice) {
+      ring.value = true
+      if (storeRingChoice(true)) stored = 'on'
+    }
     await MonitorAudio.setLostSoundRing({ enabled: ring.value, nursery: nursery.value })
   } catch {
     // An older build.
