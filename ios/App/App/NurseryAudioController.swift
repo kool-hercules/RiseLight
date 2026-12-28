@@ -86,6 +86,7 @@ final class NurseryAudioController: NSObject {
     private var observers: [NSObjectProtocol] = []
     private let path = NWPathMonitor()
     private(set) var isNetworkAvailable = true
+    private(set) var networkGoneSince: Date?
     /// Its interfaces and routers, which tell one network from another.
     private var network: [String]?
     private var alarmPlayer: AVAudioPlayer?
@@ -473,6 +474,7 @@ final class NurseryAudioController: NSObject {
         let regained = available && !isNetworkAvailable
         let moved = regained || (self.network != nil && self.network != network)
         isNetworkAvailable = available
+        networkGoneSince = available ? nil : networkGoneSince ?? Date()
         self.network = network
         guard isRunning else { return }
         rooms.forEach { $0.networkChanged(available: available, regained: regained) }

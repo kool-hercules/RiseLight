@@ -106,6 +106,8 @@ protocol RoomMonitorHost: AnyObject {
     /// Monitoring, not suspended for the background.
     var isRunning: Bool { get }
     var isNetworkAvailable: Bool { get }
+    /// Since when there has been no network; nil while there is one.
+    var networkGoneSince: Date? { get }
     /// A phone call or Siri holds the audio session.
     var isInterrupted: Bool { get }
     /// Of LiveKit's audio engine.
@@ -146,9 +148,6 @@ final class RoomMonitor {
     private(set) var status: RoomStatus {
         didSet {
             guard status != oldValue else { return }
-            if status.state != oldValue.state {
-                connectedSince = status.state == .connected ? ProcessInfo.processInfo.systemUptime : nil
-            }
             host?.statusChanged(of: self)
         }
     }
@@ -165,7 +164,8 @@ final class RoomMonitor {
     private let drop = DropAlertTimer(threshold: 30)
     /// Since when its sound has been gone, for the ring.
     private var loss = SoundLoss()
-    private var connectedSince: TimeInterval?
+    /// Since when this phone has been connected without a nursery that has a microphone.
+    private var missingSince: TimeInterval?
     private var absence = AbsentNurseryCheck()
     /// Whether the nursery's sound really arrives on the current connection.
     private var evidence = SoundEvidence()
@@ -511,6 +511,7 @@ final class RoomMonitor {
                 interrupted: host.isInterrupted
             )
         }
+        missingSince = status.state == .connected && snapshot?.microphonePublished != true ? missingSince ?? now : nil
         let present = snapshot?.isHearingNursery ?? false
         status.nurseryPresent = present
         // During a call nothing is heard, so it doesn't count as having been.
@@ -545,7 +546,11 @@ final class RoomMonitor {
             log.notice("Drop alarm: \(which, privacy: .public)\(snapshot.map { String(describing: $0) } ?? "not connected to the nursery", privacy: .public)")
             setAlerting(true)
             host.alarmStarted(in: self, cause: .of(
-                networkAvailable: host.isNetworkAvailable, connectedFor: connectedSince.map { now - $0 }, snapshot: snapshot
+                networkGoneFor: host.networkGoneSince.map { -$0.timeIntervalSinceNow },
+                soundGoneFor: -lastHeard.timeIntervalSinceNow,
+                missingFor: missingSince.map { now - $0 },
+                nurseryCutOff: source?.reading.isCutOff == true,
+                evidence: evidence, snapshot: snapshot, now: now
             ))
         case .alarmCleared:
             setAlerting(false)

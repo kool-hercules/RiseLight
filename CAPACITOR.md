@@ -68,7 +68,8 @@ native apps are an additional target that reuses 100% of it.
   arriving, about 41s after a microphone goes dead. On an iPhone it has the
   standard sound, so the phone's Silent and Focus settings decide; on an iPad
   none. Its text sends the parent to one device only when the cause is certain
-  (`LossCause`), not while the phone reconnects or moves to another connection.
+  (`LossCause`), not while the phone reconnects, moves to another connection
+  or gets nothing without the server knowing why.
   A silent room doesn't alarm, because a live microphone
   always has some noise (floor: -102 dBFS RMS as decoded; a dead one is at -106
   or below, noise like the quietest iPad measured at about -91). Decoded audio alone proves
