@@ -44,9 +44,9 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | Older pages | An older iPad is heard and never leaves LiveKit. An older phone wakes an iPad |
 | Sound on the iPads | None, at any time |
 
-**Not reliable yet:** the round in WebKit. In a container WebKit plays the tones too
-low and unevenly, so "heard" can fail there while the page is fine. Look at the
-pictures before believing such a failure.
+In a container WebKit plays the tones too low and not cleanly, which the lab allows
+for. Its page can also hang for good, seen once under heavy load, blocked inside the
+browser itself. The lab then says that the page has stopped answering.
 
 **Not covered here:** direct streaming in WebKit, which hides its address in a
 container. The iPhone app, with its notification at 30 s: `ios/alarm-check` (see

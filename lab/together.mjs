@@ -172,7 +172,8 @@ const browser = await type.connect(`ws://127.0.0.1:${pw}/`, { headers: {
 } })
 /** Loudest any iPad page ever was at its speaker, also of pages closed since. */
 const padSound = []
-const newContext = (width, height) => browser.newContext({ viewport: { width, height } })
+// Still pictures: drawing the moving ones without a graphics card takes several processors.
+const newContext = (width, height) => browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
 const openPage = async (context, setup, route, port = web) => {
   const page = await context.newPage()
   await page.addInitScript(inPage, setup)
@@ -187,7 +188,9 @@ const openPad = async (room, { port = web, context } = {}) => {
   await page.mouse.click(5, 5)
   return { room, context, page }
 }
-const noteSound = async page => { padSound.push(await page.evaluate(() => ({ page: location.pathname, loudest: +window.lab.loudest.toFixed(3), rings: window.lab.rings.length })).catch(() => null)) }
+/** A page that hangs answers nothing, ever. */
+const reply = (page, run) => Promise.race([page.evaluate(run), sleep(10_000).then(() => { throw new Error('this page has stopped answering: the browser hangs') })])
+const noteSound = async page => { padSound.push(await reply(page, () => ({ page: location.pathname, loudest: +window.lab.loudest.toFixed(3), rings: window.lab.rings.length })).catch(() => null)) }
 const closePad = async pad => { for (const page of pad.context.pages()) await noteSound(page); await pad.context.close() }
 const openPhone = async (credential, port = web) => {
   const context = await newContext(390, 844)
@@ -207,10 +210,9 @@ const hears = (phone, room) => phone.page.evaluate(tone => [...window.lab.taps, 
   if (tap.context.state !== 'running') return false
   const bins = new Float32Array(tap.frequencyBinCount)
   tap.getFloatFrequencyData(bins)
-  const loudest = (from, to) => Math.max(...bins.slice(...[from, to].map(hz => Math.round(hz / tap.context.sampleRate * tap.fftSize))))
-  // WebKit in a container plays the pretend microphone up to a sixth too low.
-  const level = loudest(tone * 0.82, tone * 1.03)
-  return level > -50 && level > loudest(tone * 1.08, tone * 1.12) + 15
+  const top = bins.indexOf(Math.max(...bins)), heard = top * tap.context.sampleRate / tap.fftSize
+  // WebKit in a container plays the pretend microphone up to a sixth too low, and not cleanly.
+  return bins[top] > -50 && heard > tone * 0.82 && heard < tone * 1.03
 }), TONE[room.name])
 const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/g, ' '))
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)
@@ -219,6 +221,8 @@ const warning = (phone, room) => tile(phone, room).locator('.room-tile__warning'
 const tap = async phone => { const cover = phone.page.getByTestId('tap-to-listen'); if (await cover.isVisible().catch(() => false)) await cover.click() }
 /** Live on the screen, and really heard. */
 const live = (phone, room, seconds = 30) => until(`${phone.credential.displayName} hears ${room.name} and it says Live`, seconds, async () => { await tap(phone); return /^live$/i.test((await status(phone, room)).trim()) && await hears(phone, room) })
+/** For a sound that should have gone on: one reading can fall into a crackle, three seconds can't. */
+const stillHears = (phone, room) => until('', 3, () => hears(phone, room)).then(() => true, () => false)
 /** Else a sound that is still fading out counts as the next one. */
 const silent = (phone, room) => until(`${phone.credential.displayName} no longer hears ${room.name}`, 20, async () => !await hears(phone, room))
 const press = (phone, name) => phone.page.getByRole('button', { name }).first().click({ timeout: 10_000 })
@@ -235,6 +239,7 @@ const step = async (name, run) => {
   } catch (cause) {
     failed++
     console.log(`FAIL  ${name}: ${cause.message.split('\n')[0]}`)
+    for (const pad of Object.values(pads)) await reply(pad.page, () => 1).catch(cause => { if (!pad.page.isClosed()) console.log(`      ${pad.room.name}'s iPad: ${cause.message.split('\n')[0]}`) })
     for (const phone of [one, two]) if (phone) console.log(`      ${phone.credential.displayName}: ${await phone.page.evaluate(listen).then(JSON.stringify, () => 'no answer')}`)
     for (const [who, page] of [['mom', one?.page], ['dad', two?.page], ['maya', pads.maya?.page], ['leo', pads.leo?.page], ['old-tab', pads.maya?.stale]]) {
       await page?.screenshot({ path: join(shots, `${name.replace(/\W+/g, '-').slice(0, 40)}-${who}.png`), timeout: 5000 }).catch(() => undefined)
@@ -275,7 +280,7 @@ await step('a second phone joins and takes nothing away', async () => {
   await until('Dad has a room', 30, async () => { await tap(two); return hears(two, maya) })
   await press(two, 'See both rooms')
   const took = Math.max(...await Promise.all([live(two, maya), live(two, leo)]))
-  if (!await hears(one, maya) || !await hears(one, leo)) throw new Error('Mom lost a room')
+  if (!await stillHears(one, maya) || !await stillHears(one, leo)) throw new Error('Mom lost a room')
   return `Dad hears both after ${s(took)}, Mom still does`
 })
 await step('an iPad is reloaded while watched, with a watching tab from before it was a nursery', async () => {
@@ -288,7 +293,7 @@ await step('an iPad is reloaded while watched, with a watching tab from before i
   pads.maya = await openPad(maya, { context })
   pads.maya.stale = stale
   const took = Math.max(...await Promise.all([live(one, maya, 60), live(two, maya, 60)]))
-  if (!await hears({ page: stale }, leo)) throw new Error('the old tab no longer watches Leo, so the next steps prove nothing about it')
+  if (!await stillHears({ page: stale }, leo)) throw new Error('the old tab no longer watches Leo, so the next steps prove nothing about it')
   return `both phones hear Maya again after ${s(took)}, untouched`
 })
 if (path === 'direct') await step('a phone leaves the Wi-Fi and comes back', async () => {
@@ -297,7 +302,7 @@ if (path === 'direct') await step('a phone leaves the Wi-Fi and comes back', asy
   await until('through LiveKit', 40, async () => await inLiveKit(maya, mom) && await inLiveKit(leo, mom))
   await Promise.all([live(one, maya, 40), live(one, leo, 40)])
   const over = Date.now() - gone
-  if (!await hears(two, maya)) throw new Error('Dad lost Maya')
+  if (!await stillHears(two, maya)) throw new Error('Dad lost Maya')
   const back = Date.now()
   await one.page.evaluate(() => { window.lab.away = false; dispatchEvent(new Event('online')) })
   await Promise.all([onPath(one, maya, 330), onPath(one, leo, 330)])
@@ -309,7 +314,7 @@ if (path === 'direct') await step('the internet is gone: the sound goes on, and 
   const said = async () => { for (const pad of [pads.maya, pads.leo]) if (!/On the home Wi-Fi only/.test(await pad.page.innerText('body'))) return false; return true }
   try {
     const took = await until('both iPads say "On the home Wi-Fi only"', 60, said)
-    for (let i = 0; i < 20; i++) { await sleep(500); for (const phone of [one, two]) for (const room of [maya, leo]) if (!await hears(phone, room)) { await sleep(1000); if (!await hears(phone, room)) throw new Error(`${phone.credential.displayName} lost ${room.name}`) } }
+    for (let i = 0; i < 20; i++) { await sleep(500); for (const phone of [one, two]) for (const room of [maya, leo]) if (!await stillHears(phone, room)) throw new Error(`${phone.credential.displayName} lost ${room.name}`) }
     return `heard all along, said after ${s(took)}`
   } finally {
     docker('unpause', `${BOX}-livekit`)
@@ -328,7 +333,7 @@ await step('one iPad vanishes: words at 30 s, a ring at 2 minutes only where it 
   while (!rang && Date.now() - lostAt < 140_000) {
     for (const [who, phone] of [['Mom', one], ['Dad', two]]) {
       if (!said[who] && /since/.test(await warning(phone, leo))) said[who] = Date.now() - lostAt
-      if (!await hears(phone, maya)) { await sleep(1500); if (!await hears(phone, maya)) throw new Error(`${who} lost Maya too`) }
+      if (!await stillHears(phone, maya)) throw new Error(`${who} lost Maya too`)
     }
     rang = (await rings(one))[earlier.one]?.from
     await sleep(250)
@@ -360,7 +365,7 @@ await step('a phone is reloaded: both rooms, and the ring still on', async () =>
 await step('the second phone leaves, and the first hears on', async () => {
   await two.context.close()
   two = null
-  for (let i = 0; i < 20; i++) { await sleep(500); if (!await hears(one, maya) || !await hears(one, leo)) { await sleep(1000); if (!await hears(one, maya) || !await hears(one, leo)) throw new Error('Mom lost a room') } }
+  for (let i = 0; i < 20; i++) { await sleep(500); if (!await stillHears(one, maya) || !await stillHears(one, leo)) throw new Error('Mom lost a room') }
   return '10 s without a gap'
 })
 if (OLD_SITE) {
