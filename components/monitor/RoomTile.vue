@@ -161,7 +161,7 @@ defineExpose({ enableAudio })
 </script>
 
 <template>
-  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--choice': others.length, 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
+  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--choice': others.length, 'room-tile--told': soundBack || pictureStuck, 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <button
       class="room-tile__picture"
       :aria-label="size === 'large' ? `Make ${name} smaller` : `Enlarge ${name}`"
@@ -221,7 +221,9 @@ defineExpose({ enableAudio })
 </template>
 
 <style scoped>
-.room-tile { @apply relative min-w-0 min-h-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; container-type: size; }
+.room-tile { @apply relative flex flex-col min-w-0 overflow-hidden rounded-2xl bg-black; flex: 1 1 0; container-type: size; min-height: 8rem; }
+/* Its words stand under each other, and always fit: the page scrolls instead. */
+.room-tile--warning, .room-tile--told { min-height: 12rem; }
 .room-tile--large { flex-grow: 4; }
 .room-tile--small { flex-grow: 1; }
 /* Over the picture, which would hide it. */
@@ -235,7 +237,7 @@ defineExpose({ enableAudio })
 /* Enlarged: fills its place, up to twice the size that fits; drag to see the edges. */
 .room-tile--large .room-tile__video { width: min(max(100cqw, 100cqh * var(--ratio)), var(--fit) * 2); }
 .room-tile__video--hidden { visibility: hidden; }
-.room-tile__header { @apply absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2 pointer-events-none; }
+.room-tile__header { @apply relative shrink-0 flex items-start justify-between gap-2 p-2 pointer-events-none; }
 .room-tile__title { @apply min-w-0 rounded-xl bg-black/65 px-3 py-1.5; }
 .room-tile__name { @apply block truncate text-sm font-semibold; }
 .room-tile__status { @apply flex items-center gap-1.5 text-xs text-white/85; }
@@ -246,18 +248,19 @@ defineExpose({ enableAudio })
 .room-tile__sound { @apply shrink-0 rounded-full bg-black/65 px-3 py-1.5 text-xs text-white/85; }
 .room-tile__sound--on { @apply bg-white text-gray-900 font-semibold; }
 .room-tile__video--stuck { opacity: .45; }
-.room-tile__notices { @apply absolute inset-x-2 bottom-2 flex flex-col items-center gap-1 pointer-events-none; }
-.room-tile__warning { @apply max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold; }
+.room-tile__notices { @apply relative mt-auto shrink-0 flex flex-col items-center gap-1 px-2 pb-2 pointer-events-none; }
+.room-tile__warning { @apply max-w-full rounded-xl bg-red-600 px-3 py-1.5 text-center text-sm font-semibold; overflow-wrap: anywhere; }
 .room-tile__back { @apply max-w-full rounded-xl bg-amber-400 px-3 py-1.5 text-center text-sm font-semibold text-gray-900; }
 .room-tile__stop { @apply max-w-full min-h-[2.75rem] truncate rounded-full bg-white px-5 text-sm font-semibold text-red-700 pointer-events-auto; touch-action: manipulation; }
 .room-tile__retry { @apply max-w-full min-h-[2.75rem] rounded-xl bg-red-600 px-3 text-sm font-semibold pointer-events-auto; touch-action: manipulation; }
-.room-tile__gone { @apply absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 pt-12 pb-2 text-center text-sm text-red-200; }
-.room-tile__reason { @apply absolute inset-0 flex flex-col items-center justify-center gap-1 px-4 pt-12 pb-10 text-center text-sm text-white/85 pointer-events-none; }
+.room-tile__gone { @apply relative flex flex-1 flex-col items-center justify-center gap-3 px-4 pb-2 text-center text-sm text-red-200; }
+.room-tile__reason { @apply relative flex flex-1 min-h-0 flex-col items-center justify-center gap-1 px-4 pb-2 text-center text-sm text-white/85 pointer-events-none; }
 .room-tile__reason-title { @apply font-semibold text-amber-300; }
-.room-tile--choice .room-tile__reason { @apply pt-20; }
+.room-tile--choice .room-tile__reason { @apply pt-8; }
 /* On a small phone only what to do fits; the status line above says what is wrong. */
-@container (max-height: 190px) {
-  .room-tile__reason { @apply px-3 pt-14 pb-8 text-xs; }
+@container (max-height: 230px) {
+  .room-tile__reason { @apply px-3 py-0 text-xs; }
+  .room-tile--warning .room-tile__reason { @apply hidden; }
   .room-tile__reason-title, .room-tile--choice .room-tile__reason { @apply hidden; }
   .room-tile__warning { @apply py-1 text-xs; }
 }

@@ -166,8 +166,10 @@ const cutRoom = (room, cut) => cut ? writeFileSync(`${dropFlag}-udp-${portOf[roo
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 let pid = 0
-const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(['no-notifications', 'ring-page'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
+const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
+/** The parent has refused notifications; made up, as nobody can tap iOS's question here. */
+const REFUSE = { SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' }
 const command = (method, options) => { commands.push({ method, options }) }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
 const seen = room => room ? roomStatuses[room] : statuses
@@ -800,7 +802,7 @@ const CHECKS = {
     await wait(3000)
     statuses.length = 0
     rmSync(`${dropFlag}-log`)
-    launch({ SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' })
+    launch(REFUSE)
     await until(() => true, 60_000)
     await ringWithout('refused', 'off')
   },
@@ -808,16 +810,12 @@ const CHECKS = {
   async 'ring-page'() {
     const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
     const heard = page => page.summary === 'Hearing First room and Second room'
-    const reopen = async (extra = {}) => {
+    const reopen = async extra => {
       simctl('terminate', device, BUNDLE)
       await wait(3000)
       pages.length = 0
       launch(extra)
     }
-    await shows('unanswered: says that nothing would alert anyone', page => heard(page) && page.ring === 'false' && page.nobody?.includes('aren’t allowed on this device yet'))
-    screenshot('unanswered')
-    const refuse = { SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' }
-    await reopen(refuse)
     await shows('refused: says so, once', page => heard(page) && page.nobody?.includes('Notifications are off') && !page.text.includes("RiseLight's notifications are off"))
     screenshot('two')
     command('tap', 'One room')
@@ -837,7 +835,7 @@ const CHECKS = {
     log("iOS clears the page's storage, and the app is opened again")
     command('forget')
     await wait(2000)
-    await reopen(refuse)
+    await reopen(REFUSE)
     await shows('still on', page => page.ring === 'true' && page.nobody === null && page.text.includes('Live'))
     await wait(10_000)
     simctl('launch', device, 'com.apple.Preferences')
@@ -847,6 +845,12 @@ const CHECKS = {
     for (const room of [FIRST, SECOND]) await nursery[room].call('setSending', true)
     simctl('launch', device, BUNDLE)
     await goesSilent('sound back')
+    command('ring')
+    await wait(2000)
+    // Last: iOS's question stays on the screen from here on.
+    await reopen({ SIMCTL_CHILD_ALARM_CHECK_ASK: '1' })
+    await shows('unanswered and off: says that nothing would alert anyone', page => page.ring === 'false' && page.nobody?.includes('aren’t allowed on this device yet'))
+    screenshot('unanswered')
   },
   // iOS's notification service answers nothing, as it may for minutes after the
   // phone started, while the app is opened and the rooms are silent.
@@ -1208,7 +1212,7 @@ const alarmLog = (last = Math.ceil((Date.now() - began) / 1000)) => simctl('spaw
 
 try {
   await notificationsReady()
-  launch()
+  launch(check === 'ring-page' ? REFUSE : {})
   await CHECKS[check]()
   const logged = alarmLog()
   if (logged) log(`app log:\n${logged}`)

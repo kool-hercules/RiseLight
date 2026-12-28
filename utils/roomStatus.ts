@@ -34,10 +34,11 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.state === 'switching') return { label: 'Switching', tone: 'waiting' }
   if (facts.state === 'reconnecting') return { label: 'Reconnecting', tone: 'bad' }
   if (facts.state !== 'connected') return { label: 'Connecting', tone: 'waiting' }
+  // The one thing to do about it, also about a microphone that gives nothing.
+  if (facts.capture === 'ask') return { label: 'Needs someone to tap Allow', tone: 'bad' }
   if (facts.microphone === 'dead') return { label: 'Microphone is silent', tone: 'bad' }
   // It knows better than this phone can guess. Any sound still arriving is
   // shown next to this, not instead of it.
-  if (facts.capture === 'ask') return { label: 'Needs someone to tap Allow', tone: 'bad' }
   if (facts.capture === 'blocked') return { label: 'Needs camera permission', tone: 'bad' }
   if (facts.capture === 'camera-blocked') return { label: 'Camera blocked', tone: 'bad' }
   if (facts.capture === 'camera') return { label: 'Camera failed', tone: 'bad' }
