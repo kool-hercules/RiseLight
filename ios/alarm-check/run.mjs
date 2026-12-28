@@ -250,6 +250,14 @@ const heardSince = (room, from) => latest(room).heard && !roomStatuses[room].som
 const undisturbed = (what, room, from) => expect(`${what}: ${NAMES[room]} heard without a break`, heardSince(room, from),
   JSON.stringify(roomStatuses[room].filter(status => status.at > from).map(({ at, state, heard, alerting }) => ({ after: at - from, state, heard, alerting }))))
 const dropId = room => `riselight-monitor-drop-${room}`
+/** Exactly these rooms are said to be lost, each named, whether or not the app rings for it. */
+const warnedOf = async (what, ...rooms) => {
+  await wait(1000)
+  const up = notifications()
+  const drops = Object.keys(up).filter(id => id.startsWith('riselight-monitor-drop'))
+  expect(`${what}: ${rooms.length ? `notification for ${rooms.map(room => NAMES[room]).join(' and ')}` : 'no notification'}`,
+    drops.length === rooms.length && rooms.every(room => up[dropId(room)]?.title === `${NAMES[room]}: monitor lost`), JSON.stringify(drops))
+}
 /** Exactly these rooms have an alarm up, each named, and it sounds if there are any. */
 const alarmsUp = async (what, ...rooms) => {
   await wait(1000)
@@ -459,7 +467,7 @@ const CHECKS = {
     await wait(60_000)
     freeOfLiveKit('a minute in the background', from)
     expect('and the iPads still send to it', (await nursery[FIRST].call('straight')).length === 1 && (await nursery[SECOND].call('straight')).length === 1)
-    await alarmsUp('both fine in the background')
+    await warnedOf('both fine in the background')
 
     log('away from home in the background')
     leaveHome(true)
@@ -467,24 +475,24 @@ const CHECKS = {
     from = Date.now()
     await wait(20_000)
     expect('both moved to LiveKit', [FIRST, SECOND].every(room => inLiveKit(from, room).seconds > 10), JSON.stringify([FIRST, SECOND].map(room => inLiveKit(from, room))))
-    await alarmsUp('away from home in the background')
+    await warnedOf('away from home in the background')
     leaveHome(false)
     await wait(75_000)
     from = Date.now()
     await wait(15_000)
     freeOfLiveKit('back at home in the background', from)
-    await alarmsUp('back at home in the background')
+    await warnedOf('back at home in the background')
 
     await nursery[SECOND].call('setLevel', null)
     await loggedAlarm(SECOND, Date.now(), 36, 48, 'second room dies in the background')
-    await alarmsUp('one dead in the background', SECOND)
+    await warnedOf('one dead in the background', SECOND)
     await nursery[FIRST].call('setSending', false)
     await loggedAlarm(FIRST, Date.now(), 28, 38, 'first room too')
-    await alarmsUp('both dead in the background', FIRST, SECOND)
+    await warnedOf('both dead in the background', FIRST, SECOND)
     await nursery[SECOND].call('setLevel', LIVE)
     await nursery[FIRST].call('setSending', true)
     await wait(25_000)
-    await alarmsUp('both back in the background')
+    await warnedOf('both back in the background')
   },
   // One of two loses its direct stream; the other must not notice.
   async 'direct-two-rooms'() {
@@ -504,7 +512,7 @@ const CHECKS = {
     await wait(15_000)
     undisturbed('the other moved to LiveKit', FIRST, from)
     freeOfLiveKit('the first room', from, FIRST)
-    await alarmsUp('one on each path')
+    await warnedOf('one on each path')
 
     await nursery[SECOND].call('startDirect', `ipad-${SECOND}`, SECOND)
     await onDirect('second room again', SECOND, 90_000)
@@ -515,7 +523,7 @@ const CHECKS = {
     await nursery[SECOND].call('stop')
     await alarms('second room gone', from, 28, 40, SECOND)
     undisturbed('the other alarms', FIRST, from)
-    await alarmsUp('second room gone', SECOND)
+    await warnedOf('second room gone', SECOND)
   },
   // The real page: the picture comes the same way, on a connection of its own.
   async 'direct-page'() {
@@ -536,7 +544,7 @@ const CHECKS = {
     simctl('launch', device, 'com.apple.Preferences')
     log('app in the background')
     await wait(40_000)
-    await alarmsUp('in the background')
+    await warnedOf('in the background')
     from = Date.now()
     simctl('launch', device, BUNDLE)
     await wait(3000)
@@ -563,7 +571,7 @@ const CHECKS = {
     await shows('both go on through LiveKit', both, 30_000)
     await wait(10_000)
     expect('sound and picture of each', inLiveKit(Date.now() - 3500).seconds >= 8, JSON.stringify(presence.slice(-2)))
-    await alarmsUp('through LiveKit')
+    await warnedOf('through LiveKit')
     screenshot('livekit')
   },
   async 'two-rooms'() {
