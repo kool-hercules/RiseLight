@@ -38,7 +38,7 @@ const said = computed(() => {
 </template>
 
 <style scoped>
-.lost-ring { @apply order-first basis-full mx-auto flex w-full max-w-md flex-col items-center gap-1 rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white; }
+.lost-ring { @apply mx-auto flex w-full max-w-md flex-col items-center gap-1 rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white; }
 .lost-ring__news { @apply text-amber-300; }
 .lost-ring__news button { @apply min-h-[2.75rem] min-w-[2.75rem] font-semibold underline; touch-action: manipulation; }
 .lost-ring__switch { @apply flex min-h-[2.75rem] w-full items-center justify-between gap-3 rounded-2xl bg-white/15 px-4 py-1.5 text-left text-sm; touch-action: manipulation; }

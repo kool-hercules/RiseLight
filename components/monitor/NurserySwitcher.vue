@@ -99,8 +99,7 @@ watch([() => props.currentId, live], refresh)
 
 <style scoped>
 .nursery-switcher {
-  @apply absolute z-10 left-0 right-0 flex gap-2 px-4 overflow-x-auto;
-  top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem);
+  @apply flex w-full gap-2 overflow-x-auto;
   /* Centred when the rooms fit, scrollable from the first one when they don't. */
   justify-content: safe center;
   scrollbar-width: none;

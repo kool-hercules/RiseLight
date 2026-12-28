@@ -122,7 +122,7 @@ describe('two rooms on one screen', () => {
     expect(tile(wrapper, 'Leo').get('.room-tile__sound').text()).toBe('Tap to hear')
     expect(status(wrapper, 'Leo')).toBe('No sound yet')
     expect(wrapper.text()).not.toContain('Live')
-    const over = wrapper.get('.two-rooms__tiles [data-testid=tap-to-listen]')
+    const over = wrapper.get('.two-rooms__rooms [data-testid=tap-to-listen]')
     expect(over.text()).toContain('No sound yet. Tap to listen')
     await over.trigger('click')
     expect(viewer('maya').enableAudio).toHaveBeenCalled()

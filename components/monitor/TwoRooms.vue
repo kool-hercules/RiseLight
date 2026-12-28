@@ -95,6 +95,7 @@ useNurseriesRefresh(() => props.credential)
 
 <template>
   <div class="two-rooms">
+    <div class="two-rooms__rooms">
     <div class="two-rooms__tiles">
       <RoomTile
         v-for="(room, place) in rooms"
@@ -116,10 +117,13 @@ useNurseriesRefresh(() => props.credential)
         @refused="emit('refused')"
         @report="value => { heard[room.id] = value }"
       />
-      <!-- Not in the iPhone app: there one room can stop while the other plays, and this would hide both. -->
+    </div>
+      <!-- Not in the iPhone app: there one room can stop while the other plays, and this would stand for both. -->
       <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" @tap="enableAudio" />
     </div>
     <div class="two-rooms__controls">
+      <!-- First, so it is seen before the night without scrolling. -->
+      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" />
       <p v-if="alarms.includes('unable')" class="two-rooms__unable" role="alert">No alarm: this browser can’t ring one.</p>
       <button v-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
       <p v-else class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -131,7 +135,6 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
-      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" />
       <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
       <p v-if="localNetworkOff" class="two-rooms__note" role="status">{{ LOCAL_NETWORK_OFF }}</p>
       <p v-if="nativeAudio" class="two-rooms__note">
@@ -152,12 +155,18 @@ useNurseriesRefresh(() => props.credential)
 
 <style scoped>
 .two-rooms {
-  @apply absolute inset-0 flex flex-col gap-2 px-2;
-  padding-top: calc(max(1rem, env(safe-area-inset-top)) + 3.25rem);
+  /* What doesn't fit under the header scrolls. */
+  @apply absolute inset-x-0 bottom-0 flex flex-col gap-2 px-2 overflow-y-auto;
+  top: calc(max(1rem, env(safe-area-inset-top)) + 3.25rem);
   padding-bottom: max(.5rem, env(safe-area-inset-bottom));
 }
-.two-rooms__tiles { @apply relative flex flex-1 flex-col gap-2 min-h-0; }
-.two-rooms__controls { @apply flex flex-col items-center gap-2; }
+.two-rooms__rooms { @apply relative flex flex-col gap-2; flex: 1 0 auto; }
+.two-rooms__tiles { @apply flex flex-col gap-2; flex: 1 0 auto; }
+/* Under the rooms, not over them: a room's warning stays readable. A tap on the rooms counts too. */
+.two-rooms__rooms > .tap-to-listen { @apply static shrink-0 bg-transparent px-0; }
+.two-rooms__rooms > .tap-to-listen::before { content: ''; @apply absolute inset-0; }
+.two-rooms__rooms > .tap-to-listen > :deep(span) { @apply relative py-3; }
+.two-rooms__controls { @apply shrink-0 flex flex-col items-center gap-2; }
 .two-rooms__summary { @apply max-w-full text-center text-sm font-semibold; overflow-wrap: anywhere; }
 .two-rooms__unable { @apply rounded-xl bg-amber-400 px-4 py-2 text-center text-base font-bold text-gray-900; }
 .two-rooms__unblock { @apply h-11 w-full max-w-md rounded-full bg-amber-500 px-4 text-sm font-semibold text-gray-900; }
@@ -175,7 +184,7 @@ useNurseriesRefresh(() => props.credential)
 }
 /* A phone on its side: everything under the pictures in two short rows. */
 @media (orientation: landscape) and (max-height: 500px) {
-  .two-rooms { @apply gap-1; padding-top: calc(max(1rem, env(safe-area-inset-top)) + 2.75rem); }
+  .two-rooms { @apply gap-1; top: calc(max(1rem, env(safe-area-inset-top)) + 2.75rem); }
   .two-rooms__controls { @apply grid items-center gap-x-3 gap-y-0.5; grid-template-columns: minmax(0, 1fr) auto; }
   .two-rooms__sound { @apply max-w-none; }
   .two-rooms__actions { @apply flex-nowrap; }
@@ -183,6 +192,7 @@ useNurseriesRefresh(() => props.credential)
   .two-rooms__summary, .two-rooms__unblock { order: 2; }
   .two-rooms__summary { @apply text-left; }
   .two-rooms__unblock { @apply h-9 max-w-none; }
+  .two-rooms__controls > .lost-ring { order: 3; grid-column: 1 / -1; }
   /* As wide as the buttons above it, never wider: that would squeeze the sound choice. */
   .two-rooms__note { order: 3; width: 0; min-width: 100%; }
 }

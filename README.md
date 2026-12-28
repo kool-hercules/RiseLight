@@ -234,7 +234,8 @@ A family can have several nurseries, each with its own device:
   that is off when the page opens doesn't ring. It can ring only while the page
   is open on the screen. The 2 minutes count from the last sound, and only 10
   seconds of steady sound start them over, so a room that keeps dropping out
-  still rings (`createLossCount` in `utils/soundEvidence.ts`).
+  still rings, unless it is heard for a good part of the time
+  (`createLossCount` in `utils/soundEvidence.ts`).
 - **A nursery never rings** and has no switch, also in a tab opened before the
   device became one (`composables/useLostSoundRing.ts`).
 - **The screen stays on** while a browser or the Android app has the monitor
