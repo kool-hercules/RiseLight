@@ -324,7 +324,7 @@ const drawResults = () => {
       go(ready(p))
     }))
   })
-  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then write down: did it ring in the night, do both rooms say Live, does one show red words, do you hear both, and are the iPads hot? With two rooms on the screen RiseLight keeps no list of lost sounds, so a short gap that nobody noticed leaves no trace.', { className: 'small' }))
+  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then write down: did it ring in the night, do both rooms say Live, does one show red words, do you hear both, and are the iPads hot? The line at the foot of the phone’s screen opens a list of when the sound was lost in the last 24 hours, also with two rooms on the screen.', { className: 'small' }))
   $('main').append(button('Erase everything and start again', 'link', () => { if (confirm('Erase these results?')) { state = { ...fresh(), open: state.open }; save(); draw() } }))
   $('foot').append(copy)
 }
