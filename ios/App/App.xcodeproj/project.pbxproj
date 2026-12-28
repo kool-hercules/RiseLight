@@ -26,6 +26,12 @@
 		3F0C1A7D52E94B86A1D7C401 /* BoostMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C402 /* BoostMeter.swift */; };
 		3F0C1A7D52E94B86A1D7C403 /* RoomSoundSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C404 /* RoomSoundSource.swift */; };
 		3F0C1A7D52E94B86A1D7C405 /* RoomMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C406 /* RoomMonitor.swift */; };
+		3F0C1A7D52E94B86A1D7C411 /* DirectEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C412 /* DirectEngine.swift */; };
+		3F0C1A7D52E94B86A1D7C413 /* DirectLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C414 /* DirectLine.swift */; };
+		3F0C1A7D52E94B86A1D7C415 /* DirectLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C416 /* DirectLink.swift */; };
+		3F0C1A7D52E94B86A1D7C417 /* HomeSoundSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C418 /* HomeSoundSource.swift */; };
+		3F0C1A7D52E94B86A1D7C419 /* LocalNetworkCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C41A /* LocalNetworkCheck.swift */; };
+		3F0C1A7D52E94B86A1D7C41B /* LiveKitWebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 3F0C1A7D52E94B86A1D7C41C /* LiveKitWebRTC */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -51,6 +57,11 @@
 		3F0C1A7D52E94B86A1D7C402 /* BoostMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoostMeter.swift; sourceTree = "<group>"; };
 		3F0C1A7D52E94B86A1D7C404 /* RoomSoundSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomSoundSource.swift; sourceTree = "<group>"; };
 		3F0C1A7D52E94B86A1D7C406 /* RoomMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomMonitor.swift; sourceTree = "<group>"; };
+		3F0C1A7D52E94B86A1D7C412 /* DirectEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectEngine.swift; sourceTree = "<group>"; };
+		3F0C1A7D52E94B86A1D7C414 /* DirectLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectLine.swift; sourceTree = "<group>"; };
+		3F0C1A7D52E94B86A1D7C416 /* DirectLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectLink.swift; sourceTree = "<group>"; };
+		3F0C1A7D52E94B86A1D7C418 /* HomeSoundSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeSoundSource.swift; sourceTree = "<group>"; };
+		3F0C1A7D52E94B86A1D7C41A /* LocalNetworkCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNetworkCheck.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -60,6 +71,7 @@
 			files = (
 				A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,
 				066E458AC81E224508C8E70D /* LiveKit in Frameworks */,
+				3F0C1A7D52E94B86A1D7C41B /* LiveKitWebRTC in Frameworks */,
 				A9F5B7D917E7B05D0111B483 /* MonitorCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -103,6 +115,11 @@
 				8C54EBCDF8E2E4E51CD6D96B /* NurseryAudioController.swift */,
 				3F0C1A7D52E94B86A1D7C406 /* RoomMonitor.swift */,
 				3F0C1A7D52E94B86A1D7C404 /* RoomSoundSource.swift */,
+				3F0C1A7D52E94B86A1D7C412 /* DirectEngine.swift */,
+				3F0C1A7D52E94B86A1D7C414 /* DirectLine.swift */,
+				3F0C1A7D52E94B86A1D7C416 /* DirectLink.swift */,
+				3F0C1A7D52E94B86A1D7C418 /* HomeSoundSource.swift */,
+				3F0C1A7D52E94B86A1D7C41A /* LocalNetworkCheck.swift */,
 				3F0C1A7D52E94B86A1D7C402 /* BoostMeter.swift */,
 				D8676421D580EAFF40013A7E /* AudioSessionMode.swift */,
 				5CE7A1D2B3F4E5A6C7D8E9F1 /* SceneDelegate.swift */,
@@ -147,6 +164,7 @@
 			name = App;
 			packageProductDependencies = (
 				C2BDA43184A1C9A6D73F9740 /* LiveKit */,
+				3F0C1A7D52E94B86A1D7C41C /* LiveKitWebRTC */,
 				87CD487B478635F2438375CD /* MonitorCore */,
 			);
 			productName = App;
@@ -180,6 +198,7 @@
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
 				4A169DC8E10BA09BB8F64437 /* XCRemoteSwiftPackageReference "client-sdk-swift" */,
+				3F0C1A7D52E94B86A1D7C41D /* XCRemoteSwiftPackageReference "webrtc-xcframework" */,
 				DA17B672EC5E1FDDE890529B /* XCLocalSwiftPackageReference "../MonitorCore" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
@@ -255,6 +274,11 @@
 				6C65215BE0048E7619014C35 /* NurseryAudioController.swift in Sources */,
 				3F0C1A7D52E94B86A1D7C405 /* RoomMonitor.swift in Sources */,
 				3F0C1A7D52E94B86A1D7C403 /* RoomSoundSource.swift in Sources */,
+				3F0C1A7D52E94B86A1D7C411 /* DirectEngine.swift in Sources */,
+				3F0C1A7D52E94B86A1D7C413 /* DirectLine.swift in Sources */,
+				3F0C1A7D52E94B86A1D7C415 /* DirectLink.swift in Sources */,
+				3F0C1A7D52E94B86A1D7C417 /* HomeSoundSource.swift in Sources */,
+				3F0C1A7D52E94B86A1D7C419 /* LocalNetworkCheck.swift in Sources */,
 				3F0C1A7D52E94B86A1D7C401 /* BoostMeter.swift in Sources */,
 				8E6D8672B51620157238B3E8 /* AudioSessionMode.swift in Sources */,
 				5CE7A1D2B3F4E5A6C7D8E9F0 /* SceneDelegate.swift in Sources */,
@@ -472,6 +496,14 @@
 				version = 2.21.0;
 			};
 		};
+		3F0C1A7D52E94B86A1D7C41D /* XCRemoteSwiftPackageReference "webrtc-xcframework" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/livekit/webrtc-xcframework.git";
+			requirement = {
+				kind = exactVersion;
+				version = 150.7871.10;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -483,6 +515,11 @@
 		87CD487B478635F2438375CD /* MonitorCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = MonitorCore;
+		};
+		3F0C1A7D52E94B86A1D7C41C /* LiveKitWebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3F0C1A7D52E94B86A1D7C41D /* XCRemoteSwiftPackageReference "webrtc-xcframework" */;
+			productName = LiveKitWebRTC;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

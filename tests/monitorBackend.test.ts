@@ -10,7 +10,7 @@ const server = vi.hoisted(() => ({
   }))
 }))
 
-vi.mock('../netlify/functions/_lib/server', () => ({ ...server, isUuid: (value: unknown) => typeof value === 'string' }))
+vi.mock('../netlify/functions/_lib/server', () => ({ ...server, clientVersion: () => null, isUuid: (value: unknown) => typeof value === 'string' }))
 // Which nurseries a caller may open is covered on Postgres (nurseriesDatabase.test.ts).
 vi.mock('../netlify/functions/_lib/nurseries', () => ({
   requireNursery: vi.fn(async () => ({ id: 'nursery', display_name: 'Nursery', room_name: 'private-room', nursery_count: 1 }))

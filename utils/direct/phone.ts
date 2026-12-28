@@ -1,7 +1,7 @@
 import { captureReport, type CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
-import { LINK_CHANNEL, parseMessage, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
+import { isApart, LINK_CHANNEL, parseMessage, withoutApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
 import { gathered } from './nursery'
 import { arrivedOn, type Arrived } from './soundPath'
 
@@ -18,13 +18,16 @@ const LEVEL_HOLDS_MS = 5_000
 /** Sent again this often; our server is asked only once the grant is hours old (grant.ts). */
 const RENEW_GRANT_MS = 60 * 60_000
 
-export type LinkEnd = Refusal | 'unreachable' | 'ended' | 'untrusted'
+/** `apart`: this iPad can't send one phone its picture and its sound apart. */
+export type LinkEnd = Refusal | 'unreachable' | 'ended' | 'untrusted' | 'apart'
 
 export interface DirectLinkOptions {
   nurseryId: string
   signal: Signal<PhoneMessage, NurseryMessage | Presence>
   identity: () => Promise<Identity>
   pictureWanted: () => boolean
+  /** Something else plays the sound, on a connection of its own (native audio on iOS). */
+  pictureOnly?: boolean
   track: (track: MediaStreamTrack) => void
   /** Why the iPad sends no picture or sound. */
   nurserySays?: (report: CaptureReport) => void
@@ -33,6 +36,7 @@ export interface DirectLinkOptions {
 }
 
 export interface DirectLink {
+  /** Of the sound; with `pictureOnly`, of the picture or of the iPad's word that it sends none. */
   arrived(): Promise<Arrived | null>
   soundBytes(): Promise<number | null>
   /** What the iPad last said of its microphone; null if it hasn't lately. */
@@ -47,6 +51,8 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   let peer: RTCPeerConnection | null = null
   let link: RTCDataChannel | null = null
   let sound: RTCRtpReceiver | null = null
+  let picture: RTCRtpReceiver | null = null
+  let saysNone = 0
   let over = false
   let answered = false
   let said: { level: number; at: number } | null = null
@@ -93,7 +99,8 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     const grant = await checkGrant(message.grant, { publicKey, kind: 'nursery', nursery: nurseryId, sdp: message.sdp, now: now() })
     if (over) return
     if (!grant) return end('untrusted')
-    await peer.setRemoteDescription({ type: 'answer', sdp: onlyHomeAddresses(message.sdp) })
+    if (options.pictureOnly && !isApart(message.sdp)) return end('apart')
+    await peer.setRemoteDescription({ type: 'answer', sdp: onlyHomeAddresses(withoutApart(message.sdp)) })
   }
 
   const stopListening = signal.listen(message => {
@@ -120,10 +127,11 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       if (message?.type === 'bye') end('ended')
       const report = message?.type === 'capture' ? captureReport(message.capture) : null
       if (report && !over) options.nurserySays?.(report)
+      if (message?.type === 'picture' && message.sent === false) saysNone++
       if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }
     }
-    sound = opened.addTransceiver('audio', { direction: 'recvonly' }).receiver
-    opened.addTransceiver('video', { direction: 'recvonly' })
+    if (!options.pictureOnly) sound = opened.addTransceiver('audio', { direction: 'recvonly' }).receiver
+    picture = opened.addTransceiver('video', { direction: 'recvonly' }).receiver
     opened.ontrack = ({ track }) => {
       if (over) return
       if (track.kind === 'audio') {
@@ -155,7 +163,11 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   void start().catch(cause => end('unreachable', cause))
 
   return {
-    arrived: () => arrivedOn(sound),
+    arrived: async () => {
+      if (!options.pictureOnly) return arrivedOn(sound)
+      const seen = await arrivedOn(picture)
+      return seen && { packets: seen.packets + saysNone, samples: null }
+    },
     soundBytes: async () => {
       if (!sound || over) return null
       for (const stat of (await sound.getStats()).values()) if (stat.type === 'inbound-rtp') return stat.bytesReceived ?? 0

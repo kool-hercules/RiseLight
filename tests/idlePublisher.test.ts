@@ -52,6 +52,15 @@ vi.mock('../composables/useMonitorDevices', () => ({
 const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.fn(), checkConnection: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
+// The direct streams themselves are tested in directNursery.test.ts.
+const direct = vi.hoisted(() => ({ phones: (_devices: string[], _complete: boolean, _sound: boolean): void => undefined }))
+vi.mock('../utils/direct/nursery', () => ({
+  createDirectNursery: ({ onPhones }: { onPhones: typeof direct.phones }) => {
+    direct.phones = onPhones
+    return { opened: vi.fn(), recheck: vi.fn(), allow: vi.fn(), tell: vi.fn(), asking: vi.fn(), close: vi.fn() }
+  }
+}))
+
 import { ROOM_LIMIT_MS, SLOW_RETURN_MS, TOKEN_LIMIT_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
@@ -350,6 +359,25 @@ describe('an iPad nobody watches', () => {
     expect(Service.last.readyState).toBe(3)
     expect(liveKit.FakeRoom.all).toHaveLength(1)
   })
+
+  it.each([['only the sound, as with the iPhone app locked', false], ['the picture and the sound', true]])(
+    'stays while a phone on the home Wi-Fi gets %s, and leaves after', async (_what, complete) => {
+      vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => { throw new Error('not needed here') } })
+      api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, direct: true, idle: true })
+      const { publisher } = await nursery()
+      direct.phones(['phone'], complete, true)
+      expect(publisher.viewerCount.value).toBe(1)
+      await pass(60 * 60_000)
+      expect(publisher.state.value).toBe('connected')
+      expect(said()).not.toContain('sleep')
+      direct.phones([], false, false)
+      await pass(QUIET_MS + 3 * TICK_MS)
+      expect(publisher.state.value).toBe('asleep')
+      // It answers the next one from its sleep, and is back for whoever needs LiveKit.
+      direct.phones(['phone'], complete, true)
+      await pass(1_000)
+      expect(publisher.state.value).toBe('connected')
+    })
 
   it('counts its calls: 30 checks an hour, and nothing else', async () => {
     await sleeping()

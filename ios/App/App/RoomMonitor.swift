@@ -40,6 +40,10 @@ struct RoomStatus: Equatable {
     var nurseryName: String?
     /// Only for a room started next to another.
     var sound: Sound?
+    /// The sound comes straight from the iPad, over the home Wi-Fi.
+    var isDirect = false
+    /// iOS keeps the app from the home network, so it can't. LiveKit plays instead.
+    var localNetworkBlocked = false
 
     var dictionary: [String: Any] {
         var values: [String: Any] = [
@@ -47,6 +51,8 @@ struct RoomStatus: Equatable {
             "alerting": alerting, "ringing": ringing, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
             "notificationsAllowed": notificationsAllowed
         ]
+        if isDirect { values["direct"] = true }
+        if localNetworkBlocked { values["localNetworkBlocked"] = true }
         values["nurseryId"] = nurseryId
         values["nurseryName"] = nurseryName
         if let sound {
@@ -65,6 +71,32 @@ struct MonitorAccount: Equatable {
     let apiBase: URL
     let deviceId: String
     let secret: String
+
+    /// A POST to our server, as this phone.
+    private func answer(to path: String, body: Data) async throws -> (body: Data, status: Int) {
+        var request = URLRequest(url: apiBase.appendingPathComponent(path), timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("Device \(deviceId).\(secret)", forHTTPHeaderField: "authorization")
+        // Same client tag as utils/monitorApi.ts, so the server stops counting
+        // this device as a legacy client.
+        request.setValue("riselight-ios; api=2", forHTTPHeaderField: "x-riselight-client")
+        request.httpBody = body
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    func mediaToken(for nurseryId: String?) async -> MediaTokenResult {
+        guard let answer = try? await answer(to: "media-token", body: mediaTokenRequestBody(nurseryId: nurseryId)) else { return .retry }
+        return MediaTokenResult(status: answer.status, body: answer.body, expecting: nurseryId)
+    }
+
+    /// `path`: connection-ticket or direct-grant.
+    func directAnswer(_ path: String, _ body: [String: String]) async -> DirectAnswer {
+        guard let body = try? JSONSerialization.data(withJSONObject: body), let answer = try? await answer(to: path, body: body) else { return .failed }
+        return DirectAnswer(status: answer.status, body: answer.body)
+    }
 }
 
 /// What every room shares: the audio engine, the audio session, calls, the
@@ -74,13 +106,27 @@ protocol RoomMonitorHost: AnyObject {
     /// Monitoring, not suspended for the background.
     var isRunning: Bool { get }
     var isNetworkAvailable: Bool { get }
+    /// Since when there has been no network; nil while there is one.
+    var networkGoneSince: Date? { get }
     /// A phone call or Siri holds the audio session.
     var isInterrupted: Bool { get }
+    /// Of LiveKit's audio engine.
     var isPlayoutRunning: Bool { get }
+    /// No call holds the audio, nor did one, or a change of headphones, just now.
+    var isDecodingExpected: Bool { get }
+    /// What to stream directly with, if our server said that this app may, and
+    /// where it last played. Nil: LiveKit alone.
+    func direct(for nurseryId: String?) -> (room: DirectMemory.Home, with: DirectRoom, isAway: Bool)?
+    /// Our server said with a media token whether this app may stream directly.
+    /// `home`: the home nursery, if the token was for that.
+    func directIs(on: Bool, home: DirectMemory.Home?)
+    func played(directly: Bool)
+    /// Where the iPad is on the home network.
+    func foundNursery(host: String, port: UInt16)
     func statusChanged(of room: RoomMonitor)
     /// The parent has heard this room, so from now on its silence alarms from the start.
     func remember(_ nurseryId: String?)
-    func alarmStarted(in room: RoomMonitor)
+    func alarmStarted(in room: RoomMonitor, cause: LossCause)
     func alarmCleared(in room: RoomMonitor)
     /// The server refused this phone.
     func accessRemoved()
@@ -118,6 +164,8 @@ final class RoomMonitor {
     private let drop = DropAlertTimer(threshold: 30)
     /// Since when its sound has been gone, for the ring.
     private var loss = SoundLoss()
+    /// Since when this phone has been connected without a nursery that has a microphone.
+    private var missingSince: TimeInterval?
     private var absence = AbsentNurseryCheck()
     /// Whether the nursery's sound really arrives on the current connection.
     private var evidence = SoundEvidence()
@@ -172,6 +220,8 @@ final class RoomMonitor {
         applyVolume()
     }
 
+    func setLocalNetworkBlocked(_ blocked: Bool) { status.localNetworkBlocked = blocked }
+
     func setNotificationsAllowed(_ allowed: Bool) { status.notificationsAllowed = allowed }
 
     /// Leaves the room but keeps everything needed to `resume`. The alarm can't
@@ -182,7 +232,7 @@ final class RoomMonitor {
         subscribeFailures = 0
         var next = RoomStatus(
             state: .paused, muted: status.muted, notificationsAllowed: status.notificationsAllowed,
-            nurseryId: status.nurseryId, nurseryName: status.nurseryName
+            nurseryId: status.nurseryId, nurseryName: status.nurseryName, localNetworkBlocked: status.localNetworkBlocked
         )
         if let sound = status.sound { next.sound = RoomStatus.Sound(wasHeardBefore: sound.wasHeardBefore) }
         status = next
@@ -216,6 +266,7 @@ final class RoomMonitor {
         retryTask = nil
         let old = source
         source = nil
+        status.isDirect = false
         return old
     }
 
@@ -230,31 +281,34 @@ final class RoomMonitor {
         status.state = [.stopped, .connecting, .paused].contains(status.state) ? .connecting : (host.isNetworkAvailable ? .reconnecting : .offline)
         evaluate()
 
+        if let direct = host.direct(for: nurseryId) {
+            name = name ?? direct.room.name
+            status.nurseryId = direct.room.id
+            status.nurseryName = name
+            return play(makeHomeSource(direct, token: nil), attempt)
+        }
         Task { @MainActor in
-            let result = await fetchToken()
-            // A refusal counts even if a newer attempt has started: it must not
-            // be hidden by that attempt.
-            guard !hasEnded else { return }
-            if result == .accessRemoved {
-                self.host?.accessRemoved()
-                return
-            }
-            if case let .nurseryRemoved(name) = result {
-                self.host?.nurseryRemoved(self, name: name)
+            guard let token = await askForToken() else {
+                if attempt == generation { scheduleRetry() }
                 return
             }
             guard attempt == generation else { return }
-            guard case let .token(token, wsUrl, nursery) = result else {
-                scheduleRetry()
-                return
+            // Our server has just said that this app may stream directly.
+            if let nursery = token.nursery, let direct = host.direct(for: nursery.id) {
+                play(makeHomeSource(direct, token: token), attempt)
+            } else {
+                play(makeLiveKitSource(token), attempt)
             }
-            if let nursery {
-                name = nursery.isOnlyOne && !isAlongside ? nil : nursery.name
-                status.nurseryId = nursery.id
-                status.nurseryName = name
-            }
-            let next = makeSource(url: wsUrl, token: token)
-            source = next
+        }
+    }
+
+    private func play(_ next: RoomSoundSource, _ attempt: Int) {
+        next.onEvent = { [weak self, weak next] event in
+            guard let self, next != nil, next === self.source else { return }
+            self.sourceReported(event)
+        }
+        source = next
+        Task { @MainActor in
             do {
                 try await next.join()
                 guard attempt == generation else {
@@ -274,14 +328,68 @@ final class RoomMonitor {
         }
     }
 
-    /// The one place that knows how a room's sound is carried.
-    private func makeSource(url: String, token: String) -> RoomSoundSource {
-        let next = LiveKitSoundSource(url: url, token: token, meter: meter)
-        next.onEvent = { [weak self, weak next] event in
-            guard let self, next != nil, next === self.source else { return }
-            self.sourceReported(event)
+    private struct Token {
+        let token: String
+        let wsUrl: String
+        let nursery: TokenNursery?
+    }
+
+    /// Nil if there is none now, or none any more, which it has then seen to.
+    private func askForToken() async -> Token? {
+        let attempt = generation
+        let result = await account.mediaToken(for: nurseryId)
+        // A refusal counts even if a newer attempt has started: it must not
+        // be hidden by that attempt.
+        guard !hasEnded else { return nil }
+        switch result {
+        case .accessRemoved:
+            host?.accessRemoved()
+            return nil
+        case let .nurseryRemoved(name):
+            host?.nurseryRemoved(self, name: name)
+            return nil
+        case .retry:
+            return nil
+        case let .token(token, wsUrl, nursery, directInApp):
+            guard attempt == generation else { return nil }
+            if let nursery {
+                name = nursery.isOnlyOne && !isAlongside ? nil : nursery.name
+                status.nurseryId = nursery.id
+                status.nurseryName = name
+            }
+            host?.directIs(on: directInApp, home: nurseryId == nil ? nursery.map { .init(id: $0.id, name: name) } : nil)
+            return Token(token: token, wsUrl: wsUrl, nursery: nursery)
         }
-        return next
+    }
+
+    private func makeLiveKitSource(_ token: Token) -> LiveKitSoundSource {
+        LiveKitSoundSource(url: token.wsUrl, token: token.token, meter: meter)
+    }
+
+    /// `token`: one that is here already, for the first time that LiveKit is needed.
+    private func makeHomeSource(_ direct: (room: DirectMemory.Home, with: DirectRoom, isAway: Bool), token: Token?) -> HomeSoundSource {
+        var token = token
+        return HomeSoundSource(
+            nurseryId: direct.room.id, room: direct.with, meter: meter, liveKitNow: token != nil || direct.isAway,
+            hooks: HomeSoundSource.Hooks(
+                makeLiveKit: { [weak self] in
+                    // It lets one connection in; the next needs a new one.
+                    if let first = token {
+                        token = nil
+                        return self?.makeLiveKitSource(first)
+                    }
+                    guard let self, let next = await self.askForToken() else { return nil }
+                    return self.makeLiveKitSource(next)
+                },
+                isDecodingExpected: { [weak self] in self?.host?.isDecodingExpected ?? false },
+                playing: { [weak self] path in
+                    self?.status.isDirect = path == .direct
+                    self?.host?.played(directly: path == .direct)
+                },
+                switchedOff: { [weak self] in self?.host?.directIs(on: false, home: nil) },
+                foundNursery: { [weak self] in self?.host?.foundNursery(host: $0, port: $1) }
+            )
+        )
     }
 
     private func sourceReported(_ event: SoundSourceEvent) {
@@ -299,24 +407,6 @@ final class RoomMonitor {
         case .changed:
             subscribe()
             evaluate()
-        }
-    }
-
-    private func fetchToken() async -> MediaTokenResult {
-        var request = URLRequest(url: account.apiBase.appendingPathComponent("media-token"), timeoutInterval: 15)
-        request.httpMethod = "POST"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("Device \(account.deviceId).\(account.secret)", forHTTPHeaderField: "authorization")
-        // Same client tag as utils/monitorApi.ts, so the server stops counting
-        // this device as a legacy client.
-        request.setValue("riselight-ios; api=2", forHTTPHeaderField: "x-riselight-client")
-        request.httpBody = mediaTokenRequestBody(nurseryId: nurseryId)
-        do {
-            let (body, response) = try await URLSession.shared.data(for: request)
-            return MediaTokenResult(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: body, expecting: nurseryId)
-        } catch {
-            return .retry
         }
     }
 
@@ -344,6 +434,15 @@ final class RoomMonitor {
         }
     }
 
+    /// Perhaps on the home Wi-Fi now, or no longer.
+    func networkMoved() { source?.networkChanged() }
+
+    /// The audio engine that plays what comes straight from the iPad.
+    var directEngine: (isNeeded: Bool, isRunning: Bool) { (source as? HomeSoundSource)?.directEngine ?? (false, false) }
+
+    /// A new connection to where nothing comes from.
+    func rejoin() { if source?.rejoin() != true { connect() } }
+
     // MARK: - Nursery audio
 
     private func subscribe() {
@@ -367,7 +466,7 @@ final class RoomMonitor {
         subscribeFailures += 1
         if subscribeFailures > 3 {
             subscribeFailures = 0
-            connect()
+            rejoin()
             return
         }
         source.resubscribe()
@@ -408,10 +507,11 @@ final class RoomMonitor {
                 microphoneMuted: reading.microphoneMuted,
                 soundArriving: evidence.isArriving(now: now),
                 microphoneAlive: evidence.isMicrophoneAlive(now: now),
-                playoutRunning: host.isPlayoutRunning,
+                playoutRunning: source?.isPlaying ?? host.isPlayoutRunning,
                 interrupted: host.isInterrupted
             )
         }
+        missingSince = status.state == .connected && snapshot?.microphonePublished != true ? missingSince ?? now : nil
         let present = snapshot?.isHearingNursery ?? false
         status.nurseryPresent = present
         // During a call nothing is heard, so it doesn't count as having been.
@@ -445,7 +545,13 @@ final class RoomMonitor {
             let which = isAlongside ? "room \(nurseryId ?? "home"), " : ""
             log.notice("Drop alarm: \(which, privacy: .public)\(snapshot.map { String(describing: $0) } ?? "not connected to the nursery", privacy: .public)")
             setAlerting(true)
-            host.alarmStarted(in: self)
+            host.alarmStarted(in: self, cause: .of(
+                networkGoneFor: host.networkGoneSince.map { -$0.timeIntervalSinceNow },
+                soundGoneFor: -lastHeard.timeIntervalSinceNow,
+                missingFor: missingSince.map { now - $0 },
+                nurseryCutOff: source?.reading.isCutOff == true,
+                evidence: evidence, snapshot: snapshot, now: now
+            ))
         case .alarmCleared:
             setAlerting(false)
             host.alarmCleared(in: self)
@@ -479,8 +585,8 @@ final class RoomMonitor {
         evaluate()
     }
 
-    /// The nursery's microphone is subscribed, so the audio engine has reason to run.
-    var needsPlayout: Bool { status.state == .connected && source?.reading.microphoneSubscribed == true }
+    /// The nursery's microphone is subscribed, so LiveKit's audio engine has reason to run.
+    var needsPlayout: Bool { status.state == .connected && !status.isDirect && source?.reading.microphoneSubscribed == true }
 
     /// Connected and subscribed, but nothing arrives: a fresh connection brings
     /// the sound back. The alarm goes on until it does.
@@ -489,7 +595,7 @@ final class RoomMonitor {
         let expected = !interrupted && status.state == .connected && source?.reading.canArrive == true
         guard arrivalRestarts.update(expected: expected, running: evidence.isArriving(now: now), now: now) else { return }
         log.notice("Rejoining: subscribed, but no audio arrives")
-        connect()
+        rejoin()
     }
 
     func askAgainIfNurseryIsAbsent() {
@@ -497,6 +603,6 @@ final class RoomMonitor {
             connected: status.state == .connected, nurseryInRoom: source?.reading.nurseryPresent == true,
             now: ProcessInfo.processInfo.systemUptime
         ) else { return }
-        connect()
+        rejoin()
     }
 }

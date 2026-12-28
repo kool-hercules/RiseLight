@@ -91,18 +91,26 @@ final class NurserySelectionTests: XCTestCase {
 
     func testAlertsNameTheRoomWhenThereIsMoreThanOne() {
         for text in [
-            MonitorAlertText.lost(room: "Leo", connected: true), .lost(room: "Leo", connected: false),
+            MonitorAlertText.lost(room: "Leo", cause: .nursery), .lost(room: "Leo", cause: .phone), .lost(room: "Leo", cause: .unclear),
             .suspended(room: "Leo"), .stopped(room: "Leo"), .interrupted(room: "Leo")
         ] {
             XCTAssertTrue(text.title.hasPrefix("Leo: "), text.title)
         }
-        XCTAssertEqual(MonitorAlertText.lost(room: "Leo", connected: false).body, "This phone lost its connection to Leo.")
+        XCTAssertEqual(MonitorAlertText.lost(room: "Leo", cause: .phone).body, "This phone lost its connection to Leo.")
+        XCTAssertEqual(
+            MonitorAlertText.lost(room: "Leo", cause: .unclear).body,
+            "This phone gets no sound from Leo. Check the device in that room and this phone's connection."
+        )
     }
 
     func testAlertsAreUnchangedForOneNursery() {
-        XCTAssertEqual(MonitorAlertText.lost(room: nil, connected: true).title, "Nursery monitor lost")
-        XCTAssertEqual(MonitorAlertText.lost(room: nil, connected: true).body, "The nursery stopped sending audio. Check the nursery device.")
-        XCTAssertEqual(MonitorAlertText.lost(room: nil, connected: false).body, "This phone lost its connection to the nursery.")
+        XCTAssertEqual(MonitorAlertText.lost(room: nil, cause: .nursery).title, "Nursery monitor lost")
+        XCTAssertEqual(MonitorAlertText.lost(room: nil, cause: .nursery).body, "The nursery stopped sending audio. Check the nursery device.")
+        XCTAssertEqual(MonitorAlertText.lost(room: nil, cause: .phone).body, "This phone lost its connection to the nursery.")
+        XCTAssertEqual(
+            MonitorAlertText.lost(room: nil, cause: .unclear).body,
+            "This phone gets no sound from the nursery. Check the device in the nursery and this phone's connection."
+        )
         XCTAssertEqual(MonitorAlertText.suspended(room: nil).title, "Nursery monitor paused")
         XCTAssertEqual(MonitorAlertText.stopped(room: nil).title, "Nursery monitor stopped")
         XCTAssertEqual(

@@ -15,21 +15,18 @@ public struct MonitorAlertText: Equatable {
     }
 
     /// The nursery or the connection has been gone for 30 seconds.
-    public static func lost(room: String?, connected: Bool) -> MonitorAlertText {
-        guard let room else {
-            return MonitorAlertText(
-                title: "Nursery monitor lost",
-                body: connected
-                    ? "The nursery stopped sending audio. Check the nursery device."
-                    : "This phone lost its connection to the nursery."
-            )
+    public static func lost(room: String?, cause: LossCause) -> MonitorAlertText {
+        let body: String
+        switch cause {
+        case .nursery:
+            body = room.map { "No sound is coming from \($0). Check the device in that room." }
+                ?? "The nursery stopped sending audio. Check the nursery device."
+        case .phone:
+            body = "This phone lost its connection to \(room ?? "the nursery")."
+        case .unclear:
+            body = "This phone gets no sound from \(room ?? "the nursery"). Check the device in \(room == nil ? "the nursery" : "that room") and this phone's connection."
         }
-        return MonitorAlertText(
-            title: "\(room): monitor lost",
-            body: connected
-                ? "No sound is coming from \(room). Check the device in that room."
-                : "This phone lost its connection to \(room)."
-        )
+        return MonitorAlertText(title: room.map { "\($0): monitor lost" } ?? "Nursery monitor lost", body: body)
     }
 
     /// Background sound is off and the app left the foreground.

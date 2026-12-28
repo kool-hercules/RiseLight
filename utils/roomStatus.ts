@@ -75,6 +75,8 @@ export interface RoomReport {
   gone: boolean
   /** iPhone app: its warnings can't reach a locked phone. */
   notificationsOff: boolean
+  /** iPhone app: iOS keeps it from the home Wi-Fi, so it plays through LiveKit. */
+  localNetworkOff: boolean
   /** The browser's own alarm; 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
   alarm: 'off' | 'ready' | 'blocked' | 'unable'
   /** iPhone app: this build rings only where someone turned that on. Older ones always do. */

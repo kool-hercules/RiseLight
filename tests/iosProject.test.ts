@@ -176,3 +176,23 @@ describe('iOS native media token request', () => {
     expect(controller).toContain(`request.setValue("riselight-ios; api=${CLIENT_API_LEVEL}", forHTTPHeaderField: "x-riselight-client")`)
   })
 })
+
+describe('sound straight from the iPad over the home Wi-Fi', () => {
+  it('uses the very WebRTC that LiveKit brings along, not a second one', () => {
+    const resolved = JSON.parse(read('ios/App/App.xcworkspace/xcshareddata/swiftpm/Package.resolved')) as { pins: { identity: string; state: { version: string } }[] }
+    const pinned = resolved.pins.filter(({ identity }) => /webrtc/i.test(identity))
+    expect(pinned.map(({ identity }) => identity)).toEqual(['webrtc-xcframework'])
+    // LiveKit's own requirement: an update of LiveKit has to bring this one along.
+    expect(project).toMatch(new RegExp(`webrtc-xcframework\\.git";\\s*requirement = \\{\\s*kind = exactVersion;\\s*version = ${pinned[0]!.state.version.replaceAll('.', '\\.')};`))
+    expect(ourSwift.filter(({ source }) => /^import WebRTC$/m.test(source))).toEqual([])
+  })
+
+  it('says why iOS asks about the local network', () => {
+    expect(read('ios/App/App/Info.plist')).toMatch(/<key>NSLocalNetworkUsageDescription<\/key>\s*<string>[^<]{40,}<\/string>/)
+  })
+
+  it('knows an iPad that can do it by the same line as the web', async () => {
+    const { sayApart } = await import('../utils/direct/messages')
+    expect(read('ios/MonitorCore/Sources/MonitorCore/DirectMessages.swift')).toContain(`"${sayApart('').trim()}"`)
+  })
+})

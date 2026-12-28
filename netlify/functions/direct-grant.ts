@@ -1,5 +1,5 @@
 import { clientIp, endpoint, HttpError, json, only, readJson } from './_lib/http'
-import { directService, streamGrant } from './_lib/connection'
+import { directServiceFor, streamGrant } from './_lib/connection'
 import { isFingerprint } from './_lib/direct'
 import { requireNursery } from './_lib/nurseries'
 import { authenticate, enforceRateLimit, isUuid } from './_lib/server'
@@ -14,7 +14,7 @@ export default endpoint(async (request, context) => {
   const at = Date.now()
   const auth = await authenticate(request)
   const { device, member } = auth
-  const service = await directService(device.household_id)
+  const service = await directServiceFor(request, device)
   if (!service) return json({ enabled: false })
   const { fingerprint, nurseryId, session } =
     await readJson<{ fingerprint?: unknown; nurseryId?: unknown; session?: unknown } | null>(request) ?? {}

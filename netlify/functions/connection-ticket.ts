@@ -1,7 +1,7 @@
 import { endpoint, HttpError, json, only, clientIp, readJson } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
-import { connectionService, directService, nurseryTicket, phonesAllowed, phoneTicket, streamGrant } from './_lib/connection'
+import { connectionService, directServiceFor, nurseryTicket, phonesAllowed, phoneTicket, streamGrant } from './_lib/connection'
 import { isFingerprint } from './_lib/direct'
 import { isMediaPurpose } from '../../utils/monitorIdentity'
 
@@ -18,7 +18,7 @@ export default endpoint(async (request, context) => {
   const at = Date.now()
   const auth = await authenticate(request)
   const { device, member } = auth
-  const direct = await directService(device.household_id)
+  const direct = await directServiceFor(request, device)
   const service = device.kind === 'nursery' ? direct ?? await connectionService(device.household_id) : direct
   if (!service) return json({ enabled: false })
   const { nurseryId, purpose = 'video', fingerprint } =

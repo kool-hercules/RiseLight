@@ -26,7 +26,9 @@ class FakePeer {
   channel = { readyState: 'open', sent: [] as string[], send(data: string) { this.sent.push(data) }, onopen: null as null | (() => void), onmessage: null as null | ((event: { data: string }) => void) }
   constructor() { FakePeer.last = this }
   createDataChannel() { return this.channel }
-  addTransceiver() { return { receiver: { getStats: async () => new Map() } } }
+  asked: string[] = []
+  received = new Map<string, Record<string, unknown>>()
+  addTransceiver(kind: string) { this.asked.push(kind); return { receiver: { getStats: async () => this.received } } }
   async setLocalDescription() {}
   async setRemoteDescription({ sdp }: { sdp: string }) { this.remote = sdp }
   async getStats() { return this.stats }
@@ -40,13 +42,13 @@ const grantFor = (change: Partial<Parameters<typeof signGrant>[1]> = {}, key = s
   kind: 'nursery', nursery: 'maya', device: 'ipad', fingerprint: print('BB'), at: Date.now(), accessEndsAt: null, ...change
 })
 
-const started = async () => {
+const started = async (pictureOnly = false) => {
   const sent: PhoneMessage[] = []
   let heard!: (message: NurseryMessage, from: string) => void
   const ended = vi.fn()
   const nurserySays = vi.fn()
   const link = createDirectLink({
-    nurseryId: 'maya', ended, nurserySays, track: vi.fn(), pictureWanted: () => true,
+    nurseryId: 'maya', ended, nurserySays, track: vi.fn(), pictureWanted: () => true, pictureOnly,
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
     identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor().publicKey, now: () => Date.now() })
   })
@@ -89,6 +91,32 @@ describe("a phone's direct connection", () => {
     await vi.waitFor(() => expect(ended).toHaveBeenCalledWith('untrusted', undefined))
     expect(peer.remote).toBeNull()
     expect(peer.closed).toBe(true)
+  })
+
+  describe('for the picture alone', () => {
+    const apart = `${describeAs(print('BB'))}a=x-riselight-apart\r\n`
+
+    it('asks for no sound, and takes the answer of an iPad that sends them apart', async () => {
+      const { link, answer, peer } = await started(true)
+      expect(peer.asked).toEqual(['video'])
+      answer(undefined, apart)
+      await vi.waitFor(() => expect(peer.remote).toContain(print('BB')))
+      // Browsers refuse a line they don't know.
+      expect(peer.remote).not.toContain('riselight')
+      peer.received = new Map([['v', { type: 'inbound-rtp', packetsReceived: 5, bytesReceived: 500 }]])
+      expect(await link.arrived()).toEqual({ packets: 5, samples: null })
+      // A camera that is off is not a broken path; one said to be on proves nothing.
+      peer.channel.onmessage!({ data: JSON.stringify({ type: 'picture', sent: false }) })
+      peer.channel.onmessage!({ data: JSON.stringify({ type: 'picture', sent: true }) })
+      expect(await link.arrived()).toEqual({ packets: 6, samples: null })
+    })
+
+    it('leaves an iPad from before that alone', async () => {
+      const { answer, peer, ended } = await started(true)
+      answer()
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledWith('apart', undefined))
+      expect(peer.remote).toBeNull()
+    })
   })
 
   it('neither tells nor uses a public address', async () => {

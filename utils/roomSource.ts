@@ -3,6 +3,7 @@ import {
   RemoteAudioTrack,
   RemoteTrack,
   RemoteTrackPublication,
+  RemoteVideoTrack,
   Room,
   RoomEvent,
   Track
@@ -47,6 +48,8 @@ export interface RoomSource {
   setPictureWanted(wanted: boolean): void
   /** Bytes of encoded sound received so far; null while no sound track is there. */
   soundBytes(): Promise<number | null>
+  /** The same for the picture. */
+  pictureBytes?(): Promise<number | null>
   /** How loud the iPad says its microphone is, 0 being a dead one; null if it doesn't say. */
   microphoneLevel?(): number | null
 }
@@ -70,6 +73,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   const room = new Room({ adaptiveStream: pixelDensity ? { pixelDensity } : true })
   let left = false
   let sound: RemoteAudioTrack | null = null
+  let picture: RemoteVideoTrack | null = null
   // Late events from a room that has been left are ignored, or a track still
   // arriving from it would play over the room switched to.
   const own = <A extends unknown[]>(handler: (...args: A) => void) => (...args: A): void => {
@@ -93,11 +97,14 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
         return
       }
       sound = track as RemoteAudioTrack
+    } else {
+      picture = track as RemoteVideoTrack
     }
     events.track(track as unknown as RoomTrack)
   }))
   room.on(RoomEvent.TrackUnsubscribed, track => {
     if (track === sound) sound = null
+    if (track === picture) picture = null
     events.trackGone(track as unknown as RoomTrack)
   })
   room.on(RoomEvent.Reconnecting, own(events.reconnecting))
@@ -129,7 +136,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     },
     leave: () => {
       left = true
-      sound = null
+      sound = picture = null
       void room.disconnect()
     },
     startAudio: () => room.startAudio(),
@@ -138,6 +145,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
         if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
       }
     },
-    soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null
+    soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null,
+    pictureBytes: async () => (await picture?.getReceiverStats())?.bytesReceived ?? null
   }
 }

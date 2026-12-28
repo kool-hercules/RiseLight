@@ -16,6 +16,7 @@ vi.mock('livekit-server-sdk', async original => ({
 
 import { useQueryForTests } from '../netlify/functions/_lib/db'
 import { credentialHash } from '../netlify/functions/_lib/server'
+import connectionTicket from '../netlify/functions/connection-ticket'
 import directAccess from '../netlify/functions/direct-access'
 import directGrant from '../netlify/functions/direct-grant'
 import mediaToken from '../netlify/functions/media-token'
@@ -32,11 +33,11 @@ let address = 0
 interface Device { id: string; secret: string }
 const one = async (text: string, params: unknown[]) => (await pool.query(text, params)).rows[0] as { id: string }
 
-const call = async (handler: typeof directGrant, path: string, device: Device, body?: unknown) => {
+const call = async (handler: typeof directGrant, path: string, device: Device, body?: unknown, client = 'riselight-web; api=2') => {
   const response = await handler(new Request(`https://riselight.test${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: { 'x-riselight-client': 'riselight-web; api=2', 'content-type': 'application/json', authorization: `Device ${device.id}.${device.secret}` }
+    headers: { 'x-riselight-client': client, 'content-type': 'application/json', authorization: `Device ${device.id}.${device.secret}` }
   }), { ip: `10.3.0.${address++ & 255}` } as never)
   return { status: response.status, body: await response.json() as Record<string, any> }
 }
@@ -123,6 +124,32 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     expect(body.devices.sort()).toEqual([owner.id, mine.id].sort())
     expect((await call(directAccess, '/direct-access', owner)).status).toBe(403)
     expect((await askGrant(revoked, { nurseryId: maya })).status).toBe(401)
+  })
+
+  it('keeps the iPhone app on LiveKit until the family is listed for it too', async () => {
+    const app = 'riselight-ios; api=2'
+    const owner = await phone('owner')
+    const token = async (client: string) => (await call(mediaToken, '/media-token', owner, { purpose: 'audio' }, client)).body
+    const ticket = async (device: Device, client: string) => (await call(connectionTicket, '/connection-ticket', device, { fingerprint }, client)).body
+    const grant = async (client: string) => (await call(directGrant, '/direct-grant', owner, { fingerprint, nurseryId: maya }, client)).body
+
+    // Today's setting for a family that streams directly in the browser.
+    expect(await token(app)).not.toHaveProperty('directInApp')
+    expect(await ticket(owner, app)).toEqual({ enabled: false })
+    expect(await grant(app)).toEqual({ enabled: false })
+    // Everything else goes on, an iPad that runs the app included.
+    expect(await ticket(owner, 'riselight-web; api=2')).toMatchObject({ enabled: true })
+    expect(await ticket(ipad, app)).toMatchObject({ enabled: true, devices: [owner.id] })
+
+    vi.stubEnv('DIRECT_APP_HOUSEHOLDS', household)
+    expect(await token(app)).toMatchObject({ direct: true, directInApp: true })
+    expect(await token('riselight-web; api=2')).not.toHaveProperty('directInApp')
+    expect(await ticket(owner, app)).toMatchObject({ enabled: true, grant: expect.any(String) })
+    expect(await grant(app)).toMatchObject({ enabled: true })
+    // It does nothing by itself.
+    vi.stubEnv('DIRECT_HOUSEHOLDS', '')
+    expect(await token(app)).not.toHaveProperty('directInApp')
+    expect(await ticket(owner, app)).toEqual({ enabled: false })
   })
 
   it('changes nothing for a family without it', async () => {

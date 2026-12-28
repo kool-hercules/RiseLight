@@ -109,6 +109,15 @@ describe('monitor page native audio notices', () => {
     wrapper.unmount()
   })
 
+  it('says plainly when iOS keeps it from the home Wi-Fi, and that it still plays', () => {
+    viewer.status = status({ localNetworkBlocked: true })
+    const wrapper = mountPage()
+    expect(wrapper.text()).toContain('plays through the internet instead')
+    expect(wrapper.text()).toContain('turn on Local Network in Settings > Apps > RiseLight')
+    expect(notice(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('says once, not twice, that nothing would alert anyone', () => {
     viewer.status = status({ notificationsAllowed: false, notifications: 'off', lostSoundRing: false })
     const wrapper = mountPage()
