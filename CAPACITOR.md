@@ -301,11 +301,12 @@ for the alarm with the ring off (nothing may ring), and once each with it on.
 - Ring on, phone locked, silent switch on: turn the nursery off. A notification
   after about 30s, then the ring 2 minutes after the loss, until sound is back.
 - The same with a Sleep Focus on: no notification may show, and the ring comes.
-- Ring on, phone locked, nursery off: take a short real call while it rings. The
-  ring comes back by itself right after. Turn the nursery on, hear it for a minute,
-  and turn it off again: take a short call just before the 2 minutes. The ring
-  starts soon after them, later by about the length of the call. A few extra
-  seconds of ringing after a call are normal.
+- Ring on, phone locked, nursery off: take a short real call while it rings,
+  without opening the app. The ring comes back by itself right after. Turn the
+  nursery on, hear it for a minute, and turn it off again: take a short call just
+  before the 2 minutes, again without opening the app. The ring starts after the 2
+  minutes, later by about the length of the call. If the room came back during the
+  call, a few extra seconds of ringing after it are normal.
 - Restart the phone, open RiseLight at once, lock it, turn the nursery off: the
   ring comes on time.
 - Notifications allowed, ring off: restart the phone, unlock it, open the monitor

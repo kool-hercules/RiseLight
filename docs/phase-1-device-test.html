@@ -102,43 +102,50 @@ const parts = [
     { min: 1, clock: [[20, 'dots out by now']], do: 'Close the RiseLight page on the iPhone. Look at the top edge of both iPads.',
       see: 'The green or orange dot goes out within 20 seconds on both.', why: 'The dot means that the camera or microphone is on.' }
   ] },
+  // Closing the page makes the iPad leave. One that stays connected with dead sound is left to the
+  // simulator (ring-calls, no-packets), and how late a notification comes after a restart to CAPACITOR.md.
   { name: 'Part 2: in the app', note: 'About 10 minutes, today or another day. Needs the new TestFlight build on the iPhone. The iPads stay in Safari.', start: 'Start part 2', app: true, before: [
     ['Less time?', [
       'Do steps 1 to 7, about 7 minutes, and tap Stop the test. They matter most.'
     ]],
     ['Set up once', [
       'Install the new TestFlight build on the iPhone and open RiseLight there. Show both rooms. If it asks about your local network or notifications, tap Allow.',
-      'In the app, turn off “Ring if the sound stays gone for 2 minutes”, if it is on.'
+      'In the app, “Ring if the sound stays gone for 2 minutes” has to say Off, and Background sound has to say On.',
+      'On each iPad: Settings, Apps, FaceTime: turn off Calls from iPhone. Else the iPads ring with your phone.'
     ]],
     ['Just before', [
       'Do this while no child is asleep, and keep watching them another way.',
       'Have someone ready to call the iPhone twice.',
+      'Leave a radio on, or someone talking, in both rooms until the end. In a quiet room you can’t tell sound from none.',
+      'Disconnect headphones, Bluetooth speakers and the car. Take off an Apple Watch: it would get the notifications instead.',
       'VPN off on the iPhone and both iPads.',
       'On each iPad: volume up, plugged in, RiseLight open in Safari. Both have to say Ready. If one says “Camera not confirmed yet”, leave it alone for 15 minutes.',
       'On the iPhone: close the RiseLight page in Safari. Volume up, silent mode off, and Focus off, Sleep too.',
       'Nobody else may be watching, on any phone or computer.'
     ]]
   ], steps: [
-    { min: 1.5, stop: true, do: 'Restart the iPhone and unlock it. Open the RiseLight app at once and show both rooms.',
+    { min: 1.5, stop: true, do: 'Restart the iPhone and unlock it. Open the RiseLight app at once and show both rooms. From then on, look for coloured boxes near the ring switch.',
       see: 'You hear both rooms with your own ears.' },
-    { min: .5, clock: [[15, 'long enough']], do: 'Stay in the app for 15 seconds and look above the ring switch.',
-      see: 'No yellow box says that iOS hasn’t said yet whether notifications are allowed.',
-      why: 'If it does, answer No and write down how long it stays. Until it goes, a notification may come late. The ring doesn’t wait for it.' },
+    { min: .5, clock: [[15, 'long enough']], do: 'Keep looking there for at least 15 seconds. The ring switch must say Off.',
+      see: 'No yellow or orange box about notifications, at any time since you opened the app.',
+      why: 'If there was one, answer No and write down its words and how long it stayed.' },
     { min: .5, stop: true, do: 'Turn on “Ring if the sound stays gone for 2 minutes” in the app. Then lock the iPhone.',
-      see: 'You hear three beeps, and both rooms go on playing with the screen off.' },
+      see: 'You hear four short beeps, and both rooms go on playing with the screen off.' },
     { min: 1, stop: true, clock: [[30, 'notification about now, give it 10 more seconds']], leaves: ['pad', 'silent'], do: 'Leave the iPhone locked. Turn on silent mode with its switch or Action button. Then close the RiseLight page on iPad 2.',
-      see: 'After about 30 seconds one notification names that room and says “monitor lost”, without a sound of its own. The other room goes on playing.' },
+      see: 'After about 30 seconds one notification names that room and says “monitor lost”, without a sound. Nothing rings yet, and the other room goes on playing.',
+      why: 'The iPhone may vibrate.' },
     { min: 1.5, stop: true, clock: [[90, 'ringing about now, give it 10 more seconds']], do: 'Keep waiting, with the iPhone locked and silent.',
       see: 'About 2 minutes after you closed the page the iPhone rings loudly anyway. Both iPads stay silent.' },
-    { min: 1, stop: true, do: 'While it rings, have someone call the iPhone. Answer, talk for 10 seconds, and hang up. Do not open the app.',
-      see: 'Right after the call the iPhone rings again by itself, and you hear the other room.' },
+    { min: 1, stop: true, do: 'While it rings, have someone call the iPhone. Watch its screen: on silent the call makes no sound. Answer, talk for 10 seconds, hang up. Do not open the app.',
+      see: 'The iPhone rings again by itself within 5 seconds of hanging up. You hear the other room within 15 seconds.',
+      why: 'The ring may stop when the call comes in, or only when you answer. A notification “audio paused” is normal.' },
     { min: .5, stop: true, clock: [[30, 'heard by now']], mends: ['pad', 'silent'], do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
       see: 'The ringing stops by itself and you hear the room again.',
-      why: 'A few extra seconds of ringing after a call are normal.',
+      why: 'It may ring for up to 30 seconds more, while the iPad connects again.',
       then: 'Turn silent mode off on the iPhone. Listen to both rooms for 15 seconds more.' },
-    { min: 2.5, stop: true, clock: [[95, 'have them call now, and answer'], [125, 'hang up now'], [150, 'ringing about now, give it 10 more seconds']], leaves: ['pad'], do: 'With the iPhone locked, close the RiseLight page on iPad 2 and start the clock. Take a short call just before the 2 minutes, when the clock says so.',
-      see: 'Within about half a minute after you hang up, the iPhone rings loudly.',
-      why: 'The 2 minutes wait during a call, so the ring comes later by as long as the call took.' },
+    { min: 2.5, stop: true, clock: [[30, 'notification about now, give it 10 more seconds'], [95, 'have them call now, and answer'], [125, 'hang up now'], [150, 'ringing about now, give it 10 more seconds']], leaves: ['pad'], do: 'Close RiseLight on iPad 2 and start the clock. Take a short call when it says so. Keep the iPhone locked before and after, and do not open the app.',
+      see: 'A notification with its usual sound after about 30 seconds. A loud ring within about 30 seconds of hanging up.',
+      why: 'The 2 minutes wait during a call, so the ring comes later by as long as the call took. A notification “audio paused” is normal.' },
     { min: .5, stop: true, clock: [[30, 'heard by now']], mends: ['pad'], do: 'Open RiseLight on iPad 2 again. Do not touch the iPhone.',
       see: 'The ringing stops by itself and you hear both rooms.' },
     { min: 1.5, off: APP_CABLE_STEP !== 'do', clock: [[30, 'words on the iPads about now, give it 10 more seconds'], [40, 'long enough']], leaves: ['cable'], mends: ['cable'], do: 'Pull the router’s internet cable out for 40 seconds. Leave the Wi-Fi on.',
@@ -161,7 +168,7 @@ const steps = parts.flatMap((part, p) => {
 })
 
 // Where it is: 'ready' or 'ready-app', a step's index, or 'results'. In the address too, for a browser that stores nothing.
-const KEY = 'riselight-phase-1-test-4'
+const KEY = 'riselight-phase-1-test-5'
 const fresh = () => ({ at: 'ready', clock: null, ring: null, open: [], tonight: tonight.map(() => false), runs: steps.map(() => ({ answer: null, note: '', when: null })) })
 const valid = value => value?.runs?.length === steps.length && value.tonight?.length === tonight.length && value.open ? value : null
 const read = text => { try { return valid(JSON.parse(text)) } catch { return null } }
@@ -251,9 +258,8 @@ const drawReady = p => {
 }
 const drawStep = at => {
   const step = steps[at], run = state.runs[at], part = parts[step.part]
-  $('where').textContent = `${part.name} · step ${step.number} of ${step.of} · ${Math.max(1, minutes(indexes(step.part).filter(i => i >= at).map(i => steps[i])))} min left`
+  $('where').textContent = `${part.app ? 'TestFlight app' : part.name} · step ${step.number} of ${step.of} · ${Math.max(1, minutes(indexes(step.part).filter(i => i >= at).map(i => steps[i])))} min left`
   const main = $('main')
-  if (part.app) main.append(make('span', 'Needs the TestFlight build', { className: 'tag' }))
   main.append(make('h2', 'Do this'), make('p', step.do, { className: 'do' }), make('h2', 'This should happen'), make('p', step.see, { className: 'see' }))
   if (step.clock) main.append(stepClock(step.clock))
   if (step.why) main.append(make('p', step.why, { className: 'small' }))
