@@ -55,7 +55,10 @@ const report = computed(() => props.rooms.map(room => ({
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
 const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
 /** One answer for the device, so any room that knows it will do. */
-const notifications = computed(() => Object.values(heard).find(room => room.notifications)?.notifications)
+const notifications = computed(() => {
+  const known = Object.values(heard).flatMap(room => room.notifications ?? [])
+  return known.find(answer => answer !== 'waiting') ?? known[0]
+})
 const { alertsNobody } = useLostSoundRing()
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
 /** iPhone app: false for a build that always rings, about which the page says what it always did. */

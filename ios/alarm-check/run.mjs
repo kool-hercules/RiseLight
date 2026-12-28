@@ -899,6 +899,21 @@ const CHECKS = {
     await shows('one room', page => page.rooms.length === 0 && page.text.includes('See both rooms'), 20_000)
     await wait(5000)
     await reopen('one room', page => page.text.includes('See both rooms'), 'riselight-monitor-drop')
+
+    log('the same with the ring off')
+    command('ring')
+    await wait(2000)
+    simctl('terminate', device, BUNDLE)
+    hold(true)
+    pages.length = 0
+    launch()
+    command('open', '/monitor/')
+    const unsaid = page => Boolean(page.nobody?.includes('iOS hasn’t said yet'))
+    await shows('ring off, service held: says that nothing may alert anyone', page => page.ring === 'false' && unsaid(page), 30_000)
+    screenshot('unsaid')
+    hold(false)
+    await shows('service back: no longer', page => page.ring === 'false' && !unsaid(page), 30_000)
+    await staysSilent('never turned on', Date.now() + 1000)
   },
   // The parent stops listening during an alarm, while iOS's notification service
   // answers nothing: the warning must not stay. Without a second go it did in

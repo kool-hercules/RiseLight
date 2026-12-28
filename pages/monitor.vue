@@ -19,7 +19,7 @@ import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/jo
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
-import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
+import { NOTIFICATIONS_OFF, notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import LostSoundRing from '../components/monitor/LostSoundRing.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
@@ -301,7 +301,7 @@ const nativeAudioNotice = computed(() => {
 // locked phone. Say so while it can still be fixed. Not once native audio has
 // stopped: nothing is listening to warn about, and the setting is only
 // re-read while it runs.
-const notifications = computed(() => viewer.nativeStatus.value?.state === 'stopped' ? undefined : viewer.nativeStatus.value?.notifications)
+const notifications = computed(() => notificationsHere(viewer.nativeStatus.value))
 const { alertsNobody } = useLostSoundRing()
 const notificationsOffNotice = computed(() =>
   // The ring's switch says it then, and more.

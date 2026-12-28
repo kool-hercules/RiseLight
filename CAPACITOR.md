@@ -300,6 +300,11 @@ for the alarm with the ring off (nothing may ring), and once each with it on.
 - The same with a Sleep Focus on: no notification may show, and the ring comes.
 - Restart the phone, open RiseLight at once, lock it, turn the nursery off: the
   ring comes on time.
+- Notifications allowed, ring off: restart the phone, unlock it, open the monitor
+  at once and time it. If "iOS hasn't said yet whether notifications are allowed"
+  shows after 10s, this phone has the delay simulators have; note when it goes
+  away. Restart again, turn the nursery off as soon as it is heard, and note when
+  the notification comes.
 - Refuse notifications (delete the app first): the ring comes on time.
 - On an iPad, and on a phone that is the nursery: the notification is silent,
   and the nursery never rings.
@@ -403,7 +408,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `two-rooms-ring` | Each of two rooms rings on its own count |
 | `no-notifications` | iOS's question about notifications is on the screen, unanswered, and then the parent has refused (made up: the question can't be tapped here): the ring comes on time |
 | `ring-page` | The real page: with notifications unanswered or refused and the ring off, it says that nothing would alert anyone, and its switch turns the ring on, also after iOS cleared the page's storage. Needs `WEB` |
-| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. Needs `WEB` |
+| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. With the ring off, the page says that nothing may alert anyone until iOS answers. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
 | `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |

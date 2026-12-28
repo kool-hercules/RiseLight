@@ -6,6 +6,7 @@ import { useNativeRoomWatch } from '../../composables/useNativeRoomWatch'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
+import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
@@ -113,7 +114,7 @@ const soundLabel = computed(() => {
   return checked.value ? 'Sound on' : 'Playing'
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
-const notifications = computed(() => stopped.value || gone.value ? undefined : viewer.nativeStatus.value?.notifications)
+const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
 watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport, ringSetting, notifications], () => emit('report', {
   playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value

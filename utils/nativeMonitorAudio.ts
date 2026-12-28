@@ -59,6 +59,11 @@ export interface NativeMonitorAudioStatus {
   lostSince?: number
 }
 
+/** 'waiting': iOS hasn't told the app yet, which can take minutes after the device started. Undefined: an older build, or nothing is listening. */
+export type NotificationsHere = NonNullable<NativeMonitorAudioStatus['notifications']> | 'waiting'
+export const notificationsHere = (status: NativeMonitorAudioStatus | null | undefined): NotificationsHere | undefined =>
+  !status || status.state === 'stopped' || status.lostSoundRing === undefined ? undefined : status.notifications ?? 'waiting'
+
 /** What to tell a parent whose settings keep the monitor's warnings from a locked phone. */
 export const NOTIFICATIONS_OFF = "RiseLight's notifications are off, hidden from the Lock Screen, or not Time Sensitive, so this phone can't warn you if the monitor stops. Turn on Allow Notifications, Lock Screen and Time Sensitive Notifications in Settings > Notifications > RiseLight."
 

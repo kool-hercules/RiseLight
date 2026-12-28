@@ -74,6 +74,33 @@ describe('in the iPhone app', () => {
     await view.get('[role=switch]').trigger('click')
     expect(warning().exists()).toBe(true)
   })
+  it('says so too while iOS doesn’t answer, after a short wait, until it does', async () => {
+    app.native = true
+    const view = await open(true)
+    const warning = () => view.find('[data-testid=alerts-nobody]')
+    vi.useFakeTimers()
+    try {
+      await view.setProps({ notifications: 'waiting' })
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(warning().exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(warning().text()).toContain('iOS hasn’t said yet')
+      expect(warning().find('button').exists()).toBe(false)
+      expect(app.told.some(told => (told as { enabled: boolean }).enabled)).toBe(false)
+      await view.setProps({ notifications: 'allowed' })
+      expect(warning().exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('takes no answer for waiting only from a build that has the setting, and while it listens', async () => {
+    const { notificationsHere } = await import('../utils/nativeMonitorAudio')
+    const status = { state: 'connected', muted: false, nurseryPresent: true, alerting: false, accessRemoved: false } as const
+    expect(notificationsHere(status)).toBeUndefined()
+    expect(notificationsHere({ ...status, lostSoundRing: false })).toBe('waiting')
+    expect(notificationsHere({ ...status, lostSoundRing: false, notifications: 'off' })).toBe('off')
+    expect(notificationsHere({ ...status, lostSoundRing: false, state: 'stopped' })).toBeUndefined()
+  })
   it('doesn’t say it on a nursery, which never alerts anyone', async () => {
     app.native = true
     localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ ...VIEWER, role: 'monitor' }))
