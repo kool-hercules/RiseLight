@@ -336,7 +336,9 @@ public struct HomePath {
 
         if let leaveAt = leaveOtherAt, now >= leaveAt {
             leaveOtherAt = nil
-            if playing == .direct, !isMoving { closeLiveKit() }
+            // Direct that isn't trusted yet plays only because LiveKit is silent. Left
+            // now, LiveKit would need a new token at every gap.
+            if playing == .direct, !isMoving, arrival.steady(now: now) >= trust.hold { closeLiveKit() }
         }
         if playing == nil, now - startedAt >= Self.directFirst { needLiveKit(now) }
         if isLiveKitWanted { needLiveKit(now) }
