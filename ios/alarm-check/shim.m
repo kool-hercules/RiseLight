@@ -82,7 +82,9 @@ __attribute__((constructor)) static void simulateCalls(void) {
 
 // 3. Notifications posted and taken down, and the alarm's sound going on and off,
 // are written to the same name with "-log", one JSON object a line.
-static void note(NSDictionary *event) {
+static void note(NSDictionary *content) {
+    NSMutableDictionary *event = [content mutableCopy];
+    event[@"at"] = @((long long)(NSDate.date.timeIntervalSince1970 * 1000));
     NSString *path = [@(getenv("ALARM_CHECK_DROP")) stringByAppendingString:@"-log"];
     NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:event options:0 error:nil] mutableCopy];
     [line appendBytes:"\n" length:1];
@@ -99,6 +101,15 @@ static void replace(Class class, SEL selector, id (^make)(IMP original)) {
 }
 
 static NSHashTable *engines;
+static __weak AVAudioPlayer *siren;
+
+// Some of these calls wait for iOS's notification service. Both ends are noted,
+// so one that is still waiting shows.
+static void timed(NSString *name, void (^call)(void)) {
+    note(@{@"asks": name});
+    call();
+    note(@{@"answered": name});
+}
 
 __attribute__((constructor)) static void follow(void) {
     if (!getenv("ALARM_CHECK_DROP")) return;
@@ -106,28 +117,50 @@ __attribute__((constructor)) static void follow(void) {
     SEL add = @selector(addNotificationRequest:withCompletionHandler:);
     replace(center, add, ^id(IMP original) { return (id)^(id self, UNNotificationRequest *request, id done) {
         note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil)});
-        ((void (*)(id, SEL, id, id))original)(self, add, request, done);
+        timed(@"add", ^{ ((void (*)(id, SEL, id, id))original)(self, add, request, done); });
     }; });
     SEL removal = @selector(removeDeliveredNotificationsWithIdentifiers:);
     replace(center, removal, ^id(IMP original) { return (id)^(id self, NSArray *ids) {
         for (NSString *name in ids) note(@{@"removed": name});
-        ((void (*)(id, SEL, id))original)(self, removal, ids);
+        timed(@"removeDelivered", ^{ ((void (*)(id, SEL, id))original)(self, removal, ids); });
     }; });
-    // Its question would cover the app. With ALARM_CHECK_DELIVER notifications are
-    // allowed without one, but quietly, which the app reports as turned off.
+    SEL cancel = @selector(removePendingNotificationRequestsWithIdentifiers:);
+    replace(center, cancel, ^id(IMP original) { return (id)^(id self, NSArray *ids) {
+        timed(@"removePending", ^{ ((void (*)(id, SEL, id))original)(self, cancel, ids); });
+    }; });
+    // Its question would cover the app, so only ALARM_CHECK_ASK really asks it. With
+    // ALARM_CHECK_DELIVER notifications are allowed without one, but quietly, which
+    // the app reports as turned off. With ALARM_CHECK_REFUSE the parent refused.
     SEL ask = @selector(requestAuthorizationWithOptions:completionHandler:);
     replace(center, ask, ^id(IMP original) { return (id)^(id self, NSUInteger options, void (^done)(BOOL, NSError *)) {
         if (getenv("ALARM_CHECK_DELIVER")) ((void (*)(id, SEL, NSUInteger, id))original)(self, ask, options | UNAuthorizationOptionProvisional, done);
-        else done(YES, nil);
+        else if (getenv("ALARM_CHECK_ASK") && !getenv("ALARM_CHECK_REFUSE")) ((void (*)(id, SEL, NSUInteger, id))original)(self, ask, options, done);
+        else done(!getenv("ALARM_CHECK_REFUSE"), nil);
     }; });
+    if (getenv("ALARM_CHECK_REFUSE")) {
+        Method status = class_getInstanceMethod(UNNotificationSettings.class, @selector(authorizationStatus));
+        method_setImplementation(status, imp_implementationWithBlock(^UNAuthorizationStatus(id self) { return UNAuthorizationStatusDenied; }));
+    }
     // The other player loops one second of silence.
     for (NSString *name in @[@"play", @"stop"]) {
         SEL selector = NSSelectorFromString(name);
         replace(AVAudioPlayer.class, selector, ^id(IMP original) { return (id)^BOOL(AVAudioPlayer *self) {
-            if (self.duration > 1.1) note(@{@"alarm": name});
+            if (self.duration > 1.1) { note(@{@"alarm": name}); siren = self; }
             return ((BOOL (*)(id, SEL))original)(self, selector);
         }; });
     }
+    // Asking it to play is not yet a sound: it sounds while its position moves.
+    static dispatch_source_t listener;
+    listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(listener, DISPATCH_TIME_NOW, 230 * NSEC_PER_MSEC, 0);
+    dispatch_source_set_event_handler(listener, ^{
+        static NSTimeInterval position;
+        static BOOL sounding;
+        BOOL now = siren.isPlaying && siren.volume > 0 && siren.currentTime != position;
+        position = siren.currentTime;
+        if (now != sounding) note(@{@"sounding": @(sounding = now)});
+    });
+    dispatch_resume(listener);
     // 4. The same name with "-engine" stops the engine that plays every room, once.
     engines = [NSHashTable weakObjectsHashTable];
     SEL start = @selector(startAndReturnError:);
@@ -146,6 +179,15 @@ __attribute__((constructor)) static void follow(void) {
         }
     });
     dispatch_resume(timer);
+}
+
+// With ALARM_CHECK_PROBE: only asks iOS's notification service something, to see when it answers.
+__attribute__((constructor)) static void probe(void) {
+    if (!getenv("ALARM_CHECK_PROBE") || !getenv("ALARM_CHECK_DROP")) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [UNUserNotificationCenter.currentNotificationCenter removePendingNotificationRequestsWithIdentifiers:@[@"alarm-check"]];
+        note(@{@"ready": @YES});
+    });
 }
 
 // 5. With ALARM_CHECK_DELIVER: once a second, what iOS itself says is on the Lock Screen.
