@@ -19,6 +19,7 @@ import {
   type ListenBoost,
   type ListenGraph
 } from '../utils/listenBoost'
+import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
 import { usePictureWatch } from './usePictureWatch'
 import { readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
@@ -345,7 +346,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     // the first background transition and the first sound.
     await Promise.all([
       MonitorAudio.setBackgroundAudio({ enabled: backgroundSound.value }).catch(() => undefined),
-      sendNativeBoost(listenBoost.value)
+      sendNativeBoost(listenBoost.value),
+      useLostSoundRing().tellApp()
     ])
     // Stopped, left, unmounted, refused or re-paired while that was in flight:
     // starting now would play with nothing left to stop it.

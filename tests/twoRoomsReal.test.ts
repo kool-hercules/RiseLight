@@ -714,11 +714,22 @@ describe('two rooms with real viewers', () => {
 
       it.each([['one room', openPage], ['two rooms', openTwo]])('which a browser does itself, with %s', async (_, open) => {
         platform.name = 'web'
+        localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
         const page = await open()
-        await pass(60_000)
+        await pass(130_000)
         expect(home.open).toHaveBeenCalled()
         expect(page.text()).toMatch(browserAlarm)
       })
+    })
+
+    it('claims no alarm of its own for a build where ringing is a setting, and offers the switch', async () => {
+      const page = await openBoth()
+      expect(page.find('[role=switch]').exists()).toBe(false)
+      for (const id of ['maya', 'leo']) native.emit(about(id, { lostSoundRing: false }))
+      await pass(100)
+      expect(page.text()).not.toContain('its own alarm')
+      expect(page.findAll('[role=switch]')).toHaveLength(1)
+      expect(page.text()).not.toContain('can’t notify you')
     })
 
     it('says what Background sound does for both, and when notifications are off', async () => {
@@ -890,6 +901,7 @@ describe('two rooms with real viewers', () => {
   // An iPad that nobody watches may be out of LiveKit on purpose, and comes when it is called.
   describe('a room whose iPad is asleep', () => {
     beforeEach(() => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
       api.list.mockImplementation(async () => ({
         familyName: '', homeNurseryId: 'maya', canManage: true,
         nurseries: [{ ...maya, online: true, capture: 'ready' }, { ...leo, online: true, asleep: true, capture: 'ready' }]
@@ -904,12 +916,12 @@ describe('two rooms with real viewers', () => {
       BlockedContext.last.allow()
       await pass(3_000)
       expect(page.text()).toContain('Live')
-      expect(page.text()).toContain('If the sound is lost, an alarm rings')
+      expect(page.text()).toContain('It can ring only while')
       await page.findAll('.nursery-switcher__room').find(room => room.text().startsWith('Leo'))!.trigger('click')
       for (let second = 0; second < 120; second += 5) {
         await pass(5_000)
         expect(page.text()).not.toMatch(/No sound|Nothing heard/)
-        expect(page.text()).not.toContain('an alarm rings')
+        expect(page.text()).not.toContain('It can ring only while')
       }
       expect(page.text()).toContain("Leo isn't answering")
       expect(home.ring).not.toHaveBeenCalled()
@@ -919,7 +931,7 @@ describe('two rooms with real viewers', () => {
       await arrive(page, 'Leo', page)
       await pass(3_000)
       expect(page.text()).toContain('Leo Live')
-      expect(page.text()).toContain('If the sound is lost, an alarm rings')
+      expect(page.text()).toContain('It can ring only while')
       expect(home.ring).not.toHaveBeenCalled()
     })
 

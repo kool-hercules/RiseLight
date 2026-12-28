@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { KeychainAccess, SecureStorage } from '@aparajita/capacitor-secure-storage'
 import type { DeviceCredential } from '../types/monitor'
 import { AlreadyInFamilyError, UnreadableSetupError } from '../utils/alreadyInFamily'
+import { noteRingNewsTold } from '../utils/lostSoundRing'
 import { purgeCachedMonitorResponses } from '../utils/monitorCache'
 
 const STORAGE_KEY = 'riselight-monitor-credential-v1'
@@ -62,6 +63,12 @@ const readStored = async (): Promise<DeviceCredential | null> => {
   }
 }
 
+/** Whether this device is set up as a nursery now, also if another tab did that since this page opened. */
+export const isStoredAsNursery = async (): Promise<boolean> => {
+  await load()
+  return (await readStored())?.role === 'monitor'
+}
+
 /** Whether this device is in a family by now. Another tab may have joined one since this page opened. */
 const recheck = async (): Promise<boolean> => {
   await load()
@@ -80,6 +87,8 @@ const save = async (value: DeviceCredential): Promise<void> => {
   await SecureStorage.set(STORAGE_KEY, value as unknown as Record<string, unknown>)
   credential.value = value
   error.value = null
+  // New here: it never rang by itself for them.
+  if (!stored) noteRingNewsTold()
 }
 
 // Forgets this device's access: the stored secret, and any API response an

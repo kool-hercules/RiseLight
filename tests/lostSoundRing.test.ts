@@ -1,0 +1,86 @@
+// @vitest-environment happy-dom
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The setting itself, each time as a page that was just opened.
+
+const app = vi.hoisted(() => ({ native: false, told: [] as unknown[], old: false, beeps: 0 }))
+vi.mock('../utils/nativeMonitorAudio', async original => ({
+  ...await original<typeof import('../utils/nativeMonitorAudio')>(),
+  usesNativeMonitorAudio: () => app.native,
+  MonitorAudio: {
+    setLostSoundRing: async (options: unknown) => { if (app.old) throw new Error('not implemented'); app.told.push(options) },
+    playRingSample: async () => { app.beeps++; return { played: true } }
+  }
+}))
+const KEY = 'riselight-lost-sound-ring-v1'
+const VIEWER = { deviceId: 'd', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Phone' } as const
+
+enableAutoUnmount(afterEach)
+beforeEach(() => {
+  vi.resetModules()
+  localStorage.clear()
+  Object.assign(app, { native: false, told: [], old: false, beeps: 0 })
+})
+const open = async (inApp = false) => {
+  const view = mount((await import('../components/monitor/LostSoundRing.vue')).default, { props: { inApp } })
+  await vi.waitFor(async () => expect((await import('../composables/useMonitorCredential')).useMonitorCredential().ready.value).toBe(true))
+  return view
+}
+const news = (view: Awaited<ReturnType<typeof open>>) => view.find('[data-testid=ring-news]').exists()
+
+describe('that a lost sound no longer rings by itself', () => {
+  it('is told until it was seen, and then never again', async () => {
+    const first = await open()
+    expect(first.get('[role=switch]').attributes('aria-checked')).toBe('false')
+    expect(news(first)).toBe(true)
+    await first.get('[data-testid=ring-news] button').trigger('click')
+    expect(news(first)).toBe(false)
+    vi.resetModules()
+    expect(news(await open())).toBe(false)
+  })
+  it('is not told to someone who used the switch, or who only just joined', async () => {
+    localStorage.setItem(KEY, 'off')
+    expect(news(await open())).toBe(false)
+    vi.resetModules()
+    localStorage.clear()
+    await (await import('../composables/useMonitorCredential')).useMonitorCredential().save(VIEWER)
+    expect(news(await open())).toBe(false)
+  })
+})
+
+it('shows what was chosen each time the page is opened', async () => {
+  localStorage.setItem(KEY, 'on')
+  expect((await open()).get('[role=switch]').attributes('aria-checked')).toBe('true')
+})
+
+describe('in the iPhone app', () => {
+  it('hands the choice to the app, which plays the beeps', async () => {
+    app.native = true
+    const view = await open(true)
+    expect(view.text()).not.toContain('can’t notify')
+    await view.get('[role=switch]').trigger('click')
+    await vi.waitFor(() => expect(app.beeps).toBe(1))
+    expect(app.told.at(-1)).toEqual({ enabled: true, nursery: false })
+    await view.get('[role=switch]').trigger('click')
+    expect(app.told.at(-1)).toEqual({ enabled: false, nursery: false })
+  })
+  it('tells it that this device is a nursery', async () => {
+    app.native = true
+    localStorage.setItem(KEY, 'on')
+    localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ ...VIEWER, role: 'monitor' }))
+    await (await import('../composables/useLostSoundRing')).useLostSoundRing().recheck()
+    await vi.waitFor(() => expect(app.told.at(-1)).toEqual({ enabled: true, nursery: true }))
+  })
+  it('says nothing to it while storage gives no answer, and gets past an older build', async () => {
+    app.native = true
+    const working = localStorage
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('no') } })
+    const { useLostSoundRing } = await import('../composables/useLostSoundRing')
+    await useLostSoundRing().tellApp()
+    expect(app.told).toEqual([])
+    vi.stubGlobal('localStorage', working)
+    app.old = true
+    await expect(useLostSoundRing().tellApp()).resolves.toBeUndefined()
+  })
+})

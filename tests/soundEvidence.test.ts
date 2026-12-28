@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSoundEvidence, MICROPHONE_WINDOW_MS, roomPeak } from '../utils/soundEvidence'
+import { createLossCount, createSoundEvidence, MICROPHONE_WINDOW_MS, RING_AFTER_MS, roomPeak } from '../utils/soundEvidence'
 
 const QUIET = 4 / 32767
 
@@ -83,5 +83,73 @@ describe('a room on the home Wi-Fi', () => {
     expect(after(1 / 32767, 0.00001)).toBe('live')
     expect(after(QUIET, null)).toBe('live')
     expect(after(null, null)).toBe('unknown')
+  })
+})
+
+describe('since when a room is lost for the ring', () => {
+  const count = () => {
+    const loss = createLossCount(0)
+    let at = 0
+    const due: number[] = []
+    const run = (seconds: number, real: boolean) => {
+      for (let second = 0; second < seconds; second++) {
+        at += 1_000
+        loss.look(real, at)
+        const since = loss.since(at)
+        if (since !== null && at - since >= RING_AFTER_MS) due.push(at / 1_000)
+      }
+    }
+    return { loss, run, due, sleep: (seconds: number) => { at += seconds * 1_000 } }
+  }
+  it('counts from the last sound', () => {
+    const { run, due } = count()
+    run(60, true)
+    run(119, false)
+    expect(due).toEqual([])
+    run(1, false)
+    expect(due).toEqual([180])
+  })
+  it('is not started over by a second of sound every 100 seconds', () => {
+    const { run, due } = count()
+    run(60, true)
+    for (let round = 0; round < 3; round++) { run(99, false); run(1, true) }
+    expect(due[0]).toBeGreaterThanOrEqual(180)
+    expect(due[0]).toBeLessThan(190)
+  })
+  it('is started over by 10 seconds of steady sound', () => {
+    const { run, due } = count()
+    run(60, true)
+    run(110, false)
+    run(12, true)
+    run(110, false)
+    expect(due).toEqual([])
+  })
+  it('never rings for a room that is heard most of the time', () => {
+    const { run, due } = count()
+    for (let round = 0; round < 100; round++) { run(8, true); run(5, false) }
+    expect(due).toEqual([])
+  })
+  it('starts with the first sound, however late that comes', () => {
+    const { run, due } = count()
+    run(600, false)
+    due.length = 0
+    run(2, true)
+    run(100, false)
+    expect(due).toEqual([])
+  })
+  it('starts again with the first sound after the page was asleep, but still counts a loss that lasts', () => {
+    const slept = count()
+    slept.run(60, true)
+    slept.run(5, false)
+    slept.sleep(3_600)
+    slept.run(3, true)
+    slept.run(100, false)
+    expect(slept.due).toEqual([])
+    const lost = count()
+    lost.run(60, true)
+    lost.run(5, false)
+    lost.sleep(3_600)
+    lost.run(1, false)
+    expect(lost.due).toHaveLength(1)
   })
 })

@@ -142,6 +142,21 @@ const light = (publisher: ReturnType<typeof useMonitorPublisher>): string => nur
   cameraOnly: publisher.cameraOnly.value, cameraRefused: publisher.cameraRefused.value, error: publisher.error.value
 }).title
 
+it('tells the other tabs that this is a nursery, for as long as its page is open', async () => {
+  const held = new Set<string>()
+  const request = vi.fn(async (name: string, _options: unknown, run: () => Promise<void>) => { held.add(name); await run(); held.delete(name) })
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+  try {
+    const { wrapper } = await mountNursery()
+    expect([...held]).toEqual(['riselight-nursery'])
+    wrapper.unmount()
+    await idle()
+    expect(held.size).toBe(0)
+  } finally {
+    Reflect.deleteProperty(navigator, 'locks')
+  }
+})
+
 describe('camera permission on the nursery', () => {
   const refusal = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })
   const told = (room: InstanceType<typeof liveKit.FakeRoom>) =>
