@@ -2,8 +2,7 @@ import { readonly, ref } from 'vue'
 import type { DeviceCredential } from '../types/monitor'
 import { createIdentity } from '../utils/direct/grant'
 import { createDirectNursery, type DirectNursery } from '../utils/direct/nursery'
-import { openNurserySignal, type OpenSignal } from '../utils/direct/signal'
-import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import { openNurserySignal, type NurserySignal, type NurserySignalEvents } from '../utils/direct/signal'
 import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { CaptureReport } from '../utils/nurseryStatus'
 import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
@@ -13,6 +12,9 @@ import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
  * useMonitorPublisher owns the camera and microphone and lends them out; this
  * only decides which phones get them. Independent of LiveKit's connection, so
  * they carry on while the internet is down.
+ *
+ * It also owns the iPad's one line to the connection service, which an iPad
+ * that may leave LiveKit needs too, with or without direct streams.
  */
 export const useDirectStreams = (options: {
   /** Monitoring is on and this page is still open. */
@@ -21,6 +23,8 @@ export const useDirectStreams = (options: {
   inLiveKit: () => boolean
   openMedia: (kind: CaptureKind, gone: () => void) => Promise<Copy>
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
+  /** What utils/connection/idleRest.ts needs to know of the line. */
+  line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'>
 }) => {
   /** The phones being streamed to, by device ID. */
   const phones = ref<string[]>([])
@@ -28,7 +32,8 @@ export const useDirectStreams = (options: {
   const complete = ref(false)
   /** At least one is connected and sent the microphone. */
   const sound = ref(false)
-  let running: { nurseryId: string; deviceId: string; nursery: DirectNursery; signal: OpenSignal<NurseryMessage, PhoneMessage>; sayReady: () => void } | null = null
+  interface Running { nurseryId: string; deviceId: string; direct: boolean; nursery: DirectNursery | null; signal: NurserySignal; sayReady: () => void }
+  let running: Running | null = null
 
   // Until an attempt fails, there is no reason to think it won't work.
   let microphoneWorks = true
@@ -52,19 +57,31 @@ export const useDirectStreams = (options: {
   const stop = (): void => {
     const stopping = running
     running = null
-    stopping?.nursery.close()
+    stopping?.nursery?.close()
     stopping?.signal.close()
     phones.value = []
     complete.value = false
     sound.value = false
   }
 
+  /** The line alone, for an iPad that isn't streamed from directly. */
+  const startLine = (credential: DeviceCredential, nurseryId: string): void => {
+    const signal = openNurserySignal(credential, request => request(), {
+      ...options.line, allowed: () => undefined, welcome: () => undefined, refused: () => undefined, inLiveKit: options.inLiveKit
+    })
+    running = { nurseryId, deviceId: credential.deviceId, direct: false, nursery: null, signal, sayReady: () => undefined }
+  }
+
   /** On for this nursery, as our server just said. Does nothing if it already is. */
-  const start = (credential: DeviceCredential, nurseryId: string): void => {
-    if (running?.nurseryId === nurseryId && running.deviceId === credential.deviceId) return
-    stop()
+  const start = (credential: DeviceCredential, nurseryId: string, { direct: wanted = true, idle = false } = {}): void => {
     // Without WebRTC certificates (or the connection service), LiveKit alone.
-    if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return
+    const direct = wanted && typeof RTCPeerConnection !== 'undefined' && 'generateCertificate' in RTCPeerConnection
+    if (running?.nurseryId === nurseryId && running.deviceId === credential.deviceId && running.direct === direct) return
+    stop()
+    if (!direct) {
+      if (idle) startLine(credential, nurseryId)
+      return
+    }
     let nursery: DirectNursery | null = null
     let said: boolean | null = null
     // A phone may still ask when told no: this is only a hint, so nothing waits for it.
@@ -76,6 +93,7 @@ export const useDirectStreams = (options: {
     }
     const identity = createIdentity(fingerprint => getDirectGrant(credential, fingerprint))
     const signal = openNurserySignal(credential, identity.with, {
+      ...options.line,
       allowed: devices => devices ? nursery?.allow(devices) : nursery?.recheck(),
       welcome: () => sayReady(true),
       refused: () => nursery?.recheck(),
@@ -98,7 +116,7 @@ export const useDirectStreams = (options: {
       }
     })
     nursery = own
-    running = { nurseryId, deviceId: credential.deviceId, nursery: own, signal, sayReady }
+    running = { nurseryId, deviceId: credential.deviceId, direct: true, nursery: own, signal, sayReady }
     // Its grant is then here before the first phone asks.
     sayReady()
   }
@@ -108,18 +126,22 @@ export const useDirectStreams = (options: {
     complete: readonly(complete),
     sound: readonly(sound),
     /** Why the picture or sound is missing. */
-    tell: (report: CaptureReport): void => { running?.nursery.tell(report) },
+    tell: (report: CaptureReport): void => { running?.nursery?.tell(report) },
     /** The microphone waits for a tap on Allow here, or no longer. */
-    asking: (now: boolean): void => { running?.nursery.asking(now) },
+    asking: (now: boolean): void => { running?.nursery?.asking(now) },
     start,
     stop,
     /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */
     captureWorks,
     /** A device opened, for whoever asked. */
-    opened: (kind: CaptureKind): void => { running?.nursery.opened(kind) },
+    opened: (kind: CaptureKind): void => { running?.nursery?.opened(kind) },
     /** LiveKit closed the room or is reconnecting, which is how a removed phone looks from here. */
-    recheck: (): void => { running?.nursery.recheck() },
+    recheck: (): void => { running?.nursery?.recheck() },
     /** LiveKit works, so the internet does: don't sit out a long wait for the connection service. */
-    online: (): void => { running?.signal.check?.() }
+    online: (): void => { running?.signal.check?.() },
+    lineOpen: (): boolean => running?.signal.open?.() ?? false,
+    say: (message: { type: 'sleep' | 'awake' }): boolean => running?.signal.say(message) ?? false,
+    /** This iPad is in LiveKit now, where a phone may have called it. */
+    arrived: (): void => { running?.signal.arrived?.() }
   }
 }

@@ -1,6 +1,7 @@
 export type MonitorDeviceRole = 'monitor' | 'owner' | 'viewer'
-/** `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
-export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'switching' | 'reconnecting' | 'offline' | 'error'
+/** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called.
+ * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
+export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'asleep' | 'switching' | 'reconnecting' | 'offline' | 'error'
 
 export interface DeviceCredential {
   deviceId: string
@@ -137,6 +138,8 @@ export interface MediaTokenResponse {
   direct?: true
   /** The same for the iPhone app, which has a switch of its own. Only the app is told. */
   directInApp?: true
+  /** This iPad may leave LiveKit while nobody watches. Absent when it may not. */
+  idle?: true
 }
 
 export interface Nursery {
@@ -148,6 +151,10 @@ export interface Nursery {
   lastSeenAt?: string | null
   /** What its device says about its camera and microphone; null when it doesn't say. */
   capture?: 'ready' | 'unsure' | 'ask' | 'blocked' | 'failed' | 'camera' | 'camera-blocked' | null
+  /** It is out of LiveKit while nobody watches, and is called when somebody does. */
+  asleep?: boolean
+  /** It is still out of LiveKit, but on its way there. */
+  returning?: boolean
 }
 
 /** POST /nurseries/:id { identify } */

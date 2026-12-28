@@ -26,6 +26,19 @@ export interface NurserySignalEvents {
   refused(): void
   /** Whether this iPad is in its LiveKit room now, where a phone needs it. */
   inLiveKit(): boolean
+  /** For an iPad that may leave LiveKit (connection/idleRest.ts): what came with a ticket to check the line with. */
+  pass?(pass: string | null): void
+  /** `wake`: it is called to LiveKit. Answered by itself if it is there, otherwise by arrived(). */
+  heard?(news: 'checked' | 'sleep-ok' | 'wake'): void
+  /** The line ended, whatever the reason. */
+  lost?(): void
+}
+
+export interface NurserySignal extends OpenSignal<NurseryMessage, PhoneMessage> {
+  /** About being in LiveKit or not. False if it can't be said now. */
+  say(message: { type: 'sleep' | 'awake' }): boolean
+  /** It is in LiveKit now: answers the call that is still open, if any. */
+  arrived(): void
 }
 
 /** Tells everyone listening, whom any of them may add to or leave meanwhile. */
@@ -43,17 +56,25 @@ const audience = <In>() => {
 /** The nursery's line to its phones. */
 export const openNurserySignal = (
   credential: DeviceCredential, withGrant: WithGrant, events: NurserySignalEvents
-): OpenSignal<NurseryMessage, PhoneMessage> => {
+): NurserySignal => {
   const { tell, listen } = audience<PhoneMessage>()
   // Our server calls the iPad to LiveKit for every phone that joins it, and
   // again every few seconds until the iPad says it is there.
+  let open: string | null = null
+  const arrived = (): void => {
+    if (open && events.inLiveKit() && connection.send({ type: 'awake', wakeId: open })) open = null
+  }
   const answerWake = ({ wakeId }: ServiceMessage): void => {
-    if (typeof wakeId === 'string' && events.inLiveKit()) connection.send({ type: 'awake', wakeId })
+    if (typeof wakeId !== 'string') return
+    open = wakeId
+    arrived()
+    events.heard?.('wake')
   }
   const connection = createConnection({
     ticket: async () => {
       const ticket = await withGrant(fingerprint => getConnectionTicket(credential, undefined, fingerprint))
       events.allowed(ticket.enabled ? ticket.devices : [])
+      events.pass?.(ticket.enabled && ticket.pass || null)
       return ticket
     },
     welcome: message => {
@@ -61,15 +82,22 @@ export const openNurserySignal = (
       events.welcome()
     },
     message: message => {
-      if (message.type === 'wake') answerWake(message)
+      // A check carries a call that is still open.
+      if (message.type === 'wake' || message.type === 'checked') answerWake(message)
+      if (message.type === 'checked' || message.type === 'sleep-ok') events.heard?.(message.type)
       // The service names the sender, from their ticket. Without a name it is nobody's word.
       if ((message.type === 'offer' || message.type === 'bye') && typeof message.from === 'string') tell(message, message.from)
     },
     // The next ticket, a moment from now, says who may still watch.
     accessChanged: () => undefined,
+    lost: () => events.lost?.(),
     refused: events.refused
   })
-  return { send: message => connection.send(message), listen, open: connection.open, check: connection.check, close: connection.close }
+  return {
+    say: message => connection.send(message), arrived,
+    send: message => connection.send(message), listen,
+    open: connection.open, check: connection.check, close: connection.close
+  }
 }
 
 /** A phone's line to one nursery. */

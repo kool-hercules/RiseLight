@@ -78,6 +78,15 @@ describe('what a nursery says about itself', () => {
   })
 })
 
+describe('an iPad that is out of LiveKit while nobody watches', () => {
+  it('says what it would say in LiveKit', () => {
+    for (const extra of [{}, { capture: 'unsure' as const }, { phones: 0 }, { failed: true }, { viewerCount: 1 }]) {
+      const input = { setUp: true, viewerCount: 0, publishing: false, capture: 'ready' as const, phones: 1, error: null, ...extra }
+      expect(nurseryStatus({ ...input, connection: 'asleep' })).toEqual(nurseryStatus({ ...input, connection: 'connected' }))
+    }
+  })
+})
+
 describe('on or off, on the phone', () => {
   const now = Date.parse('2026-12-24T12:00:00Z')
   it('never makes a device that is off, or unknown, look ready', () => {

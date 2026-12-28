@@ -177,7 +177,7 @@ describe('two rooms with real viewers', () => {
   const arrive = async (page: Page, name: string, place: { get: Page['get'] } = tile(page, name), browser: Partial<HTMLVideoElement> = {}) => {
     const element = place.get('video').element as HTMLVideoElement
     const video = { frames: 0, moving: true, paused: false, kind: 'video', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() }
-    Object.defineProperty(element, 'paused', { get: () => video.paused })
+    Object.defineProperty(element, 'paused', { configurable: true, get: () => video.paused })
     element.getVideoPlaybackQuality = () => ({ totalVideoFrames: video.moving ? ++video.frames : video.frames }) as VideoPlaybackQuality
     element.play = vi.fn(async () => { video.paused = false })
     // Where this browser differs.
@@ -884,6 +884,65 @@ describe('two rooms with real viewers', () => {
       after.unmount()
       await flushPromises()
       expect(keepAwake.allowSleep).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // An iPad that nobody watches may be out of LiveKit on purpose, and comes when it is called.
+  describe('a room whose iPad is asleep', () => {
+    beforeEach(() => {
+      api.list.mockImplementation(async () => ({
+        familyName: '', homeNurseryId: 'maya', canManage: true,
+        nurseries: [{ ...maya, online: true, capture: 'ready' }, { ...leo, online: true, asleep: true, capture: 'ready' }]
+      }))
+    })
+    /** Only the picture's half of `arrive`: the camera opens before the microphone. */
+    const pictureOnly = (id: string) => roomOf(id).emit('trackSubscribed', { kind: 'video', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() }, { kind: 'video' })
+
+    it('sets off no alarm and no "No sound" when it is opened from one whose alarm is on, and is Live only once heard', async () => {
+      const page = await openPage()
+      await arrive(page, 'Maya', page)
+      BlockedContext.last.allow()
+      await pass(3_000)
+      expect(page.text()).toContain('Live')
+      expect(page.text()).toContain('If the sound is lost, an alarm rings')
+      await page.findAll('.nursery-switcher__room').find(room => room.text().startsWith('Leo'))!.trigger('click')
+      for (let second = 0; second < 120; second += 5) {
+        await pass(5_000)
+        expect(page.text()).not.toMatch(/No sound|Nothing heard/)
+        expect(page.text()).not.toContain('an alarm rings')
+      }
+      expect(page.text()).toContain("Leo isn't answering")
+      expect(home.ring).not.toHaveBeenCalled()
+      pictureOnly('leo')
+      await pass(2_000)
+      expect(page.text()).not.toContain('Live')
+      await arrive(page, 'Leo', page)
+      await pass(3_000)
+      expect(page.text()).toContain('Leo Live')
+      expect(page.text()).toContain('If the sound is lost, an alarm rings')
+      expect(home.ring).not.toHaveBeenCalled()
+    })
+
+    it('does the same as one of two, and leaves the other room alone', async () => {
+      const page = await openTwo()
+      await arrive(page, 'Maya')
+      BlockedContext.last.allow()
+      await pass(20_000)
+      expect(status(page, 'Leo')).toBe('Waiting for the iPad')
+      expect(tile(page, 'Leo').find('.room-tile__warning').exists()).toBe(false)
+      await pass(100_000)
+      expect(tile(page, 'Leo').text()).not.toMatch(/no sound since/i)
+      expect(tile(page, 'Leo').text()).toContain("Leo isn't answering")
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(home.ring).not.toHaveBeenCalled()
+      pictureOnly('leo')
+      await pass(2_000)
+      expect(status(page, 'Leo')).not.toBe('Live')
+      await arrive(page, 'Leo')
+      await pass(3_000)
+      expect(status(page, 'Leo')).toBe('Live')
+      expect(tile(page, 'Leo').find('.room-tile__warning').exists()).toBe(false)
+      expect(home.ring).not.toHaveBeenCalled()
     })
   })
 })

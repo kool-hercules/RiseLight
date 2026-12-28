@@ -2,9 +2,9 @@
 
 Expected cost: $0 (see "Cost"). These steps put the service online and give the site its
 address and key. They **turn it on for nobody**: every family's monitor works as
-before until a family is listed in `CONNECTION_HOUSEHOLDS`, and direct streaming
-also needs it in `DIRECT_HOUSEHOLDS`, and in the iPhone app in
-`DIRECT_APP_HOUSEHOLDS` too. That comes later:
+before until a family is listed in `CONNECTION_HOUSEHOLDS`. Direct streaming also
+needs it in `DIRECT_HOUSEHOLDS`, and in the iPhone app in `DIRECT_APP_HOUSEHOLDS`
+too; leaving LiveKit needs it in `IDLE_HOUSEHOLDS`. That comes later:
 [Switching a family on](#switching-a-family-on).
 
 It needs a free Cloudflare account with two-factor sign-in, and a Mac where the
@@ -199,17 +199,42 @@ production deploy and, once it is live, close and open the app on each phone. An
 that stays open goes on until it next needs something from our server, 12 hours at
 most.
 
+## Letting its iPads leave LiveKit
+
+Best a few days after the steps above, so that a problem has one possible cause.
+Direct streaming isn't needed for it, only `CONNECTION_HOUSEHOLDS`.
+
+1. On Netlify, set `IDLE_HOUSEHOLDS` to the family's ID, for **Production only**,
+   and start a production deploy.
+2. Once it is live, reload RiseLight on each iPad. Its screen must say **Ready**. In
+   Safari that needs Camera and Microphone set to Allow in Website Settings.
+3. Leave the iPads alone for 20 minutes, with no phone watching. LiveKit's dashboard
+   should then show no one connected, while the phone's room list and the iPad
+   still say **Ready**.
+4. Open the room on a phone. Picture and sound should come within a few seconds.
+   Try each phone, and the iPhone app too.
+5. For the first night, keep another way to hear the room. In the morning, open
+   it once more.
+
+**To switch it off,** take the family out of `IDLE_HOUSEHOLDS` and start a production
+deploy. Every iPad that is away goes back to LiveKit within about 2 minutes of the
+deploy being live, with no reload. **In a hurry,** open the room on a phone, or
+reload RiseLight on the iPad: either puts it back in LiveKit for at least 15
+minutes.
+
 ## Switching a family off
 
-In two stages, so that nobody's access is changed unnoticed while a direct stream
-is still going. Netlify only uses a changed setting from its next production
-deploy.
+If its iPads may leave LiveKit, switch that off first, as above, and wait until
+opening the room shows picture and sound.
+
+The rest is in two stages, so that nobody's access is changed unnoticed while a
+direct stream is still going. Netlify only uses a changed setting from its next
+production deploy.
 
 **First, direct streaming:**
 
 1. On Netlify, take the family out of `DIRECT_HOUSEHOLDS` **only** (this also ends
-   it in the iPhone app), and start a
-   production deploy.
+   it in the iPhone app), and start a production deploy.
 2. Once it is live, reload RiseLight on the iPad, then on the phones. The first
    ends any direct stream at once, and the phones go to LiveKit. Without the reload
    a stream ends within about an hour, when the iPad next asks our server. An iPad
