@@ -167,12 +167,14 @@ keeps the page it has open until it is reloaded.
 6. **Reload RiseLight on the iPad first, then on the phone.** Both must use the
    website in the browser. The iPhone app stays on LiveKit until it is
    [switched on too](#the-iphone-app).
-7. Open the room on the phone, with both on the home Wi-Fi and no VPN. Under the
-   picture it must say that an alarm rings if the sound is lost. If it doesn't, the
-   family isn't on: check steps 4 to 6.
-8. For the first family, go through `docs/home-wifi-device-test.html` on a computer
-   beside you. Its step without the internet is what proves that the sound comes
-   directly. If an answer means stop, switch the family off.
+7. Open the room on the phone, with both on the home Wi-Fi and no VPN, and listen.
+   Pull the internet cable out of the router for a minute, with the Wi-Fi on. **The
+   sign:** the sound goes on, and within about 30 seconds the iPad's screen says
+   **On the home Wi-Fi only**. It says that only while a phone watches directly and
+   LiveKit is out of reach. If the sound stops, the family isn't on: check steps 4 to
+   6. With the internet there, nothing on the screens tells the two paths apart.
+8. For the first family, go through `docs/phase-1-device-test.html`. If an answer is
+   marked serious, switch the family off.
 
 ## The iPhone app
 
@@ -239,8 +241,7 @@ production deploy.
    ends any direct stream at once, and the phones go to LiveKit. Without the reload
    a stream ends within about an hour, when the iPad next asks our server. An iPad
    that can't reach our server can go on for up to 12 hours.
-3. Check picture and sound on a phone. It no longer says that an alarm rings if the
-   sound is lost: that alarm belongs to direct streaming.
+3. Check picture and sound on a phone.
 
 This is all it takes to switch off only direct streaming. **In a hurry,** turn
 Wi-Fi off on the phone: it uses LiveKit over mobile data at once.

@@ -1,0 +1,59 @@
+# Phase 1 together
+
+`together.mjs` plays one evening with everything in it: two iPads and two phones,
+real pages, the real functions and connection service, and a LiveKit of its own.
+It finds what the checks of single parts can't. It never touches production.
+
+It needs Docker, `npm ci` here and in `services/connection`, and the connection
+service's Node version. The browsers, LiveKit and Postgres run in containers with
+their own network, so a VPN on this computer doesn't matter. It removes them
+afterwards. One run takes about 6 to 8 minutes and is one browser on one path. **Run one at a time.**
+
+```bash
+npm run generate
+npx -p node@24 node lab/together.mjs chromium direct
+npx -p node@24 node lab/together.mjs chromium livekit
+npx -p node@24 node lab/together.mjs webkit livekit
+```
+
+`IDLE=off` keeps the iPads in LiveKit, as for a family without that switch.
+`SITE` is another built site to use. `OLD_SITE` is an older one, for an iPad and a
+phone that weren't reloaded; without it those two steps are left out. To build
+the site from before iPads could leave LiveKit:
+
+```bash
+mkdir -p /tmp/old-site && git archive 018eddf | tar -x -C /tmp/old-site
+ln -s "$PWD/node_modules" /tmp/old-site/node_modules
+(cd /tmp/old-site && npm run generate)
+OLD_SITE=/tmp/old-site/.output/public npx -p node@24 node lab/together.mjs chromium direct
+```
+
+Each room sends a tone of its own, and "heard" means that this tone comes out at
+the phone's speaker. On a failure, see the pictures in `lab/results`.
+
+| Step | What has to happen |
+|---|---|
+| Idle | Both iPads leave LiveKit and still say Ready. Opening one room wakes only that iPad, showing both wakes the other |
+| Ring | Off until it is turned on, which plays the beeps once |
+| Second phone | Takes nothing away from the first when it comes or goes |
+| Reload of an iPad | Both phones hear it again untouched. A watching tab from before it was a nursery is open on it from here on |
+| Leaving the Wi-Fi (`direct` only) | LiveKit takes over, and the phone goes back to direct by itself |
+| No internet (`direct` only, LiveKit is stopped) | Both rooms are still heard, and the iPads say "On the home Wi-Fi only" |
+| One iPad vanishes | Both phones say so after 30 s and still hear the other room. After 2 minutes only the phone with the ring on rings, never an iPad |
+| It returns | The ring stops and the room is heard, untouched |
+| Reload of a phone | Both rooms again, and the ring still on |
+| Older pages | An older iPad is heard and never leaves LiveKit. An older phone wakes an iPad |
+| Sound on the iPads | None, at any time |
+
+In a container WebKit plays the tones too low and not cleanly, which the lab allows
+for. Its page can also hang for good, seen once under heavy load, blocked inside the
+browser itself. The lab then says that the page has stopped answering.
+
+In WebKit about one phone reload in 17 leaves a room heard but without its picture,
+also on the page from before iPads could leave LiveKit. The picture arrives and is decoded, but the video
+element doesn't show it. "Sound only, no picture" on the pictures of a failed step
+means that.
+
+**Not covered here:** direct streaming in WebKit, which hides its address in a
+container. The iPhone app, with its notification at 30 s: `ios/alarm-check` (see
+`CAPACITOR.md`). Whatever only real devices show: `docs/phase-1-device-test.html`.

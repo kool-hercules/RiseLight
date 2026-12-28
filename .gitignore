@@ -38,3 +38,6 @@ coverage/
 # Playwright
 test-results/
 playwright-report/
+
+# Pictures and bundles of lab/together.mjs
+lab/results/
