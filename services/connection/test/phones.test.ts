@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CLOCK_DIFFERENCE_MS, CLOSE, REFUSALS, type Grant, type PhoneServiceMessage } from '../../../utils/connectionProtocol'
 import { MESSAGES_PER_MINUTE, PHONE_SOCKETS, SESSIONS_PER_PHONE, WAKE_REPEAT_FOR_MS, WAKE_REPEAT_MS } from '../src/nurseryConnection'
 import {
-  connect, connected, device, grant, later, newerKey, objectOf, open, phoneConnected, phoneTicket, server, settle, status, wake, wakeIdOf
+  connect, connected, device, grant, later, newerKey, objectOf, open, phoneConnected, phoneTicket, server, settle, status, ticket, wake, wakeIdOf
 } from './helpers'
 
 type Phone = Awaited<ReturnType<typeof phoneConnected>>
@@ -296,18 +296,41 @@ describe('losing access', () => {
     expect(await newPad.next()).toMatchObject({ type: 'offer', session: id })
   })
 
-  it('wins over an offer that arrived at the same moment', async () => {
-    for (let round = 0; round < 20; round++) {
-      later(1000)
-      const [pad, phone] = await family()
-      await offer(phone, session())
-      const at = Date.now() + 500
-      await server('access-changed', { at })
+  it('wins over an offer that arrived at the same moment', { timeout: 30_000 }, async () => {
+    // Each signature takes a different time to check, so the two overlap in every way.
+    const verify = crypto.subtle.verify.bind(crypto.subtle)
+    const slowly = vi.spyOn(crypto.subtle, 'verify').mockImplementation(async (...args) => {
+      await new Promise(resolve => { setTimeout(resolve, Math.random() * 6) })
+      return verify(...args)
+    })
+    // A nursery for each round, held here: one that runs out of time can't reach the next test's.
+    const round = async (): Promise<number> => {
+      const [id, iPad, member] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+      const at = Date.now()
+      // The change leaves the iPad connected, so only the phone's side can stop the offer.
+      const pad = await connect(await ticket({ nursery: id, device: iPad, at: at + 1000 }), id)
+      await pad.next()
+      const phone = await connect(await phoneTicket(member, { nursery: id, at: at - 2 }), id)
+      await phone.next()
+      const text = await grant(member, { nursery: id, at: at - 1 })
+      const changing = server('access-changed', { id, at })
+      phone.send({ type: 'offer', session: crypto.randomUUID(), sdp: 'x', grant: text })
+      expect((await changing).status).toBe(200)
+      // Whatever got through did so before the change was confirmed.
       const passed = pad.received.length
       await settle()
-      // Whatever got through did so before the change was confirmed.
       expect(pad.received.length).toBe(passed)
+      expect(pad.closed).toEqual([])
       await vi.waitFor(() => expect(phone.closed).toEqual([CLOSE.accessChanged]))
+      return passed
+    }
+    try {
+      const passed: number[] = []
+      for (let done = 0; done < 5; done++) passed.push(...await Promise.all(Array.from({ length: 10 }, round)))
+      // Otherwise this proved nothing.
+      expect(passed).toContain(0)
+    } finally {
+      slowly.mockRestore()
     }
   })
 })

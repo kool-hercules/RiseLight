@@ -74,7 +74,9 @@ const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'at
  * view, so anything that would break it, or that isn't known, comes first.
  */
 export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
-  const { connection, viewerCount } = input
+  const { viewerCount } = input
+  // Asleep, it comes when called, which is all that being connected promises.
+  const connection = input.connection === 'asleep' ? 'connected' : input.connection
   if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
   if (connection === 'offline' && !input.direct) return attention('No internet', 'Nobody can watch until it is back.')
   if (input.asking) return attention('Tap Allow', 'The camera or microphone is waiting for an answer on this screen.')
