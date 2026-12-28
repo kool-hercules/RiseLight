@@ -113,7 +113,7 @@ const inPage = ({ credential, tone, ring, fast }) => {
   const own = window.lab = { elements: [], audible, taps: [], loudest: 0, rings: [], away: false, peers: [], samples: 0 }
   const wire = AudioNode.prototype.connect
   AudioNode.prototype.connect = function (to, ...rest) {
-    if (to instanceof AudioDestinationNode) { const tap = this.context.createAnalyser(); tap.fftSize = 8192; wire.call(this, tap); own.taps.push(tap) }
+    if (to instanceof AudioDestinationNode) { const tap = this.context.createAnalyser(); tap.fftSize = 8192; tap.smoothingTimeConstant = 0; wire.call(this, tap); own.taps.push(tap) }
     return wire.call(this, to, ...rest)
   }
   setInterval(() => {
@@ -125,7 +125,7 @@ const inPage = ({ credential, tone, ring, fast }) => {
       own.loudest = 1
       if (own.elements.some(known => known.track === track)) continue
       const context = own.ear ??= new AudioContext(), tap = context.createAnalyser()
-      tap.fftSize = 8192
+      tap.fftSize = 8192; tap.smoothingTimeConstant = 0
       context.createMediaStreamSource(new MediaStream([track])).connect(tap)
       void context.resume()
       own.elements.push({ media, track, tap })
@@ -366,8 +366,10 @@ await step('the second phone leaves, and the first hears on', async () => {
 if (OLD_SITE) {
   await step('an iPad still on the older page is heard', async () => {
     await closePad(pads.leo)
-    await silent(one, leo)
+    const faded = await silent(one, leo).catch(cause => cause)
+    // Opened in any case: the next steps look for it.
     pads.leo = await openPad(leo, { port: old })
+    if (faded instanceof Error) throw faded
     return `after ${s(await live(one, leo, 90))}`
   })
 }
