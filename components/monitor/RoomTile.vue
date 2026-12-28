@@ -6,6 +6,7 @@ import { useNativeRoomWatch } from '../../composables/useNativeRoomWatch'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
+import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
@@ -114,9 +115,10 @@ const soundLabel = computed(() => {
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
 const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
+const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value
+watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })

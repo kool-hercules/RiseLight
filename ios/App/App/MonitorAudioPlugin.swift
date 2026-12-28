@@ -16,6 +16,9 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setMuted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setLostSoundRing", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "playRingSample", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "allowNotifications", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise),
@@ -47,7 +50,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         if let controller { return controller }
         let created = NurseryAudioController()
         created.onStatus = { [weak self] status in
-            self?.notifyListeners("statusChange", data: status.dictionary)
+            self?.notifyListeners("statusChange", data: self?.controller?.dictionary(for: status) ?? status.dictionary)
         }
         controller = created
         return created
@@ -67,7 +70,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let account = MonitorAccount(apiBase: apiBase, deviceId: deviceId, secret: secret)
         guard call.getBool("alongside") == true else {
             onMain { [self] in
-                call.resolve(sharedController().start(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted).dictionary)
+                let controller = sharedController()
+                call.resolve(controller.dictionary(for: controller.start(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted)))
             }
             return
         }
@@ -76,7 +80,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         onMain { [self] in
-            call.resolve(sharedController().startAlongside(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted ?? false).dictionary)
+            let controller = sharedController()
+            call.resolve(controller.dictionary(for: controller.startAlongside(account, nurseryId: nurseryId, nurseryName: nurseryName, muted: muted ?? false)))
         }
     }
 
@@ -141,7 +146,31 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getStatus(_ call: CAPPluginCall) {
         onMain { [self] in
-            call.resolve(sharedController().status.dictionary)
+            let controller = sharedController()
+            call.resolve(controller.dictionary(for: controller.status))
+        }
+    }
+
+    /// Off until the page has sent it once. A nursery never rings.
+    @objc func setLostSoundRing(_ call: CAPPluginCall) {
+        guard let enabled = call.getBool("enabled"), let nursery = call.getBool("nursery") else {
+            call.reject("enabled and nursery are required")
+            return
+        }
+        onMain { [self] in
+            sharedController().setLostSoundRing(enabled: enabled, nursery: nursery)
+            call.resolve()
+        }
+    }
+
+    @objc func playRingSample(_ call: CAPPluginCall) {
+        onMain { [self] in call.resolve(["played": sharedController().playRingSample()]) }
+    }
+
+    @objc func allowNotifications(_ call: CAPPluginCall) {
+        onMain { [self] in
+            sharedController().allowNotifications()
+            call.resolve()
         }
     }
 
@@ -175,6 +204,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         onMain { [self] in
+            sharedController().setCapturing(mode == .nursery)
             // The parent's playback session wins while it is listening.
             if controller?.isActive != true { AudioSessionMode.apply(mode) }
             call.resolve()

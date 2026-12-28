@@ -1,4 +1,5 @@
 import type { MonitorConnectionState } from '../types/monitor'
+import type { NotificationsHere } from './nativeMonitorAudio'
 import { timeAgo, type CaptureReport } from './nurseryStatus'
 import type { PictureState } from './pictureEvidence'
 import type { Microphone } from './soundEvidence'
@@ -80,6 +81,8 @@ export interface RoomReport {
   alarm: 'off' | 'ready' | 'blocked' | 'unable'
   /** iPhone app: this build rings only where someone turned that on. Older ones always do. */
   ringSetting?: boolean
+  /** iPhone app: whether iOS shows its notifications. */
+  notifications?: NotificationsHere
 }
 
 export interface RoomHeard {

@@ -118,6 +118,14 @@ describe('monitor page native audio notices', () => {
     wrapper.unmount()
   })
 
+  it('says once, not twice, that nothing would alert anyone', () => {
+    viewer.status = status({ notificationsAllowed: false, notifications: 'off', lostSoundRing: false })
+    const wrapper = mountPage()
+    expect(wrapper.find('[data-testid=alerts-nobody]').exists()).toBe(true)
+    expect(notificationsWarning(wrapper).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('drops the notifications warning once native audio has stopped', () => {
     viewer.status = status({ state: 'stopped', notificationsAllowed: false })
     const wrapper = mountPage()

@@ -26,6 +26,8 @@ struct RoomStatus: Equatable {
     var muted = false
     var nurseryPresent = false
     var alerting = false
+    /// The alarm sounds for it.
+    var ringing = false
     var accessRemoved = false
     /// `nurseryId` was removed from the family; stopped, with no alarm.
     var nurseryRemoved = false
@@ -46,7 +48,7 @@ struct RoomStatus: Equatable {
     var dictionary: [String: Any] {
         var values: [String: Any] = [
             "state": state.rawValue, "muted": muted, "nurseryPresent": nurseryPresent,
-            "alerting": alerting, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
+            "alerting": alerting, "ringing": ringing, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
             "notificationsAllowed": notificationsAllowed
         ]
         if isDirect { values["direct"] = true }
@@ -158,6 +160,8 @@ final class RoomMonitor {
     private var backoff = ReconnectBackoff()
     private var retryTask: Task<Void, Never>?
     private let drop = DropAlertTimer(threshold: 30)
+    /// Since when its sound has been gone, for the ring.
+    private var loss = SoundLoss()
     private var absence = AbsentNurseryCheck()
     /// Whether the nursery's sound really arrives on the current connection.
     private var evidence = SoundEvidence()
@@ -234,6 +238,7 @@ final class RoomMonitor {
     /// Rejoins from scratch. Still armed: a nursery that went away meanwhile alarms.
     func resume() {
         drop.restart()
+        loss.begin(now: ProcessInfo.processInfo.systemUptime)
         backoff.reset()
         arrivalRestarts.reset()
         meter.reset()
@@ -519,7 +524,16 @@ final class RoomMonitor {
             status.sound = sound
         }
         guard host.isRunning else { return }
+        if !drop.isArmed {
+            loss.begin(now: now)
+        } else if host.isInterrupted {
+            loss.hold(now: now)
+        } else {
+            loss.look(sound: heard ? evidence.lastLiveSound : nil, now: now)
+        }
         if snapshot?.expectsSound == true { drop.arm() }
+        // A call doesn't end a loss, so the ring goes on right after it.
+        if host.isInterrupted, drop.isAlerting, snapshot?.provesSound != true { return }
         switch drop.update(healthy: present, now: now) {
         case .alarmStarted:
             // Says which part failed, for a parent reporting a false alarm.
@@ -535,10 +549,19 @@ final class RoomMonitor {
         }
     }
 
+    /// Its sound has been gone long enough to ring, if the parent wants that.
+    var isRingDue: Bool { drop.isAlerting && loss.isRingDue(now: ProcessInfo.processInfo.systemUptime) }
+
+    /// A call ends: iOS may have stopped the app during it, so the last look can be long ago.
+    func holdLoss() { loss.hold(now: ProcessInfo.processInfo.systemUptime) }
+
+    func setRinging(_ ringing: Bool) { status.ringing = ringing }
+
     /// In one change, so the app never hears one half without the other.
     private func setAlerting(_ alerting: Bool) {
         var next = status
         next.alerting = alerting
+        if !alerting { next.ringing = false }
         next.sound?.lostSince = alerting ? lastHeard : nil
         status = next
     }

@@ -6,6 +6,7 @@ import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
+import { useLostSoundRing } from '../composables/useLostSoundRing'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { nurseryNameIn } from '../utils/nurseryNames'
@@ -18,7 +19,7 @@ import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/jo
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
-import { LOCAL_NETWORK_OFF, NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
+import { LOCAL_NETWORK_OFF, NOTIFICATIONS_OFF, notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import LostSoundRing from '../components/monitor/LostSoundRing.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
@@ -300,7 +301,11 @@ const nativeAudioNotice = computed(() => {
 // locked phone. Say so while it can still be fixed. Not once native audio has
 // stopped: nothing is listening to warn about, and the setting is only
 // re-read while it runs.
+const notifications = computed(() => notificationsHere(viewer.nativeStatus.value))
+const { alertsNobody } = useLostSoundRing()
 const notificationsOffNotice = computed(() =>
+  // The ring's switch says it then, and more.
+  !(ringOffered.value && alertsNobody(notifications.value)) &&
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
   viewer.nativeStatus.value?.notificationsAllowed === false
     ? NOTIFICATIONS_OFF
@@ -663,7 +668,7 @@ onBeforeUnmount(() => {
             <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" @tap="tapToListen" />
           </div>
           <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { heard = value }" @blocked="value => { alarmBlocked = value }" />
-          <LostSoundRing v-if="ringOffered" :in-app="viewer.nativeAudio" />
+          <LostSoundRing v-if="ringOffered" :in-app="viewer.nativeAudio" :notifications="notifications" />
           <footer class="monitor-controls">
             <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
             <p v-if="localNetworkOff" class="monitor-hint" role="status">{{ LOCAL_NETWORK_OFF }}</p>

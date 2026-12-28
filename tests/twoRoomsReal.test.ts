@@ -723,6 +723,7 @@ describe('two rooms with real viewers', () => {
     })
 
     it('claims no alarm of its own for a build where ringing is a setting, and offers the switch', async () => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
       const page = await openBoth()
       expect(page.find('[role=switch]').exists()).toBe(false)
       for (const id of ['maya', 'leo']) native.emit(about(id, { lostSoundRing: false }))
@@ -730,6 +731,10 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).not.toContain('its own alarm')
       expect(page.findAll('[role=switch]')).toHaveLength(1)
       expect(page.text()).not.toContain('can’t notify you')
+      for (const id of ['maya', 'leo']) native.emit(about(id, { lostSoundRing: false, notificationsAllowed: false, notifications: 'off' }))
+      await pass(100)
+      expect(page.findAll('[data-testid=alerts-nobody]')).toHaveLength(1)
+      expect(page.text()).not.toContain("RiseLight's notifications are off")
     })
 
     it('says what Background sound does for both, and when notifications are off', async () => {
