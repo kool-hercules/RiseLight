@@ -13,7 +13,7 @@ vi.mock('../utils/direct/phone', () => ({
     links.push(link)
     return {
       arrived: async () => (link.sound ? { packets: ++link.packets, samples: link.packets * 960 } : { packets: link.packets, samples: link.packets * 960 }),
-      soundBytes: async () => link.packets * 100, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
+      soundBytes: async () => link.packets * 100, pictureBytes: async () => link.packets * 1000, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
     }
   }
 }))

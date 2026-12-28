@@ -54,6 +54,9 @@ const refusedDeviceIds = new Set<string>()
 /** Tests start each case with no refused devices through this seam. */
 export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 
+/** Between two looks at whether frames arrive for a picture that shows nothing. */
+const BLANK_LOOK_MS = 1_000
+
 /** Three of the nursery's repeats (WAITING_MS). */
 const CAPTURE_REPORT_LASTS_MS = 10_000
 
@@ -146,9 +149,45 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
 
   const pictureWatch = usePictureWatch(() => videoElement)
 
+  // WebKit's video element sometimes never shows a picture that does arrive, and
+  // playing it again changes nothing. Attaching the same stream again does. Only
+  // the video element is touched, which has no sound of its own.
+  const blank = (): boolean => Boolean(videoElement && videoTrack && (videoElement.readyState < 2 || !videoElement.videoWidth))
+  const attachPictureAgain = (): void => {
+    if (!videoElement || !videoTrack) return
+    const stream = videoElement.srcObject
+    videoElement.srcObject = null
+    if (stream) videoElement.srcObject = stream
+    else videoTrack.attach(videoElement)
+    void videoElement.play().catch(() => undefined)
+  }
+  // By itself once per track, so it can never go round and round.
+  let attachedAgain = false
+  let blankTimer: ReturnType<typeof setTimeout> | null = null
+  let blankLooks = 0
+  const lookAtBlank = async (before: number | null = null): Promise<void> => {
+    const mine = ++blankLooks
+    if (blankTimer) clearTimeout(blankTimer)
+    blankTimer = null
+    const still = (): boolean => mine === blankLooks && !disposed && !attachedAgain && pictureWanted() &&
+      ['missing', 'frozen'].includes(pictureWatch.picture.value) && blank()
+    if (!still()) return
+    const bytes = await source?.pictureBytes?.().catch(() => null) ?? null
+    if (!still()) return
+    if (before !== null && bytes !== null && bytes > before) {
+      attachedAgain = true
+      attachPictureAgain()
+      return
+    }
+    blankTimer = setTimeout(() => { void lookAtBlank(bytes) }, BLANK_LOOK_MS)
+  }
+  // Also ends the looks, when it moves or is gone.
+  watch(pictureWatch.picture, () => { void lookAtBlank() }, { flush: 'sync' })
+
   const attachTrack = (track: RoomTrack): void => {
     if (track.kind === 'video') {
       videoTrack = track
+      attachedAgain = false
       videoAvailable.value = true
       if (videoElement) videoTrack.attach(videoElement)
       pictureWatch.start()
@@ -775,6 +814,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (videoElement && videoTrack) void videoElement.play().catch(() => undefined)
   }
 
+  /** For "Try again", straight from the tap. */
+  const retryPicture = (): void => {
+    if (blank()) attachPictureAgain()
+    else resumePicture()
+  }
+
   const enableAudio = async (): Promise<void> => {
     resumePicture()
     if (nativeAudio) {
@@ -814,6 +859,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
   onBeforeUnmount(() => {
     disposed = true
+    if (blankTimer) clearTimeout(blankTimer)
     document.removeEventListener('visibilitychange', handleVisibility)
     window.removeEventListener('online', handleOnline)
     disconnect()
@@ -835,6 +881,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     /** Whether the picture on screen is moving; a track alone doesn't say so. */
     picture: pictureWatch.picture,
     resumePicture,
+    retryPicture,
     soundAvailable: readonly(soundAvailable),
     homeStreaming: readonly(homeStreaming),
     nativeAudio,
