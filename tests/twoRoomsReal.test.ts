@@ -878,6 +878,7 @@ describe('two rooms with real viewers', () => {
   // An iPad that nobody watches may be out of LiveKit on purpose, and comes when it is called.
   describe('a room whose iPad is asleep', () => {
     beforeEach(() => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
       api.list.mockImplementation(async () => ({
         familyName: '', homeNurseryId: 'maya', canManage: true,
         nurseries: [{ ...maya, online: true, capture: 'ready' }, { ...leo, online: true, asleep: true, capture: 'ready' }]
@@ -892,12 +893,12 @@ describe('two rooms with real viewers', () => {
       BlockedContext.last.allow()
       await pass(3_000)
       expect(page.text()).toContain('Live')
-      expect(page.text()).toContain('If the sound is lost, an alarm rings')
+      expect(page.text()).toContain('It can ring only while')
       await page.findAll('.nursery-switcher__room').find(room => room.text().startsWith('Leo'))!.trigger('click')
       for (let second = 0; second < 120; second += 5) {
         await pass(5_000)
         expect(page.text()).not.toMatch(/No sound|Nothing heard/)
-        expect(page.text()).not.toContain('an alarm rings')
+        expect(page.text()).not.toContain('It can ring only while')
       }
       expect(page.text()).toContain("Leo isn't answering")
       expect(home.ring).not.toHaveBeenCalled()
@@ -907,7 +908,7 @@ describe('two rooms with real viewers', () => {
       await arrive(page, 'Leo', page)
       await pass(3_000)
       expect(page.text()).toContain('Leo Live')
-      expect(page.text()).toContain('If the sound is lost, an alarm rings')
+      expect(page.text()).toContain('It can ring only while')
       expect(home.ring).not.toHaveBeenCalled()
     })
 
