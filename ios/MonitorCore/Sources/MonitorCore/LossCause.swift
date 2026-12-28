@@ -17,6 +17,9 @@ public enum LossCause: Equatable {
     static let missingAfter: TimeInterval = 15
     /// iOS may say that the network is gone some seconds after the sound went.
     static let networkDelay: TimeInterval = 5
+    /// Sound that comes and goes may have been heard a moment ago, so a network
+    /// that has just gone isn't what the alarm is about.
+    static let networkGoneAtLeast: TimeInterval = 15
 
     /// - Parameters:
     ///   - networkGoneFor: nil while this phone has a network.
@@ -30,7 +33,7 @@ public enum LossCause: Equatable {
         evidence: SoundEvidence, snapshot: ListeningSnapshot?, now: TimeInterval
     ) -> LossCause {
         if let networkGoneFor {
-            return networkGoneFor + networkDelay >= soundGoneFor ? .phone : .unclear
+            return networkGoneFor >= networkGoneAtLeast && networkGoneFor + networkDelay >= soundGoneFor ? .phone : .unclear
         }
         if let missingFor { return missingFor >= missingAfter ? .nursery : .unclear }
         guard let snapshot else { return .unclear }

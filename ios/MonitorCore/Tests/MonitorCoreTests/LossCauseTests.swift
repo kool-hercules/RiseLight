@@ -8,7 +8,7 @@ final class LossCauseTests: XCTestCase {
         var now: TimeInterval = 0
         var evidence = SoundEvidence()
         let timer = DropAlertTimer(threshold: 30)
-        var arrivalRestarts = PlayoutRestartPolicy()
+        var arrivalRestarts = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
         var playoutRestarts = PlayoutRestartPolicy()
         var received: UInt64 = 0
         var lastHeard: TimeInterval = 0
@@ -116,6 +116,27 @@ final class LossCauseTests: XCTestCase {
             night.run(2, network: false)
             night.run(20, connected: false)
         }, [.unclear])
+    }
+
+    /// The iPad's sound comes and goes, so it was heard only a moment before the
+    /// network went.
+    func testANetworkThatHasJustGoneIsNotThePhone() {
+        var alarm = Night()
+        let comeAndGo = { (night: inout Night) in
+            night.run(9, bytes: 0, level: -40)
+            night.run(1)
+        }
+        alarm.run(90)
+        while alarm.alarms.isEmpty { comeAndGo(&alarm) }
+        let at = Int(alarm.alarms[0]) - 90
+        for gone in 1 ... 4 {
+            XCTAssertEqual(night { night in
+                for second in 1 ... at {
+                    let isSound = second % 10 == 0
+                    night.run(1, bytes: isSound ? 5000 : 0, level: isSound ? -91 : -40, network: second <= at - gone)
+                }
+            }, [.unclear], "\(gone) s")
+        }
     }
 
     func testANurseryThatIsGoneOrMuted() {
