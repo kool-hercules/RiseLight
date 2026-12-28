@@ -7,11 +7,13 @@ import { checkConnection, getMediaToken, MonitorApiError } from '../utils/monito
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
+import { holdNursery } from '../utils/nurseryHere'
 import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, willAsk } from '../utils/capturePermission'
 import { useDirectStreams } from './useDirectStreams'
+import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 import { useNurseryIdentity } from './useNurseryIdentity'
@@ -946,6 +948,16 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     reconnectAttempt = 0
     if (settings.value.monitorEnabled) void connect()
   })
+
+  // No page on this device may ring while it is a nursery (useRoomAlarm.ts).
+  let letGo: (() => void) | null = null
+  watch(() => credentials.credential.value?.role === 'monitor', nursery => {
+    letGo?.()
+    letGo = nursery ? holdNursery() : null
+    // The iPhone app rings by itself, and has to know at once.
+    void useLostSoundRing().recheck().catch(() => undefined)
+  }, { immediate: true })
+  onBeforeUnmount(() => letGo?.())
 
   const flipCamera = async (): Promise<void> => {
     cameraFacing.value = cameraFacing.value === 'user' ? 'environment' : 'user'

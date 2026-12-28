@@ -20,6 +20,7 @@ import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
+import LostSoundRing from '../components/monitor/LostSoundRing.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -206,6 +207,9 @@ watch(() => keepScreenOn.value && !keepAwake?.supported && !wakeLock.held.value,
   else screenMaySleep.value = false
 }, { immediate: true })
 onBeforeUnmount(() => { if (sleepTimer) clearTimeout(sleepTimer) })
+/** Not once there is no room left to ring for: it would lie over what to do then. */
+const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.error.value !== viewer.accessRemovedMessage &&
+  (!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined))
 // Refused before (Low Power Mode, say), but perhaps not now.
 const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
 
@@ -513,7 +517,7 @@ onBeforeUnmount(() => {
     <template v-else-if="credentialRole === 'monitor'">
       <div class="monitor-card text-center">
         <h1 class="text-2xl font-semibold mb-3">This is the nursery device</h1>
-        <p class="text-white/70 mb-6">Watch from a different device or browser. On the same computer, use another browser or a private window.</p>
+        <p class="text-white/70 mb-6">Watch from a different device, such as your phone.</p>
         <NuxtLink to="/" class="control-button inline-block">Back to RiseLight</NuxtLink>
       </div>
     </template>
@@ -674,6 +678,7 @@ onBeforeUnmount(() => {
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
         <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { heard = value }" @blocked="value => { alarmBlocked = value }" />
+        <LostSoundRing v-if="ringOffered" :in-app="viewer.nativeAudio" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">

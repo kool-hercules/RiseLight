@@ -65,7 +65,8 @@ describe('night view on the parent screen', () => {
   it('is off by default and sits between Volume and Full screen', () => {
     const wrapper = mountPage()
     const labels = wrapper.findAll('footer button').map(button => button.text())
-    expect(labels).toEqual(['Mute', 'Volume: Louder', 'Night view: Off', 'Full screen'])
+    // Above them: whether this device rings.
+    expect(labels.slice(-4)).toEqual(['Mute', 'Volume: Louder', 'Night view: Off', 'Full screen'])
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('false')
     expect(wrapper.find('video.monitor-video').attributes('style') ?? '').not.toContain('filter')
     wrapper.unmount()
