@@ -7,6 +7,11 @@ import os
 import UIKit
 @preconcurrency import UserNotifications
 
+/// Whether iOS shows the parent RiseLight's notifications.
+enum NotificationAnswer: String {
+    case allowed, unanswered, off
+}
+
 /// Plays the nursery's audio on the parent iPhone, locked or not.
 ///
 /// The web view is frozen in the background, so everything that must keep
@@ -32,6 +37,7 @@ final class NurseryAudioController: NSObject {
     private nonisolated static let stoppedNotificationId = "riselight-monitor-stopped"
 
     private static let knownRoomsKey = "riselight-monitor-known-rooms"
+    private static let ringKey = "riselight-monitor-lost-sound-ring"
 
     /// Every change, for one room at a time.
     var onStatus: ((RoomStatus) -> Void)?
@@ -69,6 +75,15 @@ final class NurseryAudioController: NSObject {
     private let path = NWPathMonitor()
     private(set) var isNetworkAvailable = true
     private var alarmPlayer: AVAudioPlayer?
+    /// The parent's choice for this device, and whether it is a nursery.
+    private var ring = LostSoundRing(stored: UserDefaults.standard.data(forKey: NurseryAudioController.ringKey))
+    /// The nursery's own screen is open.
+    private var isCapturing = false
+    private var samplePlayer: AVAudioPlayer?
+    /// The alarm is meant to sound now.
+    private var isRinging = false
+    /// Whether warnings can reach the parent; nil until iOS has answered.
+    private var notifications: NotificationAnswer?
     private var silencePlayer: AVAudioPlayer?
     /// Decides when the Background sound setting suspends and resumes playback.
     private var policy = BackgroundPolicy()
@@ -288,6 +303,46 @@ final class NurseryAudioController: NSObject {
         rooms.forEach { $0.setBoost(gain) }
     }
 
+    /// The parent's choice on this device. Kept, so it needs no web view.
+    func setLostSoundRing(enabled: Bool, nursery: Bool) {
+        ring.isEnabled = enabled
+        ring.isNursery = nursery
+        UserDefaults.standard.set(ring.data, forKey: Self.ringKey)
+        if !enabled || nursery { samplePlayer?.stop() }
+        updateRing()
+        reportAll()
+    }
+
+    /// The alarm's beeps once, over the room's sound, for the parent who just
+    /// turned the ring on. False if none came: never on a nursery.
+    func playRingSample() -> Bool {
+        guard !ring.isNursery, !isCapturing, !interruption.isInterrupted else { return false }
+        if isRinging { return true }
+        // While listening the session is the monitor's already, and mixes.
+        if account == nil { AudioSessionMode.apply(.light) }
+        samplePlayer = try? AVAudioPlayer(data: ToneClip.alarm())
+        return samplePlayer?.play() ?? false
+    }
+
+    func setCapturing(_ capturing: Bool) {
+        isCapturing = capturing
+        if capturing { samplePlayer?.stop() }
+        updateRing()
+    }
+
+    /// With what is the same for every room.
+    func dictionary(for status: RoomStatus) -> [String: Any] {
+        var values = status.dictionary
+        values["lostSoundRing"] = ring.isEnabled
+        values["notifications"] = notifications?.rawValue
+        return values
+    }
+
+    /// Something changed that every room's status says.
+    private func reportAll() {
+        if rooms.isEmpty { onStatus?(idle) } else { rooms.forEach { onStatus?($0.status) } }
+    }
+
     private func setIdle(_ status: RoomStatus) {
         idle = status
         report(status)
@@ -439,6 +494,7 @@ final class NurseryAudioController: NSObject {
     /// engine plays every room, so all of them have to let go of it.
     private func ensureAudioRunning() {
         guard isRunning else { return }
+        updateRing()
         let now = ProcessInfo.processInfo.systemUptime
         // While a call has the session, don't fight it, but try now and then
         // (InterruptionTracker): it only reactivates once nothing more
@@ -454,7 +510,6 @@ final class NurseryAudioController: NSObject {
             return
         }
         if silencePlayer?.isPlaying == false { silencePlayer?.play() }
-        if isAlarming, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
         // Backs off on its own: rejoining cannot fix an engine that can't run,
         // and the drop alarm already tells the parent.
         if playoutRestarts.update(expected: rooms.contains(where: \.needsPlayout), running: playout.isRunning, now: now) {
@@ -490,30 +545,45 @@ final class NurseryAudioController: NSObject {
         silencePlayer?.play()
     }
 
-    /// One sound for every room: on while any of them is lost.
-    private var isAlarming: Bool { rooms.contains { $0.status.alerting } }
-
     private func startAlarm(for room: RoomMonitor) {
-        // First, so that audio which is slow to start can't hold it up.
         postAlert(
             id: notificationId(Self.dropNotificationId, for: room),
-            text: .lost(room: room.name, connected: room.status.state == .connected)
+            text: .lost(room: room.name, connected: room.status.state == .connected),
+            level: .active
         )
-        if alarmPlayer == nil {
-            alarmPlayer = try? AVAudioPlayer(data: ToneClip.alarm())
-            alarmPlayer?.numberOfLoops = -1
-        }
-        activatePlaybackSession()
-        if alarmPlayer?.isPlaying != true {
-            alarmPlayer?.currentTime = 0
-            alarmPlayer?.play()
-        }
+        updateRing()
     }
 
     /// This room's alarm is over; another's goes on.
     private func stopAlarm(for room: RoomMonitor) {
-        if !isAlarming { alarmPlayer?.stop() }
+        updateRing()
         removeNotifications([notificationId(Self.dropNotificationId, for: room)])
+    }
+
+    /// The only place that starts or stops the alarm's sound, one for every
+    /// room: on while any of them has been lost for long enough and this device
+    /// may ring. `resuming`: a call that stopped it is over.
+    private func updateRing(resuming: Bool = false) {
+        let mayRing = ring.rings(isCapturing: isCapturing)
+        let due = rooms.filter { mayRing && $0.isRingDue }
+        rooms.forEach { room in room.setRinging(!interruption.isInterrupted && due.contains { $0 === room }) }
+        guard !due.isEmpty else {
+            if isRinging { alarmPlayer?.stop() }
+            isRinging = false
+            return
+        }
+        // The call has the audio; `resumeAfterInterruption` comes back here.
+        guard !interruption.isInterrupted else { return }
+        if alarmPlayer == nil {
+            alarmPlayer = try? AVAudioPlayer(data: ToneClip.alarm())
+            alarmPlayer?.numberOfLoops = -1
+        }
+        if !isRinging {
+            isRinging = true
+            activatePlaybackSession()
+            alarmPlayer?.currentTime = 0
+        }
+        if resuming || alarmPlayer?.isPlaying != true { alarmPlayer?.play() }
     }
 
     /// Each room next to another has its own, so neither replaces nor removes the other's.
@@ -540,24 +610,50 @@ final class NurseryAudioController: NSObject {
     /// back), so the app can say so instead of the warnings going unseen on a
     /// locked phone at night.
     private func refreshNotificationPermission() {
-        let answered: @Sendable (Bool) -> Void = { [weak self] allowed in
-            Task { @MainActor in self?.notificationsAllowed(allowed) }
+        let answered: @Sendable (Bool, NotificationAnswer) -> Void = { [weak self] allowed, answer in
+            Task { @MainActor in self?.notificationsAllowed(allowed, answer) }
         }
         Self.notifications { center in
             center.getNotificationSettings { settings in
-                let allowed = settings.authorizationStatus != .denied
+                let isShown = settings.authorizationStatus != .denied
                     && settings.alertSetting != .disabled
                     && settings.lockScreenSetting != .disabled
-                    // .notSupported means the signed build lacks the Time Sensitive
-                    // entitlement, which no Settings switch fixes; release:ios
-                    // refuses to ship such a build.
-                    && settings.timeSensitiveSetting != .disabled
-                answered(allowed)
+                // .notSupported means the signed build lacks the Time Sensitive
+                // entitlement, which no Settings switch fixes; release:ios
+                // refuses to ship such a build. The warning about lost sound
+                // needs none, so it still comes without.
+                let allowed = isShown && settings.timeSensitiveSetting != .disabled
+                answered(allowed, settings.authorizationStatus == .notDetermined ? .unanswered : isShown ? .allowed : .off)
             }
         }
     }
 
-    private func notificationsAllowed(_ allowed: Bool) {
+    /// The parent wants the notifications: iOS's question while it is
+    /// unanswered, otherwise the app's page in Settings.
+    func allowNotifications() {
+        let answered: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.refreshNotificationPermission() }
+        }
+        Self.notifications { center in
+            center.getNotificationSettings { settings in
+                guard settings.authorizationStatus == .notDetermined else {
+                    Task { @MainActor in
+                        let page = if #available(iOS 16, *) { UIApplication.openNotificationSettingsURLString } else { UIApplication.openSettingsURLString }
+                        if let url = URL(string: page) { await UIApplication.shared.open(url) }
+                    }
+                    return
+                }
+                Self.notifications { center in
+                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in answered() }
+                }
+            }
+        }
+    }
+
+    private func notificationsAllowed(_ allowed: Bool, _ answer: NotificationAnswer) {
+        let changed = notifications != answer
+        notifications = answer
+        defer { if changed { reportAll() } }
         rooms.forEach { $0.setNotificationsAllowed(allowed) }
         var next = idle
         next.notificationsAllowed = allowed
@@ -566,14 +662,18 @@ final class NurseryAudioController: NSObject {
 
     /// Warnings about the monitor are time-sensitive: they break through Focus
     /// and Sleep, because a phone that stopped listening overnight is exactly
-    /// what the parent must not miss. `sound: false` is for news the parent
-    /// caused themselves. `after` nil delivers now.
-    private func postAlert(id: String, text: MonitorAlertText, after delay: TimeInterval? = nil, sound: Bool = true) {
+    /// what the parent must not miss. Lost sound is a normal one (`level`), so
+    /// the phone's own Silent and Focus settings decide; the ring is for more.
+    /// `sound: false` is for news the parent caused themselves; an iPad and a
+    /// nursery never make one. `after` nil delivers now.
+    private func postAlert(id: String, text: MonitorAlertText, after delay: TimeInterval? = nil, sound: Bool = true, level: UNNotificationInterruptionLevel = .timeSensitive) {
         let content = UNMutableNotificationContent()
         content.title = text.title
         content.body = text.body
-        content.sound = sound ? .default : nil
-        content.interruptionLevel = .timeSensitive
+        // The model, because an app made for iPhone calls itself one on an iPad.
+        let isPad = UIDevice.current.model.hasPrefix("iPad")
+        content.sound = sound && ring.notificationsSound(isPad: isPad, isCapturing: isCapturing) ? .default : nil
+        content.interruptionLevel = level
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         Self.outbox.post(id) { Self.service.add(request) }
@@ -640,9 +740,10 @@ final class NurseryAudioController: NSObject {
                 guard let self, self.isRunning else { return }
                 self.silencePlayer = nil
                 self.alarmPlayer = nil
+                self.isRinging = false
                 self.activatePlaybackSession()
                 self.startSilence()
-                self.rooms.filter(\.status.alerting).forEach(self.startAlarm)
+                self.updateRing()
                 self.rooms.forEach { $0.connect() }
             }
         })
@@ -683,7 +784,7 @@ final class NurseryAudioController: NSObject {
             break
         }
         startSilence()
-        if isAlarming, alarmPlayer?.isPlaying == false { alarmPlayer?.play() }
+        updateRing()
         playoutRestarts.allowRestartAfterRouteChange()
     }
 
@@ -699,7 +800,7 @@ final class NurseryAudioController: NSObject {
         interruption.ended()
         clearPausedNotification()
         startSilence()
-        if isAlarming { alarmPlayer?.play() }
+        updateRing(resuming: true)
         // WebRTC gets the policy's grace to restart its own engine; after that
         // a rejoin forces it, without waiting out earlier backoff.
         playoutRestarts.allowRestartNow()

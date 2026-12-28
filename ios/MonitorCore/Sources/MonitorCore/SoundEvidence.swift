@@ -27,7 +27,8 @@ public struct SoundEvidence: Equatable {
     /// that returns with the count it left with has delivered nothing.
     private var received: [String: UInt64] = [:]
     private var lastArrival: TimeInterval?
-    private var lastLiveSound: TimeInterval?
+    /// When it last arrived louder than digital silence, on this connection.
+    public private(set) var lastLiveSound: TimeInterval?
     /// Since when everything that arrived was decoded, and was digital silence.
     private var silentSince: TimeInterval?
 
