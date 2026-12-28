@@ -116,7 +116,7 @@ __attribute__((constructor)) static void follow(void) {
     Class center = UNUserNotificationCenter.class;
     SEL add = @selector(addNotificationRequest:withCompletionHandler:);
     replace(center, add, ^id(IMP original) { return (id)^(id self, UNNotificationRequest *request, id done) {
-        note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil)});
+        note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil), @"sound": @(request.content.sound != nil), @"level": @(request.content.interruptionLevel)});
         timed(@"add", ^{ ((void (*)(id, SEL, id, id))original)(self, add, request, done); });
     }; });
     SEL removal = @selector(removeDeliveredNotificationsWithIdentifiers:);
@@ -145,18 +145,24 @@ __attribute__((constructor)) static void follow(void) {
     for (NSString *name in @[@"play", @"stop"]) {
         SEL selector = NSSelectorFromString(name);
         replace(AVAudioPlayer.class, selector, ^id(IMP original) { return (id)^BOOL(AVAudioPlayer *self) {
-            if (self.duration > 1.1) { note(@{@"alarm": name}); siren = self; }
+            if (self.duration > 1.1) { note(@{@"alarm": name}); siren = self; self.meteringEnabled = YES; }
             return ((BOOL (*)(id, SEL))original)(self, selector);
         }; });
     }
-    // Asking it to play is not yet a sound: it sounds while its position moves.
+    // Asking it to play is not yet a sound: it sounds while its position moves and
+    // something loud was played in the last second (the clip pauses for half of one).
+    // Off at first: an app that died while it sounded can't have said so.
+    note(@{@"sounding": @NO});
     static dispatch_source_t listener;
     listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(listener, DISPATCH_TIME_NOW, 230 * NSEC_PER_MSEC, 0);
     dispatch_source_set_event_handler(listener, ^{
-        static NSTimeInterval position;
+        static NSTimeInterval position, loud;
         static BOOL sounding;
-        BOOL now = siren.isPlaying && siren.volume > 0 && siren.currentTime != position;
+        NSTimeInterval time = NSProcessInfo.processInfo.systemUptime;
+        [siren updateMeters];
+        if (siren.isPlaying && [siren averagePowerForChannel:0] > -40) loud = time;
+        BOOL now = siren.isPlaying && siren.volume > 0 && siren.currentTime != position && time - loud < 1.2;
         position = siren.currentTime;
         if (now != sounding) note(@{@"sounding": @(sounding = now)});
     });

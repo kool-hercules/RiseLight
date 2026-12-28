@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
@@ -53,6 +54,12 @@ const report = computed(() => props.rooms.map(room => ({
 })))
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
 const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
+/** One answer for the device, so any room that knows it will do. */
+const notifications = computed(() => {
+  const known = Object.values(heard).flatMap(room => room.notifications ?? [])
+  return known.find(answer => answer !== 'waiting') ?? known[0]
+})
+const { alertsNobody } = useLostSoundRing()
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
 /** iPhone app: false for a build that always rings, about which the page says what it always did. */
 const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
@@ -122,7 +129,7 @@ useNurseriesRefresh(() => props.credential)
     </div>
     <div class="two-rooms__controls">
       <!-- First, so it is seen before the night without scrolling. -->
-      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" />
+      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" :notifications="notifications" />
       <p v-if="alarms.includes('unable')" class="two-rooms__unable" role="alert">No alarm: this browser can’t ring one.</p>
       <button v-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
       <p v-else class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -134,7 +141,7 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
-      <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
+      <p v-if="notificationsOff && !(ringSetting && alertsNobody(notifications))" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
       <p v-if="nativeAudio" class="two-rooms__note">
         {{ backgroundSound
           ? ringSetting

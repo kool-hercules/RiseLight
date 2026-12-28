@@ -243,6 +243,14 @@ final class ListeningHealthTests: XCTestCase {
         XCTAssertFalse(snapshot(playout: false, interrupted: true, connected: false).isHearingNursery)
     }
 
+    /// So a loss from before a call isn't over because of the call.
+    func testOnlySoundThatArrivesProvesThatARoomIsBackDuringACall() {
+        XCTAssertFalse(snapshot(playout: false, interrupted: true, arriving: false, alive: false).provesSound)
+        XCTAssertFalse(snapshot(playout: false, interrupted: true, alive: false).provesSound)
+        XCTAssertFalse(snapshot(muted: true, playout: false, interrupted: true).provesSound)
+        XCTAssertTrue(snapshot(playout: false, interrupted: true).provesSound)
+    }
+
     /// A nursery that says it is sending must be heard, even on a first start;
     /// one that isn't there yet, or a call in the way, is waited for.
     func testExpectsSoundOnlyFromANurseryThatSaysItIsSending() {

@@ -24,10 +24,14 @@ setInterval(async () => {
     rooms: [...document.querySelectorAll('.room-tile')].map(tile => ({
       name: text(tile, '.room-tile__name'), status: text(tile, '.room-tile__status'), sound: text(tile, '.room-tile__sound'), alert: text(tile, '[role=alert]')
     })),
+    ring: document.querySelector('.lost-ring [role=switch]')?.ariaChecked ?? null,
+    nobody: text(document, '[data-testid=alerts-nobody]'),
     text: document.body?.innerText.slice(0, 1200) ?? ''
   })
   for (const { method, options } of await post('/commands', {})) {
     if (method === 'failKeychain') keychainFails = options
+    else if (method === 'ring') document.querySelector('.lost-ring [role=switch]')?.click()
+    else if (method === 'forget') localStorage.removeItem('riselight-lost-sound-ring-v1')
     else if (method === 'open') goTo(options)
     else if (method === 'link') Object.assign(document.createElement('a'), { href: options }).click()
     else if (method === 'frame') {
