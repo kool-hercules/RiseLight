@@ -48,7 +48,7 @@ export interface RoomSource {
   setPictureWanted(wanted: boolean): void
   /** Bytes of encoded sound received so far; null while no sound track is there. */
   soundBytes(): Promise<number | null>
-  /** The same for the picture. */
+  /** The same for the picture, whether or not it is shown. */
   pictureBytes?(): Promise<number | null>
   /** How loud the iPad says its microphone is, 0 being a dead one; null if it doesn't say. */
   microphoneLevel?(): number | null

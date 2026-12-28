@@ -178,6 +178,85 @@ describe('parent viewer on native iOS', () => {
     expect(track.attach).toHaveBeenLastCalledWith(next)
   })
 
+  describe('a picture that arrives but is not shown', () => {
+    // As WebKit's element behaves then: it plays, and has nothing to show.
+    const stuck = async ({ arrives = true, shows = false, cured = false } = {}) => {
+      vi.useFakeTimers()
+      onTestFinished(() => { vi.useRealTimers() })
+      const { viewer, wrapper } = mountViewer()
+      await viewer.connect()
+      const element = document.createElement('video')
+      const stream = {}
+      const state = { bytes: 0, frames: 0, shows, attached: [] as unknown[] }
+      let source: unknown = stream
+      Object.defineProperties(element, {
+        srcObject: { get: () => source, set: value => { source = value; state.attached.push(value); if (value && cured) state.shows = true } },
+        readyState: { get: () => state.shows ? 4 : 0 }, videoWidth: { get: () => state.shows ? 640 : 0 }, paused: { get: () => false },
+        getVideoPlaybackQuality: { value: () => ({ totalVideoFrames: state.shows ? state.frames += 5 : 0 }) },
+        play: { value: vi.fn(async () => undefined) }
+      })
+      viewer.setVideoElement(element)
+      const track = (): object => ({ kind: 'video', attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: arrives ? state.bytes += 100 : state.bytes }) })
+      const room = liveKit.FakeRoom.last!
+      room.emit('trackSubscribed', track())
+      return { viewer, wrapper, room, element, stream, state, track }
+    }
+
+    it('is attached again once by itself, and is Live only after 1.5 seconds of new frames', async () => {
+      const { viewer, room, stream, state } = await stuck({ cured: true })
+      await vi.advanceTimersByTimeAsync(4_500)
+      expect(state.attached).toEqual([])
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(state.attached).toEqual([null, stream])
+      // Frames since a second at most: not proof enough yet.
+      expect(viewer.picture.value).not.toBe('moving')
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(viewer.picture.value).toBe('moving')
+      expect(state.attached).toHaveLength(2)
+      expect(room.connect).toHaveBeenCalledTimes(1)
+      expect(room.disconnect).not.toHaveBeenCalled()
+      expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+    })
+
+    it('never goes round and round, but each tap on Try again attaches it', async () => {
+      const { viewer, stream, state } = await stuck()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(state.attached).toEqual([null, stream])
+      expect(viewer.picture.value).toBe('missing')
+      viewer.retryPicture()
+      viewer.retryPicture()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(state.attached).toHaveLength(6)
+      expect(viewer.picture.value).toBe('missing')
+    })
+
+    it('has another go for the next track only', async () => {
+      const { room, state, track } = await stuck()
+      await vi.advanceTimersByTimeAsync(20_000)
+      room.emit('trackSubscribed', track())
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(state.attached).toHaveLength(4)
+    })
+
+    it('is left alone while no frames arrive, while one is shown, and once the viewer is gone', async () => {
+      const silent = await stuck({ arrives: false })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(silent.state.attached).toEqual([])
+      const fine = await stuck({ shows: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fine.state.attached).toEqual([])
+      fine.viewer.retryPicture()
+      expect(fine.state.attached).toEqual([])
+      expect(fine.element.play).toHaveBeenCalled()
+      const left = await stuck()
+      await vi.advanceTimersByTimeAsync(5_200)
+      left.wrapper.unmount()
+      const before = left.state.attached.filter(Boolean).length
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(left.state.attached.filter(Boolean)).toHaveLength(before)
+    })
+  })
+
   it('drives mute through the native plugin and follows the muted state native reports', async () => {
     const { viewer } = mountViewer()
     await viewer.connect()

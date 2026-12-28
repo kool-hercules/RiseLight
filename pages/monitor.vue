@@ -687,7 +687,7 @@ onBeforeUnmount(() => {
               Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
             </button>
             <p v-if="screenMaySleep" class="monitor-hint monitor-hint--warning" role="status">This phone may turn its screen off by itself. The room is watched only while this page is open on your screen.</p>
-            <button v-if="pictureStuck" class="monitor-round-button monitor-round-button--primary" @click="viewer.resumePicture">Restart picture</button>
+            <button v-if="pictureStuck" class="monitor-round-button monitor-round-button--primary" @click="viewer.retryPicture">Restart picture</button>
             <button v-if="viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
             <button v-if="canSeeTwo" class="monitor-round-button" @click="seeTwo">{{ roomCount > 2 ? 'See two rooms' : 'See both rooms' }}</button>
             <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>

@@ -206,7 +206,7 @@ defineExpose({ enableAudio })
       <p>{{ noPicture.detail }}</p>
     </div>
     <div v-if="!gone" class="room-tile__notices">
-      <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.resumePicture">{{ stuckLabel }}. <u>Try again</u></button>
+      <button v-if="pictureStuck" class="room-tile__retry" :aria-label="`${name}: ${stuckLabel}. Try again`" @click="viewer.retryPicture">{{ stuckLabel }}. <u>Try again</u></button>
       <p v-if="warning" class="room-tile__warning" role="alert">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
       <p v-else-if="soundBack" class="room-tile__back" role="status">{{ name }}: sound is back after {{ soundBack }} s</p>
       <button v-if="alarm.ringing.value" class="room-tile__stop" @click="alarm.stop">Stop {{ name }} alarm</button>

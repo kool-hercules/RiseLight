@@ -488,6 +488,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       liveKit?.setPictureWanted(wanted)
     },
     microphoneLevel: () => playing === 'direct' ? link?.microphoneLevel() ?? null : null,
-    soundBytes: async () => await (playing === 'direct' ? link : liveKit)?.soundBytes() ?? null
+    soundBytes: async () => await (playing === 'direct' ? link : liveKit)?.soundBytes() ?? null,
+    pictureBytes: async () => await (playing === 'direct' ? link : liveKit)?.pictureBytes?.() ?? null
   }
 }

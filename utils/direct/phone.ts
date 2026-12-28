@@ -39,6 +39,7 @@ export interface DirectLink {
   /** Of the sound; with `pictureOnly`, of the picture or of the iPad's word that it sends none. */
   arrived(): Promise<Arrived | null>
   soundBytes(): Promise<number | null>
+  pictureBytes(): Promise<number | null>
   /** What the iPad last said of its microphone; null if it hasn't lately. */
   microphoneLevel(): number | null
   pictureChanged(): void
@@ -162,17 +163,20 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   timers.limit = setTimeout(() => end('unreachable'), LINK_LIMIT_MS)
   void start().catch(cause => end('unreachable', cause))
 
+  const bytesOf = async (receiver: RTCRtpReceiver | null): Promise<number | null> => {
+    if (!receiver || over) return null
+    for (const stat of (await receiver.getStats()).values()) if (stat.type === 'inbound-rtp') return stat.bytesReceived ?? 0
+    return null
+  }
+
   return {
     arrived: async () => {
       if (!options.pictureOnly) return arrivedOn(sound)
       const seen = await arrivedOn(picture)
       return seen && { packets: seen.packets + saysNone, samples: null }
     },
-    soundBytes: async () => {
-      if (!sound || over) return null
-      for (const stat of (await sound.getStats()).values()) if (stat.type === 'inbound-rtp') return stat.bytesReceived ?? 0
-      return null
-    },
+    soundBytes: () => bytesOf(sound),
+    pictureBytes: () => bytesOf(picture),
     microphoneLevel: () => said && performance.now() - said.at < LEVEL_HOLDS_MS ? said.level : null,
     pictureChanged: sayHere,
     close: () => close()

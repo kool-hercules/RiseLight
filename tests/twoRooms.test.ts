@@ -22,6 +22,7 @@ interface FakeViewer {
   videoAvailable: Ref<boolean>
   picture: Ref<string>
   resumePicture: ReturnType<typeof vi.fn>
+  retryPicture: ReturnType<typeof vi.fn>
   soundAvailable: Ref<boolean>
   nurseryUnavailable: Ref<boolean>
   nurseryCapture: Ref<string | null>
@@ -40,7 +41,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       id: nursery.id,
       state: ref('connected'), error: ref(null), audioBlocked: ref(false), videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
       nurseryUnavailable: ref(false), nurseryId: ref(nursery.id), nurseryName: ref(nursery.displayName), nurseryCapture: ref(null), accessRemovedMessage: 'refused',
-      picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(),
+      picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(), retryPicture: vi.fn(),
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
       nativeAudio: false, nativeAudioStopped: ref(false), nativeError: ref(null), nativeStatus: ref(null),
       connect: vi.fn(async () => undefined), setMuted: vi.fn(), setListenBoost: vi.fn(),
@@ -207,7 +208,9 @@ describe('two rooms on one screen', () => {
     expect(status(wrapper, 'Leo')).toBe('Live')
     await tile(wrapper, 'Maya').get('.room-tile__retry').trigger('click')
     await tile(wrapper, 'Maya').get('.room-tile__picture').trigger('click')
-    expect(viewer('maya').resumePicture).toHaveBeenCalledTimes(2)
+    expect(viewer('maya').retryPicture).toHaveBeenCalledTimes(1)
+    expect(viewer('maya').resumePicture).toHaveBeenCalledTimes(1)
+    expect(viewer('leo').retryPicture).not.toHaveBeenCalled()
     expect(viewer('leo').resumePicture).not.toHaveBeenCalled()
   })
 
