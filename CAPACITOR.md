@@ -368,7 +368,8 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `two-rooms-quiet 36` | Two silent rooms, half of the time in the background, then one is lost |
 | `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
 | `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
-| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and alarms on time, and the notification is there once the service is back. Needs `WEB` |
+| `no-notifications` | iOS's question about notifications is on the screen, unanswered, and then the parent has refused (made up: the question can't be tapped here): the alarm sounds on time |
+| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and the alarm sounds on time, and the notification is there once the service is back. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
 | `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
@@ -379,6 +380,12 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate
 WEB=.output/public node ios/alarm-check/run.mjs <App.app> two-rooms-page
 ```
+
+Each check first waits until iOS answers about notifications, up to ten minutes:
+for up to several minutes after a simulator started, new or restarted, it
+answers no app. The alarm's sound and its notification are checked apart. With
+`SHOTS` (a folder), it keeps its screenshots and `alarm-<check>-events.jsonl`
+there: every notification, call to the service and start or stop of the sound.
 
 `DTX=1` makes the nursery send like a build from before 2026-12-22. Run
 several at once with a different `PORT` and `SIMULATOR` (name) for each. Run
