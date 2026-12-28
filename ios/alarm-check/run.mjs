@@ -75,8 +75,11 @@ const calls = []
 const asked = (path, from = 0) => calls.filter(call => call.at >= from && call.path === path).length
 let joins = 0
 const joinsOf = { [ROOMS.first]: 0, [ROOMS.second]: 0 }
+/** Until iOS is ready for a check, the app gets nothing done here. */
+let preparing = true
 const server = createServer(async (request, response) => {
   response.setHeader('access-control-allow-origin', '*')
+  if (preparing) { response.writeHead(503); return response.end() }
   if (request.method === 'OPTIONS') { response.writeHead(204, { 'access-control-allow-headers': '*, authorization', 'access-control-allow-methods': '*' }); return response.end() }
   let body = ''
   for await (const chunk of request) body += chunk
@@ -176,7 +179,7 @@ const cutRoom = (room, cut) => cut ? writeFileSync(`${dropFlag}-udp-${portOf[roo
 const leaveHome = away => away ? writeFileSync(`${dropFlag}-home`, '') : rmSync(`${dropFlag}-home`, { force: true })
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
-const launch = () => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }) } })
+const launch = (extra = {}) => execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra } })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 const command = (method, options) => { commands.push({ method, options }) }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
@@ -205,7 +208,30 @@ const serviceNamed = name => {
   const found = processes.find(([, parent, ...command]) => parent === simulator && command.join(' ').includes(name))
   return found && Number(found[0])
 }
-const alarmSounds = () => events().findLast(event => event.alarm)?.alarm === 'play'
+/** Really heard: its position moves, not just that the app asked for it. */
+const alarmSounds = () => Boolean(events().findLast(event => 'sounding' in event)?.sounding)
+/** The call to iOS's notification service that has had no answer yet, and for how long. */
+const waitingForService = () => {
+  const last = events().findLast(event => event.asks || event.answered)
+  return last?.asks ? `${last.asks} unanswered for ${seconds(Date.now() - last.at)}` : 'the notification service answered everything'
+}
+/**
+ * For up to several minutes after a simulator started, new or not, iOS answers no app
+ * about notifications: SpringBoard's own start was seen waiting for its task scheduler. The
+ * alarm sounds meanwhile (`held-notifications`), but there is no notification to check.
+ */
+const notificationsReady = async () => {
+  const from = Date.now()
+  launch({ SIMCTL_CHILD_ALARM_CHECK_PROBE: '1' })
+  while (!events().some(event => event.ready)) {
+    if (Date.now() - from > 600_000) throw new Error(`iOS's notification service: ${waitingForService()}`)
+    await wait(500)
+  }
+  simctl('terminate', device, BUNDLE)
+  rmSync(`${dropFlag}-log`)
+  preparing = false
+  log(`iOS's notification service answered after ${seconds(Date.now() - from)}`)
+}
 const results = []
 // Leave no LiveKit server behind on the port when interrupted.
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { for (const undo of cleanup.reverse()) await undo(); process.exit(1) })
@@ -250,22 +276,20 @@ const heardSince = (room, from) => latest(room).heard && !roomStatuses[room].som
 const undisturbed = (what, room, from) => expect(`${what}: ${NAMES[room]} heard without a break`, heardSince(room, from),
   JSON.stringify(roomStatuses[room].filter(status => status.at > from).map(({ at, state, heard, alerting }) => ({ after: at - from, state, heard, alerting }))))
 const dropId = room => `riselight-monitor-drop-${room}`
-/** Exactly these rooms are said to be lost, each named, whether or not the app rings for it. */
+/** Exactly these rooms have a notification that they are lost, each named, whether or not the app rings for it. */
 const warnedOf = async (what, ...rooms) => {
   await wait(1000)
   const up = notifications()
   const drops = Object.keys(up).filter(id => id.startsWith('riselight-monitor-drop'))
   expect(`${what}: ${rooms.length ? `notification for ${rooms.map(room => NAMES[room]).join(' and ')}` : 'no notification'}`,
-    drops.length === rooms.length && rooms.every(room => up[dropId(room)]?.title === `${NAMES[room]}: monitor lost`), JSON.stringify(drops))
+    drops.length === rooms.length && rooms.every(room => up[dropId(room)]?.title === `${NAMES[room]}: monitor lost`),
+    `${JSON.stringify(drops.map(id => `${up[id].title} | ${up[id].body}`))}, ${waitingForService()}`)
 }
-/** Exactly these rooms have an alarm up, each named, and it sounds if there are any. */
+/** It sounds if any of these rooms is lost, and exactly these have a notification. */
 const alarmsUp = async (what, ...rooms) => {
   await wait(1000)
-  const up = notifications()
-  const drops = Object.keys(up).filter(id => id.startsWith('riselight-monitor-drop'))
-  const right = drops.length === rooms.length && rooms.every(room => up[dropId(room)]?.title === `${NAMES[room]}: monitor lost`)
-  expect(`${what}: ${rooms.length ? `alarm sounds, notification for ${rooms.map(room => NAMES[room]).join(' and ')}` : 'silent, no notification'}`,
-    right && alarmSounds() === rooms.length > 0, JSON.stringify(drops.map(id => `${up[id].title} | ${up[id].body}`)))
+  expect(`${what}: ${rooms.length ? 'the alarm sounds' : 'silent'}`, alarmSounds() === rooms.length > 0)
+  await warnedOf(what, ...rooms)
 }
 /** Alarms logged by the app, for when its web view is frozen. */
 const loggedAlarm = async (room, from, min, max, what) => {
@@ -844,8 +868,9 @@ const CHECKS = {
     screenshot('one')
     await nursery[FIRST].call('setSending', false)
     await wait(40_000)
+    expect('and its alarm sounds', alarmSounds())
     const drops = Object.keys(notifications()).filter(id => id.startsWith('riselight-monitor-drop'))
-    expect('and its alarm works', alarmSounds() && drops.join() === 'riselight-monitor-drop', drops.join())
+    expect('with its notification', drops.join() === 'riselight-monitor-drop', `${drops.join()}, ${waitingForService()}`)
   },
   // Nurseries whose camera fails go on with the sound alone.
   async 'sound-only'() {
@@ -915,7 +940,35 @@ const CHECKS = {
     expect('one room, its sound stops: alarm', alarmSounds() && Boolean(notifications()['riselight-monitor-drop']))
     await shows('and the words say so', page => /audio lost/i.test(page.text) && page.text.includes(lost), 5000)
   },
-  // iOS's notification service answers nothing, as it may for a minute after the
+  // The sound must not need the notification: first iOS's question about them is
+  // on the screen, unanswered, and then the parent has refused.
+  async 'no-notifications'() {
+    const nursery = await openNursery(FIRST)
+    const alarmWithout = async (what, allowed) => {
+      start(FIRST, NAMES[FIRST])
+      await hearing(`${what}: hears the nursery`)
+      await wait(8000)
+      expect(`${what}: the app knows`, latest().notificationsAllowed === allowed, `notificationsAllowed ${latest().notificationsAllowed}`)
+      await nursery.call('setSending', false)
+      const from = Date.now()
+      while (!alarmSounds() && Date.now() - from < GIVE_UP * 1000) await wait(100)
+      const took = (Date.now() - from) / 1000
+      expect(`${what}: the alarm sounds in 25 to 38 s`, alarmSounds() && took >= 25 && took <= 38, `after ${took.toFixed(1)} s`)
+      screenshot(allowed ? 'unanswered' : 'refused')
+      await nursery.call('setSending', true)
+    }
+    // Not refused, so nothing to warn about yet: the question itself is on the screen.
+    await alarmWithout('unanswered', true)
+    simctl('terminate', device, BUNDLE)
+    // Its web view may go on for a moment, and take a command meant for the next one.
+    await wait(3000)
+    statuses.length = 0
+    rmSync(`${dropFlag}-log`)
+    launch({ SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' })
+    await until(() => true, 60_000)
+    await alarmWithout('refused', false)
+  },
+  // iOS's notification service answers nothing, as it may for minutes after the
   // phone started, while the app is opened and the rooms are silent.
   async 'held-notifications'() {
     const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
@@ -929,7 +982,7 @@ const CHECKS = {
       for (const room of [FIRST, SECOND]) await nursery[room].call('setSending', false)
       hold(true)
       const seen = events().length
-      const plays = () => events().slice(seen).some(event => event.alarm === 'play')
+      const plays = () => events().slice(seen).some(event => event.sounding)
       pages.length = 0
       joins = 0
       launch()
@@ -1273,6 +1326,7 @@ const CHECKS = {
 const alarmLog = (last = Math.ceil((Date.now() - began) / 1000)) => simctl('spawn', device, 'log', 'show', '--last', `${last}s`, '--style', 'compact', '--predicate', 'subsystem == "com.riselight.app" AND eventMessage BEGINSWITH "Drop alarm"').split('\n').filter(line => line.includes('Drop alarm:')).join('\n')
 
 try {
+  await notificationsReady()
   launch()
   await CHECKS[check]()
   const logged = alarmLog()
@@ -1282,6 +1336,7 @@ try {
   results.push(false)
   log('FAIL', error.stack, JSON.stringify(latest()))
 } finally {
+  if (process.env.SHOTS && existsSync(`${dropFlag}-log`)) cpSync(`${dropFlag}-log`, join(process.env.SHOTS, `alarm-${check}-events.jsonl`))
   // Off first: the alarm plays on this Mac's speakers.
   command('stop', {})
   await wait(600)
