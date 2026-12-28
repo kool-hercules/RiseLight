@@ -38,9 +38,9 @@ native apps are an additional target that reuses 100% of it.
   runs, a "Nursery monitor stopped" notification is kept scheduled 90s out and
   pushed back every 20s (`StopWatchdog`): if iOS kills or suspends the app it
   fires, and stopping on purpose cancels it (a delivered one is taken down
-  once the parent is back in the app). All monitor warnings are
-  time-sensitive (`App.entitlements`), so Focus and Sleep don't hold them
-  back; the "paused" notice for leaving with Background sound off is silent,
+  once the parent is back in the app). All monitor warnings but the one about
+  lost sound are time-sensitive (`App.entitlements`), so Focus and Sleep don't
+  hold them back; the "paused" notice for leaving with Background sound off is silent,
   since the parent chose it. The end of an interruption always skips the
   restart backoff; a route change may skip it once per steady run.
   Every call to iOS's notification service goes through one queue of its own
@@ -63,10 +63,11 @@ native apps are an additional target that reuses 100% of it.
   nursery counts as heard only while its microphone is subscribed and unmuted,
   encoded audio arrived in the last 3s, some of it in the last 10s was louder
   than digital silence, and the playout engine runs (`ListeningSnapshot`,
-  `SoundEvidence`). After 30s without all of that it loops an alarm through the
-  playback session (audible on silent) and posts a notification, clearing when
-  sound returns: about 33s after audio stops arriving, about 41s after a
-  microphone goes dead. A silent room doesn't alarm, because a live microphone
+  `SoundEvidence`). After 30s without all of that it posts one normal
+  notification, taken down when sound returns: about 33s after audio stops
+  arriving, about 41s after a microphone goes dead. On an iPhone it has the
+  standard sound, so the phone's Silent and Focus settings decide; on an iPad
+  none. A silent room doesn't alarm, because a live microphone
   always has some noise (floor: -102 dBFS RMS as decoded; a dead one is at -106
   or below, noise like the quietest iPad measured at about -91). Decoded audio alone proves
   nothing: WebRTC makes it up when no packets come. The nursery sends nothing
@@ -79,7 +80,24 @@ native apps are an additional target that reuses 100% of it.
   growing pauses of up to 2 minutes. It doesn't while the server reports the
   nursery's own connection lost, during a call or with the nursery muted.
   Rejoining never stops the alarm; sound does. A call excuses missing sound until
-  it ends. Each alarm logs which part failed (Console app,
+  it ends.
+  **The ring is a choice of its own**, "Ring if the sound stays gone for 2
+  minutes", off until the parent turns it on for that device
+  (`MonitorAudio.setLostSoundRing({ enabled, nursery })`, kept by the app in
+  `LostSoundRing`, so it needs no web view). It loops an alarm through the
+  playback session (audible on silent, locked or not) once a room has been lost
+  for 2 minutes, counted from the last real sound (`SoundLoss`). Only 10s of
+  steady sound start that count again, so a second of it now and then, or a
+  reconnect, doesn't keep a lost room silent all night. The website counts the
+  same way (`utils/soundEvidence.ts`). A device set up as a nursery, or with
+  the nursery's screen open, never rings, and its notifications make no sound.
+  `NurseryAudioController.updateRing` is the only place that starts the sound,
+  and it never waits for a notification. The page can tell a build
+  without the setting, which always rings after 30s, by the missing
+  `lostSoundRing` in the status. `notifications` in the status says whether iOS
+  shows notifications, or hasn't had an answer to its question yet, and
+  `allowNotifications` asks it or opens Settings.
+  Each alarm logs which part failed (Console app,
   subsystem `com.riselight.app`). A nursery that isn't in the room and that this
   phone has never heard doesn't alarm; one that is there and says it is sending
   does, heard before or not, even if subscribing to it fails. Once heard, or chosen by the parent, it
@@ -118,7 +136,7 @@ native apps are an additional target that reuses 100% of it.
   shared, so a live room can't hide a dead one and a muted room is checked like
   a heard one. `NurseryAudioController` holds what there is one of: the audio
   session, calls, the network, WebRTC's playout engine (if it stops, every room
-  rejoins), the alarm's sound (on while any room is lost), the "monitor stopped"
+  rejoins), the ring (on while any room has been lost for 2 minutes), the "monitor stopped"
   timer and Background sound. Drop and removal notifications have an ID per room;
   warnings about the whole phone name every room. `stop`, `recheck` and
   `setMuted` take a `nurseryId` to mean one room, `statusChange` reports each room
@@ -274,6 +292,23 @@ and WebRTC DTLS-SRTP via LiveKit's bundled BoringSSL), not distributed in
 France, confirmed exempt by App Store Connect on 2026-12-21. Revisit before
 adding E2EE, proprietary crypto, or France distribution.
 
+Below, "the alarm" is the notification about 30s after the loss. Do the steps
+for the alarm with the ring off (nothing may ring), and once each with it on.
+
+- Ring on, phone locked, silent switch on: turn the nursery off. A notification
+  after about 30s, then the ring 2 minutes after the loss, until sound is back.
+- The same with a Sleep Focus on: no notification may show, and the ring comes.
+- Restart the phone, open RiseLight at once, lock it, turn the nursery off: the
+  ring comes on time.
+- Notifications allowed, ring off: restart the phone, unlock it, open the monitor
+  at once and time it. If "iOS hasn't said yet whether notifications are allowed"
+  shows after 10s, this phone has the delay simulators have; note when it goes
+  away. Restart again, turn the nursery off as soon as it is heard, and note when
+  the notification comes.
+- Refuse notifications (delete the app first): the ring comes on time.
+- On an iPad, and on a phone that is the nursery: the notification is silent,
+  and the nursery never rings.
+
 Release gate for the parent's locked audio (real iPhone; nursery in a browser
 on another device): 30 minutes locked with continuous audio and about 1s
 latency; 8 hours locked on the charger without false alarms; airplane mode for
@@ -343,8 +378,8 @@ but it plays through the Mac, so locked audio and calls need a real phone.
 
 `ios/alarm-check` runs the real app in a simulator of its own against a local
 LiveKit server for each room and made-up nurseries (`brew install livekit`, and `npx
-playwright install chromium`; a VPN on the Mac is fine). The alarm plays on the
-Mac's speakers for a second.
+playwright install chromium`; a VPN on the Mac is fine). The ring plays on the
+Mac's speakers.
 
 ```bash
 node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
@@ -361,20 +396,25 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `call` | The app is told of a phone call while nothing arrives: no alarm or rejoin until it ends, then both |
 | `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
 | `rules` | Mute, switching, naming, nursery mute, Background sound off, removal |
-| `two-rooms` | One of two dies, then the other; one returns; choosing what to hear; removal. Checks each room's alarm, the sound and the notifications, and that the live room is heard without a break |
+| `two-rooms` | One of two dies, then the other; one returns; choosing what to hear; removal. Checks each room's alarm and notifications, that nothing rings while that is off, and that the live room is heard without a break |
 | `two-rooms-changes` | Closing and opening one of two, a room that is off, back to one room. Checks that every room that ends is reported as stopped |
 | `two-rooms-shared` | What rooms share: the network, the audio engine (also while one room is reconnecting), calls |
 | `two-rooms-background` | Both alarms with the app in the background, and Background sound off |
 | `two-rooms-quiet 36` | Two silent rooms, half of the time in the background, then one is lost |
 | `two-rooms-page` | The real monitor page with two rooms, and leaving the family when the phone can't delete its secret. Needs `WEB`, below |
 | `sound-only` | The real page with nurseries whose camera failed or is blocked, one room and two: heard, the right words, no alarm until the sound stops too. Needs `WEB` |
-| `no-notifications` | iOS's question about notifications is on the screen, unanswered, and then the parent has refused (made up: the question can't be tapped here): the alarm sounds on time |
-| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and the alarm sounds on time, and the notification is there once the service is back. Needs `WEB` |
+| `ring` | The ring is off by default; turned on, off and on a nursery; sound back before 2 minutes; at 2 minutes with the app in the background. `DEVICE='<an iPad>'` with a new `SIMULATOR` checks that an iPad's notification is silent |
+| `ring-moments` | Moments of sound, and a dead microphone's silence on a new connection, don't start the 2 minutes again. The sample |
+| `ring-calls` | The app is told of calls with the ring on: it rings on right after one, and calls before the 2 minutes add only their own length |
+| `two-rooms-ring` | Each of two rooms rings on its own count |
+| `no-notifications` | iOS's question about notifications is on the screen, unanswered, and then the parent has refused (made up: the question can't be tapped here): the ring comes on time |
+| `ring-page` | The real page: with notifications unanswered or refused and the ring off, it says that nothing would alert anyone, and its switch turns the ring on, also after iOS cleared the page's storage. Needs `WEB` |
+| `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. With the ring off, the page says that nothing may alert anyone until iOS answers. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
 | `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
 
-`two-rooms-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
+`two-rooms-page`, `ring-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate
@@ -383,7 +423,9 @@ WEB=.output/public node ios/alarm-check/run.mjs <App.app> two-rooms-page
 
 Each check first waits until iOS answers about notifications, up to ten minutes:
 for up to several minutes after a simulator started, new or restarted, it
-answers no app. The alarm's sound and its notification are checked apart. With
+answers no app. "Notification for ..." means that the app asked iOS for it; only
+the `held-` checks read what iOS then shows. The ring counts as heard only while
+the app runs, the player's position moves and it is loud. With
 `SHOTS` (a folder), it keeps its screenshots and `alarm-<check>-events.jsonl`
 there: every notification, call to the service and start or stop of the sound.
 

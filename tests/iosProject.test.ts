@@ -98,20 +98,32 @@ describe('iOS time-sensitive notifications', () => {
     expect(project.match(/CODE_SIGN_ENTITLEMENTS = App\/App\.entitlements;/g)).toHaveLength(2)
   })
 
-  it('sends every monitor warning as time-sensitive, and the chosen pause without sound', () => {
+  it('sends every monitor warning but lost sound as time-sensitive, and the chosen pause without sound', () => {
     const controller = read('ios/App/App/NurseryAudioController.swift')
     // One place builds notification content, and it sets the level.
     expect(controller.match(/UNMutableNotificationContent\(\)/g)).toHaveLength(1)
     expect(read('ios/App/App/RoomMonitor.swift')).not.toContain('UNMutableNotificationContent')
-    expect(controller).toContain('content.interruptionLevel = .timeSensitive')
+    expect(controller).toContain('level: UNNotificationInterruptionLevel = .timeSensitive)')
+    expect(controller).toContain('content.interruptionLevel = level')
     // The whole call, up to the `)` that closes it on its own line.
     const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: (?:notificationId\\()?Self\\.${id}[\\s\\S]*?\\n\\s*\\)`))?.[0]
     for (const id of ['dropNotificationId', 'pausedNotificationId', 'removedNotificationId', 'stoppedNotificationId']) {
       expect(call(id), id).toBeTruthy()
       expect(call(id), id).not.toContain('sound: false')
     }
+    // Lost sound is a normal one: the phone's Silent and Focus settings decide.
+    expect(call('dropNotificationId')).toContain('level: .active')
+    for (const id of ['pausedNotificationId', 'removedNotificationId', 'stoppedNotificationId', 'suspendedNotificationId']) expect(call(id), id).not.toContain('level:')
     // Leaving with Background sound off was the parent's own choice.
     expect(call('suspendedNotificationId')).toContain('sound: false')
+  })
+
+  it('starts the ring in one place only, whatever becomes of the notifications', () => {
+    const controller = read('ios/App/App/NurseryAudioController.swift')
+    expect(controller.match(/alarmPlayer\?\.play\(\)/g)).toHaveLength(1)
+    const ring = controller.match(/func updateRing\([\s\S]*?\n {4}\}\n/)?.[0]
+    expect(ring).toContain('alarmPlayer?.play()')
+    expect(ring).not.toMatch(/notif/i)
   })
 })
 

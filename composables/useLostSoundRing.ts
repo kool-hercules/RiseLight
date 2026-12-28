@@ -1,7 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import { holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { noteRingNewsTold, readRingChoice, storeRingChoice, wasToldRingNews } from '../utils/lostSoundRing'
-import { MonitorAudio, usesNativeMonitorAudio } from '../utils/nativeMonitorAudio'
+import { MonitorAudio, usesNativeMonitorAudio, type NotificationsHere } from '../utils/nativeMonitorAudio'
 import { isNurseryHere } from '../utils/nurseryHere'
 import { ringOnce } from '../utils/roomAlarm'
 import { isStoredAsNursery } from './useMonitorCredential'
@@ -41,6 +41,12 @@ const tellApp = async (): Promise<void> => {
   // Unknown yet: the app keeps what it was told before.
   if (stored === null && !ring.value && !nursery.value) return
   try {
+    // iOS may clear the web view's storage, and the app still knows: that must
+    // not turn the ring off, unless it was chosen here meanwhile.
+    if (stored === 'none' && !choice && (await MonitorAudio.getStatus()).lostSoundRing && !choice) {
+      ring.value = true
+      if (storeRingChoice(true)) stored = 'on'
+    }
     await MonitorAudio.setLostSoundRing({ enabled: ring.value, nursery: nursery.value })
   } catch {
     // An older build.
@@ -57,7 +63,7 @@ const recheck = async (): Promise<void> => {
   if (`${ring.value}${nursery.value}` !== before) void tellApp()
 }
 
-/** Three beeps, once, so the parent knows this browser lets them through. Call it from a tap. */
+/** The beeps once, so the parent knows this browser lets them through. Call it from a tap. */
 const playSample = async (current: number): Promise<void> => {
   const wanted = (): boolean => current === choice && quiet.value === null
   if (usesNativeMonitorAudio()) {
@@ -85,6 +91,10 @@ const playSample = async (current: number): Promise<void> => {
   }
 }
 
+/** iPhone app: a lost sound would neither notify nor ring, as far as is known. Older builds always ring. */
+const alertsNobody = (notifications: NotificationsHere | undefined): boolean =>
+  quiet.value === 'off' && notifications !== undefined && notifications !== 'allowed'
+
 /** Whether this device rings for a lost sound: one answer for every room, and the page around them. */
 export const useLostSoundRing = () => {
   read()
@@ -92,6 +102,7 @@ export const useLostSoundRing = () => {
   return {
     ring: readonly(ring),
     quiet,
+    alertsNobody,
     kept: readonly(kept),
     sample: readonly(sample),
     /** It used to ring by itself here, and nobody has seen yet that it doesn't. */

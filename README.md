@@ -211,8 +211,8 @@ A family can have several nurseries, each with its own device:
   not; after 30 seconds without sound it is outlined in red with its name. A room
   with no picture says why: it needs permission, its camera failed, or it is off
   and when it was last seen. In a browser each room also has the page's ring,
-  below, and only while the page is open. In the iPhone app each room has the
-  drop alarm and a notification with its name, with the phone locked too. The
+  below, and only while the page is open. In the iPhone app each room has
+  its own notification, and its own 2 minutes before the ring, with the phone locked too. The
   Android app doesn't offer this, because nothing there would watch the rooms
   with the screen off (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
 - **What "Live" means.** New frames are arriving, the microphone was really
@@ -228,7 +228,7 @@ A family can have several nurseries, each with its own device:
   iPhone app sends a notification. A browser page can't notify, and says that
   beforehand. Nothing rings unless someone turned on **Ring if the sound stays
   gone for 2 minutes** on that device. It is off by default, and turning it on
-  plays three beeps, so they know the browser lets them through.
+  plays the beeps once, so they know that they can hear them.
 - **The ring in a browser** works on the home Wi-Fi and on LiveKit, muted or
   not. On LiveKit it needs the room's sound to have been there once, so a room
   that is off when the page opens doesn't ring. It can ring only while the page
@@ -314,9 +314,12 @@ monitoring should use the native iOS app.
 
 On the iOS app the parent's nursery audio plays natively, so it keeps going
 with the phone locked and mixes with other apps (a YouTube video or music no
-longer interrupts it), and an alarm sounds (even on silent) with a notification
+longer interrupts it), and sends a notification
 if the nursery, the connection or just the sound is gone for 30 seconds (about
-40 if the nursery's microphone goes dead). A quiet room doesn't set it off. That includes opening
+40 if the nursery's microphone goes dead). The phone's Silent and Focus settings
+decide whether that is heard; on an iPad it is silent. "Ring if the sound stays
+gone for 2 minutes" is off until a parent turns it on for that device: then it
+rings, even on silent. A nursery never does. A quiet room sets neither off. That includes opening
 the app while a nursery it has played before is off. The monitor has a
 **Background sound** toggle (default on): on keeps playing when you leave the
 app or lock your phone; off plays only while RiseLight is open and resumes when
