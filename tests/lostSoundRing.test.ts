@@ -57,6 +57,19 @@ it('shows what was chosen each time the page is opened', async () => {
 })
 
 describe('in the iPhone app', () => {
+  it('says that a Focus can hide the notification, while the ring is off', async () => {
+    app.native = true
+    const view = await open(true)
+    await view.setProps({ notifications: 'allowed' })
+    expect(view.text()).toContain('Sleep or another Focus can hide the notification. If you’ll be asleep, turn the ring on.')
+    await view.get('[role=switch]').trigger('click')
+    expect(view.text()).not.toContain('Focus')
+    await view.get('[role=switch]').trigger('click')
+    expect(view.text()).toContain('Focus')
+    await view.setProps({ notifications: 'off' })
+    expect(view.text()).toContain('Nothing would alert you')
+    expect(view.text()).not.toContain('Focus')
+  })
   it.each(['unanswered', 'off'] as const)('says that nothing would alert anyone with notifications %s, and offers both fixes', async notifications => {
     app.native = true
     const view = await open(true)
