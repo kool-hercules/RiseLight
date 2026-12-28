@@ -14,6 +14,11 @@ private struct Home {
     var liveKitTakes: TimeInterval = 1.5
     var isLineOpen = true
     var isDecoding = true
+    /// A link that brings nothing ends by itself, as the real one does.
+    var linksGiveUp = false
+    /// How long direct has been there without playing, in all, since it last did.
+    private var unused: TimeInterval = 0
+    private(set) var longestUnused: TimeInterval = 0
 
     var actions: [(at: TimeInterval, action: HomePath.Action)] = []
     private var directSince: TimeInterval?
@@ -51,13 +56,37 @@ private struct Home {
                 packets += 12
                 if isDecoding { samples += 12_000 }
             }
+            if linksGiveUp, packets == 0, let since = directSince, now - since >= HomePath.linkLimit {
+                directSince = nil
+                take(path.linkEnded(.failed, now: now))
+            }
             let hasLiveKit = hasJoined && path.isLiveKitInUse
             take(path.look(direct: directSince == nil ? nil : .init(packets: packets, samples: isDecoding ? samples : nil), liveKit: hasLiveKit ? bytes : nil, isLineOpen: isLineOpen, now: now))
+            if path.playing == .direct { unused = 0 } else if directUp { unused += 0.25 }
+            longestUnused = max(longestUnused, unused)
+        }
+    }
+
+    /// Direct is gone for `off` and there for `on`, over and over.
+    mutating func comeAndGo(on: TimeInterval, off: TimeInterval, lasting: TimeInterval) {
+        linksGiveUp = true
+        run(30)
+        forget()
+        let end = now + lasting
+        while now < end {
+            directUp = false
+            run(off)
+            directUp = true
+            run(on)
         }
     }
 
     func times(_ action: HomePath.Action) -> Int { actions.filter { $0.action == action }.count }
-    mutating func forget() { actions = [] }
+    mutating func forget() {
+        actions = []
+        unused = 0
+        longestUnused = 0
+    }
 }
 
 final class HomePathTests: XCTestCase {
@@ -279,6 +308,29 @@ final class HomePathTests: XCTestCase {
             XCTAssertEqual(home.path.playing, .direct)
             XCTAssertFalse(home.path.isLiveKitInUse)
         }
+    }
+
+    func testDirectIsUsedSoonAfterEachReturnWhileLiveKitIsSilent() {
+        for (on, off) in [(30.0, 10.0), (3, 10)] {
+            var home = Home()
+            home.isLiveKitSilent = true
+            home.start()
+            home.comeAndGo(on: on, off: off, lasting: 60 * 60)
+            let what = "\(on) s on, \(off) s off: \(home.longestUnused) s unused, \(home.times(.joinLiveKit)) joins, \(home.times(.openDirect)) tries"
+            XCTAssertLessThan(home.longestUnused, 5, what)
+            XCTAssertLessThan(home.times(.joinLiveKit), 6, what)
+            // A few tries for each gap, not a stream of them.
+            XCTAssertLessThan(Double(home.times(.openDirect)), 2 * 60 * 60 / (on + off), what)
+        }
+    }
+
+    func testAWorkingLiveKitIsKeptWhileDirectComesAndGoes() {
+        var home = Home()
+        home.start()
+        home.comeAndGo(on: 30, off: 10, lasting: 60 * 60)
+        XCTAssertLessThan(home.times(.joinLiveKit), 6)
+        XCTAssertLessThan(home.times(.openDirect), 20)
+        XCTAssertEqual(home.path.playing, .liveKit)
     }
 
     func testAnIPadThatCantStreamDirectlyIsNotWaitedFor() {

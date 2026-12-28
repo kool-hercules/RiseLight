@@ -332,6 +332,10 @@ public struct HomePath {
             play(.direct, now)
         }
 
+        // LiveKit is joined and brings nothing, so direct is all there is: once it has
+        // been back, the next gap starts with a short wait again, trusted or not.
+        if isDirectFresh, hasWaited, !isLiveKitFresh { retryIn = Self.firstRetry }
+
         if isRejoining, playing == .liveKit, liveKit == .joined, isLiveKitFresh || hasWaited { play(.liveKit, now) }
 
         if let leaveAt = leaveOtherAt, now >= leaveAt {
