@@ -207,6 +207,9 @@ watch(() => keepScreenOn.value && !keepAwake?.supported && !wakeLock.held.value,
   else screenMaySleep.value = false
 }, { immediate: true })
 onBeforeUnmount(() => { if (sleepTimer) clearTimeout(sleepTimer) })
+/** Not once there is no room left to ring for: it would lie over what to do then. */
+const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.error.value !== viewer.accessRemovedMessage &&
+  (!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined))
 // Refused before (Low Power Mode, say), but perhaps not now.
 const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
 
@@ -675,7 +678,7 @@ onBeforeUnmount(() => {
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
         <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { heard = value }" @blocked="value => { alarmBlocked = value }" />
-        <LostSoundRing v-if="!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined" :in-app="viewer.nativeAudio" />
+        <LostSoundRing v-if="ringOffered" :in-app="viewer.nativeAudio" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
