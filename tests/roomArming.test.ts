@@ -6,7 +6,7 @@ import { nextTick, ref } from 'vue'
 // Whether a room on the home Wi-Fi has its alarm, and says Live only for real
 // sound: on its own (the page), and as one of two (RoomTile).
 
-const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, nativeAudio: false, native: null as unknown as { value: unknown }, sound: null as unknown as { value: boolean }, blocked: null as unknown as { value: boolean }, muted: null as unknown as { value: boolean }, enableAudio: null as unknown as () => Promise<void>, bytes: 0, peak: 0.1 as number | null, arriving: true }))
+const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, nativeAudio: false, native: null as unknown as { value: unknown }, video: null as unknown as { value: boolean }, sound: null as unknown as { value: boolean }, blocked: null as unknown as { value: boolean }, muted: null as unknown as { value: boolean }, enableAudio: null as unknown as () => Promise<void>, bytes: 0, peak: 0.1 as number | null, arriving: true }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
 vi.mock('../composables/useMonitorViewer', () => ({
@@ -16,7 +16,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
       credentialReady: ref(true), nurseryId: ref('m'), nurseryName: ref('Maya'), severalNurseries: ref(false),
       nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: room.muted,
-      audioBlocked: room.blocked, nurseryCapture: room.capture, videoAvailable: ref(true), soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
+      audioBlocked: room.blocked, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
       nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed', listenBoost: ref('louder'),
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
@@ -61,8 +61,9 @@ beforeEach(() => {
   Context.ringing = 0
   Context.allowed = true
   room.nativeAudio = false
-  room.native = ref(null)
   room.sound = ref(true)
+  room.video = ref(true)
+  room.native = ref(null)
   room.blocked = ref(false)
   room.muted = ref(false)
   room.enableAudio = vi.fn(async () => { room.blocked.value = false })
@@ -341,6 +342,85 @@ describe('while this phone plays nothing', () => {
     }
     await pass(6_000)
     expect(view.text()).toContain('Maya needs someone to tap Allow')
+  })
+})
+
+describe('the line at the top, for a room that sends no picture', () => {
+  it.each([['the home Wi-Fi', true], ['LiveKit', false]])('says it is heard only while it is, on %s', async (_, home) => {
+    room.video.value = false
+    room.arriving = false
+    const view = page()
+    await play(home)
+    await pass(3_000)
+    expect(view.text()).toContain('waiting for nursery camera')
+    room.arriving = true
+    await pass(5_000)
+    expect(view.text()).toContain('Sound only, no picture')
+    expect(view.text()).not.toContain('waiting for nursery camera')
+    room.muted.value = true
+    await nextTick()
+    expect(view.text()).toContain('Muted, no picture')
+    room.arriving = false
+    await pass(6_000)
+    expect(view.text()).not.toMatch(/Sound only|Muted, no picture/)
+    room.arriving = true
+    room.muted.value = false
+    room.video.value = true
+    await pass(5_000)
+    expect(view.text()).toContain('Live')
+    expect(view.text()).not.toContain('no picture')
+  })
+
+  it('doesn\'t call a silent microphone or a blocked speaker sound', async () => {
+    room.video.value = false
+    const view = page()
+    await play(false)
+    await pass(5_000)
+    room.blocked.value = true
+    await nextTick()
+    expect(view.text()).not.toContain('Sound only')
+    room.blocked.value = false
+    room.peak = 0
+    await pass(60_000)
+    expect(view.text()).not.toContain('Sound only')
+  })
+
+  it.each([
+    ['hears this room', { nurseryPresent: true, nurseryId: 'm' }, true],
+    ['is from before it named its room', { nurseryPresent: true }, true],
+    ['hears nobody there', { nurseryPresent: false, nurseryId: 'm' }, false],
+    ['still plays another room', { nurseryPresent: true, nurseryId: 'other' }, false],
+    ['sounds its alarm', { nurseryPresent: true, nurseryId: 'm', alerting: true }, false]
+  ])('in the iPhone app, when its native sound %s', async (_, native, heard) => {
+    room.nativeAudio = true
+    room.video.value = false
+    room.native.value = { state: 'connected', muted: false, alerting: false, accessRemoved: false, ...native }
+    const view = page()
+    await play(false)
+    await pass(1_000)
+    expect(view.text().includes('Sound only, no picture')).toBe(heard)
+    expect(view.text().includes('waiting for nursery camera')).toBe(!heard)
+  })
+})
+
+describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s, while Allow waits for an answer on its iPad', (_, show) => {
+  it.each([
+    ['nothing arrives', () => { room.arriving = false }],
+    ['its microphone gives only zeros', () => { room.peak = 0 }]
+  ])('says so, not only that %s', async (_, lose) => {
+    const view = show()
+    await play(false)
+    await pass(5_000)
+    lose()
+    await pass(20_000)
+    expect(view.text()).not.toContain('tap Allow')
+    room.capture.value = 'ask'
+    await pass(6_000)
+    expect(view.text()).toMatch(/needs someone to tap Allow/i)
+    // The ring doesn't wait for the answer.
+    await pass(110_000)
+    expect(Context.ringing).toBe(1)
+    expect(view.text()).toMatch(/no sound/i)
   })
 })
 

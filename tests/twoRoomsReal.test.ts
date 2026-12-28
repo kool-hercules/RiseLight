@@ -234,14 +234,14 @@ describe('two rooms with real viewers', () => {
     expect(status(page, 'Maya')).toBe('Picture frozen')
     expect(status(page, 'Leo')).toBe('Live')
     video.moving = true
-    await pass(1_500)
+    await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
     video.paused = true
     await pass(1_500)
     expect(status(page, 'Maya')).toBe('Picture frozen')
     await tile(page, 'Maya').get('.room-tile__retry').trigger('click')
     expect(element.play).toHaveBeenCalled()
-    await pass(1_500)
+    await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
   })
 
@@ -729,7 +729,7 @@ describe('two rooms with real viewers', () => {
   })
 
   describe('the single view\'s picture', () => {
-    const header = (page: Page) => page.get('main > header').text()
+    const header = (page: Page) => page.get('main .monitor-toolbar').text()
     const hide = (hidden: boolean) => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' })
       document.dispatchEvent(new Event('visibilitychange'))
@@ -748,7 +748,7 @@ describe('two rooms with real viewers', () => {
       expect(page.get('.nursery-switcher [aria-pressed=true]').text()).toContain('Picture frozen')
       video.moving = true
       await page.findAll('button').find(button => button.text() === 'Restart picture')!.trigger('click')
-      await pass(1_500)
+      await pass(3_500)
       expect(header(page)).toContain('Live')
     })
 

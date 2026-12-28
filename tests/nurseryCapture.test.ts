@@ -902,6 +902,51 @@ describe('the nursery with direct streaming on', () => {
       }
     })
 
+    it.each([['zeros', undefined], ['zeros', true], ['muted', undefined], ['muted', true]] as const)('opens it after Try, however late somebody taps Allow, with the picture on meanwhile (%s, home Wi-Fi: %s)', async (how, direct) => {
+      const { publisher } = await start('prompt', direct)
+      const microphone = liveKit.module.createLocalAudioTrack
+      const works = microphone.getMockImplementation()!
+      let allow = (): void => undefined
+      microphone.mockImplementation(async options => {
+        await new Promise<void>(resolve => { allow = resolve })
+        microphone.mockImplementation(works)
+        return works(options)
+      })
+      try {
+        if (how === 'zeros') silent.now = true
+        else for (const track of hardware.opened.find(({ kind }) => kind === 'audio')!.tracks) { (track as { muted: boolean }).muted = true; (track as EventTarget).dispatchEvent(new Event('mute')) }
+        await vi.advanceTimersByTimeAsync(61_000)
+        expect(publisher.failed.value).toBe(true)
+        const old = hardware.opened.find(({ kind }) => kind === 'audio')!
+        void publisher.allowCapture()
+        await vi.advanceTimersByTimeAsync(25_000)
+        expect(hardware.on()).toEqual(['audio', 'video'])
+        expect(old.tracks.size).toBeGreaterThan(0)
+        expect(publisher.asking.value).toBe(true)
+        // The parents hear what it waits for.
+        expect(directPhone.tell).toHaveBeenLastCalledWith('ask')
+        // Also once another phone has joined, which starts nothing that works.
+        const room = liveKit.FakeRoom.last
+        room.remoteParticipants.set('11111111-2222-4333-8444-555555555555:video', {})
+        room.emit('join')
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(publisher.viewerCount.value).toBe(2)
+        expect(publisher.asking.value).toBe(true)
+        expect(directPhone.tell).toHaveBeenLastCalledWith('ask')
+        silent.now = false
+        // The old one stays dead: what works now is a new one.
+        allow()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(old.tracks.size).toBe(0)
+        expect(publisher.asking.value).toBe(false)
+        expect(publisher.failed.value).toBe(false)
+        expect(hardware.on()).toEqual(['audio', 'video'])
+        expect(hardware.opened.filter(({ kind }) => kind === 'video')).toHaveLength(1)
+      } finally {
+        microphone.mockImplementation(works)
+      }
+    })
+
     it('opens the microphone again while the camera is still busy', async () => {
       const { publisher, opens } = await start('granted')
       const camera = hardware.opened.find(({ kind }) => kind === 'video')!
