@@ -49,6 +49,11 @@ In a container WebKit plays the tones too low and not cleanly, which the lab all
 for. Its page can also hang for good, seen once under heavy load, blocked inside the
 browser itself. The lab then says that the page has stopped answering.
 
+In WebKit about one phone reload in 17 leaves a room heard but without its picture,
+also on the page from before iPads could leave LiveKit. The picture arrives and is decoded, but the video
+element doesn't show it. "Sound only, no picture" on the pictures of a failed step
+means that.
+
 **Not covered here:** direct streaming in WebKit, which hides its address in a
 container. The iPhone app, with its notification at 30 s: `ios/alarm-check` (see
 `CAPACITOR.md`). Whatever only real devices show: `docs/phase-1-device-test.html`.
