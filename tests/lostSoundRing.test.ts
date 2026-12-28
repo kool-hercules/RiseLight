@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The setting itself, each time as a page that was just opened.
 
-const app = vi.hoisted(() => ({ native: false, told: [] as unknown[], old: false, beeps: 0 }))
+const app = vi.hoisted(() => ({ native: false, told: [] as unknown[], old: false, beeps: 0, asked: 0 }))
 vi.mock('../utils/nativeMonitorAudio', async original => ({
   ...await original<typeof import('../utils/nativeMonitorAudio')>(),
   usesNativeMonitorAudio: () => app.native,
   MonitorAudio: {
     setLostSoundRing: async (options: unknown) => { if (app.old) throw new Error('not implemented'); app.told.push(options) },
+    allowNotifications: async () => { app.asked++ },
     playRingSample: async () => { app.beeps++; return { played: true } }
   }
 }))
@@ -20,7 +21,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetModules()
   localStorage.clear()
-  Object.assign(app, { native: false, told: [], old: false, beeps: 0 })
+  Object.assign(app, { native: false, told: [], old: false, beeps: 0, asked: 0 })
 })
 const open = async (inApp = false) => {
   const view = mount((await import('../components/monitor/LostSoundRing.vue')).default, { props: { inApp } })
@@ -55,6 +56,31 @@ it('shows what was chosen each time the page is opened', async () => {
 })
 
 describe('in the iPhone app', () => {
+  it.each(['unanswered', 'off'] as const)('says that nothing would alert anyone with notifications %s, and offers both fixes', async notifications => {
+    app.native = true
+    const view = await open(true)
+    const warning = () => view.find('[data-testid=alerts-nobody]')
+    expect(warning().exists()).toBe(false)
+    await view.setProps({ notifications })
+    expect(warning().text()).toContain('Nothing would alert you')
+    await warning().get('button').trigger('click')
+    expect(app.asked).toBe(1)
+    await view.setProps({ notifications: 'allowed' })
+    expect(warning().exists()).toBe(false)
+    await view.setProps({ notifications })
+    await view.get('[role=switch]').trigger('click')
+    expect(warning().exists()).toBe(false)
+    await view.get('[role=switch]').trigger('click')
+    expect(warning().exists()).toBe(true)
+  })
+  it('doesn’t say it on a nursery, which never alerts anyone', async () => {
+    app.native = true
+    localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ ...VIEWER, role: 'monitor' }))
+    const view = await open(true)
+    await view.setProps({ notifications: 'off' })
+    await vi.waitFor(() => expect(view.text()).toContain('this device is a nursery'))
+    expect(view.find('[data-testid=alerts-nobody]').exists()).toBe(false)
+  })
   it('hands the choice to the app, which plays the beeps', async () => {
     app.native = true
     const view = await open(true)

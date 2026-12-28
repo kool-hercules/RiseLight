@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
@@ -53,6 +54,9 @@ const report = computed(() => props.rooms.map(room => ({
 })))
 const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
 const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
+/** One answer for the device, so any room that knows it will do. */
+const notifications = computed(() => Object.values(heard).find(room => room.notifications)?.notifications)
+const { alertsNobody } = useLostSoundRing()
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
 /** iPhone app: false for a build that always rings, about which the page says what it always did. */
 const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
@@ -130,8 +134,8 @@ useNurseriesRefresh(() => props.credential)
         <button @click="single">One room</button>
         <slot />
       </div>
-      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" />
-      <p v-if="notificationsOff" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
+      <LostSoundRing v-if="!nativeAudio || ringSetting" :in-app="nativeAudio" :notifications="notifications" />
+      <p v-if="notificationsOff && !(ringSetting && alertsNobody(notifications))" class="two-rooms__note" role="status"><strong>{{ NOTIFICATIONS_OFF }}</strong></p>
       <p v-if="nativeAudio" class="two-rooms__note">
         {{ backgroundSound
           ? ringSetting

@@ -1,7 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import { holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { noteRingNewsTold, readRingChoice, storeRingChoice, wasToldRingNews } from '../utils/lostSoundRing'
-import { MonitorAudio, usesNativeMonitorAudio } from '../utils/nativeMonitorAudio'
+import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import { isNurseryHere } from '../utils/nurseryHere'
 import { ringOnce } from '../utils/roomAlarm'
 import { isStoredAsNursery } from './useMonitorCredential'
@@ -85,6 +85,10 @@ const playSample = async (current: number): Promise<void> => {
   }
 }
 
+/** iPhone app: a lost sound would neither notify nor ring. Unknown, as in older builds, is no reason to warn. */
+const alertsNobody = (notifications: NativeMonitorAudioStatus['notifications']): boolean =>
+  quiet.value === 'off' && (notifications === 'unanswered' || notifications === 'off')
+
 /** Whether this device rings for a lost sound: one answer for every room, and the page around them. */
 export const useLostSoundRing = () => {
   read()
@@ -92,6 +96,7 @@ export const useLostSoundRing = () => {
   return {
     ring: readonly(ring),
     quiet,
+    alertsNobody,
     kept: readonly(kept),
     sample: readonly(sample),
     /** It used to ring by itself here, and nobody has seen yet that it doesn't. */
