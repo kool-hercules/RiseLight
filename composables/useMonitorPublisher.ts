@@ -12,6 +12,7 @@ import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, willAsk } from '../utils/capturePermission'
 import { useDirectStreams } from './useDirectStreams'
+import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 import { useNurseryIdentity } from './useNurseryIdentity'
@@ -893,6 +894,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => credentials.credential.value?.role === 'monitor', nursery => {
     letGo?.()
     letGo = nursery ? holdNursery() : null
+    // The iPhone app rings by itself, and has to know at once.
+    void useLostSoundRing().recheck().catch(() => undefined)
   }, { immediate: true })
   onBeforeUnmount(() => letGo?.())
 

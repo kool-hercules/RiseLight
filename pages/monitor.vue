@@ -20,7 +20,7 @@ import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { NOTIFICATIONS_OFF } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
-import AlarmHere from '../components/monitor/AlarmHere.vue'
+import LostSoundRing from '../components/monitor/LostSoundRing.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -675,7 +675,7 @@ onBeforeUnmount(() => {
 
       <footer v-if="!twoRooms.rooms.value" class="monitor-toolbar monitor-toolbar--bottom">
         <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { heard = value }" @blocked="value => { alarmBlocked = value }" />
-        <AlarmHere v-if="!viewer.nativeAudio" />
+        <LostSoundRing v-if="!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined" :in-app="viewer.nativeAudio" />
         <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
         <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">

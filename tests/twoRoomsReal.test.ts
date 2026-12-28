@@ -695,11 +695,22 @@ describe('two rooms with real viewers', () => {
 
       it.each([['one room', openPage], ['two rooms', openTwo]])('which a browser does itself, with %s', async (_, open) => {
         platform.name = 'web'
+        localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
         const page = await open()
-        await pass(60_000)
+        await pass(130_000)
         expect(home.open).toHaveBeenCalled()
         expect(page.text()).toMatch(browserAlarm)
       })
+    })
+
+    it('claims no alarm of its own for a build where ringing is a setting, and offers the switch', async () => {
+      const page = await openBoth()
+      expect(page.find('[role=switch]').exists()).toBe(false)
+      for (const id of ['maya', 'leo']) native.emit(about(id, { lostSoundRing: false }))
+      await pass(100)
+      expect(page.text()).not.toContain('its own alarm')
+      expect(page.findAll('[role=switch]')).toHaveLength(1)
+      expect(page.text()).not.toContain('can’t notify you')
     })
 
     it('says what Background sound does for both, and when notifications are off', async () => {

@@ -80,7 +80,7 @@ watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBl
   if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!held || !chosen)))) alarmOn.value = true
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
-const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, ended, place: props.place })
+const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, ended, place: props.place })
 const alarmReport = computed(() => !alarmOn.value || ended.value || alarm.quiet.value ? 'off' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
@@ -113,8 +113,9 @@ const soundLabel = computed(() => {
   return checked.value ? 'Sound on' : 'Playing'
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value
+const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
+watch([playing, checked, blocked, stopped, gone, notificationsOff, alarmReport, ringSetting], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })

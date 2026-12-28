@@ -1,22 +1,25 @@
 import { onBeforeUnmount, readonly, ref, watch } from 'vue'
 import { holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { createAlarmRule, GRACE_MS, ring } from '../utils/roomAlarm'
-import { useAlarmHere } from './useAlarmHere'
+import { RING_AFTER_MS } from '../utils/soundEvidence'
+import { useLostSoundRing } from './useLostSoundRing'
 
 const LOOK_EVERY_MS = 1_000
 
 /**
- * One room's audible alarm. It plays through the context the rooms are heard
+ * One room's audible alarm, for a loss that lasts 2 minutes. It plays through the context the rooms are heard
  * through, so the tap that turns sound on unlocks it, but past every volume and
  * mute. Only an open page can ring: nothing here works once it is closed or the
  * device sleeps. Does nothing at all until `on`, and never makes a sound where
- * none may ring (useAlarmHere.ts).
+ * nobody turned it on, or on a nursery (useLostSoundRing.ts).
  */
 export const useRoomAlarm = (room: {
   /** Once on, it should stay on for as long as the room is watched. */
   on: Readonly<{ value: boolean }>
-  /** Since when nothing has been heard (useRoomWatch). */
+  /** Since when nothing has been heard, once that is told (useRoomWatch). */
   lostSince: Readonly<{ value: unknown }>
+  /** Since when the room has been lost, moments of sound left out (useRoomWatch). */
+  goneSince: Readonly<{ value: number | null }>
   /** The family ended this phone's view of the room, which the page explains: no reason to start ringing. */
   ended: Readonly<{ value: boolean }>
   /** Which room on screen: 0 or 1. */
@@ -29,7 +32,7 @@ export const useRoomAlarm = (room: {
   const unable = ref(false)
   /** It was turned on by a sound track that came late: the sound itself takes a moment longer. */
   const settling = ref(false)
-  const here = useAlarmHere()
+  const here = useLostSoundRing()
   const holder = {}
   let context: AudioContext | null = null
   let silence: (() => void) | null = null
@@ -37,6 +40,8 @@ export const useRoomAlarm = (room: {
   let timer: ReturnType<typeof setInterval> | null = null
   let began = 0
   let asking = false
+  /** The loss the parent has stopped the alarm for: it doesn't ring again before steady sound has ended that one. */
+  let stoppedFor: number | null = null
 
   const sync = (): void => {
     if (here.quiet.value) ringing.value = false
@@ -67,7 +72,11 @@ export const useRoomAlarm = (room: {
   }
   const look = (): void => {
     if (!room.lostSince.value || Date.now() - began >= GRACE_MS) settling.value = false
-    ringing.value = rule.look(Boolean(room.lostSince.value) && !settling.value && (!room.ended.value || ringing.value), Date.now())
+    const now = Date.now()
+    const since = room.goneSince.value
+    // Never counted from before this alarm was on: a first sound that comes late is no loss.
+    const lost = since !== null && since !== stoppedFor && now - Math.max(since, began) >= RING_AFTER_MS
+    ringing.value = rule.look(lost && (!room.ended.value || ringing.value), now)
     // A call may have taken the sound away and given it back.
     sync()
     if (ringing.value) unlock()
@@ -105,12 +114,12 @@ export const useRoomAlarm = (room: {
     ringing: readonly(ringing),
     blocked: readonly(blocked),
     unable: readonly(unable),
-    /** None may ring on this device, whatever happens. */
+    /** Why this device doesn't ring, whatever happens; null where it does. */
     quiet: here.quiet,
     settling: readonly(settling),
     unlock,
     stop: (): void => {
-      rule.stop()
+      stoppedFor = room.goneSince.value
       ringing.value = false
       sync()
     }

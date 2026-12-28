@@ -6,7 +6,7 @@ import { nextTick, ref } from 'vue'
 // Whether a room on the home Wi-Fi has its alarm, and says Live only for real
 // sound: on its own (the page), and as one of two (RoomTile).
 
-const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, nativeAudio: false, sound: null as unknown as { value: boolean }, blocked: null as unknown as { value: boolean }, muted: null as unknown as { value: boolean }, enableAudio: null as unknown as () => Promise<void>, bytes: 0, peak: 0.1 as number | null, arriving: true }))
+const room = vi.hoisted(() => ({ home: null as unknown as { value: boolean }, state: null as unknown as { value: string }, capture: null as unknown as { value: string | null }, nativeAudio: false, native: null as unknown as { value: unknown }, sound: null as unknown as { value: boolean }, blocked: null as unknown as { value: boolean }, muted: null as unknown as { value: boolean }, enableAudio: null as unknown as () => Promise<void>, bytes: 0, peak: 0.1 as number | null, arriving: true }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
 vi.mock('../composables/useMonitorViewer', () => ({
@@ -17,7 +17,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       credentialReady: ref(true), nurseryId: ref('m'), nurseryName: ref('Maya'), severalNurseries: ref(false),
       nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: room.muted,
       audioBlocked: room.blocked, nurseryCapture: room.capture, videoAvailable: ref(true), soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
-      nativeAudio: room.nativeAudio, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
+      nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed', listenBoost: ref('louder'),
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
       setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: () => room.enableAudio(), setListenBoost: nothing(),
@@ -61,11 +61,14 @@ beforeEach(() => {
   Context.ringing = 0
   Context.allowed = true
   room.nativeAudio = false
+  room.native = ref(null)
   room.sound = ref(true)
   room.blocked = ref(false)
   room.muted = ref(false)
   room.enableAudio = vi.fn(async () => { room.blocked.value = false })
   localStorage.clear()
+  // As someone who turned the ring on; what the page is like without is below.
+  localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
   room.home = ref(false)
   room.state = ref('connecting')
   room.capture = ref(null)
@@ -99,13 +102,15 @@ it('lists the losses with their times, also after the page is opened again', asy
 })
 
 describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s', (_, show) => {
-  it.each([['the home Wi-Fi', true], ['LiveKit', false]])('has an alarm that rings after half a minute without sound, on %s', async (_, home) => {
+  it.each([['the home Wi-Fi', true], ['LiveKit', false]])('rings after 2 minutes without sound, on %s', async (_, home) => {
     const view = show()
     await play(home)
     await pass(5_000)
     expect(view.text()).toContain('Live')
     room.arriving = false
-    await pass(25_000)
+    await pass(35_000)
+    expect(view.text()).toMatch(/no sound (from Maya )?since/i)
+    await pass(80_000)
     expect(Context.ringing).toBe(0)
     await pass(12_000)
     expect(Context.ringing).toBe(1)
@@ -127,7 +132,9 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(Context.ringing).toBe(0)
     // The parent turned it on, and still nothing comes.
     room.blocked.value = false
-    await pass(40_000)
+    await pass(115_000)
+    expect(Context.ringing).toBe(0)
+    await pass(10_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -141,6 +148,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
       if (second === 15) expect(view.text()).toContain('Microphone is silent')
       if (second === 15) expect(view.text()).toMatch(/no sound/i)
     }
+    await pass(80_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -177,7 +185,7 @@ it.each([['on its own', page, false], ['as one of two', tile, false], ['on its o
   await play(home)
   await pass(5_000)
   room.arriving = false
-  await pass(120_000)
+  await pass(200_000)
   expect(Context.ringing).toBe(0)
 })
 
@@ -241,7 +249,7 @@ describe('while this phone plays nothing', () => {
     expect(over(view).exists()).toBe(false)
     expect(view.get('header').text()).toContain('Live')
     room.arriving = false
-    await pass(40_000)
+    await pass(125_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -270,7 +278,7 @@ describe('while this phone plays nothing', () => {
     await pass(1_000)
     expect(over(view).exists()).toBe(false)
     room.arriving = false
-    await pass(40_000)
+    await pass(125_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -281,7 +289,7 @@ describe('while this phone plays nothing', () => {
     await play(false)
     await pass(3_000)
     room.arriving = false
-    await pass(40_000)
+    await pass(125_000)
     expect(Context.ringing).toBe(1)
   })
 
@@ -336,63 +344,79 @@ describe('while this phone plays nothing', () => {
   })
 })
 
-describe.each([['on its own', page], ['with its alarm in a tile', tile]] as const)('an iPad that watches a room %s', (_, show) => {
-  afterEach(() => { vi.restoreAllMocks() })
+describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s where nobody turned the ring on', (_, show) => {
   it('shows that the sound is gone, but does not ring', async () => {
-    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X)')
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { audioSession: { type: 'auto' } }))
+    localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
     const view = show()
     await play(true)
     await pass(5_000)
     room.arriving = false
-    await pass(120_000)
+    await pass(300_000)
     expect(view.text()).toMatch(/no sound/i)
     expect(view.text()).not.toMatch(/Stop .*alarm/)
     expect(Context.ringing).toBe(0)
   })
 })
 
-describe('what the watching page says of its alarm', () => {
-  afterEach(() => { vi.restoreAllMocks() })
-  const onIpad = () => { vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X)') }
+describe('what the watching page says of its ring', () => {
+  const ringBox = (view: ReturnType<typeof page>) => view.get('[data-testid=lost-sound-ring]')
+  const off = () => localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
 
-  it('says that an iPad won\'t ring, with a switch that is off and remembered', async () => {
-    onIpad()
+  it('says that it can\'t notify, with the switch right there, and only the switch once that is on', async () => {
+    off()
     const view = page()
     await play(true)
     await pass(2_000)
-    const here = view.get('[data-testid=alarm-here]')
-    expect(here.text()).toContain('This iPad won’t ring')
-    expect(view.text()).not.toContain('an alarm rings')
-    const toggle = here.get('[role=switch]')
+    expect(ringBox(view).text()).toContain('can’t notify you')
+    expect(view.text()).not.toContain('It can ring only while')
+    const toggle = view.get('[role=switch]')
     expect(toggle.attributes('aria-checked')).toBe('false')
     await toggle.trigger('click')
-    expect(here.text()).toContain('This iPad rings')
-    expect(localStorage.getItem('riselight-ring-on-ipad-v1')).toBe('on')
-    await here.get('[role=switch]').trigger('click')
-    expect(localStorage.getItem('riselight-ring-on-ipad-v1')).toBeNull()
+    await pass(3_000)
+    expect(ringBox(view).text()).toContain('Did you hear three beeps?')
+    expect(ringBox(view).text()).not.toContain('can’t notify you')
+    expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('on')
+    expect(view.text()).toContain('It can ring only while')
+    await view.get('[role=switch]').trigger('click')
+    expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('off')
   })
 
-  it('offers no switch once another tab has made the iPad a nursery', async () => {
-    onIpad()
+  it('says nothing about a ring that can\'t sound while it is off', async () => {
+    off()
+    Context.allowed = false
+    const view = page()
+    await play(true)
+    await pass(5_000)
+    expect(view.text()).not.toMatch(/alarm can’t ring|No alarm/)
+    await view.get('[role=switch]').trigger('click')
+    await pass(3_000)
+    expect(ringBox(view).text()).toContain('couldn’t play')
+    expect(view.text()).toContain('the alarm can’t ring')
+  })
+
+  it('offers no switch once another tab has made this device a nursery', async () => {
     const view = page()
     await play(true)
     await pass(2_000)
     localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ deviceId: 'n', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Maya' }))
     await pass(6_000)
-    expect(view.get('[data-testid=alarm-here]').text()).toContain('this device is a nursery')
+    expect(ringBox(view).text()).toContain('this device is a nursery')
     expect(view.find('[role=switch]').exists()).toBe(false)
     localStorage.clear()
     await pass(6_000)
     expect(view.text()).not.toContain('this device is a nursery')
   })
 
-  it('says nothing new on a phone', async () => {
+  it('shows the switch in the iPhone app only for a build that has the setting', async () => {
+    room.nativeAudio = true
     const view = page()
-    await play(true)
+    await play(false)
     await pass(2_000)
-    expect(view.find('[data-testid=alarm-here]').exists()).toBe(false)
-    expect(view.text()).toContain('an alarm rings')
+    expect(view.find('[data-testid=lost-sound-ring]').exists()).toBe(false)
+    room.native.value = { state: 'connected', lostSoundRing: false }
+    await nextTick()
+    expect(view.find('[role=switch]').exists()).toBe(true)
+    expect(view.text()).not.toContain('can’t notify you')
   })
 
   it('neither rings nor says that nothing is heard while a late first sound arrives', async () => {
