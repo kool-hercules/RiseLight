@@ -52,8 +52,13 @@ vi.mock('../utils/monitorApi', async original => ({
 import Monitor from '../pages/monitor.vue'
 
 const mountPage = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+const openPage = async () => {
+  const wrapper = mountPage()
+  await wrapper.get('button[aria-label="More"]').trigger('click')
+  return wrapper
+}
 const toggleOf = (wrapper: ReturnType<typeof mountPage>) =>
-  wrapper.findAll('footer button').find(button => button.text().startsWith('Background sound'))
+  wrapper.findAll('button').find(button => button.text().startsWith('Background sound'))
 
 describe('Background sound toggle on the monitor page', () => {
   beforeEach(() => {
@@ -62,24 +67,24 @@ describe('Background sound toggle on the monitor page', () => {
     backgroundSound.value = true
   })
 
-  it('shows only on native iOS, with its explanation', () => {
-    const native = mountPage()
+  it('shows only on native iOS, with its explanation', async () => {
+    const native = await openPage()
     expect(toggleOf(native)).toBeTruthy()
-    expect(native.find('footer').text()).toContain('keeps playing when you leave the app or lock your phone, alongside other apps')
-    expect(native.find('footer').text()).toContain('plays only while RiseLight is open')
+    expect(native.text()).toContain('keeps playing when you leave the app or lock your phone, alongside other apps')
+    expect(native.text()).toContain('plays only while RiseLight is open')
     native.unmount()
 
     viewer.native = false
-    const web = mountPage()
+    const web = await openPage()
     expect(toggleOf(web)).toBeUndefined()
-    expect(web.find('footer').text()).not.toContain('Background sound')
+    expect(web.text()).not.toContain('Background sound')
     web.unmount()
   })
 
   it('reads On and pressed when enabled, and flips it on click', async () => {
-    const wrapper = mountPage()
+    const wrapper = await openPage()
     const toggle = toggleOf(wrapper)!
-    expect(toggle.text()).toBe('Background sound: On')
+    expect(toggle.text()).toBe('Background sound On')
     expect(toggle.attributes('aria-pressed')).toBe('true')
     await toggle.trigger('click')
     expect(setBackgroundSound).toHaveBeenCalledWith(false)
@@ -88,9 +93,9 @@ describe('Background sound toggle on the monitor page', () => {
 
   it('reads Off and not pressed when disabled, and turns it on at click', async () => {
     backgroundSound.value = false
-    const wrapper = mountPage()
+    const wrapper = await openPage()
     const toggle = toggleOf(wrapper)!
-    expect(toggle.text()).toBe('Background sound: Off')
+    expect(toggle.text()).toBe('Background sound Off')
     expect(toggle.attributes('aria-pressed')).toBe('false')
     await toggle.trigger('click')
     expect(setBackgroundSound).toHaveBeenCalledWith(true)

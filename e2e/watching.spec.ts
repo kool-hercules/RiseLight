@@ -1,0 +1,155 @@
+import { expect, test, type Page } from './fixtures'
+import { BLUE, change, GREEN, openWatching, type Scene } from './watching/open'
+
+// The real watching page in every state a parent can meet (see watching/viewer.ts
+// for what stands in), on phones upright and on their side, also small ones, with
+// larger letters and long names. Nothing that says a loss may go unheard is ever
+// covered, cut off or out of sight.
+
+const PHONES = [
+  // What Safari leaves of an iPhone 390 points wide.
+  { width: 390, height: 664 }, { width: 844, height: 340 },
+  { width: 320, height: 568 }, { width: 568, height: 320 }
+]
+const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone']
+
+/** Everything a parent must not miss, whenever it is on the page. */
+const VITAL = '.room-alarm, .room-alarm__stop, .room-alarm__unable, .monitor-audio-notice, [data-testid=room-alert], .room-tile__stop, [data-testid=ring-line], [data-testid=ring-news], [data-testid=screen-may-sleep], [data-testid=tap-to-listen]'
+
+/** What of it can't be read, and why. */
+const hidden = (page: Page, vital = VITAL): Promise<string[]> => page.evaluate(vital => [...document.querySelectorAll(vital)].flatMap(element => {
+  const box = element.getBoundingClientRect()
+  if (!box.width || !box.height) return []
+  const name = element.textContent!.trim().replace(/\s+/g, ' ')
+  if (box.top < -1 || box.left < -1 || box.bottom > innerHeight + 1 || box.right > innerWidth + 1) return [`out of sight: ${name}`]
+  const words = document.createRange()
+  words.selectNodeContents(element)
+  return [...words.getClientRects()].some(({ left, right, top, bottom, width, height }) => width > 2 && height > 2 &&
+    [[left + 2, top + 2], [right - 2, bottom - 2], [(left + right) / 2, (top + bottom) / 2]].some(([x, y]) => {
+      const there = document.elementFromPoint(x!, y!)
+      return !there || !(element.contains(there) || there.contains(element))
+    })) ? [`covered: ${name}`] : []
+}), vital)
+const seen = async (page: Page, ...texts: (string | RegExp)[]): Promise<void> => {
+  for (const text of texts) await expect(page.getByText(text).first()).toBeInViewport({ ratio: 1 })
+  expect(await hidden(page)).toEqual([])
+}
+const live = (page: Page) => page.getByText('Live', { exact: true })
+const lose = { state: 'reconnecting', arriving: false }
+
+test.use({ hasTouch: true })
+
+for (const viewport of PHONES) {
+  for (const letters of [1, 1.4]) {
+    for (const both of [false, true]) {
+      const what = `${viewport.width}x${viewport.height}, ${both ? 'both rooms' : 'one room'}${letters > 1 ? ', larger letters and long names' : ''}`
+      const scene: Scene = { both, letters, names: letters > 1 ? LONG : undefined }
+      const name = scene.names?.[0] ?? 'Blue room'
+      test.describe(what, () => {
+        test.use({ viewport })
+
+        test('says what a parent has to know before the night', async ({ page }) => {
+          await openWatching(page, { ...scene, news: true, sleepy: true, facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
+          await seen(page, both ? 'Tap to listen to both rooms' : 'Tap to listen', 'This screen may turn off, and the sound with it.', 'New: a lost sound no longer rings by itself', 'Ring off. No alert while the phone is locked')
+          await expect(live(page)).toHaveCount(0)
+          await expect(page.getByText('Picture only, no sound yet')).toHaveCount(both ? 2 : 1)
+          // A tap anywhere will do.
+          await page.getByTestId('room-name').first().click()
+          await expect(live(page)).toHaveCount(both ? 2 : 1)
+          await expect(page.getByTestId('tap-to-listen')).toHaveCount(0)
+          await seen(page, 'This screen may turn off, and the sound with it.')
+          await page.getByTestId('ring-news').click()
+          await expect(page.getByRole('dialog', { name: 'If the sound is lost' })).toContainText('can’t warn you while the phone is locked')
+          await page.getByRole('button', { name: 'Done' }).click()
+          await expect(page.getByTestId('ring-news')).toHaveCount(0)
+          await seen(page, 'Ring off. No alert while the phone is locked')
+        })
+
+        for (const ring of ['off', 'on'] as const) {
+          test(`shows a loss from its first second, with the ring ${ring}`, async ({ page }) => {
+            await openWatching(page, { ...scene, ring })
+            await page.getByTestId('room-name').first().click()
+            await page.getByTestId('room-name').first().click()
+            await page.clock.runFor(4_000)
+            await expect(live(page)).toHaveCount(both ? 2 : 1)
+            await change(page, BLUE, lose)
+            await page.clock.runFor(1_000)
+            await seen(page, `No sound from ${name}`)
+            await expect(live(page)).toHaveCount(both ? 1 : 0)
+            await page.clock.runFor(31_000)
+            await seen(page, `No sound from ${name} since 10:07 PM`, /Sound was lost once/)
+            const stop = page.getByRole('button', { name: /^Stop .*alarm$/ })
+            await expect(stop).toHaveCount(0)
+            // Whatever is open, the warning stays above it.
+            for (const open of ['More', /^(Ring off|Rings after)/]) {
+              await page.getByRole('button', { name: open }).click()
+              await expect(page.getByRole('dialog')).toBeVisible()
+              expect(await hidden(page, '.room-alarm, [data-testid=room-alert]')).toEqual([])
+              await page.getByRole('button', { name: 'Done' }).click()
+            }
+            await page.clock.runFor(100_000)
+            await seen(page, `No sound from ${name} since 10:07 PM`)
+            await expect(stop).toHaveCount(ring === 'on' ? 1 : 0)
+            if (ring === 'on') {
+              await expect(stop).toBeInViewport({ ratio: 1 })
+              await stop.click()
+              await expect(stop).toHaveCount(0)
+              await seen(page, `No sound from ${name} since 10:07 PM`)
+            }
+            await change(page, BLUE, { state: 'connected', arriving: true })
+            await page.clock.runFor(3_000)
+            await expect(live(page)).toHaveCount(both ? 2 : 1)
+            await seen(page, /sound is back/i)
+          })
+        }
+
+        test('says that a room is muted, and never that a room that is off is live', async ({ page }) => {
+          await openWatching(page, scene)
+          await page.getByRole('button', { name: `Sound on. Mute ${name}` }).click()
+          await expect(page.getByRole('button', { name: `Muted. Unmute ${name}` })).toBeInViewport({ ratio: 1 })
+          await expect(live(page)).toHaveCount(both ? 1 : 0)
+          // Muted, it is still watched.
+          await change(page, BLUE, lose)
+          await page.clock.runFor(35_000)
+          await seen(page, `No sound from ${name} since 10:07 PM`)
+          await change(page, BLUE, { state: 'connected', arriving: true })
+          await page.clock.runFor(3_000)
+          await page.getByRole('button', { name: `Muted. Unmute ${name}` }).click()
+          await expect(live(page)).toHaveCount(both ? 2 : 1)
+
+          const off = scene.names?.[1] ?? 'Green room'
+          await page.route('**/nurseries', route => route.fulfill({ json: {
+            familyName: '', homeNurseryId: BLUE, canManage: true,
+            nurseries: [{ id: BLUE, displayName: name, online: true, capture: 'ready' }, { id: GREEN, displayName: off, online: false, capture: null }]
+          } }))
+          await page.reload()
+          await change(page, GREEN, { arriving: false, picture: 'none' })
+          if (!both) await page.getByRole('group', { name: 'Nursery' }).getByRole('button', { name: off }).click()
+          await page.clock.runFor(35_000)
+          await expect(page.getByText(`${off} is off`)).toBeAttached()
+          await expect(live(page)).toHaveCount(both ? 1 : 0)
+          expect(await hidden(page)).toEqual([])
+        })
+      })
+    }
+  }
+}
+
+test('nothing lies over a picture, one room or two', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  for (const both of [false, true]) {
+    await page.unrouteAll()
+    await openWatching(page, {})
+    if (both) await page.getByRole('button', { name: 'See both rooms' }).click()
+    await expect(page.locator('video')).toHaveCount(both ? 2 : 1)
+    const covered = await page.locator('video').evaluateAll(videos => videos.flatMap(video => {
+      const box = video.getBoundingClientRect()
+      return [.05, .5, .95].flatMap(x => [.05, .5, .95].map(y => document.elementFromPoint(box.left + box.width * x, box.top + box.height * y)))
+        .filter(there => !there?.closest('.room-picture__tap')).map(there => there?.className)
+    }))
+    expect(covered).toEqual([])
+    // As wide as the phone.
+    for (const video of await page.locator('video').all()) expect((await video.boundingBox())!.width).toBeGreaterThan(385)
+    expect(await page.locator('video').first().evaluate(video => (video as HTMLVideoElement).videoWidth)).toBe(1280)
+  }
+})

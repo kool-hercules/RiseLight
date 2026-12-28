@@ -9,15 +9,17 @@ const id = (last: number) => `0f8a2c1e-0000-4000-8000-00000000000${last}`
 /** Off, with everything it says to those who already watch, and on with the question about the beeps. */
 const checkRing = async (page: Page): Promise<void> => {
   const ring = page.getByRole('switch', { name: 'Ring if the sound stays gone for 2 minutes' })
-  await expect(page.getByText('This page can’t notify you')).toBeAttached()
   expect(await overlaps(page)).toEqual([])
+  await page.getByTestId('ring-line').click()
+  await expect(page.getByText('It can’t notify you')).toBeAttached()
   await ring.scrollIntoViewIfNeeded()
   await expect(ring).toBeInViewport({ ratio: 1 })
   await ring.click()
-  await expect(page.getByText(/three beeps|test beeps/)).toBeVisible()
+  await expect(page.getByText(/Did you hear three beeps|test beeps couldn’t/).last()).toBeVisible()
   expect(await overlaps(page)).toEqual([])
   await ring.click()
   await expect(ring).toHaveAttribute('aria-checked', 'false')
+  await page.getByRole('button', { name: 'Done' }).click()
 }
 
 const overlaps = (page: Page): Promise<string[]> => page.evaluate(() => {
@@ -32,13 +34,20 @@ const overlaps = (page: Page): Promise<string[]> => page.evaluate(() => {
     }
     return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top))
   }
-  const walker = document.createTreeWalker(document.querySelector('main')!, NodeFilter.SHOW_TEXT)
+  // What a sheet covers, or lies under the lines at the foot, is out of sight on purpose.
+  const sheet = document.querySelector('[role=dialog]')
+  const foot = document.querySelector('.watch-notices')
+  const walker = document.createTreeWalker(sheet ?? document.querySelector('main')!, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const element = node.parentElement!
     if (!node.textContent?.trim() || element.closest('select') || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
     const range = document.createRange()
     range.selectNodeContents(node)
-    for (const box of range.getClientRects()) words.push({ element, text: node.textContent.trim(), box: seen(element, box) })
+    for (const box of range.getClientRects()) {
+      const left = seen(element, box)
+      const end = sheet || !foot || foot.contains(element) || !element.closest('.watch__view') ? left.bottom : Math.min(left.bottom, foot.getBoundingClientRect().top)
+      words.push({ element, text: node.textContent.trim(), box: new DOMRect(left.left, left.top, left.width, Math.max(0, end - left.top)) })
+    }
   }
   return words.flatMap((one, index) => words.slice(index + 1)
     .filter(other => one.element !== other.element && !one.element.contains(other.element) && !other.element.contains(one.element))
@@ -63,13 +72,15 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }
       await page.route('**/family-invites', route => route.fulfill({ status: 503, json: { error: 'down' } }))
       await page.route('**/media-token', route => route.fulfill({ status: 503, json: { error: 'The nursery can’t be reached just now. This phone keeps trying.' } }))
       await page.goto('/monitor/')
-      await expect(page.getByText('This phone may turn its screen off by itself')).toBeVisible()
+      await expect(page.getByText('This screen may turn off')).toBeVisible()
       await expect(page.getByText(/reconnecting/i).first()).toBeAttached()
       await expect(page.getByText('a lost sound no longer rings by itself')).toBeAttached()
       await checkRing(page)
-      const last = page.getByRole('button', { name: 'Full screen' })
+      await page.getByRole('button', { name: 'More' }).click()
+      const last = page.getByRole('button', { name: 'Leave this family' })
       await last.scrollIntoViewIfNeeded()
       await expect(last).toBeInViewport({ ratio: 1 })
+      await page.getByRole('button', { name: 'Done' }).click()
       if (rooms === 1) return
       await page.getByRole('button', { name: 'See both rooms' }).click()
       await expect(page.getByRole('region', { name: OTHER })).toBeVisible()
@@ -124,12 +135,16 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }
     for (const rooms of [1, 2]) {
       if (rooms === 2) await page.getByRole('button', { name: 'See both rooms' }).click()
       await expect(page.getByRole('region', { name: OTHER })).toHaveCount(rooms - 1)
-      const words = page.getByText('Sleep or another Focus can hide the notification')
+      const line = page.getByText('Ring off. A Focus can hide the notification')
+      await expect(line).toBeInViewport({ ratio: 1 })
+      expect(await overlaps(page)).toEqual([])
+      await line.click()
+      const words = page.getByText('Sleep or another Focus can hide it')
       const ring = page.getByRole('switch', { name: 'Ring if the sound stays gone for 2 minutes' })
       await ring.scrollIntoViewIfNeeded()
       await expect(words).toBeInViewport({ ratio: 1 })
       await expect(ring).toBeInViewport({ ratio: 1 })
-      expect(await overlaps(page)).toEqual([])
+      await page.getByRole('button', { name: 'Done' }).click()
     }
   })
 }

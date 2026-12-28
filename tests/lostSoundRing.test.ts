@@ -27,6 +27,7 @@ beforeEach(() => {
 const open = async (inApp = false) => {
   const view = mount((await import('../components/monitor/LostSoundRing.vue')).default, { props: { inApp } })
   await vi.waitFor(async () => expect((await import('../composables/useMonitorCredential')).useMonitorCredential().ready.value).toBe(true))
+  if (view.find('[data-testid=ring-line]').exists()) await view.get('[data-testid=ring-line]').trigger('click')
   return view
 }
 const news = (view: Awaited<ReturnType<typeof open>>) => view.find('[data-testid=ring-news]').exists()
@@ -36,7 +37,7 @@ describe('that a lost sound no longer rings by itself', () => {
     const first = await open()
     expect(first.get('[role=switch]').attributes('aria-checked')).toBe('false')
     expect(news(first)).toBe(true)
-    await first.get('[data-testid=ring-news] button').trigger('click')
+    await first.get('[data-testid=ring-news]').trigger('click')
     expect(news(first)).toBe(false)
     vi.resetModules()
     expect(news(await open())).toBe(false)
@@ -61,7 +62,7 @@ describe('in the iPhone app', () => {
     app.native = true
     const view = await open(true)
     await view.setProps({ notifications: 'allowed' })
-    expect(view.text()).toContain('Sleep or another Focus can hide the notification. If you’ll be asleep, turn the ring on.')
+    expect(view.text()).toContain('Sleep or another Focus can hide it.')
     await view.get('[role=switch]').trigger('click')
     expect(view.text()).not.toContain('Focus')
     await view.get('[role=switch]').trigger('click')

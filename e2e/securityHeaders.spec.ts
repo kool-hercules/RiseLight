@@ -93,7 +93,8 @@ test('a parent device connects to LiveKit and shows an invitation QR under the C
   // The client's HTTP calls run alongside the socket, so wait for them.
   await expect.poll(() => liveKitHttp.length).toBeGreaterThan(0)
 
-  await page.getByRole('button', { name: 'Family access' }).click()
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('button', { name: /^People and invitations/ }).click()
   await page.getByRole('button', { name: 'Add another phone of mine' }).click()
   const qr = page.getByRole('img', { name: 'Invitation QR code' })
   await expect(qr).toHaveAttribute('src', /^data:image\/png;base64,/)

@@ -55,7 +55,7 @@ test('a link asks, survives closing the page, and ends watching the nursery', as
   await page.reload()
   await expect(page.getByRole('heading', { name: 'You’re in' })).toBeVisible()
   await page.getByRole('link', { name: 'Watch the nursery' }).click()
-  await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
   expect(api.redeemed).toHaveLength(1)
 })
 
@@ -145,7 +145,8 @@ test("a parent's phone invites, sees the request, approves it, and cancels anoth
   })
 
   await page.goto('/monitor/')
-  await page.getByRole('button', { name: 'Family access' }).click()
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('button', { name: /^People and invitations/ }).click()
   await page.getByRole('button', { name: 'Invite someone' }).click()
   await page.getByLabel('Who is it for?').fill('Grandma')
   await page.getByRole('button', { name: 'Make invitation' }).click()

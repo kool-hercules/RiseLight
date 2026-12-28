@@ -68,7 +68,7 @@ const status = (overrides: Partial<NativeMonitorAudioStatus> = {}): NativeMonito
 
 const mountPage = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
 const notice = (wrapper: ReturnType<typeof mountPage>) => wrapper.find('.monitor-audio-notice')
-const notificationsWarning = (wrapper: ReturnType<typeof mountPage>) => wrapper.find('.monitor-hint--warning')
+const notificationsWarning = (wrapper: ReturnType<typeof mountPage>) => wrapper.find('[data-testid=notifications-off]')
 
 describe('monitor page native audio notices', () => {
   beforeEach(() => {
@@ -109,9 +109,10 @@ describe('monitor page native audio notices', () => {
     wrapper.unmount()
   })
 
-  it('says plainly when iOS keeps it from the home Wi-Fi, and that it still plays', () => {
-    viewer.status = status({ localNetworkBlocked: true })
+  it('says plainly when iOS keeps it from the home Wi-Fi, and that it still plays', async () => {
+    viewer.status = status({ localNetworkBlocked: true, lostSoundRing: false })
     const wrapper = mountPage()
+    await wrapper.get('[data-testid=ring-line]').trigger('click')
     expect(wrapper.text()).toContain('plays through the internet instead')
     expect(wrapper.text()).toContain('turn on Local Network in Settings > Apps > RiseLight')
     expect(notice(wrapper).exists()).toBe(false)

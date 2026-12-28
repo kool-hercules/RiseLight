@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hearingSummary, isChosen, roomStatus, type RoomFacts } from '../utils/roomStatus'
+import { hearingSummary, roomStatus, type RoomFacts } from '../utils/roomStatus'
 
 const facts = (extra: Partial<RoomFacts> = {}): RoomFacts =>
   ({ state: 'connected', off: false, picture: 'moving', sound: true, microphone: 'live', speaker: 'playing', heardBefore: true, ...extra })
@@ -14,7 +14,7 @@ describe('what a room says about itself', () => {
     ['Picture not checked', { picture: 'unchecked' }],
     ['Picture and microphone not checked', { picture: 'unchecked', microphone: 'unknown' }],
     ['Microphone not checked', { microphone: 'unknown' }],
-    ['No sound yet', { speaker: 'blocked' }],
+    ['Picture only, no sound yet', { speaker: 'blocked' }],
     ['Muted', { speaker: 'muted' }],
     ['Muted, microphone not checked', { speaker: 'muted', microphone: 'unknown' }],
     ['Microphone is silent', { speaker: 'muted', microphone: 'dead' }],
@@ -77,7 +77,7 @@ describe('what is being heard', () => {
     expect(hearingSummary([room('Maya'), room('Leo', { playing: false, blocked: true })])).toBe('Sound is off until you tap')
   })
 
-  it('defaults cover both rooms', () => {
-    expect([isChosen('both', 'a'), isChosen('a', 'a'), isChosen('a', 'b')]).toEqual([true, true, false])
+  it('says that every room is muted', () => {
+    expect(hearingSummary([])).toBe('Every room is muted')
   })
 })
