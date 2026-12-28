@@ -86,6 +86,7 @@ final class NurseryAudioController: NSObject {
     private var observers: [NSObjectProtocol] = []
     private let path = NWPathMonitor()
     private(set) var isNetworkAvailable = true
+    private(set) var networkGoneSince: Date?
     /// Its interfaces and routers, which tell one network from another.
     private var network: [String]?
     private var alarmPlayer: AVAudioPlayer?
@@ -473,6 +474,7 @@ final class NurseryAudioController: NSObject {
         let regained = available && !isNetworkAvailable
         let moved = regained || (self.network != nil && self.network != network)
         isNetworkAvailable = available
+        networkGoneSince = available ? nil : networkGoneSince ?? Date()
         self.network = network
         guard isRunning else { return }
         rooms.forEach { $0.networkChanged(available: available, regained: regained) }
@@ -580,10 +582,10 @@ final class NurseryAudioController: NSObject {
         silencePlayer?.play()
     }
 
-    private func startAlarm(for room: RoomMonitor) {
+    private func startAlarm(for room: RoomMonitor, cause: LossCause) {
         postAlert(
             id: notificationId(Self.dropNotificationId, for: room),
-            text: .lost(room: room.name, connected: room.status.state == .connected),
+            text: .lost(room: room.name, cause: cause),
             level: .active
         )
         updateRing()
@@ -945,7 +947,7 @@ extension NurseryAudioController: RoomMonitorHost {
         UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)
     }
 
-    func alarmStarted(in room: RoomMonitor) { startAlarm(for: room) }
+    func alarmStarted(in room: RoomMonitor, cause: LossCause) { startAlarm(for: room, cause: cause) }
     func alarmCleared(in room: RoomMonitor) { stopAlarm(for: room) }
 
     /// The server refused this phone, so every room ends.

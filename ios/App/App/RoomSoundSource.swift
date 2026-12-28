@@ -17,6 +17,8 @@ struct SoundReading {
     var hasUnsubscribed = false
     /// Switched off in the nursery.
     var microphoneMuted = false
+    /// The server gets nothing from the nursery either.
+    var isCutOff = false
     /// Asking for the sound afresh could help: it is on and subscribed, and
     /// nobody says that the nursery itself is cut off.
     var canArrive = false
@@ -121,6 +123,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             microphoneSubscribed: microphone?.track != nil,
             hasUnsubscribed: nursery.audioTracks.contains { $0 is RemoteTrackPublication && $0.track == nil },
             microphoneMuted: microphone?.isMuted ?? false,
+            isCutOff: nursery.connectionQuality == .lost,
             // `.lost` is the server saying that it gets nothing from the nursery
             // either, which rejoining from here can't change. It doesn't always
             // know (a republished microphone looks fine).
