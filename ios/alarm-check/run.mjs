@@ -520,6 +520,7 @@ const CHECKS = {
     await wait(1000)
     const note = notifications()['riselight-monitor-drop']
     expect('one normal notification', warnings() === 1 && note?.level === 1, JSON.stringify(note))
+    expect('which doesn\'t blame this phone', !!note?.body && !note.body.includes('lost its connection'), note?.body)
     await staysSilent('ring off, 150 s', from + 150_000)
     expect('still one notification', warnings() === 1, `${warnings()}`)
     setRing(true)

@@ -124,7 +124,7 @@ protocol RoomMonitorHost: AnyObject {
     func statusChanged(of room: RoomMonitor)
     /// The parent has heard this room, so from now on its silence alarms from the start.
     func remember(_ nurseryId: String?)
-    func alarmStarted(in room: RoomMonitor)
+    func alarmStarted(in room: RoomMonitor, cause: LossCause)
     func alarmCleared(in room: RoomMonitor)
     /// The server refused this phone.
     func accessRemoved()
@@ -146,6 +146,9 @@ final class RoomMonitor {
     private(set) var status: RoomStatus {
         didSet {
             guard status != oldValue else { return }
+            if status.state != oldValue.state {
+                connectedSince = status.state == .connected ? ProcessInfo.processInfo.systemUptime : nil
+            }
             host?.statusChanged(of: self)
         }
     }
@@ -162,6 +165,7 @@ final class RoomMonitor {
     private let drop = DropAlertTimer(threshold: 30)
     /// Since when its sound has been gone, for the ring.
     private var loss = SoundLoss()
+    private var connectedSince: TimeInterval?
     private var absence = AbsentNurseryCheck()
     /// Whether the nursery's sound really arrives on the current connection.
     private var evidence = SoundEvidence()
@@ -540,7 +544,9 @@ final class RoomMonitor {
             let which = isAlongside ? "room \(nurseryId ?? "home"), " : ""
             log.notice("Drop alarm: \(which, privacy: .public)\(snapshot.map { String(describing: $0) } ?? "not connected to the nursery", privacy: .public)")
             setAlerting(true)
-            host.alarmStarted(in: self)
+            host.alarmStarted(in: self, cause: .of(
+                networkAvailable: host.isNetworkAvailable, connectedFor: connectedSince.map { now - $0 }, snapshot: snapshot
+            ))
         case .alarmCleared:
             setAlerting(false)
             host.alarmCleared(in: self)

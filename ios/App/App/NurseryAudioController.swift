@@ -580,10 +580,10 @@ final class NurseryAudioController: NSObject {
         silencePlayer?.play()
     }
 
-    private func startAlarm(for room: RoomMonitor) {
+    private func startAlarm(for room: RoomMonitor, cause: LossCause) {
         postAlert(
             id: notificationId(Self.dropNotificationId, for: room),
-            text: .lost(room: room.name, connected: room.status.state == .connected),
+            text: .lost(room: room.name, cause: cause),
             level: .active
         )
         updateRing()
@@ -945,7 +945,7 @@ extension NurseryAudioController: RoomMonitorHost {
         UserDefaults.standard.set(knownRooms?.data, forKey: Self.knownRoomsKey)
     }
 
-    func alarmStarted(in room: RoomMonitor) { startAlarm(for: room) }
+    func alarmStarted(in room: RoomMonitor, cause: LossCause) { startAlarm(for: room, cause: cause) }
     func alarmCleared(in room: RoomMonitor) { stopAlarm(for: room) }
 
     /// The server refused this phone, so every room ends.
