@@ -14,8 +14,9 @@ const [browserName = 'chromium', path = 'direct'] = process.argv.slice(2)
 const type = { chromium, webkit }[browserName]
 const SITE = process.env.SITE ?? '.output/public'
 const OLD_SITE = process.env.OLD_SITE
+const idle = process.env.IDLE !== 'off'
 if (!type || !['direct', 'livekit'].includes(path) || !existsSync(join(SITE, 'index.html')) || (OLD_SITE && !existsSync(join(OLD_SITE, 'index.html')))) {
-  console.error('Usage: [SITE=<built site>] [OLD_SITE=<older built site>] node lab/together.mjs chromium|webkit direct|livekit')
+  console.error('Usage: [SITE=<built site>] [OLD_SITE=<older built site>] [IDLE=off] node lab/together.mjs chromium|webkit direct|livekit')
   process.exit(2)
 }
 
@@ -36,7 +37,7 @@ const [web, old, svc, lk, lkTcp, pw, db] = await Promise.all(Array.from({ length
 const BOX = `riselight-together-${process.pid}`
 const docker = (...args) => execFileSync('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim()
 const work = mkdtempSync(join(tmpdir(), 'riselight-together-'))
-const shots = join('lab', 'results', `${browserName}-${path}`)
+const shots = join('lab', 'results', `${browserName}-${path}${idle ? '' : '-idle-off'}`)
 // Two folders deep, as scripts/lib is, which finds the migrations from where it stands.
 const bundle = `lab/results/server.${process.pid}.mjs`
 let service
@@ -86,12 +87,19 @@ if (OLD_SITE) await lab.serve(old, OLD_SITE)
 const family = await lab.family(['Maya', 'Leo'], ['Mom', 'Dad', 'Old tab'])
 const [maya, leo] = family.rooms
 const [mom, dad, before] = family.phones
-process.env.CONNECTION_HOUSEHOLDS = process.env.IDLE_HOUSEHOLDS = family.household
+process.env.CONNECTION_HOUSEHOLDS = family.household
+process.env.IDLE_HOUSEHOLDS = idle ? family.household : ''
 process.env.DIRECT_HOUSEHOLDS = path === 'direct' ? family.household : ''
 
 const rooms = new RoomServiceClient(`http://127.0.0.1:${lk}`, 'lab', LIVEKIT_SECRET, { requestTimeout: 2 })
 const inLiveKit = async (room, device) => (await rooms.listParticipants(room.room).catch(() => [])).some(({ identity }) => identity.startsWith(device.deviceId))
 const listed = async room => (await (await fetch(`http://127.0.0.1:${web}/nurseries`, { headers: { authorization: `Device ${mom.deviceId}.${mom.secret}` } })).json()).nurseries.find(({ id }) => id === room.id)
+/** Where iPads may not leave, waits longer than they would need to and looks all the time. */
+const stays = async (...pads) => {
+  await until('in LiveKit', 30, async () => (await Promise.all(pads.map(room => inLiveKit(room, room.pad)))).every(Boolean))
+  for (const from = Date.now(); Date.now() - from < 90_000; await sleep(1000)) for (const room of pads) if (!await inLiveKit(room, room.pad) && (await sleep(2000), !await inLiveKit(room, room.pad))) throw new Error(`${room.name} left LiveKit with idle off`)
+  return 'still in LiveKit after 90 s'
+}
 const asleep = async room => (await listed(room)).asleep === true && !await inLiveKit(room, room.pad)
 
 // --- The devices ------------------------------------------------------------
@@ -218,7 +226,8 @@ const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)
 const status = (phone, room) => tile(phone, room).locator('.room-tile__status').innerText({ timeout: 1000 })
 const warning = (phone, room) => tile(phone, room).locator('.room-tile__warning').innerText({ timeout: 500 }).catch(() => '')
-const tap = async phone => { const cover = phone.page.getByTestId('tap-to-listen'); if (await cover.isVisible().catch(() => false)) await cover.click() }
+// Two rooms are looked at together: the other look may have tapped it away already.
+const tap = async phone => { const cover = phone.page.getByTestId('tap-to-listen'); if (await cover.isVisible().catch(() => false)) await cover.click({ timeout: 1000 }).catch(() => undefined) }
 /** Live on the screen, and really heard. */
 const live = (phone, room, seconds = 30) => until(`${phone.credential.displayName} hears ${room.name} and it says Live`, seconds, async () => { await tap(phone); return /^live$/i.test((await status(phone, room)).trim()) && await hears(phone, room) })
 /** For a sound that should have gone on: one reading can fall into a crackle, three seconds can't. */
@@ -247,22 +256,22 @@ const step = async (name, run) => {
   }
 }
 
-await step('two iPads nobody watches leave LiveKit and still say Ready', async () => {
+await step(idle ? 'two iPads nobody watches leave LiveKit and still say Ready' : 'two iPads nobody watches say Ready and stay in LiveKit', async () => {
   pads.maya = await openPad(maya)
   pads.leo = await openPad(leo)
-  const took = await until('both asleep', 150, async () => await asleep(maya) && await asleep(leo))
+  const result = idle ? `after ${s(await until('both asleep', 150, async () => await asleep(maya) && await asleep(leo)))} (sped up)` : await stays(maya, leo)
   for (const pad of [pads.maya, pads.leo]) if (!/Ready/.test(await pad.page.innerText('body'))) throw new Error(`${pad.room.name} does not say Ready`)
-  return `after ${s(took)} (sped up)`
+  return result
 })
-await step('a phone opens one room, and only that iPad wakes', async () => {
+await step(idle ? 'a phone opens one room, and only that iPad wakes' : 'a phone opens one room', async () => {
   one = await openPhone(mom)
   await until('Maya is heard', 30, async () => { await tap(one); return await hears(one, maya) && /\bLive\b/i.test(await text(one)) })
   const heard = Date.now() - one.at
-  if (!await asleep(leo)) throw new Error('Leo woke too')
+  if (idle && !await asleep(leo)) throw new Error('Leo woke too')
   await onPath(one, maya)
   return `heard and Live after ${s(heard)}, ${path}`
 })
-await step('it shows both rooms, and the second iPad wakes', async () => {
+await step(idle ? 'it shows both rooms, and the second iPad wakes' : 'it shows both rooms', async () => {
   await press(one, 'See both rooms')
   const took = Math.max(...await Promise.all([live(one, maya), live(one, leo)]))
   await Promise.all([onPath(one, maya), onPath(one, leo)])
@@ -378,15 +387,16 @@ if (OLD_SITE) {
     return `after ${s(await live(one, leo, 90))}`
   })
 }
-await step('nobody watches any more, and the iPad leaves LiveKit again', async () => {
+await step(idle ? 'nobody watches any more, and the iPad leaves LiveKit again' : 'nobody watches any more, and both iPads stay in LiveKit', async () => {
   await one.context.close()
   one = null
   if (pads.maya.stale) { await noteSound(pads.maya.stale); await pads.maya.stale.close() }
+  if (!idle) return stays(maya, leo)
   const took = await until('Maya asleep', 150, () => asleep(maya))
   if (OLD_SITE && !await inLiveKit(leo, leo.pad)) throw new Error('the iPad on the older page left LiveKit')
   return `after ${s(took)}${OLD_SITE ? '; the one on the older page stays' : ''}`
 })
-if (OLD_SITE) await step('a phone still on the older page wakes it', async () => {
+if (OLD_SITE) await step(idle ? 'a phone still on the older page wakes it' : 'a phone still on the older page hears it', async () => {
   one = await openPhone(dad, old)
   await until('Maya is heard', 40, async () => { const listen = one.page.getByRole('button', { name: 'Listen', exact: true }); if (await listen.isVisible().catch(() => false)) await listen.click(); await tap(one); return hears(one, maya) })
   return `heard after ${s(Date.now() - one.at)}`
@@ -398,6 +408,6 @@ await step('no iPad ever made a sound', async () => {
   if (loud.length) throw new Error(JSON.stringify(loud))
   return `${padSound.filter(Boolean).length} iPad pages, none rang, and their speakers stayed at 0`
 })
-console.log(failed ? `${failed} failed; pictures in ${shots}` : `all passed (${browserName}, ${path})`)
+console.log(failed ? `${failed} failed; pictures in ${shots}` : `all passed (${browserName}, ${path}, idle ${idle ? 'on' : 'off'})`)
 await browser.close().catch(() => undefined)
 process.exit(failed ? 1 : 0)

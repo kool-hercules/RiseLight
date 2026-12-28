@@ -16,6 +16,7 @@ npx -p node@24 node lab/together.mjs chromium livekit
 npx -p node@24 node lab/together.mjs webkit livekit
 ```
 
+`IDLE=off` keeps the iPads in LiveKit, as for a family without that switch.
 `SITE` is another built site to use. `OLD_SITE` is an older one, for an iPad and a
 phone that weren't reloaded; without it those two steps are left out. To build
 the site from before iPads could leave LiveKit:
