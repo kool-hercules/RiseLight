@@ -34,8 +34,8 @@ const grant = (phone: string, changes: Partial<Grant> = {}, signer = key) => sig
 const open = (text: string, id = nursery, protocols = `${SOCKET_PROTOCOL}, ticket.${text}`) =>
   worker.fetch(`${origin}/v1/nurseries/${id}/socket`, { headers: { upgrade: 'websocket', 'sec-websocket-protocol': protocols } })
 
-const connect = async <Message = ServiceMessage>(text?: string) => {
-  const response = await open(text ?? await ticket())
+const connect = async <Message = ServiceMessage>(text?: string, id = nursery) => {
+  const response = await open(text ?? await ticket(), id)
   expect(response.status).toBe(101)
   const socket = response.webSocket!
   const received: (Message | 'pong')[] = []

@@ -2,7 +2,7 @@ import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query, transaction } from './_lib/db'
 import { closeRooms, tellNursery } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type AuthContext } from './_lib/server'
-import { accessChanged } from './_lib/connection'
+import { accessChanged, idleService, wakeNursery } from './_lib/connection'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { nurseryPresence } from './_lib/presence'
@@ -52,15 +52,29 @@ const renameOwn = async ({ device }: AuthContext, displayName: string, ifUnnamed
   return displayName
 }
 
+/** How long an iPad that is out of LiveKit gets to come back and show its name. */
+const RETURN_LIMIT_MS = 8_000
+const LOOK_AGAIN_MS = 500
+
 /** "Which iPad is this?": its device shows its name large for a moment. */
 const identify = async (auth: AuthContext, nurseryId: string): Promise<IdentifiedNursery> => {
   await enforceRateLimit(`nursery-identify:${auth.device.id}`, 20, 300)
   const nursery = await requireNursery(auth, nurseryId)
-  const presence = (await nurseryPresence(auth.device.household_id, [nursery])).get(nursery.id)
+  const look = async () => (await nurseryPresence(auth.device.household_id, [nursery])).get(nursery.id)
+  let presence = await look()
+  if (presence?.asleep) {
+    await wakeNursery(auth.device.household_id, nursery.id)
+    const until = Date.now() + RETURN_LIMIT_MS
+    do {
+      await new Promise(resolve => { setTimeout(resolve, LOOK_AGAIN_MS) })
+      presence = await look()
+    } while ((presence?.asleep || presence?.returning || presence?.arriving) && Date.now() < until)
+    if (presence?.asleep) return { shown: false, reason: 'unknown' }
+  }
   if (!presence || presence.online === null) return { shown: false, reason: 'unknown' }
   if (!presence.online) return { shown: false, reason: 'off' }
   // Every page that can show its name also says how its camera is.
-  if (presence.arriving) return { shown: false, reason: 'unknown' }
+  if (presence.arriving || presence.returning) return { shown: false, reason: 'unknown' }
   if (!presence.capture) return { shown: false, reason: 'old' }
   return await tellNursery(nursery.room_name, { displayName: nursery.display_name, identify: crypto.randomUUID() })
     ? { shown: true }
@@ -102,7 +116,9 @@ export default endpoint(async (request, context) => {
     // The device and anyone watching hear it now. If this fails, they get the
     // name with their next connection or list.
     const nursery = (await accessibleNurseries(auth)).find(item => item.id === nurseryId.toLowerCase())
-    if (nursery) await tellNursery(nursery.room_name, { displayName })
+    const told = nursery && await tellNursery(nursery.room_name, { displayName })
+    // An iPad out of LiveKit hears its name when it comes back.
+    if (nursery && !told && !own && await idleService(auth.device.household_id)) await wakeNursery(auth.device.household_id, nursery.id, context)
     return json({ nursery: { id: nurseryId, displayName } })
   }
 

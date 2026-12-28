@@ -122,8 +122,8 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    the build refuses to run without it.
 
 Optional, and off by default: `services/connection` is a small Cloudflare Worker
-that will let a nursery iPad leave LiveKit while nobody watches, and let phones
-set up a direct stream with it on the home Wi-Fi. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
+that lets a nursery iPad leave LiveKit while nobody watches, and lets phones
+set up a direct stream with it on the home Wi-Fi. Each has its own switch. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
 
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so

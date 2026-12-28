@@ -70,6 +70,25 @@ describe('nursery switcher', () => {
     expect((await mountSwitcher({ picture: 'moving', sound: 'silent' })).text()).toContain('Microphone is silent')
   })
 
+  it('misses no sound from an iPad that is out of LiveKit on purpose, unless it was heard here before', async () => {
+    const [none, waiting] = [{ videoAvailable: false, picture: 'none', sound: 'none' } as const, /Maya\s*No picture yet/]
+    for (const away of [{ asleep: true }, { returning: true }]) {
+      useNurseries().forget()
+      api.getNurseries.mockResolvedValue(family({ ...maya, ...away }, leo))
+      const wrapper = await mountSwitcher(none)
+      expect(wrapper.text()).toMatch(waiting)
+      await wrapper.setProps({ videoAvailable: true, picture: 'moving' })
+      expect(wrapper.text()).toMatch(/Maya\s*No sound/)
+      await wrapper.setProps({ sound: 'live' })
+      await wrapper.setProps(none)
+      expect(wrapper.text()).toMatch(/Maya\s*No sound/)
+    }
+    // One that never left LiveKit: as before.
+    useNurseries().forget()
+    api.getNurseries.mockResolvedValue(family({ ...maya, arriving: true } as typeof maya, leo))
+    expect((await mountSwitcher(none)).text()).toMatch(/Maya\s*No sound/)
+  })
+
   it('checks which cameras are on again when the room changes, so "Camera off" is not left over', async () => {
     const wrapper = await mountSwitcher()
     api.getNurseries.mockResolvedValue(family(maya, { ...leo, online: true }))
