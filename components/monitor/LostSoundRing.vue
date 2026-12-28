@@ -35,7 +35,9 @@ const nothing = computed(() => {
 // iOS's question, or its settings once that was answered. The app reports the outcome.
 const allow = (): void => { void MonitorAudio.allowNotifications().catch(() => undefined) }
 const said = computed(() => {
-  if (!rings.value) return props.inApp ? null : 'This page can’t notify you if the sound is lost. If you’ll be asleep, turn the ring on.'
+  // Its notification is a normal one, which a Focus holds back. Not under the notice that says there is none.
+  if (!rings.value && props.inApp) return nothing.value ? null : 'Sleep or another Focus can hide the notification. If you’ll be asleep, turn the ring on.'
+  if (!rings.value) return 'This page can’t notify you if the sound is lost. If you’ll be asleep, turn the ring on.'
   if (sample.value === 'played' && props.inApp) return 'Did you hear the beeps? If not, turn up the volume. The alarm is just as loud.'
   if (sample.value === 'played') return 'Did you hear three beeps? If not, turn up the volume. The alarm gets louder.'
   if (sample.value === 'blocked') return 'The test beeps couldn’t play. Turn the ring off and on to try again.'

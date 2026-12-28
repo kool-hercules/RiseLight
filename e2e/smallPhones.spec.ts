@@ -77,3 +77,59 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }
     })
   }
 }
+
+/** The page as in the iPhone app: iOS's side answers that everything is heard, with the ring off. */
+const inTheApp = (page: Page) => page.addInitScript(() => {
+  const answer = async (plugin: string, method: string, options: { prefixedKey?: string; nurseryId?: string } = {}): Promise<unknown> => {
+    if (plugin === 'SecureStorage') {
+      return { success: true, keys: [], data: options.prefixedKey?.includes('monitor-credential')
+        ? JSON.stringify({ deviceId: '0f8a2c1e-0000-4000-8000-0000000000aa', secret: 's'.repeat(43), role: 'owner', monitorId: 'm', householdId: 'h', displayName: 'Phone' })
+        : null }
+    }
+    if (plugin !== 'MonitorAudio') return {}
+    return {
+      state: 'connected', muted: false, nurseryPresent: true, alerting: false, accessRemoved: false, heard: true, heardBefore: true,
+      nurseryId: options.nurseryId ?? '0f8a2c1e-0000-4000-8000-000000000001', lostSoundRing: false, notifications: 'allowed'
+    }
+  }
+  const has = (name: string, ...methods: string[]) => ({ name, methods: [{ name: 'addListener' }, ...['removeListener', ...methods].map(method => ({ name: method, rtype: 'promise' }))] })
+  // An app build knows its server; this one is the website's.
+  let nuxt: { config?: { public: { monitorApiBase: string } } } | undefined
+  Object.defineProperty(window, '__NUXT__', {
+    configurable: true, get: () => nuxt, set: value => { if (value?.config) value.config.public.monitorApiBase = location.origin; nuxt = value }
+  })
+  Object.assign(window, {
+    webkit: { messageHandlers: { bridge: { postMessage: () => undefined } } },
+    Capacitor: {
+      PluginHeaders: [
+        has('App', 'getLaunchUrl'),
+        has('SecureStorage', 'setSynchronizeKeychain', 'internalGetItem', 'internalSetItem', 'internalRemoveItem', 'clearItemsWithPrefix', 'getPrefixedKeys'),
+        has('MonitorAudio', 'start', 'stop', 'recheck', 'getStatus', 'setMuted', 'setBackgroundAudio', 'setBoost', 'setNurseryName', 'setLostSoundRing', 'playRingSample')
+      ],
+      nativePromise: answer,
+      nativeCallback: async () => 'listener'
+    }
+  })
+})
+
+for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }]) {
+  test(`the app's words about Focus fit at ${viewport.width}x${viewport.height}, with one room and two`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await inTheApp(page)
+    const nurseries = [{ id: id(1), displayName: LONG, online: true }, { id: id(2), displayName: OTHER, online: true }]
+    await page.route('**/nurseries', route => route.fulfill({ json: { familyName: '', homeNurseryId: id(1), canManage: true, nurseries } }))
+    await page.route('**/family-invites', route => route.fulfill({ status: 503, json: { error: 'down' } }))
+    await page.route('**/media-token', route => route.fulfill({ status: 503, json: { error: 'down' } }))
+    await page.goto('/monitor/')
+    for (const rooms of [1, 2]) {
+      if (rooms === 2) await page.getByRole('button', { name: 'See both rooms' }).click()
+      await expect(page.getByRole('region', { name: OTHER })).toHaveCount(rooms - 1)
+      const words = page.getByText('Sleep or another Focus can hide the notification')
+      const ring = page.getByRole('switch', { name: 'Ring if the sound stays gone for 2 minutes' })
+      await ring.scrollIntoViewIfNeeded()
+      await expect(words).toBeInViewport({ ratio: 1 })
+      await expect(ring).toBeInViewport({ ratio: 1 })
+      expect(await overlaps(page)).toEqual([])
+    }
+  })
+}
