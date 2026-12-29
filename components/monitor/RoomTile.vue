@@ -8,6 +8,8 @@ import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
 import { recordSoundLoss } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
+import { lockedPhone } from '../../utils/lockedPhone'
+import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
@@ -128,9 +130,11 @@ const sound = computed(() => {
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
 const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
 const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
+const { quiet: ringQuiet } = useLostSoundRing()
+const locked = computed(() => !viewer.nativeAudio ? undefined : stopped.value || gone.value ? 'unsure' : lockedPhone(viewer.nativeStatus.value, ringQuiet.value === null))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value
+watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })

@@ -1,18 +1,77 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { useMonitorViewer } from '../../composables/useMonitorViewer'
+import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { canSavePictures } from '../../utils/savePicture'
 
-// Beside a room's sound button: saves its picture to this phone.
+// Beside a room's sound button: saves its picture to this phone. The picture is
+// never made smaller for it: where it doesn't fit in the line that is there, it
+// stands under ••• instead.
 const props = defineProps<{ viewer: ReturnType<typeof useMonitorViewer>; name: string }>()
-defineEmits<{ save: [] }>()
+const emit = defineEmits<{ save: [] }>()
+const { snapshots } = useWatchPlaces()
 const offered = canSavePictures()
-/** Never an old picture as if it were of now. */
-const fresh = computed(() => ['moving', 'unchecked'].includes(props.viewer.picture.value))
+const shown = computed(() => offered && props.viewer.videoAvailable.value)
+/** Never an old picture as if it were of now. While the connection is lost the last one still stands there. */
+const fresh = computed(() => props.viewer.state.value === 'connected' && ['moving', 'unchecked'].includes(props.viewer.picture.value))
+
+const button = ref<HTMLElement | null>(null)
+const fits = ref(true)
+/** Longer words in the line push the button out at once, and shorter ones bring it back only once they stay: it shouldn't come and go. */
+const BACK_AFTER_MS = 5_000
+let measured = ''
+let backTimer: ReturnType<typeof setTimeout> | null = null
+const measure = (settled = false): void => {
+  const own = button.value, strip = own?.parentElement
+  if (!own || !strip?.clientWidth) return
+  const now = [strip.clientWidth, getComputedStyle(strip).fontSize, props.name].join()
+  if (backTimer) clearTimeout(backTimer)
+  if (now === measured && !fits.value && !settled) {
+    backTimer = setTimeout(() => measure(true), BACK_AFTER_MS)
+    return
+  }
+  measured = now
+  const look = () => ({ height: strip.offsetHeight, cut: [...strip.querySelectorAll('p')].filter(words => words.scrollWidth > words.clientWidth).length })
+  const before = own.style.display
+  own.style.display = 'none'
+  const without = look()
+  own.style.display = ''
+  const beside = look()
+  own.style.display = before
+  fits.value = beside.height <= without.height && beside.cut <= without.cut
+}
+let sizes: ResizeObserver | null = null
+let words: MutationObserver | null = null
+const stop = (): void => {
+  if (backTimer) clearTimeout(backTimer)
+  sizes?.disconnect()
+  words?.disconnect()
+}
+watch(button, element => {
+  stop()
+  const strip = element?.parentElement
+  if (!strip) return
+  measure(true)
+  words = new MutationObserver(() => measure())
+  words.observe(strip, { subtree: true, childList: true, characterData: true })
+  if (typeof ResizeObserver === 'undefined') return
+  sizes = new ResizeObserver(() => measure())
+  sizes.observe(strip)
+}, { flush: 'post' })
+
+const id = Symbol('snapshot')
+watch([shown, fits, fresh, () => props.name], () => {
+  if (shown.value && !fits.value) snapshots.set(id, { name: props.name, fresh: fresh.value, save: () => emit('save') })
+  else snapshots.delete(id)
+}, { immediate: true })
+onBeforeUnmount(() => {
+  stop()
+  snapshots.delete(id)
+})
 </script>
 
 <template>
-  <button v-if="offered && viewer.videoAvailable.value" class="snapshot" :disabled="!fresh" :aria-label="`Save a picture of ${name}`" @click="$emit('save')">
+  <button v-if="shown" v-show="fits" ref="button" class="snapshot" :disabled="!fresh" :aria-label="`Save a picture of ${name}`" @click="$emit('save')">
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6.5h3.2l1.3-2h6l1.3 2h3.2v9.5h-15z" /><circle cx="10" cy="11" r="2.8" /></svg>
   </button>
 </template>

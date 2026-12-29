@@ -1,4 +1,5 @@
 import type { MonitorConnectionState } from '../types/monitor'
+import type { LockedPhone } from './lockedPhone'
 import type { NotificationsHere } from './nativeMonitorAudio'
 import { timeAgo, type CaptureReport } from './nurseryStatus'
 import type { PictureState } from './pictureEvidence'
@@ -69,6 +70,8 @@ export interface RoomReport {
   /** iPhone app: native audio isn't listening to it at all. */
   stopped: boolean
   gone: boolean
+  /** iPhone app: what losing its sound would do with the phone locked. */
+  locked?: LockedPhone
   /** iPhone app: its warnings can't reach a locked phone. */
   notificationsOff: boolean
   /** iPhone app: iOS keeps it from the home Wi-Fi, so it plays through LiveKit. */

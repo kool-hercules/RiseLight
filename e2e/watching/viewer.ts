@@ -63,7 +63,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   const muted = ref(false)
   const boost = ref<ListenBoost>(readListenBoost())
   const state = computed(() => on.value ? facts.value.state : 'disabled')
-  const seen = computed(() => state.value === 'connected' && facts.value.picture !== 'none')
+  const seen = computed(() => (state.value === 'connected' || (on.value && location.search.includes('keeps'))) && facts.value.picture !== 'none')
   let bytes = 0
   const viewer = {
     credential: credentials.credential, credentialReady: credentials.ready, loadCredential: credentials.load, saveCredential: credentials.save,

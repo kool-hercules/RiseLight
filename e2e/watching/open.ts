@@ -20,6 +20,8 @@ export interface Scene {
   sleepy?: boolean | 'until-tap'
   /** The size of the letters, against the usual. Larger ones are set wide too, as in some computers' fonts. */
   letters?: number
+  /** The last picture stays on screen while its connection is lost, as LiveKit leaves it at first. */
+  keepsPicture?: boolean
   /** Rooms whose iPad is off. */
   off?: string[]
   /** Rooms whose iPad can't promise that the camera starts by itself. */
@@ -64,7 +66,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
     if (scene.both) localStorage.setItem('riselight-monitor-two-rooms-v1', JSON.stringify({ deviceId: 'phone', on: true, rooms: [family[0], family[1]] }))
   }, { family, scene })
   await page.clock.install({ time: new Date('2027-01-11T22:07:00') })
-  await page.goto(`/watching-test/${scene.upright ? '?upright' : ''}`)
+  await page.goto(`/watching-test/?${scene.upright ? 'upright' : ''}${scene.keepsPicture ? 'keeps' : ''}`)
   for (const [id, facts] of Object.entries(scene.facts ?? {})) await change(page, id, facts)
   await page.clock.runFor(3_000)
 }

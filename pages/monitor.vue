@@ -19,6 +19,7 @@ import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/jo
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
+import { LOCKED_WORDS, lockedPhone } from '../utils/lockedPhone'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
@@ -41,7 +42,7 @@ import { provideWatchPlaces } from '../composables/useWatchPlaces'
 import { useWakeLock } from '../composables/useWakeLock'
 import { useNotchSide } from '../composables/useNotchSide'
 
-const { alerts, sheets, lostSoundOpen, opener } = provideWatchPlaces()
+const { alerts, sheets, lostSoundOpen, opener, dimmed, snapshots } = provideWatchPlaces()
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
 // Remote invites: the badge on the family button, and the sheet's contents.
@@ -215,8 +216,6 @@ const keepScreenOn = computed(() => Boolean(viewer.credential.value) && credenti
   !viewer.nativeAudio && viewer.error.value !== viewer.accessRemovedMessage)
 const wakeLock = useWakeLock(keepScreenOn)
 const notch = useNotchSide()
-/** Almost black for the night, with the page and its sound going on (DimScreen.vue). */
-const dimmed = ref(false)
 // The apps' own way, as on the night light page. The iPhone app needs it only while dimmed.
 const screenWanted = computed(() => keepScreenOn.value || dimmed.value)
 const keepAwake = Capacitor.isNativePlatform() ? useKeepAwake(screenWanted) : null
@@ -259,10 +258,9 @@ const brighten = (): void => { dimmed.value = false }
 const afterDark = (): void => {
   if (!document.activeElement || document.activeElement === document.body) opener.value?.focus({ preventScroll: true })
 }
-const goesOnLocked = computed(() => viewer.nativeAudio && viewer.backgroundSound.value)
 const enlarged = ref(false)
 watch(viewer.nurseryId, () => { enlarged.value = false })
-const { ring: ringOn } = useLostSoundRing()
+const { ring: ringOn, quiet: ringQuiet } = useLostSoundRing()
 const openLostSound = (): void => {
   showMore.value = false
   lostSoundOpen.value = true
@@ -304,12 +302,19 @@ const statusTone = computed(() => {
   if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent') return 'bad'
   return heardBefore.value && sounding.value === 'none' ? 'bad' : 'waiting'
 })
+const lockedHere = computed(() => {
+  const native = viewer.nativeStatus.value
+  // The app may still be playing another room.
+  return notListening.value || (native?.nurseryId && native.nurseryId !== viewer.nurseryId.value) ? 'unsure' : lockedPhone(native, ringQuiet.value === null)
+})
 /** Two rooms say it for themselves. */
 const night = computed(() => twoRooms.rooms.value
-  ? twoRoomsView.value?.night ?? { status: 'Connecting', well: false, gone: false }
-  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${statusLabel.value}`, well: statusLabel.value === 'Live', gone: viewer.nurseryUnavailable.value || viewer.state.value === 'error' })
-// A room that is over has no alert at the top, so its words have to be seen.
-watch(() => night.value.gone, gone => { if (gone) dimmed.value = false })
+  ? twoRoomsView.value?.night ?? { status: 'Connecting', well: false, gone: false, locked: 'unsure' as const }
+  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${statusLabel.value}`, well: statusLabel.value === 'Live', gone: viewer.nurseryUnavailable.value || viewer.state.value === 'error', locked: lockedHere.value })
+/** What a lost sound would do if the phone is locked instead. */
+const locked = computed(() => viewer.nativeAudio && viewer.backgroundSound.value ? night.value.locked : 'stops')
+// A room that is over has no alert at the top, so its words have to be seen: never dark with one.
+watch(() => dimmed.value && night.value.gone, hides => { if (hides) dimmed.value = false }, { flush: 'sync' })
 const soundButton = computed(() => {
   if (viewer.nurseryUnavailable.value || viewer.state.value === 'error') return null
   if (viewer.nativeAudioStopped.value) return 'blocked'
@@ -764,8 +769,9 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">Picture and sound</h3>
         <button class="more__row" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))"><span>Volume</span> <span>{{ listenBoostLabel }}</span></button>
         <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
-        <button class="more__row" @click="dim"><span>Dim the screen for the night</span></button>
-        <p class="more__note">Almost black, with RiseLight open and the sound on. {{ goesOnLocked ? 'You can also lock the phone: the sound and its alerts go on.' : 'Locking the phone is different: it stops the sound and its warnings.' }}</p>
+        <button v-for="[id, room] in snapshots" :key="id" class="more__row" :disabled="!room.fresh" @click="room.save(); showMore = false"><span>Save a picture of {{ room.name }}</span></button>
+        <button class="more__row" :disabled="night.gone" @click="dim"><span>Dim the screen for the night</span></button>
+        <p class="more__note">{{ night.gone ? 'Not now: a room here isn’t being monitored, and that has to stay in sight.' : `Almost black, with RiseLight open. ${LOCKED_WORDS[locked].more}` }}</p>
         <template v-if="viewer.nativeAudio">
           <button class="more__row" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"><span>Background sound</span> <span>{{ viewer.backgroundSound.value ? 'On' : 'Off' }}</span></button>
           <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
@@ -784,7 +790,7 @@ onBeforeUnmount(() => {
       </WatchSheet>
 
       <Transition name="dim" @after-leave="afterDark">
-        <DimScreen v-if="dimmed" :status="night.status" :well="night.well" :held="screenHeld" :may-sleep="screenMaySleep" :goes-on-locked="goesOnLocked" @back="brighten" />
+        <DimScreen v-if="dimmed" :status="night.status" :well="night.well" :held="screenHeld" :may-sleep="screenMaySleep" :locked="locked" @back="brighten" />
       </Transition>
 
       <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
@@ -870,6 +876,7 @@ onBeforeUnmount(() => {
 .more__heading { @apply mt-2 text-xs font-semibold text-white/65; }
 .more__row { @apply flex min-h-[2.75rem] w-full shrink-0 items-center justify-between gap-3 rounded-xl bg-white/10 px-4 py-1.5 text-left; }
 .more__row span + span { @apply shrink-0 text-white/65; }
+.more__row:disabled { @apply opacity-50; }
 .more__row--leave { @apply text-red-300; }
 .more__note { @apply px-1 text-xs text-white/65; }
 .monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: 4rem; }

@@ -25,6 +25,8 @@ export const usePictureZoom = (picture: {
   ratio: Ref<number>
   /** Fills its frame, and so may be larger than it without any zoom. */
   large: () => boolean
+  /** Nobody sees it now: the element goes back to its usual size, and LiveKit to the smaller stream. */
+  unseen: () => boolean
   /** One tap, once it can't become two any more. */
   tap: () => void
 }) => {
@@ -52,7 +54,8 @@ export const usePictureZoom = (picture: {
     const { width, height, fit, box } = size()
     // Not on screen now: it stays where it was.
     if (!width || !height) return
-    grown.value = Math.max(1, Math.min(scale.value, fit * MOST_GROWTH / (width / scale.value)))
+    const usual = width / scale.value
+    grown.value = picture.unseen() ? fit / usual : Math.max(1, Math.min(scale.value, fit * MOST_GROWTH / usual))
     const [mostX, mostY] = [width, height].map((length, at) => Math.max(0, (length - (at ? box.height : box.width)) / 2 / length)) as [number, number]
     x.value = Math.min(mostX, Math.max(-mostX, x.value))
     y.value = Math.min(mostY, Math.max(-mostY, y.value))
@@ -165,6 +168,7 @@ export const usePictureZoom = (picture: {
     sizes.observe(element)
   }, { flush: 'post' })
   watch(picture.ratio, settle)
+  watch(picture.unseen, () => { glides.value = false; settle() })
   // Enlarged or not, it starts in the middle; a zoom stays where it is.
   watch(picture.large, () => { if (scale.value === 1) reset(); else settle() }, { flush: 'post' })
   onBeforeUnmount(() => {

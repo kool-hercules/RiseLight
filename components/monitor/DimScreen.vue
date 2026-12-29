@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { LOCKED_WORDS, type LockedPhone } from '../../utils/lockedPhone'
 
 // Almost black for the night, over the page but under its warnings, which have a
 // place of their own above it (useWatchPlaces.ts) and so stay as bright as ever.
 // The page goes on as before. Any tap brings it back (pages/monitor.vue).
-defineProps<{
+const props = defineProps<{
   /** What is heard now. */
   status: string
   /** Every room the parent wants to hear is heard. If not, that is said brightly. */
@@ -13,10 +14,10 @@ defineProps<{
   held: boolean
   /** It hasn't. */
   maySleep: boolean
-  /** iPhone app: the sound and its alerts go on with the phone locked. */
-  goesOnLocked: boolean
+  locked: LockedPhone
 }>()
 const emit = defineEmits<{ back: [] }>()
+const words = computed(() => LOCKED_WORDS[props.locked])
 const back = ref<HTMLElement | null>(null)
 const onKey = (event: KeyboardEvent): void => {
   if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return
@@ -32,9 +33,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
 
 <template>
   <div class="dim" data-testid="dim">
-    <p v-if="maySleep" class="dim__warning" data-testid="dim-may-sleep" role="alert">{{ goesOnLocked ? 'This screen may turn off. The sound and its alerts go on.' : 'This screen may turn off, and the sound with it.' }}</p>
+    <p v-if="maySleep" class="dim__warning" data-testid="dim-may-sleep" role="alert">{{ words.sleepy }}</p>
     <p class="dim__status" :class="{ 'dim__status--bright': !well }" data-testid="dim-status" role="status">{{ status }}</p>
-    <p v-if="held">{{ goesOnLocked ? 'The screen is kept on.' : 'The screen is kept on. Don’t lock the phone: that stops the sound and its warnings.' }}</p>
+    <p v-if="held">{{ words.dark }}</p>
     <button ref="back" class="dim__back">Tap to bring the screen back</button>
   </div>
 </template>

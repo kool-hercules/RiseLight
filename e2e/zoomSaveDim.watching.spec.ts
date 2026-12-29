@@ -282,13 +282,114 @@ test('never says the screen is kept on when it isn’t', async ({ page }) => {
   await expect(dim(page)).not.toContainText('kept on')
 })
 
+const removed = { gone: true, state: 'error', error: 'This room was removed.', arriving: false, picture: 'none' } as const
 for (const both of [false, true]) {
-  test(`a room that is gone ends the dark, ${both ? 'both rooms' : 'one room'}`, async ({ page }) => {
+  test(`is never dark with a room that is gone, ${both ? 'both rooms' : 'one room'}`, async ({ page }) => {
     await page.setViewportSize(PHONES[0]!)
     await start(page, { both })
+    // Muted, it is still told.
+    await page.getByRole('button', { name: 'Sound on. Mute Blue room' }).click()
     await goDark(page)
-    await change(page, BLUE, { gone: true, state: 'error', error: 'This room was removed.', arriving: false, picture: 'none' })
+    await change(page, BLUE, removed)
     await expect(dim(page)).toHaveCount(0)
     await expect(page.getByText('This room was removed.')).toBeInViewport({ ratio: 1 })
+    // Gone before, it can't be put in the dark.
+    await page.getByRole('button', { name: 'More' }).click()
+    const row = page.getByRole('button', { name: 'Dim the screen for the night' })
+    await expect(row).toBeDisabled()
+    await expect(page.getByText('Not now: a room here isn’t being monitored')).toBeVisible()
+    await page.getByRole('button', { name: 'Done' }).click()
+    if (!both) return
+    await change(page, GREEN, removed)
+    await expect(page.getByText('This room was removed.')).toHaveCount(2)
+    await page.getByRole('button', { name: 'More' }).click()
+    await expect(row).toBeDisabled()
+    await expect(dim(page)).toHaveCount(0)
   })
 }
+
+test('never goes dark, not even for a moment, over a room that is gone', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await start(page, { both: true })
+  await change(page, BLUE, removed)
+  await page.getByRole('button', { name: 'More' }).click()
+  await expect(page.getByRole('button', { name: 'Dim the screen for the night' })).toBeDisabled()
+  // However it is asked for.
+  const dark = await page.evaluate(async () => {
+    let seen = false
+    new MutationObserver(() => { seen ||= Boolean(document.querySelector('.dim')) }).observe(document.body, { subtree: true, childList: true })
+    const row = [...document.querySelectorAll('button')].find(button => button.textContent!.startsWith('Dim the screen'))!
+    row.disabled = false
+    row.click()
+    await Promise.resolve()
+    await new Promise(done => requestAnimationFrame(done))
+    return seen
+  })
+  expect(dark).toBe(false)
+  await expect(page.getByText('This room was removed.')).toBeInViewport({ ratio: 1 })
+})
+
+test('saves nothing from a picture whose connection is lost, though it hasn’t counted as frozen yet', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  // Still there while it reconnects, as in the real viewer.
+  await openWatching(page, { keepsPicture: true })
+  const save = page.getByRole('button', { name: 'Save a picture of Blue room' })
+  await expect(save).toBeEnabled()
+  for (const state of ['reconnecting', 'switching', 'offline']) {
+    await change(page, BLUE, { state })
+    await expect(save).toBeDisabled()
+    await change(page, BLUE, { state: 'connected' })
+    await expect(save).toBeEnabled()
+  }
+})
+
+for (const [width, height] of [[320, 568], [375, 664], [390, 664], [568, 320], [844, 390]] as const) {
+  for (const letters of [1, 1.4]) {
+    for (const both of [false, true]) {
+      test(`the camera button takes no height from a picture, ${width} by ${height}, ${both ? 'both rooms' : 'one room'}${letters > 1 ? ', larger letters' : ''}`, async ({ page }) => {
+        await page.setViewportSize({ width, height })
+        await openWatching(page, { both, letters })
+        await page.clock.runFor(8_000)
+        await expect(live(page)).toHaveCount(both ? 2 : 1)
+        const lines = () => page.evaluate(() => [...document.querySelectorAll('.room-strip, .room-picture')].map(element => element.getBoundingClientRect().height))
+        const now = await lines()
+        const inLine = await page.locator('.snapshot:visible').count()
+        // At the usual size of letters it fits, but for two rooms side by side on the smallest phone.
+        if (letters === 1 && !(both && width === 568)) expect(inLine).toBe(both ? 2 : 1)
+        await page.addStyleTag({ content: '.snapshot { display: none !important }' })
+        expect(now).toEqual(await lines())
+        await page.getByRole('button', { name: 'More' }).click()
+        const rows = page.getByRole('dialog').getByRole('button', { name: /^Save a picture of/ })
+        await expect(rows).toHaveCount((both ? 2 : 1) - inLine)
+        if (!await rows.count()) return
+        const [download] = await Promise.all([page.waitForEvent('download'), rows.last().click()])
+        expect(jpegSize(readFileSync(await download.path()))).toEqual([1280, 720])
+        await expect(page.getByTestId('picture-said')).toBeVisible()
+      })
+    }
+  }
+}
+
+test('a zoomed or enlarged picture asks for no more than usual in the dark', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await start(page, { both: true })
+  // What LiveKit goes by.
+  const asked = (at: number) => page.locator('video').nth(at).evaluate(video => video.clientWidth)
+  const usual = await asked(1)
+  await pinch(page, 1)
+  const zoomed = await sizes(page, 1)
+  expect(await asked(1)).toBeGreaterThan(usual * 1.9)
+  await goDark(page)
+  await expect.poll(() => asked(1)).toBeLessThanOrEqual(usual + 1)
+  await page.getByTestId('dim').click()
+  await expect(dim(page)).toHaveCount(0)
+  // As it was left.
+  expect(await asked(1)).toBeGreaterThan(usual * 1.9)
+  expect((await sizes(page, 1)).left).toBeCloseTo(zoomed.left, 0)
+  await page.getByRole('group', { name: 'Nursery' }).getByRole('button', { name: 'Blue room' }).click()
+  await picture(page).click()
+  await expect(page.getByRole('button', { name: 'Make Blue room smaller' })).toBeVisible()
+  expect(await asked(0)).toBeGreaterThan(400)
+  await goDark(page)
+  await expect.poll(() => asked(0)).toBeLessThanOrEqual(390)
+})

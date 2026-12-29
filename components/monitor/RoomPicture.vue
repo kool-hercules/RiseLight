@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { nightViewCurveOf } from '../../composables/useNightView'
 import { usePictureZoom } from '../../composables/usePictureZoom'
+import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { SAVE_WORDS, savePicture } from '../../utils/savePicture'
 
 // One room's picture with nothing over it, except the way out when it is stuck,
@@ -24,7 +25,8 @@ const onPictureSize = (): void => {
   if (video.value?.videoWidth && video.value.videoHeight) ratio.value = video.value.videoWidth / video.value.videoHeight
 }
 const frame = ref<HTMLElement | null>(null)
-const zoom = usePictureZoom({ frame, ratio, large: () => props.large, tap: () => emit('resize') })
+const { dimmed } = useWatchPlaces()
+const zoom = usePictureZoom({ frame, ratio, large: () => props.large, unseen: () => dimmed.value, tap: () => emit('resize') })
 watch(() => props.viewer.nurseryId.value, zoom.reset)
 // Old, or never came although the track did. A tap may start it again.
 const stuck = computed(() => props.viewer.state.value === 'connected' && ['frozen', 'missing'].includes(props.viewer.picture.value))
