@@ -7,7 +7,8 @@ import type { SoundIconName } from '../utils/ambient'
 import { useSoundLevels } from '../composables/useSoundLevels'
 import ModeIcon from './ModeIcon.vue'
 import SoundIcon from './SoundIcon.vue'
-import { captureNotice } from '../utils/nurseryStatus'
+import CaptureNotice from './CaptureNotice.vue'
+import type { CaptureCheck } from '../utils/nurseryStatus'
 import { parentIdleMs } from '../utils/parentLayer'
 
 // Everything a parent needs, kept off the kid screen: start/stop, nap, sound,
@@ -45,7 +46,7 @@ const props = defineProps<{
   /** They didn't open the last time, for another reason than permission. */
   captureFailed?: boolean
   /** Nothing is known to be wrong, but they may still need somebody to tap Allow. */
-  captureUnsure?: boolean
+  captureCheck?: CaptureCheck | null
   /** What to do when the browser refuses without asking again. */
   captureHelp?: string | null
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
@@ -57,6 +58,7 @@ const emit = defineEmits<{
   'toggle-sound': []
   'open-settings': []
   'allow-capture': []
+  'check-capture': []
   'open-help': []
   'update-brightness': [value: number]
   'update-volume': [value: number]
@@ -75,10 +77,11 @@ const resetIdle = (): void => {
   if (idleTimer) {
     clearTimeout(idleTimer)
   }
-  idleTimer = setTimeout(() => emit('close'), parentIdleMs(props.pinned))
+  idleTimer = setTimeout(() => emit('close'), parentIdleMs(props.pinned, showingSteps.value))
 }
 
-watch(() => props.pinned, resetIdle)
+const showingSteps = ref(false)
+watch([() => props.pinned, showingSteps], resetIdle)
 
 // Nap duration sheet.
 const napSheetOpen = ref(false)
@@ -131,10 +134,8 @@ onBeforeUnmount(() => {
         Keep RiseLight open, on screen and plugged in — this browser may let the screen sleep.
       </div>
 
-      <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureUnsure }" :role="captureUnsure ? 'status' : 'alert'" data-testid="allow-capture">
-        <p>{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>
-        <button class="control-button w-full mt-3" @click="emit('allow-capture')">{{ captureFailed ? 'Try' : 'Allow' }} camera and microphone</button>
-        <p v-if="captureHelp && !captureFailed" class="mt-3">{{ captureHelp }}</p>
+      <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureCheck }" :role="captureCheck ? undefined : 'alert'" data-testid="allow-capture">
+        <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => { showingSteps = open }" />
       </div>
 
       <template v-if="!napSheetOpen">
@@ -282,7 +283,6 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 20;
   display: flex;
-  align-items: center;
   justify-content: center;
   overflow-y: auto;
   background: rgba(0, 0, 0, 0.55);
@@ -294,6 +294,8 @@ onBeforeUnmount(() => {
 .parent-center {
   text-align: center;
   max-width: 24rem;
+  /* In the middle, but never above the top, where nothing could scroll to it. */
+  margin-block: auto;
 }
 
 .legible {

@@ -11,7 +11,11 @@ const working: NurseryStatusInput = {
 }
 // One of each thing it can say.
 const STATUSES = ([
-  {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null }, { phones: 0 }, { setUp: false },
+  {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null },
+  { capture: 'unsure', check: { state: 'checking', who: 'Safari', wouldAsk: [], left: 11 * 60_000 } },
+  { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null } },
+  { capture: 'unsure', check: { state: 'asks', who: 'Safari', wouldAsk: ['camera'], left: null } },
+  { capture: 'unsure', check: { state: 'asks', who: 'This browser', wouldAsk: [], left: null } }, { phones: 0 }, { setUp: false },
   { connection: 'offline' }, { connection: 'reconnecting' }, { connection: 'connecting' }, { capture: 'ask' }, { viewerCount: 1 },
   { asking: true }, { capture: 'blocked' }, { failed: true }, { failed: true, viewerCount: 1 },
   { failed: true, cameraOnly: true, viewerCount: 1 }, { capture: 'blocked', cameraRefused: true, viewerCount: 1 },

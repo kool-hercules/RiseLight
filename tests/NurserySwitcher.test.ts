@@ -58,6 +58,16 @@ describe('nursery switcher', () => {
     expect(wrapper.emitted('switch')).toEqual([[{ id: 'leo', displayName: 'Leo' }]])
   })
 
+  it('says shortly, and not as a fault, that an iPad may ask for the camera first', async () => {
+    api.getNurseries.mockResolvedValue(family(maya, { ...leo, online: true, capture: 'unsure' }))
+    const status = (await mountSwitcher()).get('.nursery-switcher__status')
+    expect(status.text()).toBe('May ask first')
+    expect(status.classes()).toContain('nursery-switcher__status--calm')
+    useNurseries().forget()
+    api.getNurseries.mockResolvedValue(family(maya, { ...leo, online: true, capture: 'blocked' }))
+    expect((await mountSwitcher()).get('.nursery-switcher__status').classes()).not.toContain('nursery-switcher__status--calm')
+  })
+
   it('has a tab for both rooms only where that is possible, and marks it instead of a room', async () => {
     expect((await mountSwitcher()).findAll('button')).toHaveLength(2)
     const offered = await mountSwitcher({ two: 'offered' })

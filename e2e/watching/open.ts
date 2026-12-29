@@ -22,6 +22,8 @@ export interface Scene {
   letters?: number
   /** Rooms whose iPad is off. */
   off?: string[]
+  /** Rooms whose iPad can't promise that the camera starts by itself. */
+  unsure?: string[]
   facts?: Record<string, Partial<Facts>>
 }
 
@@ -42,7 +44,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
   })
   await page.route('**/nurseries', route => route.fulfill({ json: {
     familyName: '', homeNurseryId: BLUE, canManage: true,
-    nurseries: family.map(room => ({ ...room, online: !scene.off?.includes(room.id), capture: scene.off?.includes(room.id) ? null : 'ready', lastSeenAt: new Date(Date.now() - 300_000).toISOString() }))
+    nurseries: family.map(room => ({ ...room, online: !scene.off?.includes(room.id), capture: scene.off?.includes(room.id) ? null : scene.unsure?.includes(room.id) ? 'unsure' : 'ready', lastSeenAt: new Date(Date.now() - 300_000).toISOString() }))
   } }))
   await page.route('**/family-invites', route => route.fulfill({ status: 503, json: { error: 'down' } }))
   await page.addInitScript(({ family, scene }) => {

@@ -23,7 +23,8 @@ defineProps<{
     <p class="nameplate__title" :class="{ 'nameplate__title--attention': status.tone === 'attention' }">
       <span class="nameplate__dot" :class="`nameplate__dot--${status.tone}`" aria-hidden="true" />{{ status.title }}
     </p>
-    <p class="nameplate__detail" :class="{ 'nameplate__detail--attention': status.tone === 'attention' }">{{ status.detail }}</p>
+    <!-- Not read out: it counts minutes while it checks. -->
+    <p class="nameplate__detail" :class="{ 'nameplate__detail--attention': status.tone === 'attention' }" :aria-live="status.tone === 'unsure' ? 'off' : undefined">{{ status.detail }}</p>
   </div>
   <div v-if="identifying" class="identify" role="alert" data-testid="identify">
     <!-- As dim as the clock: the size is what makes it readable. -->

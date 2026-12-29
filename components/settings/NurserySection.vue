@@ -8,7 +8,8 @@ import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
 import { asksAgain, shouldUseHomeScreen } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
-import { captureNotice, type NurseryStatus } from '../../utils/nurseryStatus'
+import type { CaptureCheck, NurseryStatus } from '../../utils/nurseryStatus'
+import CaptureNotice from '../CaptureNotice.vue'
 import NurseryNameForm from '../monitor/NurseryNameForm.vue'
 import NurseryManager from '../monitor/NurseryManager.vue'
 import JoinFamily from './JoinFamily.vue'
@@ -26,7 +27,8 @@ const props = defineProps<{
   /** The camera and microphone may not open by themselves. */
   needsCapture?: boolean
   captureFailed?: boolean
-  captureUnsure?: boolean
+  /** Nothing is known to be wrong, but they may still need somebody to tap Allow. */
+  captureCheck?: CaptureCheck | null
   captureHelp?: string | null
 }>()
 
@@ -34,6 +36,9 @@ const emit = defineEmits<{
   'update-enabled': [enabled: boolean]
   'flip-camera': []
   'allow-capture': []
+  'check-capture': []
+  /** The steps in Safari are on screen, or gone. */
+  'capture-steps': [open: boolean]
   'preview-camera': [element: HTMLVideoElement]
   'stop-camera-preview': []
 }>()
@@ -54,6 +59,8 @@ const previewVideo = ref<HTMLVideoElement | null>(null)
 const errorText = computed(() => family.error.value || (props.needsCapture ? null : props.publisherError) || null)
 const statusText = computed(() => {
   if (!props.enabled) return 'Off'
+  // The rest is in the box below, whole.
+  if (props.status && props.captureCheck) return props.status.title
   if (props.status) return `${props.status.title.replace(/…$/, '')}. ${props.status.detail}`
   return `${props.state}${props.viewerCount ? ` · ${props.viewerCount} watching` : ''}`
 })
@@ -247,7 +254,7 @@ onBeforeUnmount(() => {
       <p v-if="overnight" class="text-sm text-amber-200 mt-2">{{ overnight }}</p>
       <div v-else-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
         <p>The RiseLight iPad app is the most reliable: it keeps this setup and asks for the camera only once. If you have it, set up there instead.</p>
-        <p>Without it, stay in Safari. After setting up, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Otherwise Safari asks again when a parent starts watching, and so does the Home Screen version.</p>
+        <p>Without it, stay in Safari. After setting up, RiseLight shows how to set Camera and Microphone to Allow. Otherwise Safari asks again when a parent starts watching, and so does the Home Screen version.</p>
         <p>Safari can erase this setup after 7 days without a tap here.</p>
       </div>
       <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="reconnect">Yes, reconnect it</button>
@@ -258,10 +265,9 @@ onBeforeUnmount(() => {
 
     <p v-if="overnight && enabled && isSetUp && !removed" class="rounded-2xl border border-amber-700/50 bg-amber-900/30 p-4 mt-4 text-sm text-amber-200" data-testid="asks-again">{{ overnight }}</p>
 
-    <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureUnsure ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
-      <p class="text-sm">{{ captureNotice(captureFailed ?? false, captureUnsure ?? false) }}</p>
-      <button class="control-button w-full text-sm mt-3" @click="emit('allow-capture')">{{ captureFailed ? 'Try' : 'Allow' }} camera and microphone</button>
-      <p v-if="captureHelp && !captureFailed" class="text-xs mt-2">{{ captureHelp }}</p>
+    <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureCheck ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
+      <!-- Why this browser asks again stands above already. -->
+      <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureCheck && overnight ? null : captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => emit('capture-steps', open)" />
     </div>
 
     <div v-if="removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-again">

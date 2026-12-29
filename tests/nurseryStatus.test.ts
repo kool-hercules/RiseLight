@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parsePairingPayload } from '../utils/monitorSecurity'
 import { isUnnamedNursery, nurseryNameIn, suggestNurseryName, withNurseryName } from '../utils/nurseryNames'
 import { parseNurseryNews } from '../utils/nurseryNews'
-import { captureNotice, decodeCapture, encodeCapture, isReady, isUnsure, nurseryStatus, phonesWatching, presenceLabel, type NurseryStatusInput } from '../utils/nurseryStatus'
+import { checkNotice, decodeCapture, encodeCapture, isReady, isUnsure, nurseryStatus, phonesWatching, presenceLabel, type CaptureCheck, type NurseryStatusInput } from '../utils/nurseryStatus'
 
 const idle: NurseryStatusInput = {
   setUp: true, connection: 'connected', viewerCount: 0, publishing: false, capture: 'ready', phones: 1, error: null
@@ -53,10 +53,48 @@ describe('what a nursery says about itself', () => {
 
   it('says "not sure yet", not that something is wrong, while it cannot promise', () => {
     for (const unknown of [{ capture: 'unsure' }, { phones: null }] as Partial<NurseryStatusInput>[]) expect(say(unknown).tone).toBe('unsure')
-    expect(say({ capture: 'unsure' }).title).toBe('Camera not confirmed yet')
-    for (const text of [say({ capture: 'unsure' }).detail, captureNotice(false, true)]) expect(text).toMatch(/may well/)
+    expect(say({ capture: 'unsure' })).toMatchObject({ title: 'The camera may need a tap', detail: expect.stringContaining('can’t tell') })
     expect(isUnsure({ online: true, capture: 'unsure' })).toBe(true)
     expect(isUnsure({ online: true, capture: 'failed' })).toBe(false)
+  })
+
+  const check = (change: Partial<CaptureCheck>): CaptureCheck => ({ state: 'checking', who: 'Safari', wouldAsk: [], left: null, ...change })
+  const MINUTE = 60_000
+
+  it('counts down while waiting is all it takes', () => {
+    for (const [left, minutes] of [[11 * MINUTE, 11], [10 * MINUTE + 1, 11], [10 * MINUTE, 10], [1, 1], [0, 1]]) {
+      const waiting = check({ left: left! })
+      expect(say({ capture: 'unsure', check: waiting })).toEqual({ tone: 'unsure', title: 'Checking the camera permission', detail: `About ${minutes} min left. Until it says Ready, somebody here may have to tap Allow.` })
+      expect(checkNotice(waiting).lead).toBe(`Checking the camera permission. About ${minutes} min left.`)
+      expect(checkNotice(waiting).detail).toContain('That does no harm')
+    }
+    // The camera is on: there is no time to count yet.
+    expect(checkNotice(check({})).lead).toContain('about 11 min once the camera is off')
+    expect(checkNotice(check({ who: 'The iPad', left: MINUTE })).detail).toContain('Until it says Ready, the iPad may ask')
+  })
+
+  it('shows no countdown where the browser would ask, because waiting solves nothing', () => {
+    for (const who of ['Safari', 'The iPad', 'This browser'] as const) {
+      const asks = check({ state: 'asks', who, wouldAsk: ['camera'] })
+      const { title, detail, tone } = say({ capture: 'unsure', check: asks })
+      expect([tone, title]).toEqual(['unsure', `${who} may ask again`])
+      expect(detail).toContain('somebody here may have to tap Allow')
+      const notice = checkNotice(asks)
+      expect(notice.lead).toMatch(/ may ask for the camera again\.$/)
+      expect(notice.detail).toContain('Waiting doesn’t change that')
+      for (const text of [title, detail, notice.lead, notice.detail]) expect(text).not.toMatch(/ min/)
+    }
+  })
+
+  it('never promises that a parent can watch before it is Ready, and says who may have to do what', () => {
+    for (const state of ['asks', 'checking', 'unknown'] as const) {
+      const { title, detail } = say({ capture: 'unsure', check: check({ state }) })
+      const notice = checkNotice(check({ state }))
+      for (const words of [title + detail, notice.lead + notice.detail]) {
+        expect(words).not.toMatch(/can watch now/i)
+        expect(words).toMatch(/somebody here .*(tap|taps) Allow/i)
+      }
+    }
   })
 
   it('says streaming only while the camera and microphone are being sent', () => {
@@ -97,6 +135,7 @@ describe('on or off, on the phone', () => {
       expect(presenceLabel({ online: true, capture }, false, now)).toMatch(/^On · /)
       expect(isReady({ online: true, capture })).toBe(false)
     }
+    expect(presenceLabel({ online: true, capture: 'unsure' }, false, now)).toBe('On · may ask for the camera first')
     // The last check failed.
     expect(presenceLabel({ online: true, capture: 'ready' }, true, now)).toBe('Can’t check right now')
     expect(isReady({ online: true, capture: 'ready' }, true)).toBe(false)
