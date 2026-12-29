@@ -13,6 +13,7 @@ const PHONES = [
   // On its side: Safari beside the notch, Chrome with its bars at one side and the foot, and a small one.
   { width: 770, height: 340 }, { width: 670, height: 335 }, { width: 568, height: 320 }
 ]
+const GUEST = `${BLUE.slice(0, -1)}3`
 const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone']
 
 /** Everything a parent must not miss, whenever it is on the page. */
@@ -246,6 +247,37 @@ for (const viewport of PHONES) {
     await seen(page, 'No sound from Blue room since 10:07 PM', 'No sound from Green room since 10:07 PM')
     await expect(page.getByRole('button', { name: /^Stop .*alarm$/ })).toHaveCount(2)
   })
+}
+
+for (const viewport of PHONES) {
+  for (const letters of [1, 1.4]) {
+    test(`a lost room while the others may ask first, ${viewport.width}x${viewport.height}${letters > 1 ? ', larger letters' : ''}`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await openWatching(page, { letters, ring: 'on', sleepy: true, names: ['Blue room', 'Green room', 'Guest room'], unsure: [GREEN, GUEST] })
+      await page.getByTestId('room-name').first().click()
+      await page.clock.runFor(4_000)
+      const others = page.locator('.nursery-switcher__status')
+      await expect(others).toHaveText(['May ask first', 'May ask first'])
+      await change(page, BLUE, lose)
+      await page.clock.runFor(35_000)
+      await seen(page, 'No sound from Blue room since 10:07 PM')
+      await expect(others).toHaveText(['May ask first', 'May ask first'])
+      await page.clock.runFor(100_000)
+      const stop = page.getByRole('button', { name: /^Stop .*alarm$/ })
+      await expect(stop).toBeInViewport({ ratio: 1 })
+      await seen(page, 'No sound from Blue room since 10:07 PM')
+      // The way to another room is still there.
+      await stop.click()
+      await page.getByRole('group', { name: 'Nursery' }).getByRole('button', { name: /^Green room/ }).click()
+      await expect(page.getByTestId('room-name').first()).toHaveText('Green room')
+      // On to one that may ask first itself: a loss there is told the same way.
+      await page.clock.runFor(4_000)
+      await expect(live(page)).toHaveCount(1)
+      await change(page, GREEN, lose)
+      await page.clock.runFor(35_000)
+      await seen(page, /^No sound from Green room since/)
+    })
+  }
 }
 
 test('one tap turns on the sound and keeps the screen on', async ({ page }) => {
