@@ -76,7 +76,7 @@ describe('the notification service', () => {
     const uses = read('ios/App/App/NurseryAudioController.swift').split('\n').map(line => line.trim()).filter(line => /Self\.service|\(service\)/.test(line))
     expect(uses).toEqual([
       'outbox.send { work(service) }',
-      'Self.outbox.post(id) { Self.service.add(request) }',
+      'outbox.post(id) { Self.service.add(request) }',
       'Self.service.removePendingNotificationRequests(withIdentifiers: ids)',
       'Self.service.removeDeliveredNotifications(withIdentifiers: ids)',
       'Self.service.removeDeliveredNotifications(withIdentifiers: left)'
@@ -103,7 +103,7 @@ describe('iOS time-sensitive notifications', () => {
     // One place builds notification content, and it sets the level.
     expect(controller.match(/UNMutableNotificationContent\(\)/g)).toHaveLength(1)
     expect(read('ios/App/App/RoomMonitor.swift')).not.toContain('UNMutableNotificationContent')
-    expect(controller).toContain('level: UNNotificationInterruptionLevel = .timeSensitive)')
+    expect(controller).toContain('level: UNNotificationInterruptionLevel = .timeSensitive,')
     expect(controller).toContain('content.interruptionLevel = level')
     // The whole call, up to the `)` that closes it on its own line.
     const call = (id: string) => controller.match(new RegExp(`postAlert\\(\\s*id: (?:notificationId\\()?Self\\.${id}[\\s\\S]*?\\n\\s*\\)`))?.[0]
@@ -124,6 +124,32 @@ describe('iOS time-sensitive notifications', () => {
     const ring = controller.match(/func updateRing\([\s\S]*?\n {4}\}\n/)?.[0]
     expect(ring).toContain('alarmPlayer?.play()')
     expect(ring).not.toMatch(/notif/i)
+  })
+})
+
+describe('a loud room', () => {
+  const controller = read('ios/App/App/NurseryAudioController.swift')
+  const body = (name: string): string => controller.match(new RegExp(`func ${name}\\([\\s\\S]*?\\n {4}\\}\\n`))?.[0] ?? ''
+
+  it('is told with a normal notification of its own, through a queue of its own', () => {
+    const tell = body('tellOfLoud')
+    expect(tell).toContain('level: .active')
+    expect(tell).toContain('through: Self.loudOutbox')
+    expect(tell).toContain('thread: Self.loudNotificationId')
+    // Only while the app isn't open, and never on a nursery.
+    expect(tell).toContain('guard tellsOfLoud, UIApplication.shared.applicationState != .active else { return }')
+    expect(controller).toContain('var tellsOfLoud: Bool { wantsLoudAlerts && !ring.isNursery && !isCapturing }')
+    expect(controller.match(/loudOutbox/g)).toHaveLength(3)
+  })
+
+  it('never comes before a lost one, nor starts a ring', () => {
+    const lost = body('startAlarm')
+    expect(lost.indexOf('takeDownLoud')).toBeGreaterThan(lost.indexOf('updateRing()'))
+    expect(lost.indexOf('updateRing()')).toBeGreaterThan(lost.indexOf('postAlert('))
+    expect(body('updateRing')).not.toMatch(/loud/i)
+    expect(body('tellOfLoud')).not.toMatch(/alarmPlayer|updateRing/)
+    const look = read('ios/App/App/RoomMonitor.swift').match(/ {4}func look\(\) \{[\s\S]*?\n {4}\}\n/)?.[0] ?? ''
+    expect(look.indexOf('lookForLoud()')).toBeGreaterThan(look.indexOf('evaluate()'))
   })
 })
 

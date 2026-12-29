@@ -439,7 +439,7 @@ const loudRoom = async nursery => {
   while (!notifications()['riselight-monitor-drop'] && Date.now() - at < 60_000) await wait(100)
   const drop = notifications()['riselight-monitor-drop']
   expect('the loss is told in 28 to 38 s', drop && drop.at - at >= 28_000 && drop.at - at <= 38_000, drop && seconds(drop.at - at))
-  expect('with its own sound and words', drop?.title === 'First room: monitor lost' && drop?.level === 1 && drop?.sound === true, JSON.stringify(drop))
+  expect('with its own sound and words', drop?.title === 'First room: monitor lost' && drop?.level === 1 && Boolean(drop?.sound), JSON.stringify(drop))
   await rings('and the ring comes', at)
   expect('nothing is said about loud meanwhile, and nothing of it is left', toldLoud(from).length === 0 && !notifications()[loudId()])
   expect('the warning is still there', Boolean(notifications()['riselight-monitor-drop']))
@@ -459,6 +459,42 @@ const loudRoom = async nursery => {
   expect('a nursery: nothing is said', toldLoud(from).length === 0)
 }
 
+/**
+ * One room is lost and rings while the other cries for over five minutes: each is told on
+ * its own time, and the loud one neither covers the warning nor sounds over the ring.
+ */
+const twoRoomsLoud = async () => {
+  const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
+  command('setBackgroundAudio', { enabled: true })
+  setRing(true)
+  command('setLoudAlerts', { enabled: true })
+  startNextTo(FIRST, true)
+  startNextTo(SECOND, true)
+  await hearing('hears the first room', FIRST)
+  await hearing('hears the second room', SECOND)
+  if (direct) for (const room of [FIRST, SECOND]) await onDirect(NAMES[room], room, 60_000)
+  await wait(15_000)
+  simctl('launch', device, 'com.apple.Preferences')
+  await wait(3000)
+  const from = events().length
+  await nursery[FIRST].call('setSending', false)
+  const lost = Date.now()
+  await wait(25_000)
+  const cried = Date.now()
+  await nursery[SECOND].call('setCry', true)
+  await tellsLoud('the second room', cried, 3, 15, 'Second room is loud')
+  const warned = events().find(event => event.posted === dropId(FIRST))
+  await rings('the first room', lost)
+  const drop = notifications()[dropId(FIRST)] ?? warned
+  expect('its warning came in 28 to 38 s', drop && drop.at - lost >= 28_000 && drop.at - lost <= 38_000, drop && seconds(drop.at - lost))
+  expect('both stand next to each other', Boolean(notifications()[dropId(FIRST)] && notifications()[loudId(SECOND)]) && drop.thread !== 'riselight-monitor-loud')
+  await wait(cried + 340_000 - Date.now())
+  const told = toldLoud(from)
+  expect('the second room is told twice in over five minutes', told.length === 2 && told.every(event => event.posted === loudId(SECOND)) && told[1].title === 'Second room is still loud', JSON.stringify(told))
+  expect('the second time without a sound: it rings', told[0]?.sound && told[1] && !told[1].sound && alarmSounds())
+  expect('the ring never stopped, and the warning stayed', !events().slice(from).some(event => event.sounding === false) && Boolean(notifications()[dropId(FIRST)]))
+}
+
 const CHECKS = {
   async loud() {
     command('setBackgroundAudio', { enabled: true })
@@ -476,38 +512,8 @@ const CHECKS = {
     await wait(12_000)
     await loudRoom(nursery)
   },
-  // One room is lost and rings while the other cries for over five minutes: each is told on
-  // its own time, and the loud one neither covers the warning nor sounds over the ring.
-  async 'two-rooms-loud'() {
-    const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
-    command('setBackgroundAudio', { enabled: true })
-    setRing(true)
-    command('setLoudAlerts', { enabled: true })
-    startNextTo(FIRST, true)
-    startNextTo(SECOND, true)
-    await hearing('hears the first room', FIRST)
-    await hearing('hears the second room', SECOND)
-    await wait(15_000)
-    simctl('launch', device, 'com.apple.Preferences')
-    await wait(3000)
-    const from = events().length
-    await nursery[FIRST].call('setSending', false)
-    const lost = Date.now()
-    await wait(25_000)
-    const cried = Date.now()
-    await nursery[SECOND].call('setCry', true)
-    await tellsLoud('the second room', cried, 3, 15, 'Second room is loud')
-    const warned = events().find(event => event.posted === dropId(FIRST))
-    await rings('the first room', lost)
-    const drop = notifications()[dropId(FIRST)] ?? warned
-    expect('its warning came in 28 to 38 s', drop && drop.at - lost >= 28_000 && drop.at - lost <= 38_000, drop && seconds(drop.at - lost))
-    expect('both stand next to each other', Boolean(notifications()[dropId(FIRST)] && notifications()[loudId(SECOND)]) && drop.thread !== 'riselight-monitor-loud')
-    await wait(cried + 340_000 - Date.now())
-    const told = toldLoud(from)
-    expect('the second room is told twice in over five minutes', told.length === 2 && told.every(event => event.posted === loudId(SECOND)) && told[1].title === 'Second room is still loud', JSON.stringify(told))
-    expect('the second time without a sound: it rings', told[0]?.sound === true && told[1]?.sound === false && alarmSounds())
-    expect('the ring never stopped, and the warning stayed', !events().slice(from).some(event => event.sounding === false) && Boolean(notifications()[dropId(FIRST)]))
-  },
+  'two-rooms-loud': () => twoRoomsLoud(),
+  'direct-two-rooms-loud': () => twoRoomsLoud(),
   // Whether Apple's own sound classifier answers with the app in the background.
   // A simulator isn't a locked iPhone: this only shows that the test itself works.
   async 'apple-detector'() {

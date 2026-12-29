@@ -107,6 +107,24 @@ native apps are an additional target that reuses 100% of it.
   is remembered on the phone (`KnownRooms`), and later launches arm the alarm
   from the start: opening the monitor while that nursery is off alarms after
   30s, for families with one nursery too.
+  **A loud room** is one normal notification ("Blue room is loud"), a second one if it
+  is still loud five minutes later, and then none until it has been calm for five
+  minutes. Off until the parent turns it on for that device
+  (`MonitorAudio.setLoudAlerts({ enabled })`, kept by the app); never on a nursery,
+  without sound on an iPad, and never a ring. In the open app only the status says it
+  (`loud`). `BoostMeter` already gets each room's decoded sound before volume and mute,
+  on either path. `SoundMoments` makes ten moments a second of it (how loud without the
+  rumble, and whether it has the clear pitch of a cry), and `LoudRule` compares them
+  with the quietest fifth of the last six seconds: 6 seconds of crying within 20, or 30
+  of other noise within 45. Lost sound comes first: a room that is lost, or not heard
+  during a call, is never loud (`LoudWatch`), its warning takes the loud one down, and
+  loud notifications have a queue and a stack of their own, so they can neither hold up
+  nor cover the warning. It is a help and misses crying; no text may say more.
+  **Apple's sound classifier** tells crying better, but developers report that it fails
+  on a locked phone. `AppleDetectorTest` finds that out on a real iPhone: it counts the
+  classifier's answers while the app is open, in the background and locked, for up to
+  ten minutes, and decides nothing. If it works, it can take the place of
+  `PitchDetector` (`CryDetector`).
   **Switching nurseries** is `start` with another `nurseryId`: the old room is
   silenced and left at once, a token for any other room is refused, and the
   drop alarm is armed from the start, so a room that never sends sound alarms
@@ -420,7 +438,7 @@ but it plays through the Mac, so locked audio and calls need a real phone.
 `ios/alarm-check` runs the real app in a simulator of its own against a local
 LiveKit server for each room and made-up nurseries (`brew install livekit`, and `npx
 playwright install chromium`; a VPN on the Mac is fine). The ring plays on the
-Mac's speakers.
+Mac's speakers, unless `SILENT=1` is set.
 
 ```bash
 node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
@@ -453,6 +471,9 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. With the ring off, the page says that nothing may alert anyone until iOS answers. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
+| `loud`, `direct-loud` | A loud room on either path: off by default, open, in the background, 3 s of crying, lost while loud (warning and ring on time, nothing about loud left), a nursery |
+| `two-rooms-loud`, `direct-two-rooms-loud` | One room is lost and rings while the other cries for over five minutes |
+| `apple-detector` | That the test of Apple's sound classifier counts. Says nothing about a locked iPhone |
 | `direct` | One room straight from the iPad: LiveKit unused, away from home and back, dead microphone, nothing sent |
 | `direct-calls` | Opening the app five times: what it asks of our server and LiveKit |
 | `direct-off`, `direct-switched-off` | On for the browser alone, and switched off for the app |
