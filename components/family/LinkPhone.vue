@@ -39,7 +39,7 @@ const useCode = (): void => {
     <p v-else class="join-text">On a phone that already shows your rooms, tap <b>•••</b>, <b>People and invitations</b>, then <b>Add another phone of mine</b>.</p>
 
     <form @submit.prevent="useCode">
-      <label class="join-label" for="link-code">Code from that phone</label>
+      <label class="join-label" for="link-code">{{ homeScreenIcon ? 'Code from Safari' : 'Code from that phone' }}</label>
       <input id="link-code" v-model="typed" class="join-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="RL-7K2M9-QXDPA">
       <p v-if="problem" class="join-error" role="alert">{{ problem }}</p>
       <button type="submit" class="join-primary" :disabled="!typed.trim()">Continue</button>

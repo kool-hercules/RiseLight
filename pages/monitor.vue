@@ -270,6 +270,7 @@ const soundOnly = computed(() => {
   return sounding.value === 'muted' && (viewer.nativeAudio || heard.value === 'live') ? 'Muted, no picture' : null
 })
 const statusLabel = computed(() => {
+  if (viewer.error.value === viewer.accessRemovedMessage) return 'Signed out'
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
   if (viewer.state.value === 'connected' && !viewer.videoAvailable.value) return soundOnly.value ?? 'Connected · waiting for nursery camera'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
@@ -711,7 +712,7 @@ onBeforeUnmount(() => {
           <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : statusLabel" :tone="statusTone" :sound="soundButton" @sound="tapSound" />
           <RoomPicture v-show="viewer.videoAvailable.value" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
           <div v-if="!viewer.videoAvailable.value" class="watch__empty">
-            <div v-if="!viewer.nurseryUnavailable.value && !waitingReason" class="pulse-ring" />
+            <div v-if="!viewer.nurseryUnavailable.value && !waitingReason && viewer.error.value !== viewer.accessRemovedMessage" class="pulse-ring" />
             <template v-if="waitingReason">
               <p class="text-xl font-semibold text-amber-300" role="alert">{{ waitingReason.title }}</p>
               <p>{{ waitingReason.detail }}</p>

@@ -84,8 +84,8 @@ test.describe('a nursery', () => {
     await seed(page, { [KEY]: JSON.stringify(NURSERY) })
     await page.goto('/')
     await runs(page, api)
-    await page.evaluate(value => localStorage.setItem('nightlight-settings', value), settings(false))
-    await page.goto('/manifest.webmanifest')
+    // Where no RiseLight page saves its own settings over these.
+    await page.goto('/no-such-page')
     await page.evaluate(value => localStorage.setItem('nightlight-settings', value), settings(false))
     const before = api.rooms
     await page.goto('/')
@@ -212,7 +212,7 @@ test.describe('a parent’s phone', () => {
     await page.goto('/')
     await page.getByRole('button', { name: 'Watch a room' }).click()
     await expect(page.getByRole('heading', { name: 'Link this icon once' })).toBeVisible()
-    await page.getByLabel('Code from that phone').fill('RL-7K2M9-QXDPA')
+    await page.getByLabel('Code from Safari').fill('RL-7K2M9-QXDPA')
     await page.getByRole('button', { name: 'Continue' }).click()
     await expect(page.getByRole('heading', { name: 'Add this phone' })).toBeVisible()
   })
