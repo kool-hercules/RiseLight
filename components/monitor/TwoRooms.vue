@@ -96,7 +96,7 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :both="bothBlocked" @tap="enableAudio" />
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :both="bothBlocked" :sleepy="screenMaySleep" @tap="enableAudio" />
       <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
     </Teleport>
     <p class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -148,4 +148,5 @@ useNurseriesRefresh(() => props.credential)
 .two-rooms__summary { @apply sr-only; }
 .two-rooms__unblock { @apply min-h-[2.75rem] w-full max-w-md shrink-0 rounded-2xl bg-amber-400 px-4 text-lg font-bold text-gray-900; }
 @media (orientation: landscape) { .two-rooms__tiles { @apply flex-row; } }
+@media (orientation: landscape) and (max-height: 500px) { .two-rooms__unblock { @apply max-w-none rounded-xl text-base; } }
 </style>

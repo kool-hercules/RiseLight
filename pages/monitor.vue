@@ -41,6 +41,7 @@ import type { Heard } from '../composables/useRoomWatch'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { provideWatchPlaces } from '../composables/useWatchPlaces'
 import { useWakeLock } from '../composables/useWakeLock'
+import { useNotchSide } from '../composables/useNotchSide'
 
 const { alerts, sheets, lostSoundOpen, opener } = provideWatchPlaces()
 const viewer = useMonitorViewer()
@@ -217,6 +218,7 @@ watch(addNurseryWanted, wanted => { if (wanted) showFamily.value = null })
 const keepScreenOn = computed(() => Boolean(viewer.credential.value) && credentialRole.value !== 'monitor' &&
   !viewer.nativeAudio && viewer.error.value !== viewer.accessRemovedMessage)
 const wakeLock = useWakeLock(keepScreenOn)
+const notch = useNotchSide()
 // The Android app's own way, as on the night light page.
 const keepAwake = Capacitor.getPlatform() === 'android' ? useKeepAwake(keepScreenOn) : null
 // Not at once: being granted takes a moment, also on coming back to the page.
@@ -232,8 +234,9 @@ onBeforeUnmount(() => { if (sleepTimer) clearTimeout(sleepTimer) })
 /** Not once there is no room left to ring for: it would lie over what to do then. */
 const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.error.value !== viewer.accessRemovedMessage &&
   (!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined))
-// Refused before (Low Power Mode, say), but perhaps not now.
-const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
+// Refused before, but perhaps not now: Safari wants a tap first, the same one as
+// for the sound. Does nothing while the screen is kept on.
+const retryScreen = (): void => { void wakeLock.acquire() }
 const noteOpener = (event: Event): void => {
   const button = event.target instanceof Element ? event.target.closest<HTMLElement>('button') : null
   if (button && !button.closest('.watch-sheet')) opener.value = button
@@ -664,18 +667,18 @@ onBeforeUnmount(() => {
           </feComponentTransfer>
         </filter>
       </svg>
-      <div class="watch">
+      <div class="watch" :class="notch && `watch--notch-${notch}`">
       <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
       <div ref="alerts" class="watch__alerts">
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
-          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" @tap="tapToListen" />
+          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" :sleepy="screenMaySleep" @tap="tapToListen" />
           <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
         </template>
       </div>
       <div ref="sheets" class="watch__rest">
-      <div class="watch__view" :class="{ 'watch__view--one': !twoRooms.rooms.value }">
+      <div class="watch__view" :class="twoRooms.rooms.value ? 'watch__view--two' : 'watch__view--one'">
         <header class="watch__bar">
           <NurserySwitcher
             :credential="viewer.credential.value"
@@ -821,7 +824,10 @@ onBeforeUnmount(() => {
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
 .night-view-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
-.watch { @apply absolute inset-0 flex flex-col; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.watch { @apply absolute inset-0 flex flex-col; --left: env(safe-area-inset-left); --right: env(safe-area-inset-right); padding: env(safe-area-inset-top) var(--right) 0 var(--left); }
+/* The other side has only the screen's round corners. */
+.watch--notch-left { --right: min(env(safe-area-inset-right), 12px); }
+.watch--notch-right { --left: min(env(safe-area-inset-left), 12px); }
 .watch__alerts { @apply relative z-10 flex shrink-0 flex-col items-center gap-1 overflow-y-auto px-2; max-height: 75%; }
 .watch__alerts:not(:empty) { @apply pt-1; }
 /* What is lost comes first, whatever else has to be said. */
@@ -855,20 +861,33 @@ onBeforeUnmount(() => {
 .family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
 @keyframes monitor-pulse { 0%, 100% { transform: scale(.85); opacity: .45; } 50% { transform: scale(1.1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse-ring { animation: none; } }
-/* A phone on its side: one picture on the left, and everything about it on the right. */
+/* A phone on its side: the pictures come first, with everything else in slim lines around them. */
 @media (orientation: landscape) and (max-height: 500px) {
-  .watch__view--one { @apply grid gap-x-2; grid-template: 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) min(18rem, 45%); }
+  .watch__alerts:not(:empty) { @apply px-1; }
+  .watch__more { @apply h-11 w-11 rounded-xl; }
+  .watch__bar { @apply p-0; }
+  /* One picture as high as the page, and beside it what is left of the width, or what its words need. */
+  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
   .watch__view--one > .watch__picture, .watch__view--one > .watch__empty { @apply sticky top-0; grid-area: picture; aspect-ratio: auto; height: 100cqh; min-height: 0; }
-  .watch__view--one > .watch__bar { grid-area: bar; }
-  .watch__view--one > .watch__strip { grid-area: strip; }
+  .watch__view--one > .watch__bar { grid-area: bar; @apply items-start; }
+  /* Three rooms or more: readable names on two lines, the rest scrolls. */
+  .watch__view--one :deep(.nursery-switcher--many) { @apply flex-wrap overflow-y-auto; max-height: 5.75rem; }
+  .watch__view--one > .watch__strip { grid-area: strip; @apply flex-wrap py-1; }
+  .watch__view--one > .watch__strip :deep(.room-strip__title) { flex-basis: 100%; }
   .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
-  /* Several notices would stack higher than the screen beside the picture, so they go under it, side by side. */
-  .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) { grid-template: 'picture bar' auto 'picture strip' 1fr 'notices notices' auto / minmax(0, 1fr) min(18rem, 45%); }
-  .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__picture, .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__empty { height: auto; contain: size; }
+  /* Two pictures side by side, with the other rooms and ••• in the line under them. */
+  .watch__view--two { @apply grid gap-x-1 gap-y-0.5; grid-template: 'tiles tiles' 1fr 'notices bar' auto / minmax(0, 1fr) minmax(0, max-content); }
+  .watch__view--two :deep(.two-rooms__tiles) { grid-area: tiles; }
+  .watch__view--two > .watch__bar { grid-area: bar; @apply sticky bottom-0 z-[5] items-end self-end bg-[#05070d] pt-1; max-width: 45cqw; padding-bottom: max(.25rem, env(safe-area-inset-bottom)); }
+  .watch__view--two :deep(.watch-notices) { grid-area: notices; }
+  /* Tap to listen says that too, and the same tap is the way out of both. */
+  .watch:has(.tap-to-listen) :deep(.watch-notices__sleepy) { display: none; }
   /* Each across the whole screen, except two rooms' own, which stand side by side as the rooms do. */
   .watch__alerts { @apply flex-row flex-wrap items-stretch justify-center; }
   .watch__alerts > :deep(*) { flex: 1 1 100%; }
   .watch__alerts > :deep(.room-tile__alert) { flex: 1 1 40%; }
+  /* Inside the red frame, not under it. */
+  .watch:has(.room-alarm__frame) .watch__rest { margin: 0 6px 6px; }
   .pulse-ring { @apply hidden; }
 }
 </style>
