@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import type { Facts } from './viewer'
+import { silence } from '../silence'
 
 const BUILT = new URL('../../.output/watching/', import.meta.url)
 export const BLUE = '0f8a2c1e-0000-4000-8000-000000000001'
@@ -15,8 +16,8 @@ export interface Scene {
   news?: boolean
   /** iPads standing upright. */
   upright?: boolean
-  /** This browser won't keep the screen on. */
-  sleepy?: boolean
+  /** This browser won't keep the screen on: never, or not before a tap, as Safari. */
+  sleepy?: boolean | 'until-tap'
   /** The size of the letters, against the usual. Larger ones are set wide too, as in some computers' fonts. */
   letters?: number
   /** Rooms whose iPad is off. */
@@ -26,6 +27,7 @@ export interface Scene {
 
 /** Opens the watching page of e2e/watching/ in one state, with a clock the test moves. */
 export const openWatching = async (page: Page, scene: Scene = {}): Promise<void> => {
+  await silence(page)
   const names = scene.names ?? ['Blue room', 'Green room']
   const ids = [BLUE, GREEN, `${BLUE.slice(0, -1)}3`]
   const family = names.map((displayName, at) => ({ id: ids[at]!, displayName }))
@@ -46,7 +48,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
   await page.addInitScript(({ family, scene }) => {
     Object.assign(window, { family })
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => {
-      if (scene.sleepy) throw new Error('no')
+      if (scene.sleepy === 'until-tap' ? !navigator.userActivation.isActive : scene.sleepy) throw new Error('no')
       return Object.assign(new EventTarget(), { released: false, release: async () => undefined })
     } } })
     if (sessionStorage.getItem('seeded')) return

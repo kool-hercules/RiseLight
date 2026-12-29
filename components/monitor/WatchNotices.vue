@@ -33,7 +33,7 @@ const { alertsNobody } = useLostSoundRing()
 <template>
   <footer class="watch-notices">
     <p v-if="unable" class="watch-notices__warning" role="alert">No alarm: this browser can’t ring one. Update it, or use the RiseLight app.</p>
-    <p v-if="screenMaySleep" class="watch-notices__warning" data-testid="screen-may-sleep" role="status">This screen may turn off, and the sound with it.</p>
+    <p v-if="screenMaySleep" class="watch-notices__warning watch-notices__sleepy" data-testid="screen-may-sleep" role="status">This screen may turn off, and the sound with it.</p>
     <p v-if="inApp && notListeningTo" class="watch-notices__warning" data-testid="not-listening" role="status">This phone isn’t listening to {{ notListeningTo }}, so nothing would alert you about it.</p>
     <p v-if="inApp && !backgroundSound && !listensToNone" class="watch-notices__warning" role="status">Background sound is off: this phone watches only while RiseLight is open.</p>
     <!-- The ring's own line says it then, and more. -->
@@ -50,7 +50,7 @@ const { alertsNobody } = useLostSoundRing()
 .watch-notices > p { @apply flex items-center justify-center rounded-xl px-3 py-1.5 text-center text-xs font-medium; flex: 1 1 15rem; }
 .watch-notices__warning { @apply bg-amber-400 text-gray-900; }
 .watch-notices__line { @apply bg-white/10 text-white/85; }
-@media (orientation: landscape) and (max-height: 500px) { .watch-notices > p { flex-basis: 8rem; } }
+@media (orientation: landscape) and (max-height: 500px) { .watch-notices { @apply px-0; } .watch-notices > p { flex-basis: 8rem; } }
 /* The smallest phones, and all but the largest on their side: larger letters grow only as far as every line stays in sight. */
 @media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .watch-notices > p { @apply py-1; font-size: min(.75rem, 14px); line-height: 1.25; } }
 </style>

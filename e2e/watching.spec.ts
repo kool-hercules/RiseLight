@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './fixtures'
+import { loudness } from './silence'
 import { BLUE, change, GREEN, openWatching, type Scene } from './watching/open'
 
 // The real watching page in every state a parent can meet (see watching/viewer.ts
@@ -8,8 +9,9 @@ import { BLUE, change, GREEN, openWatching, type Scene } from './watching/open'
 
 const PHONES = [
   // What Safari leaves of an iPhone 390 points wide.
-  { width: 390, height: 664 }, { width: 844, height: 340 },
-  { width: 320, height: 568 }, { width: 568, height: 320 }, { width: 667, height: 331 }
+  { width: 390, height: 664 }, { width: 320, height: 568 },
+  // On its side: Safari beside the notch, Chrome with its bars at one side and the foot, and a small one.
+  { width: 770, height: 340 }, { width: 670, height: 335 }, { width: 568, height: 320 }
 ]
 const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone']
 
@@ -56,7 +58,11 @@ for (const viewport of PHONES) {
 
         test('says what a parent has to know before the night', async ({ page }) => {
           await openWatching(page, { ...scene, news: true, sleepy: true, facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
-          await seen(page, both ? 'Tap to listen to both rooms' : 'Tap to listen', 'This screen may turn off, and the sound with it.', 'New: a lost sound no longer rings by itself', 'Ring off. No alert while the phone is locked')
+          await seen(page, both ? 'Tap to listen to both rooms' : 'Tap to listen', 'New: a lost sound no longer rings by itself', 'Ring off. No alert while the phone is locked')
+          // On its side the one tap that fixes both says both, and nothing else asks for it.
+          const sideways = viewport.width > viewport.height
+          await expect(page.getByText(/^This screen may turn off/).filter({ visible: true })).toHaveText(sideways ? 'This screen may turn off.' : 'This screen may turn off, and the sound with it.')
+          await expect(page.getByText(/tap to (listen|hear)/i).filter({ visible: true })).toHaveCount(sideways ? 1 : both ? 3 : 2)
           await expect(live(page)).toHaveCount(0)
           await expect(page.getByText('Picture only, no sound yet')).toHaveCount(both ? 2 : 1)
           // A tap anywhere will do.
@@ -96,10 +102,13 @@ for (const viewport of PHONES) {
             await page.clock.runFor(100_000)
             await seen(page, `No sound from ${name} since 10:07 PM`)
             await expect(stop).toHaveCount(ring === 'on' ? 1 : 0)
-            if (ring === 'on') {
+            if (ring === 'off') expect(await loudness(page)).toBe(0)
+            else {
+              await expect.poll(() => loudness(page)).toBeGreaterThan(.1)
               await expect(stop).toBeInViewport({ ratio: 1 })
               await stop.click()
               await expect(stop).toHaveCount(0)
+              await expect.poll(() => loudness(page)).toBe(0)
               await seen(page, `No sound from ${name} since 10:07 PM`)
             }
             await change(page, BLUE, { state: 'connected', arriving: true })
@@ -177,8 +186,43 @@ test('nothing lies over a picture, one room or two', async ({ page }) => {
     expect(covered).toEqual([])
     // As wide as the phone.
     for (const video of await page.locator('video').all()) expect((await video.boundingBox())!.width).toBeGreaterThan(385)
-    expect(await page.locator('video').first().evaluate(video => (video as HTMLVideoElement).videoWidth)).toBe(1280)
+    await expect.poll(() => page.locator('video').first().evaluate(video => (video as HTMLVideoElement).videoWidth)).toBe(1280)
   }
+})
+
+for (const viewport of PHONES.filter(({ width, height }) => width > height)) {
+  for (const both of [false, true]) {
+    test(`on its side the pictures come first, ${viewport.width}x${viewport.height}, ${both ? 'both rooms' : 'one room'}`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      for (const tap of [false, true]) {
+        await page.unrouteAll()
+        await openWatching(page, { both, names: ['Blue room', 'Green room', 'Guest room'], sleepy: tap, facts: { [BLUE]: { blocked: tap }, [GREEN]: { blocked: tap } } })
+        await expect(page.getByTestId('tap-to-listen')).toHaveCount(tap ? 1 : 0)
+        await expect(page.locator('video')).toHaveCount(both ? 2 : 1)
+        const pictures = await page.locator('video').evaluateAll(videos => videos.map(video => {
+          const { left, right, top, bottom, width, height } = video.getBoundingClientRect()
+          const free = [.05, .5, .95].every(x => [.05, .5, .95].every(y => document.elementFromPoint(left + width * x, top + height * y)?.closest('.room-picture__tap')))
+          return { free, inside: left >= -1 && top >= -1 && right <= innerWidth + 1 && bottom <= innerHeight + 1, share: width / innerWidth }
+        }))
+        // Two take nearly the whole width between them, one all that its words leave.
+        for (const picture of pictures) {
+          expect(picture).toMatchObject({ free: true, inside: true })
+          expect(picture.share).toBeGreaterThan(both ? .44 : .64)
+        }
+        expect(await hidden(page)).toEqual([])
+      }
+    })
+  }
+}
+
+test('one tap turns on the sound and keeps the screen on', async ({ page }) => {
+  await page.setViewportSize({ width: 670, height: 335 })
+  await openWatching(page, { both: true, sleepy: 'until-tap', facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
+  await seen(page, 'Tap to listen to both rooms', 'This screen may turn off.')
+  await page.getByTestId('tap-to-listen').click()
+  await page.clock.runFor(3_000)
+  await expect(live(page)).toHaveCount(2)
+  await expect(page.getByText(/^This screen may turn off/)).toHaveCount(0)
 })
 
 test('never says Sound on for a room opened again until it is heard again', async ({ page }) => {

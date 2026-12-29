@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test'
+import { silence } from './silence'
 
 // Every spec imports `test` from here, so the whole suite runs as a CSP check:
 // the e2e server sends the production headers, and any Content-Security-Policy
@@ -10,6 +11,7 @@ export const test = base.extend<{ allowedCspViolations: RegExp | null; cspViolat
   allowedCspViolations: [null, { option: true }],
   cspViolations: [async ({ page, allowedCspViolations }, use) => {
     const violations: string[] = []
+    await silence(page)
     await page.addInitScript(prefix => {
       document.addEventListener('securitypolicyviolation', event => {
         console.error(`${prefix} ${event.violatedDirective} blocked=${event.blockedURI || 'inline'} source=${event.sourceFile}:${event.lineNumber}`)
