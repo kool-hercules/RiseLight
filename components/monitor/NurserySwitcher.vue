@@ -58,7 +58,7 @@ watch([() => props.currentId, () => props.live], refresh)
 </script>
 
 <template>
-  <div v-if="visible" ref="row" class="nursery-switcher" role="group" aria-label="Nursery">
+  <div v-if="visible" ref="row" class="nursery-switcher" :class="{ 'nursery-switcher--many': rooms.length > 2 }" role="group" aria-label="Nursery">
     <button
       v-for="room in rooms"
       :key="room.id"
@@ -86,13 +86,17 @@ watch([() => props.currentId, () => props.live], refresh)
   touch-action: manipulation;
 }
 .nursery-switcher__two { flex-shrink: 0; min-width: 3.5rem; }
-@media (orientation: landscape) and (max-height: 500px) {
-  .nursery-switcher__room { @apply px-1; min-width: 3rem; }
-  .nursery-switcher__name { @apply text-xs; }
-}
 .nursery-switcher__room[aria-pressed='true'] { @apply bg-white text-gray-900; }
 .nursery-switcher__room:focus-visible { outline: 2px solid #60a5fa; outline-offset: -2px; }
 .nursery-switcher__name { @apply block max-w-full truncate text-sm font-semibold; }
 .nursery-switcher__status { @apply block max-w-full truncate text-xs text-amber-300; }
 .nursery-switcher__status--calm { @apply text-white/65; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .nursery-switcher { @apply rounded-xl p-0; }
+  .nursery-switcher__room { @apply px-1.5; min-width: 3rem; }
+  .nursery-switcher__two { min-width: 2.75rem; }
+  .nursery-switcher__name { @apply text-xs; }
+  /* The line at the picture says which room that is: only the other ways to go. */
+  .nursery-switcher__room[aria-pressed='true'] { display: none; }
+}
 </style>

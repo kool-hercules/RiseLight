@@ -9,6 +9,8 @@ defineProps<{
   alarm: boolean
   /** One tap turns on two rooms. */
   both?: boolean
+  /** The screen may turn off too. The same tap asks the browser to keep it on. */
+  sleepy?: boolean
 }>()
 defineEmits<{ tap: [] }>()
 </script>
@@ -18,6 +20,7 @@ defineEmits<{ tap: [] }>()
     <span role="alert">
       <span class="tap-to-listen__title">{{ sound ? both ? 'Tap to listen to both rooms' : 'Tap to listen' : 'The alarm can’t ring yet. Tap to turn it on' }}</span>
       <span v-if="sound" class="tap-to-listen__detail">You hear nothing until you tap{{ alarm ? ', and the alarm can’t ring' : '' }}.</span>
+      <span v-if="sleepy" class="tap-to-listen__detail tap-to-listen__sleepy">This screen may turn off.</span>
     </span>
   </button>
 </template>
@@ -27,9 +30,14 @@ defineEmits<{ tap: [] }>()
 .tap-to-listen__title { @apply block text-xl font-bold leading-tight; }
 .tap-to-listen__detail { @apply mt-0.5 block text-sm font-medium; }
 .tap-to-listen:focus-visible { outline: 4px solid #fff; outline-offset: -6px; }
+/* Upright it has a line of its own, at the foot (WatchNotices.vue). */
+.tap-to-listen__sleepy { display: none; }
 @media (orientation: landscape) and (max-height: 500px) {
-  .tap-to-listen { @apply max-w-2xl py-1.5; }
-  .tap-to-listen__detail { @apply mt-0; }
+  .tap-to-listen { @apply max-w-none rounded-xl px-3 py-1; min-height: 44px; }
+  /* Its words after one another, on one line where they fit. */
+  .tap-to-listen__title { @apply inline text-base; }
+  .tap-to-listen__detail { @apply ml-1.5 mt-0 inline text-xs; }
+  .tap-to-listen .tap-to-listen__sleepy { display: inline; }
 }
 /* Where sound is allowed it starts within this: no flash of a warning. */
 @keyframes tap-to-listen { from { opacity: 0; } to { opacity: 1; } }
