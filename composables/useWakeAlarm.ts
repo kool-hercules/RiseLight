@@ -42,13 +42,13 @@ const ensureChannels = async (): Promise<void> => {
   }
 }
 
-const cancel = async (): Promise<void> => {
+const cancel = async (ids: readonly number[] = ALARM_IDS): Promise<void> => {
   if (!isNativeApp()) {
     return
   }
   try {
-    if (usesNativeMonitorAudio()) await MonitorAudio.cancelScheduled({ ids: [...ALARM_IDS] })
-    else await LocalNotifications.cancel({ notifications: ALARM_IDS.map(id => ({ id })) })
+    if (usesNativeMonitorAudio()) await MonitorAudio.cancelScheduled({ ids: [...ids] })
+    else await LocalNotifications.cancel({ notifications: ids.map(id => ({ id })) })
   } catch {
     // Nothing scheduled, or the platform rejected — never fatal.
   }
@@ -87,8 +87,11 @@ const renewNow = async (): Promise<void> => {
   }
   const now = new Date()
   const plan = planAlarms(now, settings, readOverride(look, now))
-  await cancel()
+  // Each replaces the one with its number, so there is no moment without any:
+  // iOS can take long to answer, and the app may be closed by then.
   if (plan.length > 0) await schedule(plan, settings.chimeEnabled)
+  const over = ALARM_IDS.filter(id => !plan.some(alarm => alarm.id === id))
+  if (over.length > 0) await cancel(over)
 }
 
 /**
@@ -190,5 +193,5 @@ export const useWakeAlarm = (
     }
   })
 
-  return { sync, cancel }
+  return { sync, cancel: () => cancel() }
 }

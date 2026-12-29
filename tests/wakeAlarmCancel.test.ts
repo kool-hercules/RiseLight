@@ -68,7 +68,8 @@ describe('an app that opens on its rooms, without its light', () => {
     const raw = JSON.stringify({ version: 3, settings: own() })
     store(raw)
     await renewWakeAlarms()
-    expect(app.cancelScheduled).toHaveBeenCalledTimes(1)
+    // Never a moment without any.
+    expect(app.cancelScheduled).not.toHaveBeenCalled()
     const planned = app.schedule.mock.calls[0]![0].notifications
     expect(planned.map(({ id }) => id)).toEqual([...ALARM_IDS])
     for (const { schedule: { at } } of planned) {
@@ -77,6 +78,15 @@ describe('an app that opens on its rooms, without its light', () => {
     }
     expect(localStorage.getItem(SETTINGS_STORAGE_KEY)).toBe(raw)
     expect(localStorage.length).toBe(1)
+  })
+
+  it('takes back only what the schedule no longer has', async () => {
+    app.platform = 'ios'
+    app.permission = 'granted'
+    store(JSON.stringify({ version: 3, settings: { ...own(), autoSchedule: false } }))
+    await renewWakeAlarms()
+    expect(app.schedule).not.toHaveBeenCalled()
+    expect(app.cancelScheduled).toHaveBeenCalledWith({ ids: [...ALARM_IDS] })
   })
 
   it('takes nothing back and asks for nothing without settings, an answer or the permission', async () => {
