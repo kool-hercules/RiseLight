@@ -213,7 +213,7 @@ describe('camera permission on the nursery', () => {
     expect(publisher.capture.value).toBe('unsure')
     await publisher.allowCapture()
     await idle()
-    expect(light(publisher)).toBe('Camera not confirmed yet')
+    expect(light(publisher)).toBe('You can watch now')
   })
 
   it.each([

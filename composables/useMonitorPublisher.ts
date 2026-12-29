@@ -10,8 +10,8 @@ import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } f
 import { holdNursery } from '../utils/nurseryHere'
 import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
-import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
-import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, willAsk } from '../utils/capturePermission'
+import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
+import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, lookAtCheck, willAsk } from '../utils/capturePermission'
 import { useDirectStreams } from './useDirectStreams'
 import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -34,6 +34,8 @@ const LONGEST_REPAIR_MS = 10 * 60_000
 const HEALTHY_MS = 2 * 60_000
 /** How often an idle nursery looks at its permission again. Nothing is opened or sent. */
 const RECHECK_MS = 60_000
+/** And while the website isn't on Allow, so that somebody who changes that sees it here. */
+const RECHECK_SETTING_MS = 10_000
 
 // How long the camera or microphone may take to open, for us or for LiveKit
 // sending them again after a reconnect.
@@ -83,6 +85,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const publishing = ref(false)
   // Whether they will open when a parent joins, with nobody here to tap Allow.
   const capture = ref<CapturePermission>('ask')
+  const lastCheck = ref<CaptureCheck | null>(null)
   // They would not open the last time, or stopped, for another reason. Kept
   // until they open again: nobody watching doesn't make them work.
   const failures = shallowReactive(new Set<CaptureKind>())
@@ -405,7 +408,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     inTime(kind, recorded(kind, reopen), () => { if (track !== videoTrack && track !== audioTrack && track !== previewTrack) track.stop() }, tryCapture)
 
   // Never prompts.
-  const checkCapture = async (): Promise<void> => { capture.value = await capturePermission() }
+  let nextLook: ReturnType<typeof setTimeout> | null = null
+  const checkCapture = async (): Promise<void> => {
+    capture.value = await capturePermission()
+    lastCheck.value = capture.value === 'unsure' ? lookAtCheck() : null
+    // Again when the minutes left change, and at the moment the check is over.
+    if (nextLook) clearTimeout(nextLook)
+    nextLook = null
+    if (disposed || !lastCheck.value) return
+    const { state: known, left } = lastCheck.value
+    const wait = known === 'asks' ? RECHECK_SETTING_MS : left === null ? null : left % 60_000 || 60_000
+    if (wait !== null) nextLook = setTimeout(onVisible, wait)
+  }
 
   // A parent with no picture or sound must hear why. The phone may still be
   // connecting when the first one goes out, so it repeats until everything
@@ -1139,6 +1153,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     if (waitingTimer) clearInterval(waitingTimer)
     clearInterval(recheckTimer)
+    if (nextLook) clearTimeout(nextLook)
     if (captureTimer) clearTimeout(captureTimer)
     void stopCameraPreview()
     void disconnect()
@@ -1155,6 +1170,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     /** At least one of them is connected and sent the microphone. */
     directSound: streams.sound,
     capture: readonly(capture),
+    /** What is known while `capture` is 'unsure'. */
+    captureCheck: computed(() => capture.value === 'unsure' ? lastCheck.value : null),
+    /** Looks at the permission now. Never prompts. */
+    checkCapture,
     asking,
     failed,
     cameraOnly,

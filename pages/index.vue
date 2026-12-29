@@ -51,9 +51,10 @@
       :sound-icon="playingSoundIcon"
       :needs-capture="needsCapture"
       :capture-failed="monitorPublisher.failed.value"
-      :capture-unsure="captureUnsure"
+      :capture-check="captureCheck"
       :capture-help="captureHelp"
       @allow-capture="monitorPublisher.allowCapture"
+      @check-capture="monitorPublisher.checkCapture"
       @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
       @update-volume="ambient.setVolume"
       @toggle-light="handleToggleNightLight"
@@ -80,9 +81,10 @@
       :monitor-status="nurseryState"
       :needs-capture="needsCapture"
       :capture-failed="monitorPublisher.failed.value"
-      :capture-unsure="captureUnsure"
+      :capture-check="captureCheck"
       :capture-help="captureHelp"
       @allow-capture="monitorPublisher.allowCapture"
+      @check-capture="monitorPublisher.checkCapture"
       @close="closeSettings"
       @update-schedule="updateSchedule"
       @update-day="updateDaySchedule"
@@ -180,6 +182,7 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     viewerCount: monitorPublisher.viewerCount.value,
     publishing: monitorPublisher.publishing.value,
     capture: monitorPublisher.capture.value,
+    check: monitorPublisher.captureCheck.value,
     failed: monitorPublisher.failed.value,
     cameraOnly: monitorPublisher.cameraOnly.value,
     cameraRefused: monitorPublisher.cameraRefused.value,
@@ -192,7 +195,10 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
   : null)
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&
   (monitorPublisher.failed.value || monitorPublisher.asking.value || (!monitorPublisher.publishing.value && monitorPublisher.capture.value !== 'ready')))
-const captureUnsure = computed(() => !monitorPublisher.failed.value && !monitorPublisher.asking.value && monitorPublisher.capture.value === 'unsure')
+const captureCheck = computed(() => {
+  const check = monitorPublisher.failed.value || monitorPublisher.asking.value ? null : monitorPublisher.captureCheck.value
+  return check && { ...check, watchable: nurseryState.value?.tone === 'unsure' && family.loaded.value }
+})
 const captureHelp = computed(() => helpFor(monitorPublisher.capture.value))
 // Whether any phone is linked: asked once per connection, and again only until
 // there is an answer.

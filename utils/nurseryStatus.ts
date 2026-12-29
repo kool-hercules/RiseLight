@@ -6,6 +6,23 @@ import type { FamilyDevice, MonitorConnectionState, Nursery } from '../types/mon
  * has to tap Allow first, 'blocked' they were refused.
  */
 export type CapturePermission = 'ready' | 'unsure' | 'ask' | 'blocked'
+/**
+ * What is known while the answer is 'unsure' (lookAtCheck() in
+ * capturePermission.ts). Stays on this device: phones are told 'unsure', which
+ * pages of every age understand.
+ */
+export interface CaptureCheck {
+  /** 'asks': the browser says itself that it wouldn't just open them. 'checking':
+   * it says it would, which counts only later. 'unknown': it can't say. */
+  state: 'asks' | 'checking' | 'unknown'
+  who: 'Safari' | 'The iPad' | 'This browser'
+  /** Which of them it would ask for. */
+  wouldAsk: ('camera' | 'microphone')[]
+  /** Milliseconds until the check is over; null before it runs. */
+  left: number | null
+  /** A phone could connect now. */
+  watchable?: boolean
+}
 /** What a waiting phone is told: also 'failed', for one that is busy, broken or being retried. 'camera' and
  * 'camera-blocked': only the camera failed, or was refused, and the sound goes on. */
 export type CaptureReport = CapturePermission | 'failed' | 'camera' | 'camera-blocked'
@@ -41,6 +58,8 @@ export interface NurseryStatusInput {
   /** Camera and microphone are both being sent. */
   publishing: boolean
   capture: CapturePermission
+  /** More about 'unsure'. */
+  check?: CaptureCheck | null
   /** The browser has been asked for them and is waiting for somebody to answer. */
   asking?: boolean
   /** They would not open the last time, or stopped, for another reason than permission. */
@@ -67,6 +86,21 @@ export interface NurseryStatus {
 }
 
 const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'attention', title, detail })
+
+const inSentence = (who: CaptureCheck['who']): string => who === 'Safari' ? who : who.charAt(0).toLowerCase() + who.slice(1)
+
+/** The check that only takes time, and how much of it. */
+const checking = ({ who, left }: CaptureCheck): string =>
+  `Checking that ${inSentence(who)} won’t ask for the camera again. ${left === null
+    ? 'That takes about 11 min once the camera is off.'
+    : `About ${Math.max(1, Math.ceil(left / 60_000))} min left.`}`
+
+const unsureStatus = (check: CaptureCheck | null | undefined): NurseryStatus => {
+  if (check?.state === 'checking') return { tone: 'unsure', title: 'You can watch now', detail: `${checking(check)} Leave RiseLight open.` }
+  return check?.state === 'asks'
+    ? { tone: 'unsure', title: `${check.who} may ask again`, detail: 'You can watch now, but somebody here may first have to tap Allow. Tap to see why.' }
+    : { tone: 'unsure', title: 'You can watch now', detail: 'This device can’t tell if the camera will start by itself. Somebody here may first have to tap Allow.' }
+}
 
 /**
  * What a nursery device says about itself, on its light and in settings.
@@ -100,18 +134,37 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (input.phones === 0) return attention('No phone linked', 'Nobody can watch. Tap, then open Settings > People & invites.')
   if (input.capture === 'ask') return attention('Camera not allowed yet', 'Tap, then tap Allow camera and microphone.')
   if (viewerCount > 0) return attention('Starting camera…', 'A parent is waiting for the picture.')
-  if (input.capture === 'unsure') {
-    return { tone: 'unsure', title: 'Camera not confirmed yet', detail: 'It may well start by itself, or this browser may first ask somebody here to tap Allow. Tap to see how to be sure.' }
-  }
+  // Before "You can watch now", which needs a phone.
   if (input.phones === null) return { tone: 'unsure', title: 'Checking…', detail: 'Not sure yet that a phone is linked.' }
+  if (input.capture === 'unsure') return unsureStatus(input.check)
   return { tone: 'ready', title: 'Ready', detail: 'Camera and microphone are off. They start when a parent opens the live view.' }
 }
 
 /** Beside the button that asks for the camera and microphone. */
-export const captureNotice = (failed: boolean, unsure: boolean): string =>
+export const captureNotice = (failed: boolean): string =>
   failed ? 'The camera or microphone did not work the last time. Another app may be using it.'
-    : unsure ? "RiseLight isn't sure yet that the camera and microphone will start by themselves. They may well, but this browser may first ask somebody here to tap Allow."
-      : 'Somebody here has to allow the camera and microphone before a parent can watch.'
+    : 'Somebody here has to allow the camera and microphone before a parent can watch.'
+
+/** The same while it is unsure: what is known, and what that means. Never that something is wrong. */
+export const checkNotice = (check: CaptureCheck): { lead: string; detail: string } => {
+  const now = check.watchable ? 'You can watch now' : null
+  if (check.state === 'asks') {
+    return {
+      lead: now ? `${now}, but ${inSentence(check.who)} may ask for the camera again.` : `${check.who} may ask for the camera again.`,
+      detail: 'A parent then sees nothing until somebody here taps Allow. Waiting doesn’t change that.'
+    }
+  }
+  if (check.state === 'checking') {
+    return {
+      lead: `${now ? `${now}. ` : ''}${checking(check)}`,
+      detail: `Leave RiseLight open on this screen. Watching, leaving or reloading this page, or turning Monitor off and on starts the check again. That does no harm. Until it says Ready, ${inSentence(check.who)} may still ask here first.`
+    }
+  }
+  return {
+    lead: `${now ? `${now}. ` : ''}This device can’t tell if the camera will start by itself.`,
+    detail: 'Somebody here may first have to tap Allow.'
+  }
+}
 
 /** "5 min ago", for a device that is off. */
 export const timeAgo = (iso: string, now = Date.now()): string => {
@@ -126,7 +179,8 @@ export const timeAgo = (iso: string, now = Date.now()): string => {
 }
 
 const ON_BUT: Record<Exclude<CaptureReport, 'ready'>, string> = {
-  unsure: 'On · camera not confirmed yet',
+  // Also from older pages, and from an iPad where waiting changes nothing.
+  unsure: 'On · may ask for the camera first',
   ask: 'On · needs camera permission',
   blocked: 'On · needs camera permission',
   failed: 'On · camera or microphone failed',

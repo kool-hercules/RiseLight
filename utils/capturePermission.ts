@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { MonitorAudio, usesNativeMonitorAudio } from './nativeMonitorAudio'
-import type { CapturePermission } from './nurseryStatus'
+import type { CaptureCheck, CapturePermission } from './nurseryStatus'
 import { getBrowserStorage, safeGetItem, safeSetItem } from './safeStorage'
 
 // Whether the camera and microphone would open with nobody here to tap Allow.
@@ -58,6 +58,7 @@ const recall = (): Memory => {
 export const forgetCaptureMemoryForTests = (): void => {
   memory = null
   checkedAt = null
+  notGranted = null
 }
 
 // WebKit's timer stops while the iPad sleeps or shows another app, so only time
@@ -116,11 +117,16 @@ const nativePermission = async (): Promise<CapturePermission> => {
   return recall().allowed ? 'unsure' : 'ask'
 }
 
+/** Which of them the browser last said it wouldn't just open; null where it can't say. */
+let notGranted: CaptureCheck['wouldAsk'] | null = null
+
 const askBrowser = async (now: number): Promise<CapturePermission> => {
   try {
     if (Capacitor.isNativePlatform()) return await nativePermission()
-    const states = await Promise.all(['camera', 'microphone'].map(async name =>
+    const kinds = ['camera', 'microphone'] as const
+    const states = await Promise.all(kinds.map(async name =>
       (await navigator.permissions.query({ name: name as PermissionName })).state))
+    notGranted = kinds.filter((_, at) => states[at] !== 'granted')
     if (states.includes('denied')) {
       remember({ lasting: false })
       return 'blocked'
@@ -136,6 +142,7 @@ const askBrowser = async (now: number): Promise<CapturePermission> => {
     return 'ready'
   } catch {
     // A browser that can't say.
+    notGranted = null
     return recall().allowed ? 'unsure' : 'ask'
   }
 }
@@ -144,6 +151,30 @@ const askBrowser = async (now: number): Promise<CapturePermission> => {
 export const capturePermission = async (now = Date.now()): Promise<CapturePermission> => {
   const answer = await askBrowser(now)
   return recall().refused ? 'blocked' : answer
+}
+
+const whoAsks = (): CaptureCheck['who'] =>
+  !isWebKit() || isOtherBrowserOnIOS() || Capacitor.isNativePlatform() ? 'This browser' : isStandalone() && isAppleTouch() ? 'The iPad' : 'Safari'
+
+/**
+ * What can honestly be said while capturePermission() answers 'unsure'. Ask it
+ * first: this goes by what it found.
+ *
+ * WebKit turns "prompt" into "granted" for 10 minutes after a capture, and
+ * never the other way round (WebPageProxy::queryPermission). So "prompt" is
+ * certain: the website isn't on Allow, and no waiting changes that. "granted"
+ * within those minutes says nothing yet. After a reload "prompt" can also stand
+ * for Deny, so it is never said to be on Ask.
+ */
+export const lookAtCheck = (now = Date.now()): CaptureCheck => {
+  const who = whoAsks()
+  if (Capacitor.isNativePlatform() || !notGranted) return { state: 'unknown', who, wouldAsk: [], left: null }
+  // Other browsers on an iPad have no lasting permission to wait for.
+  if (notGranted.length || isOtherBrowserOnIOS()) return { state: 'asks', who, wouldAsk: notGranted, left: null }
+  const { open, closedAt } = recall()
+  // The same moment lapsed() waits for.
+  const left = open || closedAt === null || checkedAt === null ? null : Math.max(0, closedAt + PERMISSION_LAPSES_MS - now)
+  return { state: 'checking', who, wouldAsk: [], left }
 }
 
 /**
@@ -171,12 +202,18 @@ const isStandalone = (): boolean =>
 const isAppleTouch = (): boolean =>
   /iPad|iPhone/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 
+/** Safari on an iPhone or iPad, whose website settings SafariAllowSteps.vue shows. */
+export const hasSafariSteps = (): boolean =>
+  !Capacitor.isNativePlatform() && isWebKit() && !isOtherBrowserOnIOS() && isAppleTouch() && !isStandalone()
+
 /** How to get a permission that lasts, or undo a refusal the browser no longer asks about. */
 export const captureHelp = (capture: CapturePermission): string | null => {
   if (capture === 'ready') return null
   if (Capacitor.isNativePlatform()) {
     return capture === 'blocked' ? 'If nothing is asked, turn on Camera and Microphone for RiseLight in the Settings app.' : null
   }
+  // Neither can be put right here, and why matters more than what to tap.
+  if (capture === 'unsure' && asksAgain()) return asksAgain()
   if (isOtherBrowserOnIOS()) {
     return capture === 'blocked' ? 'If nothing is asked, turn on Camera and Microphone for this browser in the Settings app, then reload.' : null
   }
@@ -185,8 +222,11 @@ export const captureHelp = (capture: CapturePermission): string | null => {
       ? 'If nothing is asked, close RiseLight completely, open it again, and tap Allow.'
       : 'From the Home Screen, the iPad may ask again each time, and somebody here has to tap Allow. The RiseLight iPad app asks only once.'
   }
+  if (hasSafariSteps()) {
+    return capture === 'blocked' ? 'If nothing is asked, set Camera and Microphone to Allow in Safari’s website settings, then try again.' : null
+  }
   if (isWebKit()) {
-    return 'To make it last, tap the page button beside the address, then Website Settings, and set Camera and Microphone to Allow. Leave RiseLight open: it says Ready once the permission has lasted 10 minutes.'
+    return `To make it last, open the Safari menu, choose the settings for ${location.hostname}, and set Camera and Microphone to Allow.`
   }
   return capture === 'blocked' ? 'If nothing is asked, allow the camera and microphone for this site in the browser, then reload.' : null
 }

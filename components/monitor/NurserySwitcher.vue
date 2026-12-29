@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { REFRESH_MS, useNurseries, useNurseriesRefresh } from '../../composables/useNurseries'
-import { isReady, presenceLabel } from '../../utils/nurseryStatus'
+import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
 
 // One tab per nursery, always on screen while a family has more than one, and
 // one for two of them together. How the rooms on screen are doing stands above
@@ -32,6 +32,7 @@ const isCurrent = (room: Pick<Nursery, 'id'>): boolean => room.id === props.curr
 const wrong = (room: Nursery): string | null => {
   const stale = nurseries.stale.value
   if (isCurrent(room) || props.two === 'shown' || stale === 'checking' || isReady(room, stale) || (!stale && room.online && !room.capture)) return null
+  if (isUnsure(room, stale)) return 'May ask first'
   return !stale && room.online === false ? 'Off' : presenceLabel(room, stale)
 }
 
@@ -66,7 +67,7 @@ watch([() => props.currentId, () => props.live], refresh)
       @click="emit('switch', { id: room.id, displayName: room.displayName })"
     >
       <span class="nursery-switcher__name">{{ room.displayName }}</span>
-      <span v-if="wrong(room)" class="nursery-switcher__status">{{ wrong(room) }}</span>
+      <span v-if="wrong(room)" class="nursery-switcher__status" :class="{ 'nursery-switcher__status--calm': isUnsure(room, nurseries.stale.value) }">{{ wrong(room) }}</span>
     </button>
     <button v-if="two" class="nursery-switcher__room nursery-switcher__two" :aria-pressed="two === 'shown'" :aria-label="rooms.length > 2 ? 'See two rooms' : 'See both rooms'" @click="two === 'shown' || emit('two')">
       <span class="nursery-switcher__name">{{ rooms.length > 2 ? 'Two' : 'Both' }}</span>
@@ -93,4 +94,5 @@ watch([() => props.currentId, () => props.live], refresh)
 .nursery-switcher__room:focus-visible { outline: 2px solid #60a5fa; outline-offset: -2px; }
 .nursery-switcher__name { @apply block max-w-full truncate text-sm font-semibold; }
 .nursery-switcher__status { @apply block max-w-full truncate text-xs text-amber-300; }
+.nursery-switcher__status--calm { @apply text-white/65; }
 </style>

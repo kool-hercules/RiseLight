@@ -12,7 +12,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
-  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, PERMISSION_LAPSES_MS, willAsk
+  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, hasSafariSteps, lookAtCheck, PERMISSION_LAPSES_MS, willAsk
 } from '../utils/capturePermission'
 
 const SAFARI = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
@@ -94,8 +94,59 @@ describe('Safari and Home Screen apps', () => {
   })
 
   it('says how to make it last', () => {
-    expect(captureHelp('unsure')).toContain('Website Settings')
+    // With pictures, on an iPad.
+    expect(hasSafariSteps()).toBe(true)
+    expect(captureHelp('unsure')).toBeNull()
+    expect(captureHelp('blocked')).toContain('website settings')
     expect(captureHelp('ready')).toBeNull()
+    browser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15')
+    expect(hasSafariSteps()).toBe(false)
+    expect(captureHelp('unsure')).toContain('open the Safari menu')
+  })
+
+  it('counts down to the very moment it becomes ready, and starts over when the check does', async () => {
+    says('granted')
+    captureOpened()
+    await capturePermission()
+    // Nothing to count while the camera is on.
+    expect(lookAtCheck()).toMatchObject({ state: 'checking', who: 'Safari', left: null })
+    captureClosed()
+    const closed = Date.now()
+    const left = async (at: number) => { await capturePermission(at); return lookAtCheck(at).left }
+    expect(await left(closed)).toBe(PERMISSION_LAPSES_MS)
+    expect(await left(closed + 2 * MINUTE)).toBe(9 * MINUTE)
+    // Hidden.
+    captureWaitInterrupted()
+    expect(await left(closed + 3 * MINUTE)).toBe(11 * MINUTE)
+    // Asleep.
+    expect(await left(closed + 10 * MINUTE)).toBe(11 * MINUTE)
+    // Reloaded.
+    forgetCaptureMemoryForTests()
+    const from = closed + 11 * MINUTE
+    expect(await left(from)).toBe(11 * MINUTE)
+    for (let minute = 1; minute <= 10; minute++) expect(await left(from + minute * MINUTE)).toBe((11 - minute) * MINUTE)
+    expect(await capturePermission(from + PERMISSION_LAPSES_MS - 1)).toBe('unsure')
+    expect(lookAtCheck(from + PERMISSION_LAPSES_MS - 1).left).toBe(1)
+    expect(await capturePermission(from + PERMISSION_LAPSES_MS)).toBe('ready')
+  })
+
+  it('says that Safari would ask only once Safari says so itself, and of what', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    // Set to Ask, but Safari still answers "granted" after the capture.
+    expect(await awake(closed, 9)).toBe('unsure')
+    expect(lookAtCheck(closed + 9 * MINUTE).state).toBe('checking')
+    vi.spyOn(navigator.permissions, 'query').mockImplementation(async ({ name }) => ({ state: name === 'microphone' as PermissionName ? 'prompt' : 'granted' }) as PermissionStatus)
+    expect(await capturePermission(closed + 10 * MINUTE)).toBe('unsure')
+    expect(lookAtCheck()).toEqual({ state: 'asks', who: 'Safari', wouldAsk: ['microphone'], left: null })
+    // Set to Allow now: the same full wait as always before it says Ready.
+    says('granted')
+    expect(await capturePermission(closed + 20 * MINUTE)).toBe('unsure')
+    expect(lookAtCheck(closed + 20 * MINUTE)).toMatchObject({ state: 'checking', left: 11 * MINUTE })
+    expect(await awake(closed + 20 * MINUTE, 10)).toBe('unsure')
+    expect(await capturePermission(closed + 31 * MINUTE)).toBe('ready')
   })
 })
 
@@ -174,6 +225,30 @@ describe('browsers that ask again', () => {
     expect(asksAgain()).toMatch(/Not for overnight use.*Safari.*Allow.*Website Settings.*app/)
     // Safari's own advice would be wrong there.
     expect(captureHelp('ask') ?? '').not.toContain('Website Settings')
+    expect(hasSafariSteps()).toBe(false)
+    expect(captureHelp('unsure')).toBe(asksAgain())
+  })
+
+  it('counts nothing down where no permission lasts, and can still find out on the Home Screen', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    browser(CHROME_IPAD)
+    expect(await capturePermission()).toBe('unsure')
+    expect(lookAtCheck()).toEqual({ state: 'asks', who: 'This browser', wouldAsk: [], left: null })
+    browser(SAFARI)
+    homeScreen(true)
+    expect(await capturePermission()).toBe('unsure')
+    expect(lookAtCheck()).toMatchObject({ state: 'checking', who: 'The iPad', left: expect.any(Number) })
+    expect(hasSafariSteps()).toBe(false)
+    homeScreen(false)
+    vi.spyOn(navigator.permissions, 'query').mockRejectedValue(new TypeError('camera'))
+    expect(await capturePermission()).toBe('unsure')
+    expect(lookAtCheck().state).toBe('unknown')
+    // The Android app, which can't ask the system.
+    native.platform = 'android'
+    expect(await capturePermission()).toBe('unsure')
+    expect(lookAtCheck()).toMatchObject({ state: 'unknown', who: 'This browser' })
   })
 
   it('says the same of the Home Screen version, and nothing of Safari, computers or the app', () => {

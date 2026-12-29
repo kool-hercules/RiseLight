@@ -150,10 +150,13 @@ iPad, best first:
 - **The iPad app** keeps its setup and is asked once. If Camera or Microphone is
   later turned off in iOS Settings, the light says so.
 - **Safari** asks again soon after the camera closes, unless Camera and
-  Microphone are set to **Allow** in Website Settings (the page button beside
-  the address). The light says "Camera not confirmed yet" until the permission has
-  outlasted Safari's short memory, about 11 minutes with RiseLight
-  open and on screen throughout. Safari can
+  Microphone are set to **Allow** in its website settings (the page button beside
+  the address; RiseLight shows the steps). For 10 minutes after the camera was on,
+  Safari answers "granted" either way. So the light says "You can watch now" and
+  counts down until the permission has outlasted that, 11 minutes with RiseLight
+  open and on screen throughout. Watching, hiding or reloading the page starts
+  that again. Once Safari itself says that it isn't on Allow, the light says "Safari may ask
+  again" with no countdown, because waiting doesn't change it. Safari can
   also erase the setup after
   [seven days without a tap](https://webkit.org/tracking-prevention/).
 - **The Home Screen version** is safe from that erasure, but some iOS versions
