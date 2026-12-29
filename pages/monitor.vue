@@ -15,7 +15,8 @@ import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFam
 import { useFamilyRooms } from '../composables/useFamilyRooms'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
-import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
+import { addNurseryWanted, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
+import { readCode } from '../utils/riseLightCode'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
@@ -175,8 +176,11 @@ const cancelPairing = (): void => {
   pairingPoll = null
 }
 
-// A link never starts adding a nursery: whoever sent it may not be in the room.
-const CLAIM_BY_SCANNING = "That link adds a nursery device to a family, and only works by scanning. If the device is in front of you, open this on an owner's or admin's phone, tap •••, then Add a nursery. If someone sent you the link, ignore it."
+// A link never starts adding an iPad: whoever sent it may not be in the room.
+/** This page was opened from the code an iPad shows, with the phone's own camera or from a message. */
+const openedClaim = ref(false)
+// Says nothing about any family.
+const NOT_LINKED = 'That code adds an iPad to a family, and this phone isn’t linked to one. Scan it with what you already watch on: the RiseLight app, another browser, or another phone.'
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 
@@ -205,7 +209,21 @@ const addNursery = (): void => {
   addNurseryWanted.value = true
 }
 const closeAdding = (): void => { addNurseryWanted.value = false }
-watch(addNurseryWanted, wanted => { if (wanted) showFamily.value = null })
+watch(addNurseryWanted, wanted => {
+  if (wanted) showFamily.value = null
+  else roomToReconnect.value = null
+})
+const scanInstead = (): void => {
+  openedClaim.value = false
+  addNurseryWanted.value = true
+}
+/** A room that has just got its iPad. */
+const seeRoom = async (room: NurseryChoice): Promise<void> => {
+  closeAdding()
+  showFamily.value = null
+  if (twoRooms.rooms.value) await seeOne(room)
+  else await viewer.switchNursery(room)
+}
 
 // A browser stops the picture and sound when the screen turns off, so keep it
 // on. Not in the iPhone app: its sound and alarm go on with the phone locked.
@@ -386,16 +404,16 @@ const submitInvite = async (payload: string): Promise<void> => {
   // must not redeem the invitation twice.
   if (pairing.value) return
   // An invitation sent from a parent's phone: the join screen handles those.
-  const remote = parseJoinPayload(payload)
-  if (remote) {
+  const code = readCode(payload)
+  if (code?.join) {
     stopScan()
-    offerJoinInvite(remote)
+    offerJoinInvite(code.join)
     await navigateTo('/join/')
     return
   }
-  const invite = parsePairingPayload(payload)
+  const invite = code?.invite
   if (!invite) {
-    pairingError.value = 'That is not a RiseLight family invitation.'
+    pairingError.value = code ? NOT_LINKED : 'That’s not a RiseLight code.'
     return
   }
   stopScan()
@@ -555,6 +573,7 @@ const openRooms = async (): Promise<void> => {
 onMounted(async () => {
   const url = new URL(window.location.href)
   const invited = url.searchParams.get('invite')
+  const claimed = url.searchParams.has('claim')
   if (invited) {
     // Keep the one-time code out of browser history and screenshots of the URL.
     invitedBy.value = nurseryNameIn(url.href)
@@ -564,12 +583,17 @@ onMounted(async () => {
     linkInvite.value = parsePairingPayload(invited)
     if (!linkInvite.value) pairingError.value = 'That invitation link is incomplete. Ask for a new one.'
   }
-  if (url.searchParams.has('claim')) {
-    pairingError.value = CLAIM_BY_SCANNING
+  if (claimed) {
     url.searchParams.delete('claim')
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
   }
   await viewer.loadCredential()
+  // One code may carry both: in a family it is about the iPad, without one about this phone.
+  if (claimed && viewer.credential.value) {
+    dismissLink()
+    pairingError.value = null
+    openedClaim.value = true
+  } else if (claimed && !invited) pairingError.value = NOT_LINKED
   // Waiting to be approved into a family: back to that screen.
   if (!viewer.credential.value && !invited && await usePendingJoin().load()) {
     await navigateTo('/join/', { replace: true })
@@ -708,6 +732,7 @@ onBeforeUnmount(() => {
             <template v-if="waitingReason">
               <p class="text-xl font-semibold text-amber-300" role="alert">{{ waitingReason.title }}</p>
               <p>{{ waitingReason.detail }}</p>
+              <button v-if="waitingReason.reconnect && familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary" @click="reconnectIPad(waitingReason.reconnect)">Reconnect its iPad</button>
             </template>
             <p v-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary" @click="leaveFamily">Join a different family</button>
@@ -730,9 +755,15 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <p v-if="pairingError === CLAIM_BY_SCANNING" class="monitor-claim-notice" role="alert">
-        {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
-      </p>
+      <div v-if="openedClaim" class="monitor-leave" role="group" aria-labelledby="claim-opened" data-testid="claim-opened">
+        <div class="monitor-leave__text" tabindex="0">
+          <p id="claim-opened" class="font-medium" role="alert">{{ familyRooms.canAdd.value ? 'Scan the iPad again from here' : 'This phone can’t add an iPad' }}</p>
+          <p class="text-sm mt-1">{{ familyRooms.canAdd.value ? 'To keep your family safe, RiseLight only adds an iPad you scan inside RiseLight.' : 'It can watch your rooms. Ask the person who set up RiseLight, or another admin, to scan the code.' }}</p>
+          <p class="text-sm mt-1 text-amber-200">Did someone send you this link? Ignore it.</p>
+        </div>
+        <button v-if="familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary w-full mt-3" @click="scanInstead">Scan the iPad’s code</button>
+        <button class="monitor-round-button w-full mt-2" @click="openedClaim = false">{{ familyRooms.canAdd.value ? 'Not now' : 'Back to my rooms' }}</button>
+      </div>
 
       <WatchSheet v-if="showMore" title="More" @close="showMore = false">
         <h3 class="more__heading">Picture and sound</h3>
@@ -746,7 +777,7 @@ onBeforeUnmount(() => {
         <button v-if="canFill" class="more__row" @click="fillScreen"><span>Full screen</span></button>
         <h3 class="more__heading">Family</h3>
         <template v-if="credentialRole === 'owner'">
-          <button class="more__row" @click="addNursery"><span>Add a nursery</span> <span>›</span></button>
+          <button class="more__row" @click="addNursery"><span>Scan an iPad’s code<small class="block text-xs text-white/65">Add a nursery, or reconnect one</small></span> <span>›</span></button>
           <button class="more__row" @click="openFamily('rooms')"><span>Rooms</span> <span>›</span></button>
         </template>
         <button class="more__row" @click="openFamily('people')"><span>People and invitations</span> <span>{{ familyInvites.waitingCount.value ? `${familyInvites.waitingCount.value} waiting` : '' }} ›</span></button>
@@ -779,12 +810,12 @@ onBeforeUnmount(() => {
         <button class="monitor-round-button w-full mt-2" @click="dismissLink">{{ !movedElsewhere && familyRooms.canAdd.value ? 'Not now' : 'OK' }}</button>
       </div>
 
-      <aside v-if="addNurseryWanted && familyRooms.canAdd.value" class="family-sheet" aria-label="Add a nursery" data-testid="add-instead">
+      <aside v-if="addNurseryWanted && familyRooms.canAdd.value" class="family-sheet" aria-label="Add or reconnect an iPad" data-testid="add-instead">
         <div class="flex justify-between items-center mb-4">
-          <h2 class="text-lg font-semibold">Add a nursery</h2>
+          <h2 class="text-lg font-semibold">Add or reconnect an iPad</h2>
           <button class="min-h-[44px] px-2" @click="closeAdding">Done</button>
         </div>
-        <NurseryAdd :credential="viewer.credential.value" start-open @closed="closeAdding" />
+        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" />
       </aside>
 
       <aside v-if="showFamily" class="family-sheet">
@@ -792,7 +823,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
           <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
-        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" />
+        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" />
         <template v-else>
           <FamilyInvites @changed="family.refresh" />
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
@@ -838,7 +869,6 @@ onBeforeUnmount(() => {
 .more__row span + span { @apply shrink-0 text-white/65; }
 .more__row--leave { @apply text-red-300; }
 .more__note { @apply px-1 text-xs text-white/65; }
-.monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: 4rem; }
 .monitor-badge { @apply absolute -top-1 -right-1 min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-600 text-xs font-semibold flex items-center justify-center; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }
@@ -858,6 +888,8 @@ onBeforeUnmount(() => {
   /* One picture as high as the page, and beside it what is left of the width, or what its words need. */
   .watch__view--one { @apply grid gap-x-1; grid-template: 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
   .watch__view--one > .watch__picture, .watch__view--one > .watch__empty { @apply sticky top-0; grid-area: picture; aspect-ratio: auto; height: 100cqh; min-height: 0; }
+  /* Words longer than the page is high start at the top, and scroll. */
+  .watch__view--one > .watch__empty { @apply overflow-y-auto; justify-content: safe center; }
   .watch__view--one > .watch__bar { grid-area: bar; @apply items-start; }
   /* Three rooms or more: readable names on two lines, the rest scrolls. */
   .watch__view--one :deep(.nursery-switcher--many) { @apply flex-wrap overflow-y-auto; max-height: 5.75rem; }

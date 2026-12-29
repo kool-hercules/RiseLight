@@ -42,7 +42,7 @@ export default defineConfig({
     },
     // The engine of every browser on an iPhone, and of the app, for the watching page and the nursery's own.
     // Without the service worker: in WebKit its requests get past page.route.
-    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones|nursery)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
+    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones|scanIPad|nursery)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
   ],
   webServer: {
     command: 'node e2e/serve.mjs .output/public',

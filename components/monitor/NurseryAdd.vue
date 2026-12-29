@@ -1,39 +1,49 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
-import type { DeviceCredential, NurseryClaimStatus } from '../../types/monitor'
-import { useNurseries } from '../../composables/useNurseries'
+import type { DeviceCredential, Nursery, NurseryClaimStatus } from '../../types/monitor'
+import { useNurseries, useNurseriesRefresh, type NurseryChoice } from '../../composables/useNurseries'
 import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
-import { parseNurseryClaim } from '../../utils/monitorSecurity'
-import { nurseryNameIn } from '../../utils/nurseryNames'
+import { isMadeUpName } from '../../utils/nurseryNames'
 import { presenceLabel } from '../../utils/nurseryStatus'
+import { readCode } from '../../utils/riseLightCode'
 
-// An owner's or admin's phone adds the nursery device whose code it scans, as
-// a new room or in place of one whose device was lost or swapped. A nursery
-// device can add and remove people, so after it approves, this phone has the
-// last word. Codes are only taken by scanning: a link could come from anyone.
+// An owner's or admin's phone scans the code an iPad shows, and says which room
+// it is in: one whose iPad was lost, swapped or lost its setup, or a new one.
+// Nothing is chosen beforehand, and a room that works takes one more tap. A
+// nursery device can add and remove people, so after it approves, this phone has
+// the last word. Codes are only taken by scanning: a link could come from anyone.
 
 const props = defineProps<{
   credential: DeviceCredential | null
   /** Straight to scanning, without the button. */
   startOpen?: boolean
+  /** The room this was opened for, to list first. */
+  room?: string | null
 }>()
-const emit = defineEmits<{ closed: [] }>()
+const emit = defineEmits<{ closed: []; see: [room: NurseryChoice] }>()
 
 const POLL_MS = 2000
 // How many polls the confirmation's own answer gets: longer than the server
 // spends closing the old room (rooms.ts), and only that answer says if it did.
 const POLLS_TO_WAIT = 7
-const NEW_ROOM = ''
+/** How long the camera waits to hear whether this phone may add an iPad. */
+const CHECK_MS = 4000
+/** On or off has to be true while somebody chooses by it. */
+const ROOMS_MS = 20_000
 
 const nurseries = useNurseries()
-const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
-const step = ref<'closed' | 'scan' | 'name' | 'waiting' | 'confirm' | 'done'>('closed')
+type Step = 'closed' | 'scan' | 'problem' | 'choose' | 'sure' | 'name' | 'waiting' | 'confirm' | 'done'
+const step = ref<Step>('closed')
 const code = ref<string | null>(null)
 const name = ref('')
 /** What the scanned device calls itself, on its own screen. */
 const scanned = ref<string | null>(null)
-const replaces = ref(NEW_ROOM)
+/** The room this iPad is in; without an id, a new one. Kept when a code has run out. */
+const chosen = ref<{ id: string | null; name: string } | null>(null)
+/** The working room somebody said may be replaced. */
+const accepted = ref<string | null>(null)
+const first = ref<string | null>(null)
 const fingerprint = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -46,16 +56,49 @@ const unwanted = ref(false)
 const stillOpen = ref(false)
 const scanVideo = ref<HTMLVideoElement | null>(null)
 const scanning = ref(false)
+const checking = ref(false)
 let scanner: IScannerControls | null = null
 let requestId: string | null = null
 let poll: ReturnType<typeof setTimeout> | null = null
 // Bumped when the attempt is left, so a late answer or camera is dropped.
 let attempt = 0
 
+const HOW = 'On the iPad, tap Set up baby monitor if it offers that. Otherwise open Settings > Nurseries there and tap Add to an existing family.'
+const PROBLEMS = {
+  ranOut: { title: 'That code ran out', detail: 'The iPad may be showing a new one already. If not, tap New code there, or open its code again.', button: 'Scan the new code' },
+  unanswered: { title: 'Nobody tapped Approve in time', detail: 'Nothing has changed. Get a new code on the iPad and scan it.', button: 'Scan the new code' },
+  turnedDown: { title: 'The iPad turned this down', detail: 'Nothing has changed. To try again, get a new code on the iPad and scan it.', button: 'Scan again' },
+  forPhones: { title: 'That code is for adding a phone', detail: `To add an iPad, scan the code for that. ${HOW}`, button: 'Scan again' },
+  unknown: { title: 'That’s not a RiseLight code', detail: HOW, button: 'Scan again' },
+  noRights: { title: 'This phone can’t add an iPad', detail: 'It can watch your rooms. Ask the person who set up RiseLight, or another admin, to scan the code.', button: null },
+  signedOut: { title: 'This phone was signed out', detail: 'Its access to your family ended, so it can’t watch or add an iPad.', button: 'Check again' }
+} as const
+const problem = ref<keyof typeof PROBLEMS>('unknown')
+const fail = (what: keyof typeof PROBLEMS): void => {
+  stopScan()
+  code.value = null
+  problem.value = what
+  step.value = 'problem'
+}
+
+const isOff = (room: Nursery): boolean => !nurseries.stale.value && room.online === false && !room.asleep && !room.returning
+const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
+/** The one it was opened for comes first of those that are off. */
+const offRooms = computed(() => rooms.value.filter(isOff).sort((a, b) => Number(b.id === first.value) - Number(a.id === first.value)))
+const otherRooms = computed(() => rooms.value.filter(room => !isOff(room)))
+const known = computed(() => !nurseries.stale.value && otherRooms.value.every(room => room.online))
+const room = computed(() => rooms.value.find(item => item.id === chosen.value?.id))
+const roomIsOn = computed(() => Boolean(room.value && !nurseries.stale.value && room.value.online))
+const roomIsOff = computed(() => Boolean(room.value && isOff(room.value)))
+/** It is on in its new place, by a list asked for since. */
+const connected = ref(false)
+useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => step.value === 'closed' || connected.value ? null : ROOMS_MS)
+
 const stopScan = (): void => {
   scanner?.stop()
   scanner = null
   scanning.value = false
+  checking.value = false
 }
 const reset = (): void => {
   attempt += 1
@@ -63,19 +106,23 @@ const reset = (): void => {
   poll = null
   requestId = null
   unwanted.value = false
-  stillOpen.value = false
+  stillOpen.value = connected.value = false
   offline.value = false
   stopScan()
   error.value = null
   busy.value = false
 }
-/** With a room: to put another device in it. */
-const open = (room = NEW_ROOM): void => {
+/** With a room: the one to put another device in. */
+const open = (id: string | null = null): void => {
   reset()
   code.value = null
+  scanned.value = null
   name.value = ''
-  replaces.value = room
+  chosen.value = null
+  accepted.value = null
+  first.value = id
   step.value = 'scan'
+  void scan()
 }
 const close = (): void => {
   reset()
@@ -83,38 +130,86 @@ const close = (): void => {
   emit('closed')
 }
 
-const useCode = (payload: string): void => {
-  const parsed = parseNurseryClaim(payload)
-  if (!parsed) {
-    error.value = 'That is not a nursery code. On the new nursery, open Settings > Nurseries > Add to an existing family.'
-    return
+const refusedBy = (cause: unknown): 'signedOut' | 'noRights' | null =>
+  !(cause instanceof MonitorApiError) ? null : cause.status === 401 ? 'signedOut' : cause.status === 403 ? 'noRights' : null
+
+/** Says so before anyone holds this phone up to an iPad for nothing. No answer is no refusal: the server checks again. */
+const checkAccess = async (mine: number): Promise<void> => {
+  let refused: 'signedOut' | 'noRights' | null = null
+  try {
+    await nurseries.refreshNow(props.credential as DeviceCredential | null)
+    if (nurseries.list.value?.canManage === false) refused = 'noRights'
+  } catch (cause) {
+    refused = refusedBy(cause)
   }
+  if (refused && mine === attempt && !busy.value && ['scan', 'choose', 'sure', 'name'].includes(step.value)) fail(refused)
+}
+
+const useScanned = (payload: string): void => {
+  const found = readCode(payload)
+  if (!found?.claim) return fail(found ? 'forPhones' : 'unknown')
   stopScan()
-  error.value = null
-  code.value = parsed
-  scanned.value = nurseryNameIn(payload)
-  name.value = scanned.value ?? ''
-  step.value = 'name'
+  code.value = found.claim
+  scanned.value = found.name
+  if (chosen.value) return void go()
+  if (found.name && !isMadeUpName(found.name)) name.value = found.name
+  step.value = 'choose'
 }
 
 const scan = async (): Promise<void> => {
-  error.value = null
-  scanning.value = true
   const mine = attempt
+  step.value = 'scan'
+  error.value = null
+  checking.value = true
+  await Promise.race([checkAccess(mine), new Promise(resolve => setTimeout(resolve, CHECK_MS))])
+  if (mine !== attempt || step.value !== 'scan' || scanning.value) return
+  checking.value = false
+  scanning.value = true
   await nextTick()
   if (!scanVideo.value) return
   try {
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 250 })
     const controls = await reader.decodeFromVideoDevice(undefined, scanVideo.value, result => {
-      if (result && scanning.value) useCode(result.getText())
+      if (result && scanning.value && mine === attempt) useScanned(result.getText())
     })
     if (mine !== attempt || !scanning.value) controls.stop()
     else scanner = controls
   } catch {
-    if (mine !== attempt) return
+    if (mine !== attempt || step.value !== 'scan') return
     stopScan()
     error.value = 'Could not open the camera. Allow camera access for RiseLight, then try again.'
   }
+}
+
+const chooseRoom = (picked: Nursery): void => {
+  accepted.value = null
+  chosen.value = { id: picked.id, name: picked.displayName }
+  void go()
+}
+const chooseNew = (): void => {
+  error.value = null
+  chosen.value = null
+  step.value = 'name'
+}
+const nameIt = (): void => {
+  chosen.value = { id: null, name: name.value.trim() }
+  void go()
+}
+const chooseAgain = (): void => {
+  error.value = null
+  chosen.value = accepted.value = null
+  step.value = 'choose'
+}
+const replaceIt = (): void => {
+  accepted.value = chosen.value?.id ?? null
+  void go()
+}
+/** Asks the iPad, unless the room still works, or may, and nobody has said yet that it may stop. */
+const go = async (): Promise<void> => {
+  error.value = null
+  const id = chosen.value?.id
+  if (id && !roomIsOff.value && accepted.value !== id) step.value = 'sure'
+  else await submit()
 }
 
 const finish = (status: NurseryClaimStatus['status']): void => {
@@ -124,15 +219,19 @@ const finish = (status: NurseryClaimStatus['status']): void => {
   offline.value = false
   if (status === 'approved') {
     step.value = 'done'
-    const refresh = (): void => { void nurseries.refreshNow(props.credential as DeviceCredential | null).catch(() => undefined) }
-    refresh()
-    // Its camera takes a few seconds to come up in the new room.
-    setTimeout(refresh, 6000)
+    const mine = attempt
+    // The room may have been on until now, with its old iPad.
+    const refresh = (): Promise<void> => nurseries.refreshNow(props.credential as DeviceCredential | null).then(() => {
+      if (mine === attempt && addedRoom.value?.online) connected.value = true
+    }, () => undefined)
+    void refresh()
+    // It takes a few seconds to come up in the new room.
+    setTimeout(() => { void refresh() }, 6000)
     return
   }
-  code.value = null
-  step.value = 'scan'
-  error.value = status === 'rejected' ? 'The nursery turned this down.' : 'Nobody answered in time. Make a new code on the nursery.'
+  // Turned down may mean the wrong room.
+  if (status === 'rejected') chosen.value = accepted.value = null
+  fail(status === 'rejected' ? 'turnedDown' : 'unanswered')
 }
 
 const watchDecision = (id: string, mine: number, waited = 0): void => {
@@ -224,118 +323,191 @@ const giveUp = async (): Promise<void> => {
 }
 
 const submit = async (): Promise<void> => {
-  if (!props.credential || !code.value || busy.value) return
+  const wanted = chosen.value
+  if (!props.credential || !code.value || !wanted || busy.value) return
   const mine = attempt
   busy.value = true
-  error.value = null
-  const replaced = rooms.value.find(room => room.id === replaces.value)
   try {
     const request = await redeemNurseryClaim(
-      code.value, replaced ? { replaceNurseryId: replaced.id } : { displayName: name.value }, props.credential as DeviceCredential)
+      code.value, wanted.id ? { replaceNurseryId: wanted.id } : { displayName: wanted.name }, props.credential as DeviceCredential)
     if (mine !== attempt) return
-    replacing.value = Boolean(replaced)
-    added.value = replaced?.displayName ?? name.value.trim()
+    replacing.value = Boolean(wanted.id)
+    added.value = wanted.name
     fingerprint.value = request.fingerprint
     requestId = request.requestId
     step.value = 'waiting'
     watchDecision(request.requestId, mine)
   } catch (cause) {
     if (mine !== attempt) return
-    error.value = cause instanceof Error ? cause.message : 'Could not add this nursery'
+    const status = cause instanceof MonitorApiError ? cause.status : 0
+    const refused = refusedBy(cause)
+    if (refused) return fail(refused)
     // Used up or expired: it has to start from a new code.
-    if (cause instanceof MonitorApiError && cause.status === 410) step.value = 'scan'
+    if (status === 410) return fail('ranOut')
+    // Only the name, or the room, was refused: the code still works.
+    step.value = wanted.id ? 'choose' : 'name'
+    error.value = status === 404 ? `${wanted.name} isn’t in your family any more. Choose another room.`
+      : status > 0 && status < 500 ? (cause as Error).message : 'Could not ask the iPad. Check the connection and try again.'
+    chosen.value = accepted.value = null
+    if (status === 404) void checkAccess(mine)
   } finally {
     if (mine === attempt) busy.value = false
   }
 }
 
+/** Where to look and listen; unknown until the list has it. */
+const addedRoom = computed(() => rooms.value.find(item => item.displayName === added.value))
+
 // Closing or reloading the family sheet leaves a request waiting: carry on with it.
 onMounted(async () => {
-  if (props.startOpen) step.value = 'scan'
-  if (!props.credential) return
   const mine = attempt
-  const { request } = await getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch(() => ({ request: null }))
-  if (!request || mine !== attempt || code.value) return
-  stopScan()
-  requestId = request.id
-  added.value = request.nurseryName
-  replacing.value = request.replaces
-  fingerprint.value = request.fingerprint
-  step.value = request.status === 'confirm' ? 'confirm' : 'waiting'
-  watchDecision(request.id, mine)
+  if (props.startOpen) {
+    first.value = props.room ?? null
+    step.value = 'scan'
+    checking.value = true
+  }
+  if (!props.credential) return
+  const resumed = getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch(() => ({ request: null })).then(({ request }) => {
+    if (!request || mine !== attempt || code.value) return
+    stopScan()
+    requestId = request.id
+    added.value = request.nurseryName
+    replacing.value = request.replaces
+    fingerprint.value = request.fingerprint
+    step.value = request.status === 'confirm' ? 'confirm' : 'waiting'
+    watchDecision(request.id, mine)
+  })
+  if (!props.startOpen) return
+  await Promise.race([resumed, new Promise(resolve => setTimeout(resolve, CHECK_MS))])
+  if (mine === attempt && step.value === 'scan') void scan()
 })
 onBeforeUnmount(reset)
+
+// What a tap leads to is read out. Not a request found on opening the page.
+const heading = ref<HTMLElement | null>(null)
+watch(step, async (_now, before) => {
+  if (before === 'closed' && requestId) return
+  await nextTick()
+  heading.value?.focus({ preventScroll: true })
+})
+
+const replacedIsOn = computed(() => replacing.value && !nurseries.stale.value && Boolean(addedRoom.value?.online))
 
 defineExpose({ open })
 </script>
 
 <template>
   <div class="mt-3" data-testid="nursery-add">
-    <button v-if="step === 'closed'" class="control-button w-full" @click="open()">Add a nursery</button>
+    <button v-if="step === 'closed'" class="control-button w-full" @click="open()">Scan an iPad’s code</button>
 
-    <div v-else class="rounded-xl bg-white/10 p-4" role="group" aria-label="Add a nursery">
+    <div v-else class="add" role="group" aria-label="Add or reconnect an iPad">
       <template v-if="step === 'scan'">
-        <p class="text-sm text-white/70 mb-3">On the new nursery device, open Settings &gt; Nurseries and tap <strong>Add to an existing family</strong>. Then scan the code it shows.</p>
-        <video v-if="scanning" ref="scanVideo" class="w-full rounded-xl bg-black aspect-square object-cover" muted playsinline aria-label="QR scanner preview" />
-        <button v-if="!scanning" class="control-button w-full" @click="scan">Scan the nursery's code</button>
-        <button v-else class="control-button w-full mt-3" @click="stopScan">Stop scanning</button>
+        <h3 ref="heading" tabindex="-1" class="add__title">Scan the iPad’s code</h3>
+        <p v-if="chosen" class="add__text">For <b>{{ chosen.name }}</b>. <button class="add__inline" @click="chosen = accepted = null">Choose another room</button></p>
+        <p class="add__text">On the iPad, tap <b>Set up baby monitor</b> if it offers that. Otherwise open <b>Settings</b>, <b>Nurseries</b> there and tap <b>Add to an existing family</b>. Its code appears.</p>
+        <video v-if="scanning" ref="scanVideo" class="add__camera" muted playsinline aria-label="QR scanner preview" />
+        <p v-else-if="checking" class="add__text" role="status">Opening the camera…</p>
+        <button v-else class="add__main" @click="scan">Scan the iPad’s code</button>
       </template>
 
-      <form v-else-if="step === 'name'" @submit.prevent="submit">
-        <p v-if="scanned" class="mb-3">You scanned <strong class="break-words">{{ scanned }}</strong>.</p>
+      <template v-else-if="step === 'problem'">
+        <h3 ref="heading" tabindex="-1" class="add__title">{{ PROBLEMS[problem].title }}</h3>
+        <p class="add__text">{{ PROBLEMS[problem].detail }}</p>
+        <button v-if="PROBLEMS[problem].button" class="add__main" @click="scan">{{ PROBLEMS[problem].button }}</button>
+      </template>
+
+      <template v-else-if="step === 'choose'">
+        <h3 ref="heading" tabindex="-1" class="add__title">Which room is this iPad in?</h3>
+        <p v-if="scanned" class="add__text">You scanned <b>{{ scanned }}</b>.</p>
         <template v-if="rooms.length">
-          <label class="block text-sm mb-1" for="nursery-as">Add it as</label>
-          <select id="nursery-as" v-model="replaces" class="add-input mb-3">
-            <option :value="NEW_ROOM">A new nursery</option>
-            <option v-for="room in rooms" :key="room.id" :value="room.id">The new device for {{ room.displayName }} ({{ presenceLabel(room, nurseries.stale.value) }})</option>
-          </select>
+          <button v-for="item in offRooms" :key="item.id" class="add__room" :disabled="busy" @click="chooseRoom(item)">
+            <b>{{ item.displayName }}</b><span class="text-amber-300">{{ presenceLabel(item) }}</span>
+          </button>
+          <button class="add__room" :disabled="busy" @click="chooseNew"><b>A new room</b><span>You name it next</span></button>
+          <p v-if="otherRooms.length" class="add__text mt-1">{{ known ? 'Working now' : 'Working now, or can’t be checked' }}</p>
+          <button v-for="item in otherRooms" :key="item.id" class="add__room" :disabled="busy" @click="chooseRoom(item)">
+            <b>{{ item.displayName }}</b><span>{{ presenceLabel(item, nurseries.stale.value) }}</span>
+          </button>
+          <p v-if="busy" class="add__text" role="status">Asking the iPad…</p>
         </template>
-        <template v-if="replaces === NEW_ROOM">
-          <label class="block text-sm mb-1" for="nursery-name">Name this nursery</label>
-          <input id="nursery-name" v-model="name" class="add-input" maxlength="40" required placeholder="Leo's room" autocomplete="off">
+        <!-- Without the list, a new room may be one the family has. -->
+        <template v-else>
+          <p class="add__text" role="alert">Your rooms could not be loaded. Check the connection.</p>
+          <button class="add__main" @click="checkAccess(attempt)">Try again</button>
         </template>
-        <p v-else class="text-sm text-amber-200">The device in that room now stops being its monitor as soon as you confirm the new one.</p>
-        <button type="submit" class="control-button w-full mt-3" :disabled="busy">{{ busy ? 'Asking…' : 'Ask the nursery' }}</button>
+      </template>
+
+      <template v-else-if="step === 'sure' && chosen">
+        <h3 ref="heading" tabindex="-1" class="add__title">{{ roomIsOn ? `${chosen.name} is working now` : roomIsOff ? `${chosen.name} is off now` : `${chosen.name} may be working now` }}</h3>
+        <p v-if="roomIsOff" class="add__text">This iPad can take its place.</p>
+        <p v-else class="add__text text-amber-200">{{ roomIsOn ? 'Its iPad would stop, and nobody could watch through it.' : 'RiseLight can’t check it right now. If it is on, its iPad would stop, and nobody could watch through it.' }}</p>
+        <button class="add__main" :disabled="busy" @click="chooseAgain">Choose another room</button>
+        <button class="add__other" :disabled="busy" @click="replaceIt">{{ busy ? 'Asking the iPad…' : 'Replace its iPad' }}</button>
+      </template>
+
+      <form v-else-if="step === 'name'" class="contents" @submit.prevent="nameIt">
+        <h3 ref="heading" tabindex="-1" class="add__title">What do you call this room?</h3>
+        <label class="add__text" for="nursery-name">This name shows on the iPad and in every alert.</label>
+        <input id="nursery-name" v-model="name" class="add__input" maxlength="40" required placeholder="Blue room" autocomplete="off">
+        <button type="submit" class="add__main" :disabled="busy || !name.trim()">{{ busy ? 'Asking the iPad…' : 'Continue' }}</button>
+        <button type="button" class="add__link" :disabled="busy" @click="chooseAgain">Choose another room</button>
       </form>
 
-      <div v-else-if="step === 'waiting'" class="text-center" role="status">
-        <p class="text-sm text-white/70">Approve it on the nursery device, if it shows this number:</p>
-        <p class="font-mono text-3xl tracking-widest my-3">{{ fingerprint }}</p>
-        <p class="text-sm text-white/70">Then come back here to confirm.</p>
+      <template v-else-if="step === 'waiting'">
+        <h3 ref="heading" tabindex="-1" class="add__title">Now look at the iPad</h3>
+        <p class="add__number">{{ fingerprint }}</p>
+        <p class="add__text">If it shows this number, tap <b>Approve</b> there. Then come back here to confirm.</p>
+      </template>
+
+      <div v-else-if="step === 'confirm'" class="contents" data-testid="nursery-confirm">
+        <h3 ref="heading" tabindex="-1" class="add__title">Use this iPad for {{ added }}?</h3>
+        <p class="add__number">{{ fingerprint }}</p>
+        <p class="add__text">Confirm only if it’s in front of you and shows this number.</p>
+        <p v-if="replacedIsOn" class="add__text text-amber-200">{{ added }} is working now. Its iPad would stop.</p>
+        <p class="add__text text-amber-200">{{ replacing ? 'It replaces the device set up there before, and can add and remove people, including you.' : 'It can add and remove people in your family, including you.' }}</p>
+        <button class="add__main" :disabled="busy" @click="confirm">{{ busy ? 'Adding…' : 'Confirm' }}</button>
       </div>
 
-      <div v-else-if="step === 'confirm'" class="text-center" data-testid="nursery-confirm">
-        <p class="font-medium break-words" role="status">{{ replacing ? `Use this device for ${added}?` : `Add ${added} to your family?` }}</p>
-        <p class="font-mono text-3xl tracking-widest my-3">{{ fingerprint }}</p>
-        <p class="text-sm text-amber-200">This device will be able to add and remove people in your family, including you.</p>
-        <p class="text-sm text-white/70 mt-2">Confirm only if it is in front of you and shows this number.{{ replacing ? ` The device in ${added} now stops being its monitor.` : '' }}</p>
-        <button class="control-button w-full mt-4" :disabled="busy" @click="confirm">{{ busy ? 'Adding…' : 'Confirm' }}</button>
+      <div v-else-if="unwanted" class="contents" role="alert" data-testid="nursery-added-anyway">
+        <h3 ref="heading" tabindex="-1" class="add__title">{{ added }} was already {{ replacing ? 'moved to this iPad' : 'added' }}</h3>
+        <p class="add__text text-amber-200">Your earlier confirmation went through, so this iPad is in your family and can add and remove people.</p>
+        <p v-if="!replacing" class="add__text">To shut it out, open the list of rooms and tap Remove next to {{ added }}.</p>
+        <p v-else class="add__text">To shut it out, remove {{ added }} in the list of rooms. To keep the room, scan another iPad’s code and choose {{ added }}: this one is signed out when you confirm.</p>
       </div>
 
-      <div v-else-if="unwanted" class="text-center" role="alert" data-testid="nursery-added-anyway">
-        <p class="font-medium break-words">{{ added }} was already added</p>
-        <p class="text-sm text-amber-200 mt-1">Your earlier confirmation went through, so this device is in your family and can add and remove people.</p>
-        <p v-if="!replacing" class="text-sm text-white/70 mt-2">To shut it out, tap Remove next to {{ added }} in the list above.</p>
-        <p v-else class="text-sm text-white/70 mt-2">To shut it out, remove {{ added }} in the list above. To keep the room, tap Add a nursery with another device instead, and choose “The new device for {{ added }}”. This one is signed out when you confirm.</p>
-      </div>
-
-      <div v-else class="text-center" role="status">
-        <p class="font-medium break-words">{{ added }} is in your family now</p>
-        <p class="text-sm text-white/70 mt-1">Open it once to check the picture and sound before you rely on it.</p>
-      </div>
-      <p v-if="step === 'done' && stillOpen" class="text-sm text-amber-200 mt-3" role="alert" data-testid="nursery-still-open">
+      <template v-else>
+        <h3 ref="heading" tabindex="-1" class="add__title" :class="{ 'text-green-300': connected }">{{ added }} {{ !replacing ? 'is in your family now' : connected ? 'is back' : 'has its new iPad' }}</h3>
+        <p v-if="!connected" class="add__text" role="status">Its iPad is still connecting…</p>
+        <p class="add__text">Look and listen once before you rely on it. If the iPad asks for the camera, tap <b>Allow</b> there.</p>
+        <button v-if="addedRoom" class="add__main" @click="emit('see', { id: addedRoom.id, displayName: addedRoom.displayName })">See {{ added }}</button>
+      </template>
+      <p v-if="step === 'done' && stillOpen" class="add__text text-amber-200" role="alert" data-testid="nursery-still-open">
         {{ replacing
           ? `The old device could not be disconnected yet. A phone already watching ${added} may keep showing it for up to 15 minutes. Turn the old device’s monitor off, and reopen RiseLight on each phone.`
           : `${added} may take up to 15 minutes to connect. To speed it up, turn its monitor off and on.` }}
       </p>
 
-      <p v-if="error || offline" class="text-red-300 text-sm mt-3" role="alert">{{ error ?? 'No connection. Still checking…' }}</p>
-      <button class="add-row w-full text-sm mt-2" :disabled="step === 'confirm' && busy" @click="giveUp">{{ step === 'done' ? 'Done' : step === 'waiting' ? 'Stop waiting' : step === 'confirm' ? "Don't add it" : 'Cancel' }}</button>
+      <p v-if="error || offline" class="add__text text-red-300" role="alert">{{ error ?? 'No connection. Still checking…' }}</p>
+      <button class="add__link" :disabled="step === 'confirm' && busy" @click="giveUp">{{ step === 'done' ? 'Done' : step === 'waiting' ? 'Stop' : step === 'confirm' ? 'Don’t use it' : step === 'problem' && problem === 'noRights' ? 'Back to my rooms' : 'Cancel' }}</button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.add-input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-base text-white outline-none focus:border-blue-400; }
-.add-row { min-height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.add { @apply flex flex-col gap-3 rounded-xl bg-white/10 p-4 text-center; overflow-wrap: anywhere; }
+.add__title { @apply text-lg font-semibold leading-snug outline-none; }
+.add__text { @apply text-sm; }
+.add__text:not([class*='text-amber']):not([class*='text-red']) { @apply text-white/75; }
+.add__number { @apply font-mono text-3xl tracking-widest; }
+.add__camera { @apply aspect-square w-full rounded-xl bg-black object-cover; max-height: 60vh; }
+.add__room { @apply flex w-full flex-col rounded-xl bg-white/10 px-4 py-2 text-left disabled:opacity-60; min-height: 52px; justify-content: center; }
+.add__room span { @apply text-xs; }
+.add__room span:not([class]) { @apply text-white/70; }
+.add__input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-base text-white outline-none focus:border-blue-400; }
+.add__main { @apply w-full rounded-full bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-60; min-height: 48px; }
+.add__other { @apply w-full rounded-full bg-white/10 px-4 py-2 text-sm text-white disabled:opacity-60; min-height: 48px; }
+.add__link { @apply w-full text-sm text-blue-300 disabled:opacity-60; min-height: 44px; }
+.add__inline { @apply text-blue-300 underline; min-height: 44px; }
+/* On its side the camera comes first, or its picture is below the edge. */
+@media (orientation: landscape) and (max-height: 500px) { .add__camera { order: -1; } }
 </style>

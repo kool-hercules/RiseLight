@@ -231,8 +231,8 @@ describe('nursery manager', () => {
       const wrapper = await open()
       await press(wrapper, 'Remove Maya')
       expect(question(wrapper).text()).toContain('Maya is your family’s only nursery, so it can’t be removed')
-      await press(wrapper, 'Replace its device')
-      expect(wrapper.text()).toContain('Scan the nursery\'s code')
+      await press(wrapper, 'Replace its iPad')
+      expect(wrapper.text()).toContain('Scan the iPad’s code')
       expect(api.removeNursery).not.toHaveBeenCalled()
     })
 
