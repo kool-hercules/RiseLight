@@ -212,6 +212,10 @@ const { alerts } = useWatchPlaces()
   .room-tile { flex-basis: 0; }
 }
 @media (orientation: landscape) and (max-height: 500px) {
+  .room-tile__pick { min-height: 1.75rem; }
+  .room-tile__pick select { inset-block: calc((1.75rem - 44px) / 2); height: 44px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
   .room-tile__alert { @apply max-w-2xl py-1; }
 }
 /* As in WatchNotices.vue, and on every phone two of these have to fit. */
