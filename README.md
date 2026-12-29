@@ -397,7 +397,8 @@ QA tips:
 
 ## Testing
 
-Three layers, all run in CI (`.github/workflows/ci.yml`):
+Three layers, all run in CI (`.github/workflows/ci.yml`; the browser tests are
+shared out over three machines, which together run each of them once):
 
 - **Engine tests** (`tests/*.test.ts`, node): the routine, settings, audio
   engines, service worker and the e2e static server, with `TZ` pinned to
@@ -407,7 +408,8 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   hold, the parent controls, and the page wiring extracted into
   `composables/useRoutineAudio.ts` and `composables/useParentLayer.ts`, which
   take their players as arguments so tests can pass fakes.
-- **Browser tests** (`e2e/`, Playwright, Chromium only): the child lock, the
+- **Browser tests** (`e2e/`, Playwright, Chromium, and WebKit for the
+  watching page and the nursery's own): the child lock, the
   first-run hand-off, offline launch from the service worker, the monitor's
   privacy rules (the worker never caches API responses; leaving a family
   removes the device secret and any cached API response), and the mobile
