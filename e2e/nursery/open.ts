@@ -43,21 +43,22 @@ export const openNursery = async (page: Page, scene: {
   await page.clock.install({ time: new Date('2027-01-11T22:07:00') })
   await page.addInitScript(({ scene, agent }) => {
     const settings = { camera: scene.camera ?? 'granted', microphone: scene.microphone ?? 'granted' }
-    const saved = JSON.parse(sessionStorage.getItem('browser') ?? 'null') as { closedAt: number | null } | null
-    const memory = { settings, open: 0, closedAt: saved?.closedAt ?? (scene.justOpened ? Date.now() : null) }
-    const keep = () => sessionStorage.setItem('browser', JSON.stringify(memory))
+    const saved = JSON.parse(sessionStorage.getItem('browser') ?? 'null') as { idle: number | null } | null
+    // WebKit's timer doesn't care what the iPad's clock says.
+    const steady = () => performance.now()
+    const memory = { open: 0, closedAt: saved ? saved.idle === null ? null : steady() - saved.idle : scene.justOpened ? steady() : null }
+    addEventListener('pagehide', () => sessionStorage.setItem('browser', JSON.stringify({ idle: memory.open ? 0 : memory.closedAt === null ? null : steady() - memory.closedAt })))
     Object.assign(window, { browser: {
       settings,
       opened: async () => {
         const allowed = settings.camera === 'granted' && settings.microphone === 'granted'
-        const recent = memory.open > 0 || (memory.closedAt !== null && Date.now() - memory.closedAt <= 60_000)
+        const recent = memory.open > 0 || (memory.closedAt !== null && steady() - memory.closedAt <= 60_000)
         if (!allowed && !recent) await new Promise(() => undefined)
         memory.open++
       },
-      closed: () => { memory.open--; memory.closedAt = Date.now(); keep() }
+      closed: () => { memory.open--; memory.closedAt = steady() }
     } })
-    keep()
-    const remembers = () => memory.open > 0 || (memory.closedAt !== null && Date.now() - memory.closedAt < 10 * 60_000)
+    const remembers = () => memory.open > 0 || (memory.closedAt !== null && steady() - memory.closedAt < 10 * 60_000)
     Object.defineProperty(navigator, 'permissions', { configurable: true, value: {
       query: scene.mute ? async () => { throw new TypeError('camera') } : async ({ name }: { name: 'camera' | 'microphone' }) => ({ state: settings[name] === 'prompt' && remembers() ? 'granted' : settings[name] })
     } })

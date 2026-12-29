@@ -52,6 +52,27 @@ test('counts down to Ready, and says Ready at that moment and not before', async
   await expect(box(page)).toHaveCount(0)
 })
 
+test('is not Ready early when the iPad corrects its clock', async ({ page }) => {
+  const correct = async (ms: number) => page.clock.setSystemTime(await page.evaluate(() => Date.now()) + ms)
+  await openNursery(page, { justOpened: true, camera: 'prompt', microphone: 'prompt' })
+  await pass(page, MINUTE)
+  await correct(100_000)
+  for (let look = 0; look < 21; look++) {
+    await pass(page, 30_000)
+    await expect(title(page)).not.toHaveText('Ready')
+  }
+  await expect(title(page)).toHaveText('Safari may ask again')
+})
+
+test('stays Ready after a reload once the permission is known to last', async ({ page }) => {
+  await openNursery(page, { justOpened: true })
+  await pass(page, 11 * MINUTE)
+  await expect(title(page)).toHaveText('Ready')
+  await page.reload()
+  await pass(page, 2_000)
+  await expect(title(page)).toHaveText('Ready')
+})
+
 for (const [what, startOver] of Object.entries({
   'a parent watched': async page => {
     await watching(page, true)

@@ -12,7 +12,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
-  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, hasSafariSteps, lookAtCheck, PERMISSION_LAPSES_MS, willAsk
+  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, hasSafariSteps, lookAtCheck, PERMISSION_LAPSES_MS, willAsk, type Moment
 } from '../utils/capturePermission'
 import { nurseryStatus } from '../utils/nurseryStatus'
 
@@ -21,19 +21,24 @@ const CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.
 const says = (state: string) => vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state } as PermissionStatus)
 const browser = (agent: string) => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
 const MINUTE = 60_000
+/** Both clocks at a time of day, `set` ms after the iPad's own was put forward. */
+const at = (wall: number, set = 0): Moment => ({ wall, steady: performance.now() + wall - set - Date.now() })
 /** The page looks once a minute while it is awake. */
-const awake = async (from: number, minutes: number) => {
-  let answer = await capturePermission(from)
-  for (let minute = 1; minute <= minutes; minute++) answer = await capturePermission(from + minute * MINUTE)
+const awake = async (from: number, minutes: number, set = 0) => {
+  let answer = await capturePermission(at(from, set))
+  for (let minute = 1; minute <= minutes; minute++) answer = await capturePermission(at(from + minute * MINUTE, set))
   return answer
 }
 
 beforeEach(() => {
+  // Both stand still, so that a test's times are exact.
+  vi.useFakeTimers({ toFake: ['Date', 'performance'] })
   native.platform = 'web'
   localStorage.clear()
   forgetCaptureMemoryForTests()
   browser(SAFARI)
 })
+afterEach(() => { vi.useRealTimers() })
 
 describe('Safari and Home Screen apps', () => {
   it('does not believe "granted" until a capture is longer ago than WebKit remembers it', async () => {
@@ -67,14 +72,14 @@ describe('Safari and Home Screen apps', () => {
     captureOpened()
     captureClosed()
     const closed = Date.now()
-    await capturePermission(closed)
-    expect(await capturePermission(closed + 60 * MINUTE)).toBe('unsure')
+    await capturePermission(at(closed))
+    expect(await capturePermission(at(closed + 60 * MINUTE))).toBe('unsure')
     forgetCaptureMemoryForTests()
-    expect(await capturePermission(closed + 120 * MINUTE)).toBe('unsure')
+    expect(await capturePermission(at(closed + 120 * MINUTE))).toBe('unsure')
     // The page went away while the camera was open.
     captureOpened()
     forgetCaptureMemoryForTests()
-    expect(await capturePermission(Date.now() + PERMISSION_LAPSES_MS)).toBe('unsure')
+    expect(await capturePermission(at(Date.now() + PERMISSION_LAPSES_MS))).toBe('unsure')
   })
 
   it('does not believe "granted" with no capture on record either', async () => {
@@ -113,7 +118,7 @@ describe('Safari and Home Screen apps', () => {
     expect(lookAtCheck()).toMatchObject({ state: 'checking', who: 'Safari', left: null })
     captureClosed()
     const closed = Date.now()
-    const left = async (at: number) => { await capturePermission(at); return lookAtCheck(at).left }
+    const left = async (when: number) => { await capturePermission(at(when)); return lookAtCheck(at(when)).left }
     expect(await left(closed)).toBe(PERMISSION_LAPSES_MS)
     expect(await left(closed + 2 * MINUTE)).toBe(9 * MINUTE)
     // Hidden.
@@ -126,9 +131,82 @@ describe('Safari and Home Screen apps', () => {
     const from = closed + 11 * MINUTE
     expect(await left(from)).toBe(11 * MINUTE)
     for (let minute = 1; minute <= 10; minute++) expect(await left(from + minute * MINUTE)).toBe((11 - minute) * MINUTE)
-    expect(await capturePermission(from + PERMISSION_LAPSES_MS - 1)).toBe('unsure')
-    expect(lookAtCheck(from + PERMISSION_LAPSES_MS - 1).left).toBe(1)
-    expect(await capturePermission(from + PERMISSION_LAPSES_MS)).toBe('ready')
+    expect(await capturePermission(at(from + PERMISSION_LAPSES_MS - 1))).toBe('unsure')
+    expect(lookAtCheck(at(from + PERMISSION_LAPSES_MS - 1)).left).toBe(1)
+    expect(await capturePermission(at(from + PERMISSION_LAPSES_MS))).toBe('ready')
+  })
+
+  /** Looks every 30 s; the iPad's clock is put forward by `change(seconds)` ms in all. Seconds until Ready. */
+  const readyAfter = async (change: (seconds: number) => number): Promise<number> => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    for (let seconds = 0; seconds <= 1500; seconds += 30) {
+      const set = change(seconds)
+      const now = at(closed + seconds * 1000 + set, set)
+      const answer = await capturePermission(now)
+      if (answer === 'ready') return seconds
+      // What it shows is never less than what is really left.
+      expect(lookAtCheck(now).left! / 1000, `${seconds} s`).toBeGreaterThanOrEqual(660 - seconds)
+    }
+    return Infinity
+  }
+
+  it.each([
+    ['forward once', (seconds: number) => seconds < 60 ? 0 : 100_000],
+    ['forward several times', (seconds: number) => Math.min(4, Math.floor(seconds / 60)) * 100_000],
+    ['back and then forward again', (seconds: number) => seconds < 60 || seconds >= 240 ? 0 : -100_000],
+    ['back at once and then forward', (seconds: number) => seconds < 30 || seconds >= 90 ? 0 : -170_000]
+  ])('is not Ready early when the clock goes %s', async (_how, change) => {
+    const seconds = await readyAfter(change)
+    // WebKit remembers for 600.
+    expect(seconds).toBeGreaterThanOrEqual(660)
+    expect(seconds).toBeLessThan(Infinity)
+  })
+
+  it('shows the minutes of the later clock', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    await capturePermission(at(closed))
+    const forward = at(closed + MINUTE + 100_000, 100_000)
+    await capturePermission(forward)
+    expect(lookAtCheck(forward).left).toBe(10 * MINUTE)
+    const back = at(closed + 3 * MINUTE - 100_000, -100_000)
+    await capturePermission(back)
+    expect(lookAtCheck(back).left).toBe(8 * MINUTE + 100_000)
+  })
+
+  it('waits longer, never shorter, when the steady clock stood still in a short sleep', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    // Asleep for a minute and a half after the first look: too short for a gap.
+    await capturePermission(at(closed))
+    const asleep = 1.5 * MINUTE
+    for (let minute = 2; minute <= 12; minute++) expect(await capturePermission(at(closed + minute * MINUTE, asleep)), `${minute} min`).toBe('unsure')
+    expect(await capturePermission(at(closed + 12.5 * MINUTE, asleep))).toBe('ready')
+  })
+
+  it('starts the whole wait over after a reload, unless the permission is known to last', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const closed = Date.now()
+    expect(await awake(closed, 10)).toBe('unsure')
+    forgetCaptureMemoryForTests()
+    // A new page: its steady clock starts at nought.
+    const page = (minutes: number): Moment => ({ wall: closed + (10.5 + minutes) * MINUTE, steady: minutes * MINUTE })
+    for (let minute = 0; minute < 11; minute++) {
+      expect(await capturePermission(page(minute)), `${minute} min`).toBe('unsure')
+      expect(lookAtCheck(page(minute)).left).toBe((11 - minute) * MINUTE)
+    }
+    expect(await capturePermission(page(11))).toBe('ready')
+    forgetCaptureMemoryForTests()
+    expect(await capturePermission({ wall: closed + 60 * MINUTE, steady: 5 })).toBe('ready')
   })
 
   it('never counts more than the whole wait when the clock was set back, and still waits all of it', async () => {
@@ -136,12 +214,13 @@ describe('Safari and Home Screen apps', () => {
     captureOpened()
     captureClosed()
     const before = Date.now()
-    await capturePermission(before)
-    const now = before - 24 * 60 * MINUTE
-    expect(await capturePermission(now)).toBe('unsure')
-    expect(lookAtCheck(now).left).toBe(PERMISSION_LAPSES_MS)
-    expect(await awake(now, 10)).toBe('unsure')
-    expect(await capturePermission(now + PERMISSION_LAPSES_MS)).toBe('ready')
+    await capturePermission(at(before))
+    const day = 24 * 60 * MINUTE
+    const now = before - day
+    expect(await capturePermission(at(now, -day))).toBe('unsure')
+    expect(lookAtCheck(at(now, -day)).left).toBe(PERMISSION_LAPSES_MS)
+    expect(await awake(now, 10, -day)).toBe('unsure')
+    expect(await capturePermission(at(now + PERMISSION_LAPSES_MS, -day))).toBe('ready')
   })
 
   it('knows, while Safari still says "granted", that it would ask after a minute', async () => {
@@ -150,10 +229,10 @@ describe('Safari and Home Screen apps', () => {
     captureClosed()
     const later = Date.now() + 2 * MINUTE
     expect(await awake(Date.now(), 2)).toBe('unsure')
-    expect(lookAtCheck(later).state).toBe('checking')
+    expect(lookAtCheck(at(later)).state).toBe('checking')
     expect(willAsk(later)).toBe(true)
     expect(nurseryStatus({
-      setUp: true, connection: 'connected', viewerCount: 0, publishing: false, phones: 1, error: null, capture: 'unsure', check: lookAtCheck(later)
+      setUp: true, connection: 'connected', viewerCount: 0, publishing: false, phones: 1, error: null, capture: 'unsure', check: lookAtCheck(at(later))
     }).detail).toContain('somebody here may have to tap Allow')
   })
 
@@ -164,16 +243,16 @@ describe('Safari and Home Screen apps', () => {
     const closed = Date.now()
     // Set to Ask, but Safari still answers "granted" after the capture.
     expect(await awake(closed, 9)).toBe('unsure')
-    expect(lookAtCheck(closed + 9 * MINUTE).state).toBe('checking')
+    expect(lookAtCheck(at(closed + 9 * MINUTE)).state).toBe('checking')
     vi.spyOn(navigator.permissions, 'query').mockImplementation(async ({ name }) => ({ state: name === 'microphone' as PermissionName ? 'prompt' : 'granted' }) as PermissionStatus)
-    expect(await capturePermission(closed + 10 * MINUTE)).toBe('unsure')
+    expect(await capturePermission(at(closed + 10 * MINUTE))).toBe('unsure')
     expect(lookAtCheck()).toEqual({ state: 'asks', who: 'Safari', wouldAsk: ['microphone'], left: null })
     // Set to Allow now: the same full wait as always before it says Ready.
     says('granted')
-    expect(await capturePermission(closed + 20 * MINUTE)).toBe('unsure')
-    expect(lookAtCheck(closed + 20 * MINUTE)).toMatchObject({ state: 'checking', left: 11 * MINUTE })
+    expect(await capturePermission(at(closed + 20 * MINUTE))).toBe('unsure')
+    expect(lookAtCheck(at(closed + 20 * MINUTE))).toMatchObject({ state: 'checking', left: 11 * MINUTE })
     expect(await awake(closed + 20 * MINUTE, 10)).toBe('unsure')
-    expect(await capturePermission(closed + 31 * MINUTE)).toBe('ready')
+    expect(await capturePermission(at(closed + 31 * MINUTE))).toBe('ready')
   })
 })
 
