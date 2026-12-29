@@ -20,6 +20,8 @@ const props = defineProps<{
   localNetworkOff?: boolean
   /** The browser doesn't ring for these yet: their sound hasn't come. */
   noRingFor?: string
+  /** iPhone app: it is listening to no room now. */
+  listensToNone?: boolean
   rooms?: readonly { id: string; name: string }[]
 }>()
 const { lostSoundOpen: open } = useWatchPlaces()
@@ -47,6 +49,8 @@ const nothing = computed(() => {
 // iOS's question, or its settings once that was answered. The app reports the outcome.
 const allow = (): void => { void MonitorAudio.allowNotifications().catch(() => undefined) }
 const line = computed(() => {
+  // Nothing to ring for, which the page says above this.
+  if (props.inApp && props.listensToNone) return rings.value ? 'Ring on' : 'Ring off'
   if (props.inApp) return rings.value ? 'Rings after 2 min without sound' : nothing.value ? 'Ring off' : 'Ring off. A Focus can hide the notification'
   if (rings.value && props.noRingFor) return `No ring for ${props.noRingFor} until its sound comes`
   return rings.value ? 'Rings after 2 min, only while this page is open' : 'Ring off. No alert while the phone is locked'
@@ -61,6 +65,7 @@ const about = computed(() => {
   // Its notification is a normal one, which a Focus holds back. Not where there is none.
   return nothing.value ? null : rings.value ? 'The app sends a notification, and then rings.' : 'The app sends a notification. Sleep or another Focus can hide it.'
 })
+const ownLine = ref<HTMLElement | null>(null)
 const seeNews = (): void => {
   open.value = true
   dismissNews()
@@ -93,10 +98,10 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
       <button v-if="rings && sample === 'blocked'" class="lost-ring__line lost-ring__line--warning" @click="open = true">
         <span>The ring’s test beeps couldn’t play</span><span aria-hidden="true">›</span>
       </button>
-      <button class="lost-ring__line" data-testid="ring-line" aria-haspopup="dialog" @click="open = true">
+      <button ref="ownLine" class="lost-ring__line" data-testid="ring-line" aria-haspopup="dialog" @click="open = true">
         <span>{{ line }}<span v-if="lostTimes" class="lost-ring__times">Sound was lost {{ lostTimes === 1 ? 'once' : `${lostTimes} times` }} in the last 24 hours</span></span><span aria-hidden="true">›</span>
       </button>
-      <WatchSheet v-if="open" title="If the sound is lost" @close="open = false">
+      <WatchSheet v-if="open" title="If the sound is lost" :opener="ownLine" @close="open = false">
         <p v-if="about">{{ about }}</p>
         <button class="lost-ring__switch" role="switch" :aria-checked="rings" @click="setRing(!rings)">
           <span>Ring if the sound stays gone for 2 minutes</span> <strong>{{ rings ? 'On' : 'Off' }}</strong>
@@ -129,5 +134,5 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
 .lost-ring__losses li { @apply py-0.5; }
 @media (orientation: landscape) and (max-height: 500px) { .lost-ring__line, .lost-ring__nothing { flex-basis: 8rem; } }
 /* As in WatchNotices.vue. */
-@media (orientation: landscape) and (max-height: 360px) { .lost-ring__line, .lost-ring__nothing { font-size: min(.75rem, 14px); line-height: 1.25; } .lost-ring__line, .lost-ring__nothing button { min-height: 44px; } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .lost-ring__line, .lost-ring__nothing { font-size: min(.75rem, 14px); line-height: 1.25; } .lost-ring__line, .lost-ring__nothing button { min-height: 44px; } }
 </style>

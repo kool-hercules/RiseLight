@@ -10,9 +10,11 @@ interface WatchPlaces {
   sheets: Ref<HTMLElement | null>
   /** The sheet about lost sound, which ••• opens too. */
   lostSoundOpen: Ref<boolean>
+  /** The last button used outside a sheet, so what opened one. Safari doesn't focus a button that is tapped. */
+  opener: Ref<HTMLElement | null>
 }
 const KEY: InjectionKey<WatchPlaces> = Symbol('watch places')
-const places = (): WatchPlaces => ({ alerts: ref(null), sheets: ref(null), lostSoundOpen: ref(false) })
+const places = (): WatchPlaces => ({ alerts: ref(null), sheets: ref(null), lostSoundOpen: ref(false), opener: ref(null) })
 
 export const provideWatchPlaces = (): WatchPlaces => {
   const own = places()

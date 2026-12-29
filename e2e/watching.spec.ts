@@ -9,7 +9,7 @@ import { BLUE, change, GREEN, openWatching, type Scene } from './watching/open'
 const PHONES = [
   // What Safari leaves of an iPhone 390 points wide.
   { width: 390, height: 664 }, { width: 844, height: 340 },
-  { width: 320, height: 568 }, { width: 568, height: 320 }
+  { width: 320, height: 568 }, { width: 568, height: 320 }, { width: 667, height: 331 }
 ]
 const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone']
 
@@ -30,9 +30,15 @@ const hidden = (page: Page, vital = VITAL): Promise<string[]> => page.evaluate(v
       return !there || !(element.contains(there) || there.contains(element))
     })) ? [`covered: ${name}`] : []
 }), vital)
+/** Warnings squeezed until their words stand under each other. */
+const squeezed = (page: Page): Promise<string[]> => page.evaluate(() => [...document.querySelectorAll('.room-alarm p, [data-testid=room-alert] p')].flatMap(element => {
+  const lines = Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight))
+  return lines > 6 ? [`${lines} lines: ${element.textContent!.trim()}`] : []
+}))
 const seen = async (page: Page, ...texts: (string | RegExp)[]): Promise<void> => {
   for (const text of texts) await expect(page.getByText(text).first()).toBeInViewport({ ratio: 1 })
   expect(await hidden(page)).toEqual([])
+  expect(await squeezed(page)).toEqual([])
 }
 const live = (page: Page) => page.getByText('Live', { exact: true })
 const lose = { state: 'reconnecting', arriving: false }
@@ -103,6 +109,27 @@ for (const viewport of PHONES) {
           })
         }
 
+        // The worst moment: everything is lost, the browser holds the sound back, and the screen may turn off.
+        test('shows every loss and how to stop the ring, also while it asks for a tap', async ({ page }) => {
+          await openWatching(page, { ...scene, ring: 'on', sleepy: true })
+          await page.getByTestId('room-name').first().click()
+          await page.clock.runFor(4_000)
+          await expect(live(page)).toHaveCount(both ? 2 : 1)
+          const rooms = both ? [BLUE, GREEN] : [BLUE]
+          const names = (scene.names ?? ['Blue room', 'Green room']).slice(0, rooms.length)
+          for (const id of rooms) await change(page, id, { ...lose, blocked: true })
+          await page.clock.runFor(1_000)
+          await seen(page, /^Tap to listen/, ...names.map(name => `No sound from ${name}`))
+          await expect(page.getByRole('button', { name: /^Sound on/ })).toHaveCount(0)
+          await page.clock.runFor(33_000)
+          await seen(page, /^Tap to listen/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
+          await page.clock.runFor(100_000)
+          const stop = page.getByRole('button', { name: /^Stop .*alarm$/ })
+          await expect(stop).toHaveCount(rooms.length)
+          for (const button of await stop.all()) await expect(button).toBeInViewport({ ratio: 1 })
+          await seen(page, /^Tap to listen/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
+        })
+
         test('says that a room is muted, and never that a room that is off is live', async ({ page }) => {
           await openWatching(page, scene)
           await page.getByRole('button', { name: `Sound on. Mute ${name}` }).click()
@@ -152,4 +179,46 @@ test('nothing lies over a picture, one room or two', async ({ page }) => {
     for (const video of await page.locator('video').all()) expect((await video.boundingBox())!.width).toBeGreaterThan(385)
     expect(await page.locator('video').first().evaluate(video => (video as HTMLVideoElement).videoWidth)).toBe(1280)
   }
+})
+
+test('never says Sound on for a room opened again until it is heard again', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await openWatching(page, {})
+  await page.clock.runFor(4_000)
+  const on = page.getByRole('button', { name: 'Sound on. Mute Blue room' })
+  await expect(on).toBeVisible()
+  await page.getByRole('button', { name: 'See both rooms' }).click()
+  await page.clock.runFor(2_000)
+  await change(page, BLUE, { state: 'connecting', arriving: false, picture: 'none' })
+  await page.getByRole('group', { name: 'Nursery' }).getByRole('button', { name: 'Blue room' }).click()
+  for (const state of ['connecting', 'offline', 'reconnecting', 'connected']) {
+    await change(page, BLUE, { state })
+    await page.clock.runFor(1_500)
+    await expect(on).toHaveCount(0)
+    await expect(live(page)).toHaveCount(0)
+  }
+  await change(page, BLUE, { arriving: true, picture: 'moving' })
+  await page.clock.runFor(3_000)
+  await expect(on).toBeVisible()
+})
+
+test('keeps the keyboard in an open sheet, and gives it back to what opened it', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await openWatching(page, {})
+  const inSheet = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog][aria-modal=true]')))
+  const more = page.getByRole('button', { name: 'More' })
+  const line = page.getByTestId('ring-line')
+  for (const opener of [more, line]) {
+    await opener.click()
+    for (let i = 0; i < 16; i++) { await page.keyboard.press(i % 5 ? 'Tab' : 'Shift+Tab'); expect(await inSheet()).toBe(true) }
+    await page.keyboard.press('Escape')
+    await page.clock.runFor(100)
+    await expect(opener).toBeFocused()
+  }
+  // One sheet out of another: back to what opened the first.
+  await more.click()
+  await page.getByRole('button', { name: /^If the sound is lost/ }).click()
+  await page.getByRole('button', { name: 'Done' }).click()
+  await page.clock.runFor(100)
+  await expect(more).toBeFocused()
 })

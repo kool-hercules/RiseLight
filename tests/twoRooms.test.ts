@@ -282,15 +282,17 @@ describe('which two rooms', () => {
     expect(rooms.rooms.value).toEqual([maya, guest])
   })
 
-  it('takes rooms that are on before one that is off, also the one on screen or shown last', () => {
+  it('keeps the room on screen, also when the list says it is off, and next to it takes one that is on first', () => {
     const list = [{ ...maya, online: false }, { ...leo, online: true }, { ...guest, online: true }]
     const rooms = useTwoRooms()
     rooms.start('phone', 'maya', family)
     expect(rooms.rooms.value).toEqual([maya, leo])
     rooms.start('phone', 'maya', list)
-    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['leo', 'guest'])
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'leo'])
+    rooms.start('phone', 'maya', [{ ...maya, online: false }, { ...leo, online: false }, { ...guest, online: true }])
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'guest'])
     rooms.start('phone', 'guest', [{ ...maya, online: false }, { ...leo, online: false }, { ...guest, online: true }])
-    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['leo', 'guest'])
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'guest'])
   })
 
   it('needs two rooms, and survives damaged storage', () => {

@@ -669,7 +669,7 @@ describe('two rooms with real viewers', () => {
     })
 
     describe('of a family that streams over the home Wi-Fi', () => {
-      const browserAlarm = /alarm can't sound|Stop .*alarm|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      const browserAlarm = /alarm can[’']t (sound|ring)|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
       beforeEach(() => {
         localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
         api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>

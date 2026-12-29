@@ -9,7 +9,8 @@ import type { NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 const viewer = vi.hoisted(() => ({
   native: true,
   state: 'connected',
-  status: null as NativeMonitorAudioStatus | null
+  status: null as NativeMonitorAudioStatus | null,
+  stopped: false, removed: false, error: null as string | null, nativeError: null as string | null
 }))
 
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
@@ -21,10 +22,10 @@ vi.mock('../composables/useMonitorViewer', () => ({
     nurseryId: ref('m'),
     nurseryName: ref('Nursery'),
     severalNurseries: ref(false),
-    nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
+    nurseryUnavailable: ref(viewer.removed), nurseryRemoved: ref(viewer.removed),
     switchNursery: vi.fn(),
     state: ref(viewer.state),
-    error: ref(null),
+    error: ref(viewer.error),
     muted: ref(false),
     audioBlocked: ref(false),
     videoAvailable: ref(true), homeStreaming: ref(false), picture: ref('moving'), resumePicture: vi.fn(),
@@ -32,8 +33,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
     nurseryCapture: ref(null),
     nativeAudio: viewer.native,
     nativeStatus: ref(viewer.status),
-    nativeError: ref(null),
-    nativeAudioStopped: ref(false),
+    nativeError: ref(viewer.nativeError),
+    nativeAudioStopped: ref(viewer.stopped),
     backgroundSound: ref(true),
     accessRemovedMessage: 'removed',
     loadCredential: vi.fn(async () => undefined),
@@ -75,6 +76,29 @@ describe('monitor page native audio notices', () => {
     viewer.native = true
     viewer.state = 'connected'
     viewer.status = status()
+    Object.assign(viewer, { stopped: false, removed: false, error: null, nativeError: null })
+  })
+
+  const PROMISES = /Keeps playing|Rings after|sends? a notification|can hide the notification|watches/
+  it.each([undefined, true, false])('promises to go on only while it listens (ring setting: %s)', ring => {
+    const setting = ring === undefined ? {} : { lostSoundRing: ring }
+    viewer.status = status(setting)
+    const healthy = mountPage()
+    expect(healthy.get('footer').text()).toMatch(PROMISES)
+    expect(healthy.find('[data-testid=not-listening]').exists()).toBe(false)
+    healthy.unmount()
+    for (const broken of [
+      { stopped: true, nativeError: 'Nursery audio could not start', status: status({ ...setting, state: 'stopped', nurseryPresent: false }) },
+      { stopped: true, status: status({ ...setting, state: 'stopped', nurseryPresent: false }) },
+      { state: 'error', removed: true, error: 'gone' },
+      { state: 'error', error: 'removed' }
+    ]) {
+      Object.assign(viewer, { state: 'connected', stopped: false, removed: false, error: null, nativeError: null, status: status(setting) }, broken)
+      const wrapper = mountPage()
+      expect(wrapper.get('footer').text()).not.toMatch(PROMISES)
+      expect(wrapper.get('[data-testid=not-listening]').text()).toContain('isn’t listening to Nursery')
+      wrapper.unmount()
+    }
   })
 
   it('shows nothing while native audio is healthy', () => {

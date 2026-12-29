@@ -1,19 +1,44 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 
-// A sheet over the watching page, but never over a warning of lost sound.
-defineProps<{ title: string }>()
+// A sheet over the watching page, but never over a warning of lost sound. While
+// it is open the keyboard stays in it, and afterwards goes back to what opened it.
+const props = defineProps<{ title: string; /** Where to go back to if what opened it is gone. */ opener?: HTMLElement | null }>()
 const emit = defineEmits<{ close: [] }>()
-const { sheets } = useWatchPlaces()
+const { sheets, opener } = useWatchPlaces()
+const card = ref<HTMLElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
-onMounted(() => heading.value?.focus({ preventScroll: true }))
+
+onMounted(() => {
+  heading.value?.focus({ preventScroll: true })
+  document.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKey)
+  const fallback = props.opener
+  // After the page has settled: another sheet or panel may be opening instead.
+  setTimeout(() => {
+    if (document.querySelector('.watch-sheet') || (document.activeElement && document.activeElement !== document.body)) return
+    const back = opener.value?.isConnected ? opener.value : fallback
+    if (back?.isConnected) back.focus({ preventScroll: true })
+  })
+})
+const onKey = (event: KeyboardEvent): void => {
+  if (event.key === 'Escape') return emit('close')
+  if (event.key !== 'Tab') return
+  // Every step by hand: Safari's own Tab passes over buttons, and so out of the sheet.
+  event.preventDefault()
+  const stops = [...card.value!.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, textarea')]
+  const at = stops.indexOf(document.activeElement as HTMLElement)
+  stops.at(event.shiftKey ? Math.max(at, 0) - 1 : (at + 1) % stops.length)?.focus()
+}
 </script>
 
 <template>
   <Teleport :to="sheets ?? 'body'" :disabled="!sheets">
-    <div class="watch-sheet" @click.self="emit('close')" @keydown.esc="emit('close')">
-      <section class="watch-sheet__card" role="dialog" :aria-label="title">
+    <div class="watch-sheet" @click.self="emit('close')">
+      <section ref="card" class="watch-sheet__card" role="dialog" aria-modal="true" :aria-label="title">
         <header class="watch-sheet__head">
           <h2 ref="heading" tabindex="-1">{{ title }}</h2>
           <button @click="emit('close')">Done</button>

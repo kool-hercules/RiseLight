@@ -163,7 +163,7 @@ const { alerts } = useWatchPlaces()
       <div v-if="warning || soundBack || alarm.ringing.value" class="room-tile__alert" :class="{ 'room-tile__alert--back': !warning && soundBack }" data-testid="room-alert">
         <p v-if="warning" role="alert">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
         <p v-else-if="soundBack" role="status">{{ name }}: sound is back after {{ soundBack }} s</p>
-        <button v-if="alarm.ringing.value" class="room-tile__stop" @click="alarm.stop">Stop {{ name }} alarm</button>
+        <button v-if="alarm.ringing.value" class="room-tile__stop" :aria-label="`Stop ${name} alarm`" @click="alarm.stop">Stop</button>
       </div>
     </Teleport>
     <RoomStrip :name="name" :status="status.label" :tone="status.tone" :sound="sound" @sound="tapSound">
@@ -200,9 +200,11 @@ const { alerts } = useWatchPlaces()
 .room-tile__words { @apply flex flex-1 flex-col items-center justify-center gap-1 bg-black px-4 py-2 text-center text-sm text-white/85; min-height: 6rem; overflow-wrap: anywhere; }
 .room-tile__reason-title { @apply font-semibold text-amber-300; }
 .room-tile__button { @apply min-h-[2.75rem] rounded-full bg-blue-600 px-4 text-sm text-white; }
-.room-tile__alert { @apply mx-auto flex w-full max-w-md flex-col items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-center text-base font-semibold leading-tight; overflow-wrap: anywhere; }
+/* Its button beside it, so that two of these and a tap to listen fit a small phone. */
+.room-tile__alert { @apply mx-auto flex w-full max-w-md items-center justify-center gap-3 rounded-xl bg-red-600 px-3 py-1.5 text-center text-base font-semibold leading-tight; overflow-wrap: anywhere; }
+.room-tile__alert > p { @apply min-w-0; }
 .room-tile__alert--back { @apply bg-amber-400 text-sm text-gray-900; }
-.room-tile__stop { @apply min-h-[2.75rem] w-full rounded-full bg-white px-4 text-sm text-red-700; touch-action: manipulation; }
+.room-tile__stop { @apply min-h-[44px] shrink-0 rounded-full bg-white px-4 text-sm text-red-700; touch-action: manipulation; }
 .room-tile__pick { @apply relative flex min-h-[2.75rem] shrink-0 items-center rounded-full bg-white/10 px-3 text-xs; }
 .room-tile__pick select { @apply absolute inset-0 h-full w-full cursor-pointer opacity-0; font-size: 16px; }
 .room-tile__pick:focus-within { outline: 2px solid #60a5fa; }
@@ -210,7 +212,9 @@ const { alerts } = useWatchPlaces()
   .room-tile { flex-basis: 0; }
 }
 @media (orientation: landscape) and (max-height: 500px) {
-  .room-tile__alert { @apply max-w-2xl flex-row justify-center gap-4 py-1; }
-  .room-tile__stop { @apply w-auto; }
+  .room-tile__alert { @apply max-w-2xl py-1; }
 }
+/* As in WatchNotices.vue, and on every phone two of these have to fit. */
+@media (max-width: 500px) { .room-tile__alert { font-size: min(1rem, 18px); } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .room-tile__alert { @apply gap-2 px-2; font-size: min(1rem, 15px); } .room-tile__stop { @apply px-3; font-size: min(.875rem, 14px); } }
 </style>

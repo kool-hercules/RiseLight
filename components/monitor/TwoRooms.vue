@@ -62,6 +62,8 @@ const notifications = computed(() => {
   const known = Object.values(heard).flatMap(room => room.notifications ?? [])
   return known.find(answer => answer !== 'waiting') ?? known[0]
 })
+/** iPhone app: rooms nothing is listening to, whatever the other one does. */
+const notListening = computed(() => props.nativeAudio ? props.rooms.filter(room => heard[room.id]?.stopped || heard[room.id]?.gone).map(nameOf) : [])
 const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? 'off'))
 /** iPhone app: false for a build that always rings, about which the page says what it always did. */
 const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
@@ -128,6 +130,8 @@ useNurseriesRefresh(() => props.credential)
       :notifications-off="notificationsOff"
       :local-network-off="localNetworkOff"
       :background-sound="backgroundSound"
+      :not-listening-to="notListening.join(' or ') || undefined"
+      :listens-to-none="notListening.length === rooms.length"
       :screen-may-sleep="screenMaySleep"
       :no-ring-for="nativeAudio ? undefined : report.filter((_, place) => alarms[place] === 'waiting').map(room => room.name).join(' or ') || undefined"
       :unable="alarms.includes('unable')"
@@ -137,7 +141,8 @@ useNurseriesRefresh(() => props.credential)
 </template>
 
 <style scoped>
-.two-rooms { @apply flex flex-col items-center gap-1; flex: 1 0 auto; }
+/* Its parts stand in the page itself, so that the lines at the foot may cover everything above them there. */
+.two-rooms { display: contents; }
 .two-rooms__tiles { @apply flex w-full flex-col gap-1; flex: 1 0 auto; }
 /* The rooms show it themselves; this is for a screen reader. */
 .two-rooms__summary { @apply sr-only; }

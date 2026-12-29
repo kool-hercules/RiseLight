@@ -196,7 +196,8 @@ phone only went over to LiveKit when the direct path was cut.
 Passed on real devices the same day, with two iPads in Safari and an iPhone in Chrome:
 both rooms Live with sound at once, resting iPads coming back when a phone opens, the
 red message for a lost room while the other plays on, the 2-minute ring on the phone
-with the iPads silent, and recovery after reopening.
+with the iPads silent, and recovery after reopening. That was with the old watching
+screen; the one that replaced it has not been tried on real devices yet.
 
 ## The iPhone app
 

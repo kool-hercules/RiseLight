@@ -38,7 +38,7 @@ import { useKeepAwake } from '../composables/useKeepAwake'
 import { provideWatchPlaces } from '../composables/useWatchPlaces'
 import { useWakeLock } from '../composables/useWakeLock'
 
-const { alerts, sheets, lostSoundOpen } = provideWatchPlaces()
+const { alerts, sheets, lostSoundOpen, opener } = provideWatchPlaces()
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
 // Remote invites: the badge on the family button, and the sheet's contents.
@@ -58,8 +58,10 @@ const inviteText = ref('')
 // else would ask for the tap it needs. It stays through every
 // retry, until the parent stops watching. The iPhone app has its own.
 const alarmOn = ref(false)
-/** What RoomAlarm knows of the sound: a moving picture alone is not Live. */
-const heard = ref<Heard>('none')
+/** What RoomAlarm last said of the sound: a moving picture alone is not Live. */
+const lastHeard = ref<Heard>('none')
+/** It looks once a second; a track or connection that ends counts at once. */
+const heard = computed<Heard>(() => viewer.state.value === 'connected' && viewer.soundAvailable.value ? lastHeard.value : 'none')
 /** The alarm couldn't ring now. */
 const alarmBlocked = ref(false)
 const roomAlarm = ref<InstanceType<typeof RoomAlarm> | null>(null)
@@ -68,7 +70,7 @@ const watchesSound = computed(() => !viewer.nativeAudio && ['connected', 'switch
 /** Only a room really playing from this phone's speaker is Live. The iPhone app plays its sound natively, and says how that goes. */
 const sounding = computed<Heard | 'muted' | 'blocked'>(() => {
   const native = viewer.nativeStatus.value
-  const arrives: Heard = !viewer.nativeAudio ? heard.value : native?.state === 'connected' && !native.alerting ? 'live' : 'none'
+  const arrives: Heard = !viewer.nativeAudio ? heard.value : native?.state === 'connected' && native.nurseryPresent && !native.alerting ? 'live' : 'none'
   if (arrives === 'silent') return 'silent'
   if (!viewer.muted.value && (viewer.audioBlocked.value || alarmBlocked.value)) return 'blocked'
   if (arrives === 'none') return 'none'
@@ -91,9 +93,10 @@ const tapToListen = (): void => {
   void viewer.enableAudio().catch(() => undefined)
 }
 // Another room, perhaps one that is off: its alarm waits for its own sound.
-watch(viewer.nurseryId, () => { heard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
+watch(viewer.nurseryId, () => { lastHeard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
 watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted], ([home, state, sound, blocked, muted]) => {
-  if (state === 'disabled') alarmOn.value = false
+  // Let go of, as for two rooms at once: nothing said before it counts when it is opened again.
+  if (state === 'disabled') { alarmOn.value = heardBefore.value = false; lastHeard.value = 'none' }
   else if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!blocked || muted)))) alarmOn.value = true
 })
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
@@ -225,6 +228,10 @@ const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.er
   (!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined))
 // Refused before (Low Power Mode, say), but perhaps not now.
 const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
+const noteOpener = (event: Event): void => {
+  const button = event.target instanceof Element ? event.target.closest<HTMLElement>('button') : null
+  if (button && !button.closest('.watch-sheet')) opener.value = button
+}
 /** Any tap turns on the sound the browser holds back, except one that does so itself. */
 const tapPage = (event: Event): void => {
   retryScreen()
@@ -357,6 +364,10 @@ const notifications = computed(() => notificationsHere(viewer.nativeStatus.value
 const notificationsOff = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
   viewer.nativeStatus.value?.notificationsAllowed === false)
+
+/** iPhone app: nothing is listening, so nothing keeps playing and nothing would alert. */
+const notListening = computed(() => viewer.nativeAudio &&
+  (viewer.nativeAudioStopped.value || Boolean(viewer.nativeError.value) || viewer.nurseryUnavailable.value || viewer.error.value === viewer.accessRemovedMessage))
 
 const localNetworkOff = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.localNetworkBlocked === true)
@@ -573,7 +584,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="monitor-page" @click="tapPage">
+  <main class="monitor-page" @click.capture="noteOpener" @click="tapPage">
     <template v-if="!viewer.credentialReady.value">
       <div class="monitor-card">Loading secure access…</div>
     </template>
@@ -646,7 +657,7 @@ onBeforeUnmount(() => {
       <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
       <div ref="alerts" class="watch__alerts">
         <template v-if="!twoRooms.rooms.value">
-          <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { heard = value }" @blocked="value => { alarmBlocked = value }" />
+          <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
           <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" @tap="tapToListen" />
           <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
@@ -707,6 +718,8 @@ onBeforeUnmount(() => {
             :notifications-off="notificationsOff"
             :local-network-off="localNetworkOff"
             :background-sound="viewer.backgroundSound.value"
+            :not-listening-to="notListening ? viewer.nurseryName.value ?? 'the nursery' : undefined"
+            :listens-to-none="notListening"
             :screen-may-sleep="screenMaySleep"
             :no-ring-for="alarmOn || viewer.nativeAudio ? undefined : viewer.nurseryName.value ?? 'the nursery'"
             :rooms="viewer.nurseryId.value ? [{ id: viewer.nurseryId.value, name: viewer.nurseryName.value ?? 'the nursery' }] : []"
@@ -800,6 +813,8 @@ onBeforeUnmount(() => {
 .watch { @apply absolute inset-0 flex flex-col; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 .watch__alerts { @apply relative z-10 flex shrink-0 flex-col items-center gap-1 overflow-y-auto px-2; max-height: 75%; }
 .watch__alerts:not(:empty) { @apply pt-1; }
+/* What is lost comes first, whatever else has to be said. */
+.watch__alerts > :deep(.tap-to-listen) { order: 1; }
 .watch__rest { @apply relative min-h-0 flex-1; container-type: size; }
 .watch__view { @apply absolute inset-0 flex flex-col gap-1 overflow-y-auto; padding-bottom: 0; }
 .watch__bar { @apply flex shrink-0 items-center justify-end gap-2 px-2 pt-1; }
@@ -839,7 +854,10 @@ onBeforeUnmount(() => {
   /* Several notices would stack higher than the screen beside the picture, so they go under it, side by side. */
   .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) { grid-template: 'picture bar' auto 'picture strip' 1fr 'notices notices' auto / minmax(0, 1fr) min(18rem, 45%); }
   .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__picture, .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__empty { height: auto; contain: size; }
-  .watch__alerts { @apply flex-row justify-center; }
+  /* Each across the whole screen, except two rooms' own, which stand side by side as the rooms do. */
+  .watch__alerts { @apply flex-row flex-wrap items-stretch justify-center; }
+  .watch__alerts > :deep(*) { flex: 1 1 100%; }
+  .watch__alerts > :deep(.room-tile__alert) { flex: 1 1 40%; }
   .pulse-ring { @apply hidden; }
 }
 </style>

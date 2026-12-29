@@ -224,8 +224,8 @@ const hears = (phone, room) => phone.page.evaluate(tone => [...window.lab.taps, 
 }), TONE[room.name])
 const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/g, ' '))
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)
-const status = (phone, room) => tile(phone, room).locator('.room-tile__status').innerText({ timeout: 1000 })
-const warning = (phone, room) => tile(phone, room).locator('.room-tile__warning').innerText({ timeout: 500 }).catch(() => '')
+const status = (phone, room) => tile(phone, room).locator('.room-strip__status').innerText({ timeout: 1000 })
+const warning = (phone, room) => phone.page.getByTestId('room-alert').filter({ hasText: room.name }).innerText({ timeout: 500 }).catch(() => '')
 // Two rooms are looked at together: the other look may have tapped it away already.
 const tap = async phone => { const cover = phone.page.getByTestId('tap-to-listen'); if (await cover.isVisible().catch(() => false)) await cover.click({ timeout: 1000 }).catch(() => undefined) }
 /** Live on the screen, and really heard. */
@@ -236,6 +236,13 @@ const stillHears = (phone, room) => until('', 3, () => hears(phone, room)).then(
 const silent = (phone, room) => until(`${phone.credential.displayName} no longer hears ${room.name}`, 20, async () => !await hears(phone, room))
 const press = (phone, name) => phone.page.getByRole('button', { name }).first().click({ timeout: 10_000 })
 const onPath = (phone, room, seconds = 45) => until(`${phone.credential.displayName} gets ${room.name} ${path === 'direct' ? 'directly' : 'through LiveKit'}`, seconds, async () => await inLiveKit(room, phone.credential) === (path === 'livekit'))
+/** The ring's switch is behind the line at the foot. */
+const ringSwitch = async (phone, look) => {
+  await phone.page.getByTestId('ring-line').click({ timeout: 10_000 })
+  const result = await look(phone.page.getByRole('switch', { name: /Ring if the sound stays gone/ }))
+  await press(phone, 'Done')
+  return result
+}
 const rings = phone => phone.page.evaluate(() => window.lab.rings)
 
 // --- The evening ------------------------------------------------------------
@@ -278,9 +285,10 @@ await step(idle ? 'it shows both rooms, and the second iPad wakes' : 'it shows b
   return `both heard after ${s(took)}, both ${path}`
 })
 await step('nothing rings unless it is turned on; turning it on plays the beeps once', async () => {
-  const ring = one.page.getByRole('switch', { name: /Ring if the sound stays gone/ })
-  if (await ring.getAttribute('aria-checked') !== 'false') throw new Error('on by itself')
-  await ring.click()
+  await ringSwitch(one, async ring => {
+    if (await ring.getAttribute('aria-checked') !== 'false') throw new Error('on by itself')
+    await ring.click()
+  })
   await until('one sample, over again', 5, async () => { const all = await rings(one); return all.length === 1 && all[0].to })
   return 'off at first, one sample'
 })
@@ -368,7 +376,7 @@ await step('it comes back: the ring stops and the room is heard, untouched', asy
 await step('a phone is reloaded: both rooms, and the ring still on', async () => {
   await one.page.reload()
   const took = Math.max(...await Promise.all([live(one, maya), live(one, leo)]))
-  if (await one.page.getByRole('switch', { name: /Ring if the sound stays gone/ }).getAttribute('aria-checked') !== 'true') throw new Error('the ring is off')
+  if (await ringSwitch(one, ring => ring.getAttribute('aria-checked')) !== 'true') throw new Error('the ring is off')
   return `after ${s(took)}`
 })
 await step('the second phone leaves, and the first hears on', async () => {

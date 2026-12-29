@@ -54,6 +54,8 @@ const page = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a
 const tile = () => mount(RoomTile, { props: { nursery: { id: 'm', displayName: 'Maya' }, off: false, chosen: true, boost: 'normal' as never, size: 'half' as const, others: [], place: 0 } })
 /** The line about the ring, which opens the switch and the list. */
 const openRing = (view: { get: ReturnType<typeof page>['get'] }) => view.get('[data-testid=ring-line]').trigger('click')
+/** Whether it offers to stop a ring. */
+const stops = (view: { find: ReturnType<typeof page>['find'] }) => view.find('.room-alarm__stop, .room-tile__stop').exists()
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 enableAutoUnmount(afterEach)
@@ -119,7 +121,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(Context.ringing).toBe(0)
     await pass(12_000)
     expect(Context.ringing).toBe(1)
-    expect(view.text()).toMatch(/Stop (Maya )?alarm/)
+    expect(stops(view)).toBe(true)
   })
 
   it('has none on LiveKit for a room never heard, until its sound is here and may play', async () => {
@@ -129,7 +131,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     await play(false)
     await pass(120_000)
     expect(Context.ringing).toBe(0)
-    expect(view.text()).not.toMatch(/Stop (Maya )?alarm/)
+    expect(stops(view)).toBe(false)
     // A track the browser holds back: the message over the picture says so instead.
     room.blocked.value = true
     room.sound.value = true
@@ -437,7 +439,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     room.arriving = false
     await pass(300_000)
     expect(view.text()).toMatch(/no sound/i)
-    expect(view.text()).not.toMatch(/Stop .*alarm/)
+    expect(stops(view)).toBe(false)
     expect(Context.ringing).toBe(0)
   })
 })
@@ -524,5 +526,60 @@ describe('what the watching page says of its ring', () => {
     await pass(20_000)
     expect(view.text()).toContain('Live')
     expect(start).not.toHaveBeenCalled()
+  })
+})
+
+describe.each([['on its own', page], ['as one of two', tile]] as const)('the sound button of a room %s', (_, show) => {
+  const button = (view: ReturnType<typeof page>) => { const found = view.find('.room-strip__sound'); return found.exists() ? found.text() : null }
+  const NOT_CONNECTED = ['disabled', 'connecting', 'asleep', 'switching', 'reconnecting', 'offline', 'error']
+
+  it.each(NOT_CONNECTED)('never says Sound on, nor the page Live, while %s', async state => {
+    const view = show() as ReturnType<typeof page>
+    room.state.value = state
+    await nextTick()
+    expect(button(view)).not.toBe('Sound on')
+    await play(false)
+    await pass(3_000)
+    expect(button(view)).toBe('Sound on')
+    room.state.value = state
+    // At once, not with the next look.
+    await nextTick()
+    for (let second = 0; second < 5; second++) {
+      expect(button(view)).not.toBe('Sound on')
+      expect(view.get('.room-strip').text()).not.toContain('Live')
+      await pass(1_000)
+    }
+  })
+
+  it('starts over when the room was let go of and is opened again', async () => {
+    const view = show() as ReturnType<typeof page>
+    await play(false)
+    await pass(3_000)
+    room.state.value = 'disabled'
+    await nextTick()
+    room.arriving = false
+    for (const state of ['connecting', 'connected', 'offline', 'connected']) {
+      room.state.value = state
+      await nextTick()
+      expect(button(view)).not.toBe('Sound on')
+      await pass(6_000)
+      expect(button(view)).not.toBe('Sound on')
+    }
+    room.arriving = true
+    await pass(3_000)
+    expect(button(view)).toBe('Sound on')
+  })
+
+  it('never says Sound on without a sound track, muted, or held back by the browser', async () => {
+    const view = show() as ReturnType<typeof page>
+    await play(false)
+    await pass(3_000)
+    room.sound.value = false
+    await nextTick()
+    expect(button(view)).not.toBe('Sound on')
+    room.sound.value = true
+    room.blocked.value = true
+    await nextTick()
+    expect(button(view)).toBe('Tap to hear')
   })
 })
