@@ -34,7 +34,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
     if (name) return route.fulfill({ contentType: name.endsWith('.css') ? 'text/css' : 'text/javascript', body: readFileSync(new URL(name, BUILT)) })
     return route.fulfill({
       contentType: 'text/html',
-      body: `<!doctype html><html lang="en" style="font-size:${100 * (scene.letters ?? 1)}%;letter-spacing:${(scene.letters ?? 1) > 1 ? '.06em' : 'normal'}"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+      body: `<!doctype html><html lang="en" style="font-size:${100 * (scene.letters ?? 1)}%;font-family:Verdana,DejaVu Sans;letter-spacing:${(scene.letters ?? 1) > 1 ? '.06em' : 'normal'}"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
         <link rel="stylesheet" href="main.css"><div id="app"></div><script type="module" src="main.js"></script></html>`
     })
   })

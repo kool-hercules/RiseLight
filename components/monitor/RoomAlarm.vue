@@ -63,4 +63,6 @@ whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flu
   .room-alarm { @apply max-w-2xl flex-row justify-center gap-4 py-1; }
   .room-alarm__stop { @apply w-auto shrink-0; }
 }
+/* As in WatchNotices.vue. */
+@media (orientation: landscape) and (max-height: 360px) { .room-alarm__title { font-size: min(1.125rem, 18px); } .room-alarm__stop { min-height: 44px; font-size: min(1rem, 16px); } }
 </style>

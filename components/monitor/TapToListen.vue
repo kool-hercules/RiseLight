@@ -33,4 +33,6 @@ defineEmits<{ tap: [] }>()
 }
 /* Where sound is allowed it starts within this: no flash of a warning. */
 @keyframes tap-to-listen { from { opacity: 0; } to { opacity: 1; } }
+/* As in WatchNotices.vue. */
+@media (orientation: landscape) and (max-height: 360px) { .tap-to-listen__title { font-size: min(1.25rem, 20px); } .tap-to-listen__detail { font-size: min(.875rem, 15px); line-height: 1.25; } }
 </style>
