@@ -36,5 +36,17 @@ export const silence = (page: Page): Promise<unknown> => page.addInitScript(() =
   }))
 })
 
-/** How loud the page has been for the last 0.7 seconds: 0 is nothing at all. */
-export const loudness = (page: Page): Promise<number> => page.evaluate(() => (window as unknown as { loudness: () => number }).loudness())
+/** The ring pauses for a second in each of its rounds, which take 1.6 s. */
+const ROUND_MS = 1_600
+
+/**
+ * How loud the page gets in one whole round of the ring: 0 is nothing at all.
+ * One look covers the 0.7 s before it, so looks 0.2 s apart miss nothing.
+ */
+export const loudness = async (page: Page): Promise<number> => {
+  let most = 0
+  for (const from = Date.now(); Date.now() - from < ROUND_MS; await new Promise(done => setTimeout(done, 200))) {
+    most = Math.max(most, await page.evaluate(() => (window as unknown as { loudness: () => number }).loudness()))
+  }
+  return most
+}

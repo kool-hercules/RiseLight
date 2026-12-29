@@ -824,10 +824,10 @@ onBeforeUnmount(() => {
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
 .night-view-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
-.watch { @apply absolute inset-0 flex flex-col; --left: env(safe-area-inset-left); --right: env(safe-area-inset-right); padding: env(safe-area-inset-top) var(--right) 0 var(--left); }
-/* The other side has only the screen's round corners. */
-.watch--notch-left { --right: min(env(safe-area-inset-right), 12px); }
-.watch--notch-right { --left: min(env(safe-area-inset-left), 12px); }
+.watch { @apply absolute inset-0 flex flex-col; --corner-left: 0px; --corner-right: 0px; --left: env(safe-area-inset-left); --right: env(safe-area-inset-right); padding: env(safe-area-inset-top) var(--right) 0 var(--left); }
+/* The other side has only the screen's round corners, which reach further in at the very top. */
+.watch--notch-left { --right: min(env(safe-area-inset-right), 12px); --corner-right: calc(var(--right) * 2); }
+.watch--notch-right { --left: min(env(safe-area-inset-left), 12px); --corner-left: calc(var(--left) * 2); }
 .watch__alerts { @apply relative z-10 flex shrink-0 flex-col items-center gap-1 overflow-y-auto px-2; max-height: 75%; }
 .watch__alerts:not(:empty) { @apply pt-1; }
 /* What is lost comes first, whatever else has to be said. */
@@ -878,6 +878,8 @@ onBeforeUnmount(() => {
   /* Two pictures side by side, with the other rooms and ••• in the line under them. */
   .watch__view--two { @apply grid gap-x-1 gap-y-0.5; grid-template: 'tiles tiles' 1fr 'notices bar' auto / minmax(0, 1fr) minmax(0, max-content); }
   .watch__view--two :deep(.two-rooms__tiles) { grid-area: tiles; }
+  .watch__view--two :deep(.room-tile:first-child .room-strip) { padding-left: calc(.5rem + var(--corner-left)); }
+  .watch__view--two :deep(.room-tile:last-child .room-strip) { padding-right: calc(.5rem + var(--corner-right)); }
   .watch__view--two > .watch__bar { grid-area: bar; @apply sticky bottom-0 z-[5] items-end self-end bg-[#05070d] pt-1; max-width: 45cqw; padding-bottom: max(.25rem, env(safe-area-inset-bottom)); }
   .watch__view--two :deep(.watch-notices) { grid-area: notices; }
   /* Tap to listen says that too, and the same tap is the way out of both. */

@@ -103,8 +103,10 @@ const stays = async (...pads) => {
 const asleep = async room => (await listed(room)).asleep === true && !await inLiveKit(room, room.pad)
 
 // --- The devices ------------------------------------------------------------
-// Each room sends a tone of its own, so what a phone plays tells whose it is.
-const TONE = { Maya: 500, Leo: 700 }
+// Each room sends a tone of its own, so what a phone plays tells whose it is. WebKit in a
+// container cuts the pretend microphone's sound, which 700 and 1400 Hz come
+// through whole. 500 Hz became two lines, equally loud, and the wrong one looked like a lost room.
+const TONE = { Maya: 1400, Leo: 700 }
 const inPage = ({ credential, tone, ring, fast }) => {
   if (!localStorage.getItem('riselight_riselight-monitor-credential-v1') || credential.role === 'monitor') localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify(credential))
   localStorage.setItem('riselight-onboarded', '1')
@@ -213,22 +215,15 @@ const listen = () => [...window.lab.taps.map(tap => ['context', tap]), ...window
   const top = bins.indexOf(Math.max(...bins))
   return `${from} ${tap.context.state} ${Math.round(top * tap.context.sampleRate / tap.fftSize)} Hz ${Math.round(bins[top])} dB`
 })
-/**
- * Whether this room's tone comes out of the phone's speaker right now. WebKit in a
- * container plays the pretend microphone a little too low and not cleanly: Maya's
- * tone comes as two lines, near 447 and 587 Hz, and now one, now the other is the
- * louder. So the one at her own tone counts when it is nearly as loud as the
- * loudest, and what has it is never taken for Leo.
- */
-const hears = (phone, room) => phone.page.evaluate(([name, TONE]) => [...window.lab.taps, ...window.lab.elements.filter(({ media, track }) => window.lab.audible(media) === track).map(({ tap }) => tap)].some(tap => {
+/** Whether this room's tone comes out of the phone's speaker right now. */
+const hears = (phone, room) => phone.page.evaluate(tone => [...window.lab.taps, ...window.lab.elements.filter(({ media, track }) => window.lab.audible(media) === track).map(({ tap }) => tap)].some(tap => {
   if (tap.context.state !== 'running') return false
   const bins = new Float32Array(tap.frequencyBinCount)
   tap.getFloatFrequencyData(bins)
-  const loudest = Math.max(...bins), width = tap.context.sampleRate / tap.fftSize
-  const near = (tone, within) => bins.subarray(Math.ceil(tone * 0.82 / width), Math.floor(tone * 1.03 / width) + 1).some(level => level >= loudest - within)
-  const playing = near(TONE.Maya, 6) ? 'Maya' : near(TONE.Leo, 0) ? 'Leo' : null
-  return loudest > -50 && playing === name
-}), [room.name, TONE])
+  const top = bins.indexOf(Math.max(...bins)), heard = top * tap.context.sampleRate / tap.fftSize
+  // WebKit in a container plays the pretend microphone a little too low.
+  return bins[top] > -50 && heard > tone * 0.9 && heard < tone * 1.03
+}), TONE[room.name])
 const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/g, ' '))
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)
 const status = (phone, room) => tile(phone, room).locator('.room-strip__status').innerText({ timeout: 1000 })

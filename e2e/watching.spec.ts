@@ -102,13 +102,17 @@ for (const viewport of PHONES) {
             await page.clock.runFor(100_000)
             await seen(page, `No sound from ${name} since 10:07 PM`)
             await expect(stop).toHaveCount(ring === 'on' ? 1 : 0)
-            if (ring === 'off') expect(await loudness(page)).toBe(0)
-            else {
-              await expect.poll(() => loudness(page)).toBeGreaterThan(.1)
+            // A round of the ring takes a while, and sounds the same at every size.
+            const listens = viewport === PHONES[0] && letters === 1
+            if (ring === 'off') {
+              if (listens) expect(await loudness(page)).toBe(0)
+            } else {
+              if (listens) expect(await loudness(page)).toBeGreaterThan(.1)
               await expect(stop).toBeInViewport({ ratio: 1 })
               await stop.click()
               await expect(stop).toHaveCount(0)
-              await expect.poll(() => loudness(page)).toBe(0)
+              // What was played just before Stop is still in the meter at first.
+              if (listens) await expect.poll(() => loudness(page), { intervals: [0], timeout: 10_000 }).toBe(0)
               await seen(page, `No sound from ${name} since 10:07 PM`)
             }
             await change(page, BLUE, { state: 'connected', arriving: true })
