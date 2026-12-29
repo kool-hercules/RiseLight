@@ -20,6 +20,19 @@ import type { NightLightRuntime } from './useNightLight'
 const CHANNEL_AUDIBLE = 'riselight-wake'
 const CHANNEL_QUIET = 'riselight-wake-quiet'
 
+/** Takes back what is scheduled, also without a light on screen. */
+export const cancelWakeAlarms = async (): Promise<void> => {
+  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
+    return
+  }
+  try {
+    if (usesNativeMonitorAudio()) await MonitorAudio.cancelScheduled({ ids: [...ALARM_IDS] })
+    else await LocalNotifications.cancel({ notifications: ALARM_IDS.map(id => ({ id })) })
+  } catch {
+    // Nothing scheduled, or the platform rejected: never fatal.
+  }
+}
+
 export const useWakeAlarm = (
   runtime: Pick<NightLightRuntime, 'currentTime' | 'override'>,
   settings: Readonly<Ref<Settings>>
@@ -61,18 +74,6 @@ export const useWakeAlarm = (
     }
   }
 
-  const cancel = async (): Promise<void> => {
-    if (!isNative) {
-      return
-    }
-    try {
-      if (usesNativeMonitorAudio()) await MonitorAudio.cancelScheduled({ ids: [...ALARM_IDS] })
-      else await LocalNotifications.cancel({ notifications: ALARM_IDS.map(id => ({ id })) })
-    } catch {
-      // Nothing scheduled, or the platform rejected — never fatal.
-    }
-  }
-
   // Serialize syncs so overlapping triggers can't interleave cancel/schedule.
   let syncing: Promise<void> = Promise.resolve()
   // The earliest alarm in the last plan; once the clock passes it, top up.
@@ -86,7 +87,7 @@ export const useWakeAlarm = (
     // Use the runtime clock so a dev clock is honored consistently.
     const plan = planAlarms(runtime.currentTime.value, settings.value, runtime.override.value)
     resyncAfter = plan.length > 0 ? Math.min(...plan.map(({ at }) => at.getTime())) : Infinity
-    await cancel()
+    await cancelWakeAlarms()
     if (plan.length === 0 || !(await ensurePermission())) {
       return
     }
@@ -154,5 +155,5 @@ export const useWakeAlarm = (
     }
   })
 
-  return { sync, cancel }
+  return { sync, cancel: cancelWakeAlarms }
 }

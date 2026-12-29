@@ -5,6 +5,8 @@ import type { DeviceCredential } from '../types/monitor'
 import { AlreadyInFamilyError, UnreadableSetupError } from '../utils/alreadyInFamily'
 import { noteRingNewsTold } from '../utils/lostSoundRing'
 import { purgeCachedMonitorResponses } from '../utils/monitorCache'
+import { getBrowserStorage } from '../utils/safeStorage'
+import { writeOpensOn } from '../utils/startPage'
 
 const STORAGE_KEY = 'riselight-monitor-credential-v1'
 const credential = ref<DeviceCredential | null>(null)
@@ -20,27 +22,9 @@ const validCredential = (value: unknown): value is DeviceCredential => {
     typeof item.monitorId === 'string' && typeof item.householdId === 'string' && typeof item.displayName === 'string'
 }
 
-const load = async (): Promise<void> => {
-  if (loading) return loading
-  loading = (async () => {
-    try {
-      await SecureStorage.setKeyPrefix('riselight_')
-      if (Capacitor.getPlatform() === 'ios') {
-        await SecureStorage.setDefaultKeychainAccess(KeychainAccess.afterFirstUnlockThisDeviceOnly)
-      }
-      const stored = await SecureStorage.get(STORAGE_KEY)
-      credential.value = validCredential(stored) ? stored : null
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : 'Secure storage is unavailable'
-    } finally {
-      ready.value = true
-    }
-  })()
-  return loading
-}
-
 const READ_TRIES = 3
 const READ_RETRY_MS = 200
+const LOOK_AGAIN_MS = 5_000
 
 const readStored = async (): Promise<DeviceCredential | null> => {
   for (let attempt = 1; ; attempt++) {
@@ -61,6 +45,39 @@ const readStored = async (): Promise<DeviceCredential | null> => {
       throw new UnreadableSetupError()
     }
   }
+}
+
+// A nursery that couldn't read its setup as it started has nobody there to
+// open it again, so it keeps looking until there is an answer.
+const lookAgain = (): void => {
+  setTimeout(async () => {
+    if (credential.value) return
+    try {
+      credential.value = await readStored()
+      error.value = null
+    } catch {
+      lookAgain()
+    }
+  }, LOOK_AGAIN_MS)
+}
+
+const load = async (): Promise<void> => {
+  if (loading) return loading
+  loading = (async () => {
+    try {
+      await SecureStorage.setKeyPrefix('riselight_')
+      if (Capacitor.getPlatform() === 'ios') {
+        await SecureStorage.setDefaultKeychainAccess(KeychainAccess.afterFirstUnlockThisDeviceOnly)
+      }
+      credential.value = await readStored()
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : 'Secure storage is unavailable'
+      lookAgain()
+    } finally {
+      ready.value = true
+    }
+  })()
+  return loading
 }
 
 /** Whether this device is set up as a nursery now, also if another tab did that since this page opened. */
@@ -88,7 +105,10 @@ const save = async (value: DeviceCredential): Promise<void> => {
   credential.value = value
   error.value = null
   // New here: it never rang by itself for them.
-  if (!stored) noteRingNewsTold()
+  if (!stored) {
+    noteRingNewsTold()
+    writeOpensOn(getBrowserStorage(), value.role === 'monitor' ? 'light' : 'rooms')
+  }
 }
 
 // Forgets this device's access: the stored secret, and any API response an
