@@ -51,7 +51,10 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
     Object.assign(window, { family })
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => {
       if (scene.sleepy === 'until-tap' ? !navigator.userActivation.isActive : scene.sleepy) throw new Error('no')
-      return Object.assign(new EventTarget(), { released: false, release: async () => undefined })
+      const lock = Object.assign(new EventTarget(), { released: false, release: async () => undefined })
+      // The phone takes it back: from then on for good, as with a battery that runs low.
+      Object.assign(window, { takeScreenBack: () => { scene.sleepy = true; lock.dispatchEvent(new Event('release')) } })
+      return lock
     } } })
     if (sessionStorage.getItem('seeded')) return
     sessionStorage.setItem('seeded', '1')

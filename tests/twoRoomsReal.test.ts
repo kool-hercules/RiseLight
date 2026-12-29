@@ -888,6 +888,30 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).not.toContain('turn its screen off')
     })
 
+    it('is kept on in the iPhone app while it is dimmed, and never said to be where that failed', async () => {
+      platform.name = 'ios'
+      const page = await openPage()
+      const dim = async () => {
+        await page.get('button[aria-label="More"]').trigger('click')
+        await page.findAll('button').find(button => button.text().startsWith('Dim the screen'))!.trigger('click')
+        await pass(2_500)
+      }
+      await page.get('button[aria-label="More"]').trigger('click')
+      expect(page.text()).toContain('You can also lock the phone: the sound and its alerts go on.')
+      await dim()
+      expect(keepAwake.keepAwake).toHaveBeenCalledTimes(1)
+      expect(page.get('.dim').text()).toContain('The screen is kept on.')
+      expect(page.get('.dim').text()).not.toContain('Don’t lock')
+      await page.get('.dim').trigger('click')
+      await pass(500)
+      expect(keepAwake.allowSleep).toHaveBeenCalledTimes(1)
+      keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
+      await dim()
+      const words = page.findAll('.dim').at(-1)!.text()
+      expect(words).toContain('This screen may turn off. The sound and its alerts go on.')
+      expect(words).not.toContain('kept on')
+    })
+
     it('is kept on natively in the Android app, also across to and from the night light', async () => {
       platform.name = 'android'
       wakeLock.request.mockRejectedValue(new Error('no'))

@@ -7,6 +7,7 @@ import WebKit
 class MainViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(MonitorAudioPlugin())
+        bridge?.registerPluginInstance(PictureSaverPlugin())
     }
 
     /// Without Safari's check for fraudulent websites. The page is our own, from

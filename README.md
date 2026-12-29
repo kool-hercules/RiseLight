@@ -227,7 +227,23 @@ A family can have several nurseries, each with its own device:
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
-- **The watching page** has nothing over a picture. Above it stand the room, whether
+- **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
+  times. It stays in its own frame, never zooms the page, and ends when another room
+  is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for
+  as sharp a stream as one room does (`composables/usePictureZoom.ts`).
+- **Save a picture.** The camera button above a picture saves it to this phone, with
+  night view if that is on, and never uploads or records anything. It is always the whole picture: Photos
+  can cut it later, but what a zoom left out could not be had back. On an iPhone's browser
+  it opens the share sheet, for **Save Image**; other browsers download it. Neither tells the
+  page whether it was kept, so only the iPhone app, which may add to Photos and see nothing there,
+  says **Saved**. The Android app doesn't offer it yet (`utils/savePicture.ts`).
+- **Dim the screen for the night**, under **•••**, makes the page almost black while it
+  stays open and the sound goes on. Any tap brings it back. A lost sound, **Tap to listen**, **Stop**
+  and a phone that won't keep its screen on stay as bright as ever, and a room that is
+  gone ends the dark. It isn't the same as locking the phone, which stops a web page and its
+  warnings; the iPhone app goes on when locked. A page can't turn down the backlight, so screens that
+  aren't OLED still glow a little (`components/monitor/DimScreen.vue`).
+- **The watching page** has nothing over a picture but the sign of a zoom and, for a moment, whether a picture was saved. Above it stand the room, whether
   it is live and whether it is heard. Warnings of lost sound, and **Tap to listen**,
   have a place at the top that no sheet covers and nothing scrolls away. What to know
   before the night stays at the foot, a line each: whether this device rings, that a

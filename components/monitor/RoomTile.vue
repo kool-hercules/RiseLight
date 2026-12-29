@@ -14,6 +14,7 @@ import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
+import SnapshotButton from './SnapshotButton.vue'
 
 // One of two rooms on screen together. It owns everything about its room: the
 // connection, the check that sound arrives and the warning, so nothing that
@@ -154,6 +155,7 @@ const tapSound = (): void => {
   if (!viewer.nativeAudio || stopped.value) void enableAudio()
 }
 const { alerts } = useWatchPlaces()
+const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 </script>
 
 <template>
@@ -174,13 +176,14 @@ const { alerts } = useWatchPlaces()
           <option v-for="room in others" :key="room.id" :value="room.id">{{ room.displayName }}</option>
         </select>
       </label>
+      <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
     </RoomStrip>
     <div v-if="gone" class="room-tile__words" role="alert">
       <p>{{ viewer.error.value }}</p>
       <button class="room-tile__button" @click="emit('dismiss')">OK, show one room</button>
     </div>
     <template v-else>
-      <RoomPicture v-show="viewer.videoAvailable.value" class="room-tile__picture" :viewer="viewer" :name="name" :large="size === 'large'" :filter="pictureFilter" @resize="emit('resize')" />
+      <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="room-tile__picture" :viewer="viewer" :name="name" :large="size === 'large'" :filter="pictureFilter" @resize="emit('resize')" />
       <div v-if="!viewer.videoAvailable.value" class="room-tile__words" role="status">
         <template v-if="noPicture">
           <p class="room-tile__reason-title">{{ noPicture.title }}</p>

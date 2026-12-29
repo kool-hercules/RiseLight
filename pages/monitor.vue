@@ -28,6 +28,8 @@ import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import TapToListen from '../components/monitor/TapToListen.vue'
 import RoomPicture from '../components/monitor/RoomPicture.vue'
 import RoomStrip from '../components/monitor/RoomStrip.vue'
+import DimScreen from '../components/monitor/DimScreen.vue'
+import SnapshotButton from '../components/monitor/SnapshotButton.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import WatchNotices from '../components/monitor/WatchNotices.vue'
 import WatchSheet from '../components/monitor/WatchSheet.vue'
@@ -213,12 +215,16 @@ const keepScreenOn = computed(() => Boolean(viewer.credential.value) && credenti
   !viewer.nativeAudio && viewer.error.value !== viewer.accessRemovedMessage)
 const wakeLock = useWakeLock(keepScreenOn)
 const notch = useNotchSide()
-// The Android app's own way, as on the night light page.
-const keepAwake = Capacitor.getPlatform() === 'android' ? useKeepAwake(keepScreenOn) : null
+/** Almost black for the night, with the page and its sound going on (DimScreen.vue). */
+const dimmed = ref(false)
+// The apps' own way, as on the night light page. The iPhone app needs it only while dimmed.
+const screenWanted = computed(() => keepScreenOn.value || dimmed.value)
+const keepAwake = Capacitor.isNativePlatform() ? useKeepAwake(screenWanted) : null
+const screenHeld = computed(() => keepAwake ? keepAwake.held.value : wakeLock.held.value)
 // Not at once: being granted takes a moment, also on coming back to the page.
 const screenMaySleep = ref(false)
 let sleepTimer: ReturnType<typeof setTimeout> | null = null
-watch(() => keepScreenOn.value && !keepAwake?.supported && !wakeLock.held.value, unheld => {
+watch(() => screenWanted.value && !screenHeld.value, unheld => {
   if (sleepTimer) clearTimeout(sleepTimer)
   sleepTimer = null
   if (unheld) sleepTimer = setTimeout(() => { screenMaySleep.value = true }, 2_000)
@@ -232,8 +238,10 @@ const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.er
 // for the sound. Does nothing while the screen is kept on.
 const retryScreen = (): void => { void wakeLock.acquire() }
 const noteOpener = (event: Event): void => {
+  // Whatever was tapped: the page is wanted again. The dark goes slowly enough to catch a second tap.
+  if (dimmed.value) return brighten()
   const button = event.target instanceof Element ? event.target.closest<HTMLElement>('button') : null
-  if (button && !button.closest('.watch-sheet')) opener.value = button
+  if (button && !button.closest('.watch-sheet, .dim')) opener.value = button
 }
 /** Any tap turns on the sound the browser holds back, except one that does so itself. */
 const tapPage = (event: Event): void => {
@@ -242,6 +250,16 @@ const tapPage = (event: Event): void => {
   if (twoRooms.rooms.value) twoRoomsView.value?.tapped()
   else if (mustTap.value) tapToListen()
 }
+const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
+const dim = (): void => {
+  showMore.value = false
+  dimmed.value = true
+}
+const brighten = (): void => { dimmed.value = false }
+const afterDark = (): void => {
+  if (!document.activeElement || document.activeElement === document.body) opener.value?.focus({ preventScroll: true })
+}
+const goesOnLocked = computed(() => viewer.nativeAudio && viewer.backgroundSound.value)
 const enlarged = ref(false)
 watch(viewer.nurseryId, () => { enlarged.value = false })
 const { ring: ringOn } = useLostSoundRing()
@@ -286,6 +304,12 @@ const statusTone = computed(() => {
   if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent') return 'bad'
   return heardBefore.value && sounding.value === 'none' ? 'bad' : 'waiting'
 })
+/** Two rooms say it for themselves. */
+const night = computed(() => twoRooms.rooms.value
+  ? twoRoomsView.value?.night ?? { status: 'Connecting', well: false, gone: false }
+  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${statusLabel.value}`, well: statusLabel.value === 'Live', gone: viewer.nurseryUnavailable.value || viewer.state.value === 'error' })
+// A room that is over has no alert at the top, so its words have to be seen.
+watch(() => night.value.gone, gone => { if (gone) dimmed.value = false })
 const soundButton = computed(() => {
   if (viewer.nurseryUnavailable.value || viewer.state.value === 'error') return null
   if (viewer.nativeAudioStopped.value) return 'blocked'
@@ -701,8 +725,10 @@ onBeforeUnmount(() => {
         />
         <template v-else>
           <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay class="hidden" />
-          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : statusLabel" :tone="statusTone" :sound="soundButton" @sound="tapSound" />
-          <RoomPicture v-show="viewer.videoAvailable.value" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
+          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : statusLabel" :tone="statusTone" :sound="soundButton" @sound="tapSound">
+            <SnapshotButton :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" @save="picture?.save()" />
+          </RoomStrip>
+          <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
           <div v-if="!viewer.videoAvailable.value" class="watch__empty">
             <div v-if="!viewer.nurseryUnavailable.value && !waitingReason" class="pulse-ring" />
             <template v-if="waitingReason">
@@ -738,6 +764,8 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">Picture and sound</h3>
         <button class="more__row" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))"><span>Volume</span> <span>{{ listenBoostLabel }}</span></button>
         <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
+        <button class="more__row" @click="dim"><span>Dim the screen for the night</span></button>
+        <p class="more__note">Almost black, with RiseLight open and the sound on. {{ goesOnLocked ? 'You can also lock the phone: the sound and its alerts go on.' : 'Locking the phone is different: it stops the sound and its warnings.' }}</p>
         <template v-if="viewer.nativeAudio">
           <button class="more__row" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"><span>Background sound</span> <span>{{ viewer.backgroundSound.value ? 'On' : 'Off' }}</span></button>
           <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
@@ -754,6 +782,10 @@ onBeforeUnmount(() => {
         <NuxtLink to="/" class="more__row"><span>Open the night light</span> <span>›</span></NuxtLink>
         <button class="more__row more__row--leave" @click="askToLeave">Leave this family</button>
       </WatchSheet>
+
+      <Transition name="dim" @after-leave="afterDark">
+        <DimScreen v-if="dimmed" :status="night.status" :well="night.well" :held="screenHeld" :may-sleep="screenMaySleep" :goes-on-locked="goesOnLocked" @back="brighten" />
+      </Transition>
 
       <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
         <div class="monitor-leave__text" tabindex="0">
@@ -807,7 +839,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.monitor-page { @apply fixed inset-0 bg-[#05070d] text-white overflow-hidden flex items-center justify-center; }
+.monitor-page { @apply fixed inset-0 bg-[#05070d] text-white overflow-hidden flex items-center justify-center; touch-action: pan-x pan-y; }
+.dim-enter-active, .dim-leave-active { transition: opacity .4s; }
+.dim-enter-from, .dim-leave-to { opacity: 0; }
 .monitor-card { @apply w-full max-w-md mx-5 rounded-2xl bg-white/10 p-6 shadow-2xl; }
 .monitor-input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-white outline-none focus:border-blue-400; }
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
