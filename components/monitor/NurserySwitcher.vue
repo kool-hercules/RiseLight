@@ -96,6 +96,8 @@ watch([() => props.currentId, () => props.live], refresh)
   .nursery-switcher__room { @apply px-1.5; min-width: 3rem; }
   .nursery-switcher__two { min-width: 2.75rem; }
   .nursery-switcher__name { @apply text-xs; }
+  /* With larger letters two words fit beside each other, not three. */
+  .nursery-switcher__status--calm { white-space: normal; line-height: 1.25; }
   /* The line at the picture says which room that is: only the other ways to go. */
   .nursery-switcher__room[aria-pressed='true'] { display: none; }
 }

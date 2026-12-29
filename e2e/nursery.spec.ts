@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './fixtures'
 import { openNursery, setTo, watching } from './nursery/open'
-import { GREEN, openWatching } from './watching/open'
+import { BLUE, GREEN, openWatching } from './watching/open'
 
 // What a nursery iPad says between "Allow" and "Ready", in a browser that
 // remembers and forgets as WebKit does (nursery/open.ts), and what phones say of it.
@@ -291,4 +291,30 @@ for (const width of [390, 320]) {
     expect(await label.evaluate(element => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight))).toBeLessThan(1.5)
     await expect(page.getByText('Until this says Ready, somebody there may first have to tap Allow.')).toBeVisible()
   })
+}
+
+for (const rooms of [2, 3]) {
+  for (const letters of [1, 1.4]) {
+    test(`they fit the slim tabs of a small phone on its side, ${rooms} rooms${letters > 1 ? ', larger letters' : ''}`, async ({ page }) => {
+      await page.setViewportSize({ width: 568, height: 320 })
+      await openWatching(page, {
+        letters, unsure: [GREEN, `${BLUE.slice(0, -1)}3`],
+        names: ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone', 'Wilhelmina Bartholomew-Fitzgerald'].slice(0, rooms)
+      })
+      const tabs = page.locator('.nursery-switcher__status')
+      await expect(tabs).toHaveText(Array(rooms - 1).fill('May ask first'))
+      // Every word is inside its tab and the row, with nothing cut off.
+      expect(await tabs.evaluateAll(all => all.map(status => {
+        const words = document.createRange()
+        words.selectNodeContents(status)
+        const text = words.getBoundingClientRect()
+        return ['.nursery-switcher__status', '.nursery-switcher__room', '.nursery-switcher'].filter(place => {
+          const box = status.closest(place)!.getBoundingClientRect()
+          return text.left < box.left - 1 || text.right > box.right + 1 || text.top < box.top - 1 || text.bottom > box.bottom + 1
+        })
+      }))).toEqual(Array(rooms - 1).fill([]))
+      // All but the part of a pixel that WebKit rounds away.
+      for (const tab of await tabs.all()) await expect(tab).toBeInViewport({ ratio: .98 })
+    })
+  }
 }
