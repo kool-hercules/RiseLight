@@ -259,7 +259,9 @@ test('one tap brings the page back, and a second one hits nothing under it', asy
   await start(page, { both: true })
   await goDark(page)
   const sound = (await page.getByRole('button', { name: 'Sound on. Mute Blue room' }).boundingBox())!
-  await page.mouse.dblclick(sound.x + 10, sound.y + 10)
+  await page.mouse.click(sound.x + 10, sound.y + 10)
+  await page.waitForTimeout(120)
+  await page.mouse.click(sound.x + 10, sound.y + 10)
   await expect(dim(page)).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Sound on. Mute Blue room' })).toBeVisible()
   await expect(live(page)).toHaveCount(2)
