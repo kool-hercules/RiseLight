@@ -1,5 +1,5 @@
 import { ONBOARDING_STORAGE_KEY } from './onboarding'
-import { safeGetItem, safeSetItem, type StorageLike } from './safeStorage'
+import { canRead, safeGetItem, safeSetItem, type StorageLike } from './safeStorage'
 import { SETTINGS_STORAGE_KEY } from './settings'
 
 // Which page this device opens on. A nursery that opens anywhere but on its
@@ -15,6 +15,8 @@ export const START_PATHS: Record<StartPage, string> = {
 
 /** A device nobody touches goes to the light after this: it may be an iPad that lost its storage at night. */
 export const LEFT_ALONE_MS = 2 * 60_000
+/** And after this once somebody has begun to link it: the code is on another phone, perhaps in another room. */
+export const LINKING_ALONE_MS = 20 * 60_000
 
 export interface StartFacts {
   /** What this device is linked as. 'unknown': storage can't be read, or didn't answer in time. */
@@ -38,9 +40,10 @@ export const startPage = (facts: StartFacts): StartPage => {
     // Linked before this was asked. An iPad or a computer may stand in a child's room.
     return facts.phone && !facts.monitorOn ? 'rooms' : 'light'
   }
+  // Somebody asked to join from here, also if the phone's own monitor was left on.
+  if (facts.joining) return 'join'
   // Its link is gone, but it was a nursery.
   if (facts.monitorOn) return 'light'
-  if (facts.joining) return 'join'
   if (facts.opensOn === 'rooms' && facts.phone) return 'link'
   return facts.opensOn === 'light' || facts.lightUsed ? 'light' : 'ask'
 }
@@ -52,6 +55,9 @@ export const readOpensOn = (storage: StorageLike | null): OpensOn | null => {
   return value === 'light' || value === 'rooms' ? value : null
 }
 export const writeOpensOn = (storage: StorageLike | null, value: OpensOn): boolean => safeSetItem(storage, OPENS_ON_KEY, value)
+
+/** False while storage gives no answer: what is stored is then unknown, not missing. */
+export const canReadStart = (storage: StorageLike | null): storage is StorageLike => canRead(storage, OPENS_ON_KEY) && canRead(storage, SETTINGS_STORAGE_KEY)
 
 export const readLightUsed = (storage: StorageLike | null): boolean =>
   safeGetItem(storage, SETTINGS_STORAGE_KEY) !== null || safeGetItem(storage, ONBOARDING_STORAGE_KEY) !== null

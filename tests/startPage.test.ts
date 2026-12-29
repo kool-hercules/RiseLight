@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryStorage } from './helpers/memoryStorage'
+import { lockStorage } from './helpers/lockStorage'
 import { isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
 
 const nothing: StartFacts = { linkedAs: null, monitorOn: false, opensOn: null, joining: false, lightUsed: false, phone: true }
@@ -19,8 +20,9 @@ describe('which page a device opens on', () => {
     }
   })
 
-  it('is the light for a nursery that lost its link but kept its settings', () => {
-    for (const facts of every({ linkedAs: null, monitorOn: true })) expect(startPage(facts)).toBe('light')
+  it('is the light for a nursery that lost its link but kept its settings, unless somebody asked to join from it', () => {
+    for (const facts of every({ linkedAs: null, monitorOn: true, joining: false })) expect(startPage(facts)).toBe('light')
+    for (const facts of every({ linkedAs: null, joining: true })) expect(startPage(facts)).toBe('join')
   })
 
   it('is the rooms on a linked phone, and the light on an iPad or computer linked before anybody was asked', () => {
@@ -97,13 +99,13 @@ describe('telling a phone from an iPad', () => {
 // ---- The router's guard, with storage that answers, fails or hangs ----
 
 const secure = vi.hoisted(() => ({ get: vi.fn() }))
-const native = vi.hoisted(() => ({ on: false, cancel: vi.fn(async () => undefined) }))
+const native = vi.hoisted(() => ({ on: false, renew: vi.fn(async () => undefined) }))
 vi.mock('@aparajita/capacitor-secure-storage', () => ({
   KeychainAccess: { afterFirstUnlockThisDeviceOnly: 0 },
   SecureStorage: { setKeyPrefix: async () => undefined, setDefaultKeychainAccess: async () => undefined, get: secure.get, set: async () => undefined, remove: async () => undefined }
 }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: () => native.on ? 'ios' : 'web', isNativePlatform: () => native.on } }))
-vi.mock('../composables/useWakeAlarm', () => ({ cancelWakeAlarms: native.cancel }))
+vi.mock('../composables/useWakeAlarm', () => ({ renewWakeAlarms: native.renew }))
 
 const NURSERY = { deviceId: 'pad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' }
 const PARENT = { ...NURSERY, deviceId: 'phone', role: 'owner' }
@@ -127,7 +129,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   native.on = false
-  native.cancel.mockClear()
+  native.renew.mockClear()
   linked(null)
   Object.defineProperty(navigator, 'userAgent', { value: IPHONE, configurable: true })
 })
@@ -190,21 +192,36 @@ describe('opening RiseLight', () => {
     expect(await (await open('/monitor/', { invite: 'x' })).first).toBeNull()
   })
 
-  it('a linked phone opens on its rooms, and the app takes back the light’s notifications', async () => {
+  it('a linked phone opens on its rooms, and the app keeps the light’s notifications going', async () => {
+    vi.useFakeTimers()
     linked(PARENT)
     expect(await (await open('/')).first).toBe('/monitor/')
-    expect(native.cancel).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(native.renew).not.toHaveBeenCalled()
     native.on = true
     expect(await (await open('/')).first).toBe('/monitor/')
-    await vi.waitFor(() => expect(native.cancel).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.waitFor(() => expect(native.renew).toHaveBeenCalledTimes(1))
   })
 
-  it('never takes a nursery’s own notifications back', async () => {
-    native.on = true
-    linked(NURSERY)
-    await (await open('/monitor/')).first
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(native.cancel).not.toHaveBeenCalled()
+  it.each(['/', '/start/', '/link/', '/monitor/'])('a phone that chose its light instead of linking opens on it from %s', async path => {
+    localStorage.setItem('riselight-opens-on-v1', 'light')
+    const { first, go } = await open(path)
+    expect(await first).toBe(path === '/' ? null : '/')
+    // Its Settings still lead to linking it.
+    expect(await go('/link/')).toBeNull()
+    expect(await (await open('/monitor/', { invite: 'x' })).first).toBeNull()
+  })
+
+  it.each(['/', '/start/', '/link/', '/monitor/'])('storage of the page that can’t be read ends on the light from %s, though the app’s own answers', async path => {
+    const locked = lockStorage()
+    try {
+      expect(await (await open(path)).first).toBe(path === '/' ? null : '/')
+      linked(NURSERY)
+      expect(await (await open(path)).first).toBe(path === '/' ? null : '/')
+    } finally {
+      locked.open()
+    }
   })
 
   it('a phone put on the light for this visit stays there through a reload', async () => {
@@ -240,6 +257,10 @@ describe('opening RiseLight', () => {
     const request = (expiresAt: string) => ({ requestId: 'r', secret: 's', fingerprint: '1', inviterName: null, forOwnPhone: true, expiresAt })
     secure.get.mockImplementation(async (key: string) => key.includes('pending') ? request(new Date(Date.now() + 60_000).toISOString()) : null)
     expect(await (await open('/')).first).toBe('/join/')
+    // Also where the phone's own monitor was left on.
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true } }))
+    for (const path of ['/', '/start/', '/link/', '/monitor/']) expect(await (await open(path)).first).toBe('/join/')
+    localStorage.clear()
     secure.get.mockImplementation(async (key: string) => key.includes('pending') ? request(new Date(Date.now() - 60_000).toISOString()) : null)
     localStorage.setItem('riselight-onboarded', '1')
     expect(await (await open('/')).first).toBeNull()

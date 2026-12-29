@@ -2,8 +2,11 @@ import { onBeforeUnmount, watch, type Ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import type { Settings } from '../types'
-import { ALARM_IDS, planAlarms } from '../utils/alarm'
+import { ALARM_IDS, planAlarms, type AlarmPlan } from '../utils/alarm'
 import { MonitorAudio, usesNativeMonitorAudio } from '../utils/nativeMonitorAudio'
+import { readOverride } from '../utils/override'
+import { getBrowserStorage, type StorageLike } from '../utils/safeStorage'
+import { readStoredSettings } from '../utils/settings'
 import type { NightLightRuntime } from './useNightLight'
 
 // Fires an "okay to get up" local notification at each of the next seven
@@ -20,26 +23,90 @@ import type { NightLightRuntime } from './useNightLight'
 const CHANNEL_AUDIBLE = 'riselight-wake'
 const CHANNEL_QUIET = 'riselight-wake-quiet'
 
-/** Takes back what is scheduled, also without a light on screen. */
-export const cancelWakeAlarms = async (): Promise<void> => {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
+let channelsReady = false
+// Serialize syncs so overlapping triggers can't interleave cancel/schedule.
+let syncing: Promise<void> = Promise.resolve()
+
+const isNativeApp = (): boolean => typeof window !== 'undefined' && Capacitor.isNativePlatform()
+
+const ensureChannels = async (): Promise<void> => {
+  if (channelsReady || Capacitor.getPlatform() !== 'android') {
+    return
+  }
+  try {
+    await LocalNotifications.createChannel({ id: CHANNEL_AUDIBLE, name: 'Okay to get up', importance: 4 })
+    await LocalNotifications.createChannel({ id: CHANNEL_QUIET, name: 'Okay to get up (silent)', importance: 2 })
+    channelsReady = true
+  } catch {
+    // Falls back to the default channel.
+  }
+}
+
+const cancel = async (): Promise<void> => {
+  if (!isNativeApp()) {
     return
   }
   try {
     if (usesNativeMonitorAudio()) await MonitorAudio.cancelScheduled({ ids: [...ALARM_IDS] })
     else await LocalNotifications.cancel({ notifications: ALARM_IDS.map(id => ({ id })) })
   } catch {
-    // Nothing scheduled, or the platform rejected: never fatal.
+    // Nothing scheduled, or the platform rejected — never fatal.
   }
+}
+
+const schedule = async (plan: AlarmPlan, audible: boolean): Promise<void> => {
+  await ensureChannels()
+
+  try {
+    await LocalNotifications.schedule({
+      notifications: plan.map(({ id, at }) => ({
+        id,
+        title: 'Good morning! ☀️',
+        body: "It's okay to get up now.",
+        schedule: { at },
+        // iOS: no `sound` = silent; an unknown name falls back to the default sound.
+        sound: audible ? 'default' : undefined,
+        channelId: channelsReady ? (audible ? CHANNEL_AUDIBLE : CHANNEL_QUIET) : undefined
+      }))
+    })
+  } catch {
+    // A failed schedule must never break the light.
+  }
+}
+
+const renewNow = async (): Promise<void> => {
+  const storage = getBrowserStorage()
+  // Only looks: changing what is stored is for the light itself.
+  const look: StorageLike = { getItem: key => storage?.getItem(key) ?? null, setItem: () => undefined, removeItem: () => undefined }
+  const { settings, status } = readStoredSettings(storage && look)
+  if (status !== 'stored') return
+  try {
+    if ((await LocalNotifications.checkPermissions()).display !== 'granted') return
+  } catch {
+    return
+  }
+  const now = new Date()
+  const plan = planAlarms(now, settings, readOverride(look, now))
+  await cancel()
+  if (plan.length > 0) await schedule(plan, settings.chimeEnabled)
+}
+
+/**
+ * The next seven from now, as the light would plan them, for an app that opens
+ * without its light. Leaves everything alone unless the settings can be read,
+ * and asks for nothing.
+ */
+export const renewWakeAlarms = (): Promise<void> => {
+  if (isNativeApp()) syncing = syncing.then(renewNow, renewNow)
+  return syncing
 }
 
 export const useWakeAlarm = (
   runtime: Pick<NightLightRuntime, 'currentTime' | 'override'>,
   settings: Readonly<Ref<Settings>>
 ) => {
-  const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform()
+  const isNative = isNativeApp()
   let permissionGranted: boolean | null = null
-  let channelsReady = false
 
   const ensurePermission = async (): Promise<boolean> => {
     if (permissionGranted !== null) {
@@ -61,21 +128,6 @@ export const useWakeAlarm = (
     return permissionGranted
   }
 
-  const ensureChannels = async (): Promise<void> => {
-    if (channelsReady || Capacitor.getPlatform() !== 'android') {
-      return
-    }
-    try {
-      await LocalNotifications.createChannel({ id: CHANNEL_AUDIBLE, name: 'Okay to get up', importance: 4 })
-      await LocalNotifications.createChannel({ id: CHANNEL_QUIET, name: 'Okay to get up (silent)', importance: 2 })
-      channelsReady = true
-    } catch {
-      // Falls back to the default channel.
-    }
-  }
-
-  // Serialize syncs so overlapping triggers can't interleave cancel/schedule.
-  let syncing: Promise<void> = Promise.resolve()
   // The earliest alarm in the last plan; once the clock passes it, top up.
   let resyncAfter = Infinity
 
@@ -87,28 +139,11 @@ export const useWakeAlarm = (
     // Use the runtime clock so a dev clock is honored consistently.
     const plan = planAlarms(runtime.currentTime.value, settings.value, runtime.override.value)
     resyncAfter = plan.length > 0 ? Math.min(...plan.map(({ at }) => at.getTime())) : Infinity
-    await cancelWakeAlarms()
+    await cancel()
     if (plan.length === 0 || !(await ensurePermission())) {
       return
     }
-    await ensureChannels()
-
-    const audible = settings.value.chimeEnabled
-    try {
-      await LocalNotifications.schedule({
-        notifications: plan.map(({ id, at }) => ({
-          id,
-          title: 'Good morning! ☀️',
-          body: "It's okay to get up now.",
-          schedule: { at },
-          // iOS: no `sound` = silent; an unknown name falls back to the default sound.
-          sound: audible ? 'default' : undefined,
-          channelId: channelsReady ? (audible ? CHANNEL_AUDIBLE : CHANNEL_QUIET) : undefined
-        }))
-      })
-    } catch {
-      // A failed schedule must never break the light.
-    }
+    await schedule(plan, settings.value.chimeEnabled)
   }
 
   const sync = (): Promise<void> => {
@@ -155,5 +190,5 @@ export const useWakeAlarm = (
     }
   })
 
-  return { sync, cancel: cancelWakeAlarms }
+  return { sync, cancel }
 }

@@ -2,6 +2,8 @@
 import { ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { offerJoinInvite, parseJoinPayload } from '../../utils/joinInvite'
+import { getBrowserStorage } from '../../utils/safeStorage'
+import { writeOpensOn } from '../../utils/startPage'
 
 // For a phone that is in no family here: the way in from a phone that is.
 
@@ -22,6 +24,12 @@ const useCode = (): void => {
   }
   offerJoinInvite(homeScreenIcon ? { ...invite, forOwnPhone: true } : invite)
   void router.push('/join/')
+}
+
+/** The way out, from every address and for good: this page has no other one in the app or from a Home Screen icon. */
+const useAsLight = (): void => {
+  writeOpensOn(getBrowserStorage(), 'light')
+  void router.replace('/')
 }
 </script>
 
@@ -58,6 +66,7 @@ const useCode = (): void => {
         <NuxtLink to="/monitor/" class="join-primary">Scan the iPad’s code</NuxtLink>
       </div>
       <NuxtLink to="/join/" class="join-secondary">I was invited by someone</NuxtLink>
+      <button class="join-secondary" @click="useAsLight">Use as a night light instead</button>
     </div>
   </div>
 </template>

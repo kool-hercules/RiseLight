@@ -21,7 +21,7 @@ import FamilyPeople from '../components/family/FamilyPeople.vue'
 import SignedOut from '../components/family/SignedOut.vue'
 import { useStartPage } from '../composables/useStartPage'
 import { getBrowserStorage } from '../utils/safeStorage'
-import { writeOpensOn } from '../utils/startPage'
+import { readOpensOn, writeOpensOn } from '../utils/startPage'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
@@ -546,8 +546,8 @@ const leaveFamily = async (next = '/link/'): Promise<void> => {
   fingerprint.value = null
   inviteText.value = ''
   showFamily.value = null
-  // It was a parent's phone, and is about to be one again.
-  if (isPhoneHere()) writeOpensOn(getBrowserStorage(), 'rooms')
+  // It was a parent's phone, and is about to be one again, unless somebody chose its light.
+  if (isPhoneHere() && readOpensOn(getBrowserStorage()) !== 'light') writeOpensOn(getBrowserStorage(), 'rooms')
   // A nursery's link that waited for this is on this page.
   if (!linkInvite.value) await navigateTo(next)
 }
