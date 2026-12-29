@@ -137,23 +137,22 @@ import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
+import { useMonitorDevices } from '../composables/useMonitorDevices'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
-import { getBrowserStorage } from '../utils/safeStorage'
-import { readMonitorOff } from '../utils/startPage'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import KidScene from '../components/KidScene.vue'
 import KidSceneLines from '../components/KidSceneLines.vue'
 
-// Before useSettings() stores its defaults.
-const monitorOff = readMonitorOff(getBrowserStorage())
 const {
   settings,
   isSettingsOpen,
   saveFailed,
   newerSettingsStored,
+  settingsUnread,
+  monitorSwitchedOff,
   toggleSettings,
   updateSchedule,
   updateDaySchedule,
@@ -174,16 +173,18 @@ const lockResetNotice = useLockResetNotice()
 
 const runtime = useNightLight(settings)
 const monitorPublisher = useMonitorPublisher(settings)
+const monitorDevices = useMonitorDevices()
 
 // What this device says about itself as a nursery, on the light and in settings.
 const identity = useNurseryIdentity()
 const family = useMonitorFamily()
 const { credential, ready: credentialReady } = useMonitorCredential()
 // The iPad app's keychain keeps this device a nursery when its settings are
-// lost. Its monitor goes on then, as nobody may be there to switch it on.
-const stopLooking = watch(credential, found => {
-  if (!found) return
-  if (found.role === 'monitor' && !monitorOff && !isSettingsOpen.value) updateToggle('monitorEnabled', true)
+// lost. Its monitor goes on then, as nobody may be there to switch it on. While
+// they can't be read, it may have been switched off on purpose.
+const stopLooking = watch([credential, settingsUnread], ([found, unread]) => {
+  if (!found || unread) return
+  if (found.role === 'monitor' && !monitorSwitchedOff.value && !isSettingsOpen.value) updateToggle('monitorEnabled', true)
   void nextTick(() => stopLooking())
 }, { immediate: true })
 const setUp = computed(() => credential.value?.role === 'monitor' && !identity.unfinished.value)
@@ -285,7 +286,17 @@ const announcement = computed(() => {
 const canNap = computed(() => !isSleepPhase(phase.value.base) && !isSleepPhase(currentState.value))
 
 // First run pins the parent layer open until the first interaction.
-const { showOnboarding: showFirstRunPin, completeOnboarding: dismissFirstRunHint } = useOnboarding()
+const { showOnboarding: showFirstRunPin, completeOnboarding: dismissFirstRunHint, lookAgain: lookForFirstRun } = useOnboarding()
+
+// Storage answers after all. What else was read from it at the start was nothing.
+watch(settingsUnread, unread => {
+  if (unread) return
+  if (lookForFirstRun()) closeParent()
+  lockResetNotice.lookAgain()
+  identity.recheckUnfinished()
+  monitorDevices.lookAgain()
+  if (!runtime.override.value) runtime.restore()
+}, { flush: 'sync' })
 
 // Keep the screen awake while the routine is armed — a night light that sleeps
 // is useless. useWakeLock covers the web; useKeepAwake is its native

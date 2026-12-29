@@ -5,7 +5,9 @@ import { getBrowserStorage, safeGetItem, safeRemoveItem } from '../utils/safeSto
 // A one-time note in the parent controls after an update turned a stored child
 // lock off (see applyLockDefaultOnce). Shown until the parent acknowledges it.
 export const useLockResetNotice = () => {
-  const show = ref(safeGetItem(getBrowserStorage(), LOCK_RESET_NOTICE_KEY) === '1')
+  const show = ref(false)
+  const lookAgain = (): void => { show.value = safeGetItem(getBrowserStorage(), LOCK_RESET_NOTICE_KEY) === '1' }
+  lookAgain()
 
   const dismiss = (): void => {
     show.value = false
@@ -13,5 +15,5 @@ export const useLockResetNotice = () => {
     safeRemoveItem(getBrowserStorage(), LOCK_RESET_NOTICE_KEY)
   }
 
-  return { show: readonly(show), dismiss }
+  return { show: readonly(show), dismiss, lookAgain }
 }

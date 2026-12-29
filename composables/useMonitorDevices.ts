@@ -73,6 +73,13 @@ const selectMicrophone = (id: string | null): void => {
   save()
 }
 
+/** Storage couldn't be read before. What was chosen here since then stays. */
+const lookAgain = (): void => {
+  const { camera, microphone } = read()
+  chosenCamera.value ??= camera
+  chosenMicrophone.value ??= microphone
+}
+
 export const useMonitorDevices = () => ({
   cameras: readonly(cameras),
   microphones: readonly(microphones),
@@ -80,5 +87,6 @@ export const useMonitorDevices = () => ({
   microphoneId,
   refresh,
   selectCamera,
-  selectMicrophone
+  selectMicrophone,
+  lookAgain
 })
