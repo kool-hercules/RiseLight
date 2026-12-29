@@ -14,6 +14,10 @@ export const isUnnamedNursery = (name: string): boolean => name.trim().toLowerCa
 export const suggestNurseryName = (random: () => number = Math.random): string =>
   `${ANIMALS[Math.floor(random() * ANIMALS.length) % ANIMALS.length]} nursery`
 
+/** A name no parent chose: every nursery's old one, or an animal it gave itself. */
+export const isMadeUpName = (name: string): boolean =>
+  isUnnamedNursery(name) || ANIMALS.some(animal => `${animal} nursery`.toLowerCase() === name.trim().toLowerCase())
+
 // The name travels in the QR code's link after the `#`, which browsers never
 // send to a server, so the phone can say which nursery it is about to link.
 export const withNurseryName = (link: string, name: string | null): string => {
