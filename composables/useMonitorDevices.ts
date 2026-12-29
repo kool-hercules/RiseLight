@@ -1,4 +1,5 @@
 import { computed, readonly, ref } from 'vue'
+import { getBrowserStorage, safeGetItem, safeSetItem } from '../utils/safeStorage'
 
 // Which camera and microphone the nursery streams from. Device IDs belong to
 // this browser/device only, so they live in local storage rather than in the
@@ -13,14 +14,14 @@ interface Stored { camera: string | null; microphone: string | null }
 
 const read = (): Stored => {
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Partial<Stored>
+    const value = JSON.parse(safeGetItem(getBrowserStorage(), STORAGE_KEY) ?? '{}') as Partial<Stored>
     return { camera: value.camera ?? null, microphone: value.microphone ?? null }
   } catch {
     return { camera: null, microphone: null }
   }
 }
 
-const stored = typeof localStorage === 'undefined' ? { camera: null, microphone: null } : read()
+const stored = read()
 const cameras = ref<MediaDeviceInfo[]>([])
 const microphones = ref<MediaDeviceInfo[]>([])
 const chosenCamera = ref<string | null>(stored.camera)
@@ -28,7 +29,7 @@ const chosenMicrophone = ref<string | null>(stored.microphone)
 let listening = false
 
 const save = (): void => {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ camera: chosenCamera.value, microphone: chosenMicrophone.value }))
+  safeSetItem(getBrowserStorage(), STORAGE_KEY, JSON.stringify({ camera: chosenCamera.value, microphone: chosenMicrophone.value }))
 }
 
 /** Device labels and IDs are only available after camera/mic permission. */

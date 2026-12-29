@@ -15,13 +15,13 @@ const { credential } = useMonitorCredential()
 const { unknownDevice, isPhoneHere } = useStartPage()
 const path = computed(() => router.currentRoute.value.path.replace(/\/+$/, '') || '/')
 
-/** Somebody is at one of the later screens, and may need longer than this. */
+/** Somebody is at the link screen, and may need longer than this. */
 const attended = ref(false)
 watch(path, () => { attended.value = false }, { flush: 'sync' })
 
 const asking = computed(() => path.value === '/start')
-const waiting = computed(() => credential.value === null && (asking.value || (!attended.value && (
-  (path.value === '/link' && !isPhoneHere()) || (path.value === '/monitor' && unknownDevice.value)))))
+const waiting = computed(() => credential.value === null && (asking.value || (
+  !attended.value && path.value === '/link' && (unknownDevice.value || !isPhoneHere()))))
 
 // The light keeps the screen on; until it is there, this has to.
 useWakeLock(waiting)
@@ -41,7 +41,10 @@ watch(waiting, arm, { immediate: true })
 const touched = (): void => {
   // A child's taps beside the question answer nothing.
   if (asking.value) arm()
-  else attended.value = true
+  else {
+    attended.value = true
+    unknownDevice.value = false
+  }
 }
 onMounted(() => {
   document.addEventListener('pointerdown', touched, true)

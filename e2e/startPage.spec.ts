@@ -32,6 +32,11 @@ const stub = async (page: Page) => {
   return api
 }
 const path = (page: Page) => new URL(page.url()).pathname
+/** Opening the light's files takes real time, in which a paused clock would hold it back. */
+const letTimePass = async (page: Page, ms: number) => {
+  await page.clock.runFor(ms)
+  await page.clock.resume()
+}
 const onLight = async (page: Page) => {
   await expect(page.locator(CORNER)).toBeAttached()
   expect(path(page)).toBe('/')
@@ -89,6 +94,7 @@ test('without any storage, the light comes on', async ({ page }) => {
 })
 
 test('a nursery that is offline opens on its light, from both addresses', async ({ page, context }) => {
+  test.skip(test.info().project.name === 'webkit', 'Its service worker is off here: see playwright.config.ts')
   await stub(page)
   await seed(page, AS_NURSERY)
   await page.goto('/monitor/')
@@ -109,11 +115,11 @@ for (const address of ['/', '/monitor/']) {
   test(`an unknown device left alone at ${address} goes to the light after two minutes, for good`, async ({ page }) => {
     await page.clock.install()
     await page.goto(address)
-    await expect(page.getByRole('heading', { name: address === '/' ? 'What is this device for?' : 'Join family monitor' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: address === '/' ? 'What is this device for?' : 'Link this phone' })).toBeVisible()
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 5_000))
     await page.clock.runFor(100_000)
     await expect(page.locator(CORNER)).toHaveCount(0)
-    await page.clock.runFor(20_000)
+    await letTimePass(page, 20_000)
     await onLight(page)
     // Locked, as if somebody had set it up and gone.
     await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
@@ -131,7 +137,7 @@ test('a child tapping beside the question only puts the light off by two minutes
   await page.mouse.click(5, 5)
   await page.clock.runFor(100_000)
   await expect(page.getByTestId('start-question')).toBeVisible()
-  await page.clock.runFor(20_000)
+  await letTimePass(page, 20_000)
   await onLight(page)
 })
 
@@ -141,7 +147,7 @@ test('an iPad on which only “Watch a room” was tapped goes to the light too'
   await page.getByRole('button', { name: 'Watch a room' }).click()
   await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 5_000))
-  await page.clock.runFor(120_000)
+  await letTimePass(page, 120_000)
   await onLight(page)
 })
 
@@ -161,7 +167,8 @@ test.describe('a parent’s phone', () => {
     await seed(page, { ...AS_NURSERY, [KEY]: JSON.stringify(PARENT), 'nightlight-settings': settings(false) })
     await page.goto('/')
     await expect.poll(() => path(page)).toBe('/monitor/')
-    await page.evaluate(() => document.querySelector<HTMLElement>('a[href="/"]')?.click())
+    await page.getByRole('button', { name: 'More' }).click()
+    await page.getByRole('link', { name: 'Use as a night light' }).click()
     await onLight(page)
     await page.reload()
     await onLight(page)
@@ -174,7 +181,7 @@ test.describe('a parent’s phone', () => {
   test('without a link remembers “Watch a room”, and takes a typed code to the join screen', async ({ page }) => {
     await page.goto('/')
     await page.getByRole('button', { name: 'Watch a room' }).click()
-    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
     await page.goto('/')
     await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
     await page.getByLabel('Code from that phone').fill('123')
@@ -196,6 +203,21 @@ test.describe('a parent’s phone', () => {
   })
 })
 
+test('a phone removed from its family is told so, and shown the way back', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await stub(page)
+  await page.context().route('**/media-token', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  await seed(page, { ...AS_NURSERY, [KEY]: JSON.stringify(PARENT) })
+  await page.goto('/monitor/')
+  await expect(page.getByRole('alert').filter({ hasText: 'This phone was signed out' })).toBeVisible()
+  await page.getByRole('button', { name: 'None of my phones work' }).click()
+  await page.getByRole('button', { name: 'Back' }).click()
+  expect(await page.evaluate(key => localStorage.getItem(key), KEY)).not.toBeNull()
+  await page.getByRole('button', { name: 'Link this phone again' }).click()
+  await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+  expect(await page.evaluate(key => localStorage.getItem(key), KEY)).toBeNull()
+})
+
 test('an iPad linked as a parent’s keeps opening on the light until “Open on my rooms” is on', async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 1180 })
   await stub(page)
@@ -215,8 +237,12 @@ test('the question and the link screen fit small screens and larger text', async
     await page.setViewportSize(viewport)
     for (const address of ['/start/', '/link/']) {
       await page.goto('/')
-      if (address === '/link/') await page.getByRole('button', { name: 'Watch a room' }).click()
-      await page.addStyleTag({ content: 'html { font-size: 150% }' })
+      await expect(page.getByTestId('start-question')).toBeVisible()
+      if (address === '/link/') {
+        await page.getByRole('button', { name: 'Watch a room' }).click()
+        await expect(page.getByTestId('link-phone')).toBeVisible()
+      }
+      await page.evaluate(() => { document.documentElement.style.fontSize = '150%' })
       for (const control of await page.locator('.join-card button, .join-card a').all()) {
         await control.scrollIntoViewIfNeeded()
         await expect(control).toBeInViewport({ ratio: 1 })

@@ -18,6 +18,10 @@ import { usePendingJoin } from '../composables/usePendingJoin'
 import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
+import SignedOut from '../components/family/SignedOut.vue'
+import { useStartPage } from '../composables/useStartPage'
+import { getBrowserStorage } from '../utils/safeStorage'
+import { writeOpensOn } from '../utils/startPage'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
@@ -40,6 +44,7 @@ import { useWakeLock } from '../composables/useWakeLock'
 
 const { alerts, sheets, lostSoundOpen, opener } = provideWatchPlaces()
 const viewer = useMonitorViewer()
+const { isPhoneHere } = useStartPage()
 const family = useMonitorFamily()
 // Remote invites: the badge on the family button, and the sheet's contents.
 const familyInvites = useFamilyInvites()
@@ -110,7 +115,8 @@ const seeTwo = (): void => {
   const credential = viewer.credential.value
   const list = nurseries.list.value?.nurseries
   // Let go of this room first: a phone can be in each room only once.
-  if (credential && list && twoRooms.start(credential.deviceId, viewer.nurseryId.value, list)) viewer.disconnect()
+  const on = viewer.videoAvailable.value || viewer.soundAvailable.value || viewer.nativeStatus.value?.nurseryPresent === true
+  if (credential && list && twoRooms.start(credential.deviceId, viewer.nurseryId.value, list, on)) viewer.disconnect()
 }
 const seeOne = async (nursery: NurseryChoice): Promise<void> => {
   const credential = viewer.credential.value
@@ -497,7 +503,7 @@ const startScan = async (): Promise<void> => {
   }
 }
 
-const leaveFamily = async (): Promise<void> => {
+const leaveFamily = async (next = '/link/'): Promise<void> => {
   stopScan()
   cancelPairing()
   leaveError.value = null
@@ -536,6 +542,10 @@ const leaveFamily = async (): Promise<void> => {
   fingerprint.value = null
   inviteText.value = ''
   showFamily.value = null
+  // It was a parent's phone, and is about to be one again.
+  if (isPhoneHere()) writeOpensOn(getBrowserStorage(), 'rooms')
+  // A nursery's link that waited for this is on this page.
+  if (!linkInvite.value) await navigateTo(next)
 }
 
 const openFamily = async (part: 'rooms' | 'people'): Promise<void> => {
@@ -706,8 +716,8 @@ onBeforeUnmount(() => {
               <p class="text-xl font-semibold text-amber-300" role="alert">{{ waitingReason.title }}</p>
               <p>{{ waitingReason.detail }}</p>
             </template>
-            <p v-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
-            <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary" @click="leaveFamily">Join a different family</button>
+            <SignedOut v-if="viewer.error.value === viewer.accessRemovedMessage" @leave="leaveFamily" />
+            <p v-else-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
           </div>
           <WatchNotices
@@ -748,7 +758,7 @@ onBeforeUnmount(() => {
         </template>
         <button class="more__row" @click="openFamily('people')"><span>People and invitations</span> <span>{{ familyInvites.waitingCount.value ? `${familyInvites.waitingCount.value} waiting` : '' }} ›</span></button>
         <h3 class="more__heading">This phone</h3>
-        <NuxtLink to="/" class="more__row"><span>Open the night light</span> <span>›</span></NuxtLink>
+        <NuxtLink to="/" class="more__row"><span>Use as a night light</span> <span>›</span></NuxtLink>
         <button class="more__row more__row--leave" @click="askToLeave">Leave this family</button>
       </WatchSheet>
 
@@ -758,7 +768,7 @@ onBeforeUnmount(() => {
           <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. To watch again, it has to be invited again.</p>
         </div>
         <div class="flex gap-2 mt-3">
-          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily">Leave</button>
+          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily()">Leave</button>
           <button class="monitor-round-button flex-1" @click="confirmingLeave = false; leaveError = null">Cancel</button>
         </div>
         <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>

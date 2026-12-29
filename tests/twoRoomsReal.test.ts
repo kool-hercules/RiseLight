@@ -141,6 +141,7 @@ describe('two rooms with real viewers', () => {
     api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: [{ ...maya, online: true }, { ...leo, online: true }] }))
     vi.stubGlobal('AudioContext', BlockedContext)
     vi.stubGlobal('MediaStream', class {})
+    vi.stubGlobal('navigateTo', vi.fn(async () => undefined))
     wakeLock.request.mockImplementation(async () => Object.assign(new EventTarget(), { release: async () => undefined }))
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: wakeLock })
   })
@@ -336,12 +337,12 @@ describe('two rooms with real viewers', () => {
     await pass(1_500)
     expect(page.find('.room-tile').exists()).toBe(false)
     expect(rooms()).toHaveLength(0)
-    expect(page.text()).toContain('This device no longer has access')
+    expect(page.text()).toContain('This phone was signed out')
   })
 
   describe('a refused check of the list', () => {
     const no = () => new MonitorApiError(401, 'no')
-    const lost = 'This device no longer has access'
+    const lost = 'This phone was signed out'
 
     it('ends both rooms once a second one, seconds later, is refused too', async () => {
       const page = await openTwo()
@@ -639,7 +640,7 @@ describe('two rooms with real viewers', () => {
       for (const id of ['maya', 'leo']) native.emit(about(id, { state: 'stopped', accessRemoved: true, heard: false, nurseryPresent: false }))
       await pass(500)
       expect(page.find('.room-tile').exists()).toBe(false)
-      expect(page.text()).toContain('This device no longer has access')
+      expect(page.text()).toContain('This phone was signed out')
       expect(rooms()).toHaveLength(0)
     })
 
@@ -684,6 +685,7 @@ describe('two rooms with real viewers', () => {
         for (let waited = 0; waited < 90; waited += 5) {
           await pass(5_000)
           expect(page.text()).not.toMatch(browserAlarm)
+          expect(page.find('.room-alarm__stop, .room-tile__stop').exists()).toBe(false)
         }
         expect(page.text()).toMatch(open === openTwo ? /No sound from Maya since/ : /audio lost/i)
         for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id) : native.playing)

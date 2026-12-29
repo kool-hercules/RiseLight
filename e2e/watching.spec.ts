@@ -205,7 +205,7 @@ test('never says Sound on for a room opened again until it is heard again', asyn
 test('keeps the keyboard in an open sheet, and gives it back to what opened it', async ({ page }) => {
   await page.setViewportSize(PHONES[0]!)
   await openWatching(page, {})
-  const inSheet = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog][aria-modal=true]')))
+  const inSheet = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role=dialog]')))
   const more = page.getByRole('button', { name: 'More' })
   const line = page.getByTestId('ring-line')
   for (const opener of [more, line]) {

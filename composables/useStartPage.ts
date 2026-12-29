@@ -83,8 +83,10 @@ const onLoad = async (to: RouteLocationNormalized): Promise<string | null> => {
     const invited = 'invite' in to.query || 'claim' in to.query
     if (role === 'unknown' || (role === null && start === 'light' && !invited && readMonitorOn(getBrowserStorage()))) return '/'
     if (role === 'parent') setLightVisit(false)
-    unknownDevice.value = start === 'ask' && !invited
-    return null
+    if (role === 'parent' || invited) return null
+    unknownDevice.value = start === 'ask'
+    // Also one that has run out: the join screen says so.
+    return usePendingJoin().pendingJoin.value ? '/join/' : '/link/'
   }
   const next = start === null || (page === '/' && start === 'rooms' && isLightVisit()) ? 'light' : start
   return where(START_PATHS[next]) === page ? null : START_PATHS[next]

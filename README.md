@@ -135,8 +135,28 @@ The nursery device enables **Baby monitor** in Settings > Nurseries, says
 whether it is a new nursery or one the family already has, allows the camera and
 microphone, then invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
-parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
-for the displayed fingerprint to be approved.
+parent device chooses **Watch a room**, scans the five-minute QR invitation, and
+waits for the displayed fingerprint to be approved.
+
+### What a device opens on
+
+The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`):
+
+| Stored on the device | Opens on |
+| --- | --- |
+| Set up as a nursery, or its monitor switched on | Always the light, also from `/monitor/` |
+| A phone linked as a parent's | Its rooms |
+| An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
+| Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup is looked for again every few seconds |
+| Night light settings, no link | The light |
+| Nothing | The question "What is this device for?" |
+
+Nobody may be there to answer that question (an iPad can lose its storage at
+night), so two minutes without a touch bring the light on. A light that is on
+never changes to the rooms by itself, also not through a reload.
+
+An iPhone's or iPad's Home Screen icon has storage of its own, apart from
+Safari's, so it is linked once like another phone.
 
 A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
 name and state on the light: ready, streaming, or what needs attention. The

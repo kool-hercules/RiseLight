@@ -160,10 +160,13 @@ const { alerts } = useWatchPlaces()
   <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <audio :ref="element => viewer.setAudioElement(element as HTMLAudioElement | null)" autoplay />
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <div v-if="warning || soundBack || alarm.ringing.value" class="room-tile__alert" :class="{ 'room-tile__alert--back': !warning && soundBack }" data-testid="room-alert">
-        <p v-if="warning" role="alert">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
-        <p v-else-if="soundBack" role="status">{{ name }}: sound is back after {{ soundBack }} s</p>
+      <!-- Stop is part of the alert, so that the start of the ring is announced. -->
+      <div v-if="warning || alarm.ringing.value" class="room-tile__alert" role="alert" data-testid="room-alert">
+        <p v-if="warning">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
         <button v-if="alarm.ringing.value" class="room-tile__stop" :aria-label="`Stop ${name} alarm`" @click="alarm.stop">Stop</button>
+      </div>
+      <div v-else-if="soundBack" class="room-tile__alert room-tile__alert--back" role="status" data-testid="room-alert">
+        <p>{{ name }}: sound is back after {{ soundBack }} s</p>
       </div>
     </Teleport>
     <RoomStrip :name="name" :status="status.label" :tone="status.tone" :sound="sound" @sound="tapSound">

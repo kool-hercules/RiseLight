@@ -8,7 +8,7 @@ import { offerJoinInvite, parseJoinPayload } from '../../utils/joinInvite'
 const router = useRouter()
 const typed = ref('')
 const problem = ref<string | null>(null)
-const firstIPad = ref(false)
+const firstIPad = ref(router.currentRoute.value.hash === '#first')
 
 // On an iPhone or iPad the Home Screen icon has storage of its own, so the
 // link made in Safari isn't there.

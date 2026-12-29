@@ -217,10 +217,10 @@ describe('opening RiseLight', () => {
     expect(await (await open('/monitor/')).first).toBeNull()
   })
 
-  it('an unknown device is asked, and one at /monitor is watched for being left alone', async () => {
+  it('an unknown device is asked, and one at /monitor is told how to link, and watched for being left alone', async () => {
     expect(await (await open('/')).first).toBe('/start/')
     const { first, start } = await open('/monitor/')
-    expect(await first).toBeNull()
+    expect(await first).toBe('/link/')
     expect(start.unknownDevice.value).toBe(true)
     const invited = await open('/monitor/', { invite: 'x' })
     await invited.first

@@ -295,6 +295,19 @@ describe('which two rooms', () => {
     expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'guest'])
   })
 
+  it('lets go of the room on screen only if nothing comes from it and it is off, while two others are on', () => {
+    const rooms = useTwoRooms()
+    const show = (online: boolean | null) => {
+      rooms.start('phone', 'maya', [{ ...maya, online }, { ...leo, online: true }, { ...guest, online: true }], false)
+      return rooms.rooms.value!.map(room => room.id)
+    }
+    expect(show(false)).toEqual(['leo', 'guest'])
+    expect(show(true)).toContain('maya')
+    expect(show(null)).toContain('maya')
+    rooms.start('phone', 'maya', [{ ...maya, online: false }, { ...leo, online: false }], false)
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'leo'])
+  })
+
   it('needs two rooms, and survives damaged storage', () => {
     expect(useTwoRooms().start('phone', 'maya', [maya])).toBe(false)
     for (const stored of ['nonsense', '{"deviceId":"phone","on":true}', '{"deviceId":"phone","on":true,"rooms":[{"id":"a"},7]}']) {
