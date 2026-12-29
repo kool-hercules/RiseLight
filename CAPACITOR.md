@@ -438,7 +438,7 @@ but it plays through the Mac, so locked audio and calls need a real phone.
 `ios/alarm-check` runs the real app in a simulator of its own against a local
 LiveKit server for each room and made-up nurseries (`brew install livekit`, and `npx
 playwright install chromium`; a VPN on the Mac is fine). The ring plays on the
-Mac's speakers, unless `SILENT=1` is set.
+Mac's speakers, unless `SILENT=1` is set, which silences the rooms too.
 
 ```bash
 node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>

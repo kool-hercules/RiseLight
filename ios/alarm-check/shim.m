@@ -200,6 +200,34 @@ __attribute__((constructor)) static void follow(void) {
     dispatch_resume(timer);
 }
 
+// 5. With ALARM_CHECK_SILENT no room is heard on the Mac either, muted in the app or not: every
+// track plays at no volume, and so does the mixer of every engine. The app measures the
+// sound before that. What leads to each engine's output is written down, to see that it's the mixer.
+static void hush(AVAudioEngine *engine, BOOL tell) {
+    @try {
+        engine.mainMixerNode.outputVolume = 0;
+        if (!tell) return;
+        AVAudioNode *last = [engine inputConnectionPointForNode:engine.outputNode inputBus:0].node;
+        note(@{@"silent": @(last == engine.mainMixerNode && engine.mainMixerNode.outputVolume == 0), @"through": last ? NSStringFromClass(last.class) : @"nothing"});
+    } @catch (NSException *problem) { note(@{@"silent": @NO, @"through": problem.reason ?: @""}); }
+}
+
+__attribute__((constructor)) static void silence(void) {
+    if (!getenv("ALARM_CHECK_SILENT") || !getenv("ALARM_CHECK_DROP")) return;
+    SEL set = @selector(setVolume:);
+    replace(NSClassFromString(@"LKRTCAudioSource"), set, ^id(IMP original) { return (id)^(id self, double wanted) {
+        ((void (*)(id, SEL, double))original)(self, set, 0);
+        note(@{@"volume": @(wanted), @"played": @([[self valueForKey:@"volume"] doubleValue])});
+    }; });
+    SEL start = @selector(startAndReturnError:);
+    replace(AVAudioEngine.class, start, ^id(IMP original) { return (id)^BOOL(AVAudioEngine *self, NSError **error) {
+        hush(self, NO);
+        BOOL started = ((BOOL (*)(id, SEL, NSError **))original)(self, start, error);
+        hush(self, YES);
+        return started;
+    }; });
+}
+
 // With ALARM_CHECK_PROBE: only asks iOS's notification service something, to see when it answers.
 __attribute__((constructor)) static void probe(void) {
     if (!getenv("ALARM_CHECK_PROBE") || !getenv("ALARM_CHECK_DROP")) return;
@@ -209,7 +237,7 @@ __attribute__((constructor)) static void probe(void) {
     });
 }
 
-// 5. With ALARM_CHECK_DELIVER: once a second, what iOS itself says is on the Lock Screen.
+// 6. With ALARM_CHECK_DELIVER: once a second, what iOS itself says is on the Lock Screen.
 __attribute__((constructor)) static void deliver(void) {
     static dispatch_source_t timer;
     if (!getenv("ALARM_CHECK_DELIVER") || !getenv("ALARM_CHECK_DROP")) return;
@@ -223,7 +251,7 @@ __attribute__((constructor)) static void deliver(void) {
     dispatch_resume(timer);
 }
 
-// 6. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
+// 7. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
 // a server on the same Mac. This tells it to leave the VPN out.
 
 @interface NSObject (FactoryOptions)
