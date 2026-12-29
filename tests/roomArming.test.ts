@@ -52,6 +52,10 @@ import RoomTile from '../components/monitor/RoomTile.vue'
 
 const page = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
 const tile = () => mount(RoomTile, { props: { nursery: { id: 'm', displayName: 'Maya' }, off: false, chosen: true, boost: 'normal' as never, size: 'half' as const, others: [], place: 0 } })
+/** The line about the ring, which opens the switch and the list. */
+const openRing = (view: { get: ReturnType<typeof page>['get'] }) => view.get('[data-testid=ring-line]').trigger('click')
+/** Whether it offers to stop a ring. */
+const stops = (view: { find: ReturnType<typeof page>['find'] }) => view.find('.room-alarm__stop, .room-tile__stop').exists()
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 enableAutoUnmount(afterEach)
@@ -82,23 +86,25 @@ const play = async (home: boolean) => {
   await nextTick()
 }
 
-it('lists the losses with their times, also after the page is opened again', async () => {
+it('counts the losses in sight, and lists them with their times, also after the page is opened again', async () => {
   const first = page()
   await play(true)
   await pass(5_000)
-  expect(first.text()).toContain('Sound losses in the last 24 hours: 0')
+  expect(first.text()).not.toContain('Sound was lost')
   room.arriving = false
   await pass(20_000)
   room.arriving = true
   await pass(3_000)
-  expect(first.text()).toContain('Sound losses in the last 24 hours: 1')
+  expect(first.text()).toContain('Sound was lost once in the last 24 hours')
+  await openRing(first)
   expect(first.text()).toMatch(/no sound for (1[789]|2\d) s/)
   first.unmount()
   room.home = ref(false)
   room.state = ref('connecting')
   const again = page()
   await play(true)
-  expect(again.text()).toContain('Sound losses in the last 24 hours: 1')
+  expect(again.text()).toContain('Sound was lost once in the last 24 hours')
+  await openRing(again)
   expect(again.text().match(/page opened/g)).toHaveLength(2)
 })
 
@@ -115,7 +121,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     expect(Context.ringing).toBe(0)
     await pass(12_000)
     expect(Context.ringing).toBe(1)
-    expect(view.text()).toMatch(/Stop (Maya )?alarm/)
+    expect(stops(view)).toBe(true)
   })
 
   it('has none on LiveKit for a room never heard, until its sound is here and may play', async () => {
@@ -125,7 +131,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     await play(false)
     await pass(120_000)
     expect(Context.ringing).toBe(0)
-    expect(view.text()).not.toMatch(/Stop (Maya )?alarm/)
+    expect(stops(view)).toBe(false)
     // A track the browser holds back: the message over the picture says so instead.
     room.blocked.value = true
     room.sound.value = true
@@ -231,7 +237,7 @@ it.each(['camera', 'camera-blocked'])('says no sound, not only the camera, when 
 describe('while this phone plays nothing', () => {
   const over = (view: ReturnType<typeof page>) => view.find('[data-testid=tap-to-listen]')
 
-  it.each([['LiveKit', false], ['the home Wi-Fi', true]])('says so over the picture on %s, and one tap turns on the sound and the alarm', async (_, home) => {
+  it.each([['LiveKit', false], ['the home Wi-Fi', true]])('says so next to the picture on %s, and one tap turns on the sound and the alarm', async (_, home) => {
     Context.allowed = false
     room.blocked.value = true
     const view = page()
@@ -239,16 +245,16 @@ describe('while this phone plays nothing', () => {
     for (let second = 0; second < 20; second++) {
       await pass(1_000)
       expect(view.text()).not.toContain('Live')
-      expect(over(view).text()).toContain('No sound yet. Tap to listen')
+      expect(over(view).text()).toContain('Tap to listenYou hear nothing until you tap')
     }
-    expect(view.get('header').text()).toContain('No sound yet')
+    expect(view.get('.room-strip').text()).toContain('no sound yet')
     expect(over(view).text().includes('the alarm can’t ring')).toBe(home)
     Context.allowed = true
     await over(view).trigger('click')
     await pass(2_000)
     expect(room.enableAudio).toHaveBeenCalledTimes(1)
     expect(over(view).exists()).toBe(false)
-    expect(view.get('header').text()).toContain('Live')
+    expect(view.get('.room-strip').text()).toContain('Live')
     room.arriving = false
     await pass(125_000)
     expect(Context.ringing).toBe(1)
@@ -259,7 +265,7 @@ describe('while this phone plays nothing', () => {
     const view = page()
     await play(false)
     await pass(5_000)
-    expect(view.get('header').text()).toContain('Muted')
+    expect(view.get('.room-strip').text()).toContain('Muted')
     expect(view.text()).not.toContain('Live')
     expect(over(view).exists()).toBe(false)
   })
@@ -294,7 +300,7 @@ describe('while this phone plays nothing', () => {
     expect(Context.ringing).toBe(1)
   })
 
-  it('says over the picture that the alarm can\'t ring, muted too', async () => {
+  it('says next to the picture that the alarm can\'t ring, muted too', async () => {
     Context.allowed = false
     room.muted.value = true
     const view = page()
@@ -315,7 +321,7 @@ describe('while this phone plays nothing', () => {
     Context.allowed = false
     Context.last.set('interrupted')
     await nextTick()
-    expect(over(view).text()).toContain('No sound yet. Tap to listen')
+    expect(over(view).text()).toContain('Tap to listenYou hear nothing until you tap')
     expect(view.text()).not.toContain('Live')
   })
 
@@ -334,11 +340,11 @@ describe('while this phone plays nothing', () => {
     const view = page()
     await play(home)
     await pass(3_000)
-    expect(view.get('header').text()).toContain('Live')
+    expect(view.get('.room-strip').text()).toContain('Live')
     for (const said of ['failed', 'ask']) {
       room.capture.value = said
       await nextTick()
-      expect(view.get('header').text()).not.toContain('Live')
+      expect(view.get('.room-strip').text()).not.toContain('Live')
     }
     await pass(6_000)
     expect(view.text()).toContain('Maya needs someone to tap Allow')
@@ -433,7 +439,7 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('a room 
     room.arriving = false
     await pass(300_000)
     expect(view.text()).toMatch(/no sound/i)
-    expect(view.text()).not.toMatch(/Stop .*alarm/)
+    expect(stops(view)).toBe(false)
     expect(Context.ringing).toBe(0)
   })
 })
@@ -447,18 +453,18 @@ describe('what the watching page says of its ring', () => {
     const view = page()
     await play(true)
     await pass(2_000)
-    expect(ringBox(view).text()).toContain('can’t notify you')
-    expect(view.text()).not.toContain('It can ring only while')
+    expect(ringBox(view).text()).toContain('Ring off. No alert while the phone is locked')
+    await openRing(view)
+    expect(view.text()).toContain('can’t notify you')
     const toggle = view.get('[role=switch]')
     expect(toggle.attributes('aria-checked')).toBe('false')
     await toggle.trigger('click')
     await pass(3_000)
-    expect(ringBox(view).text()).toContain('Did you hear three beeps?')
-    expect(ringBox(view).text()).not.toContain('can’t notify you')
+    expect(view.text()).toContain('Did you hear three beeps?')
     expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('on')
-    expect(view.text()).toContain('It can ring only while')
+    expect(ringBox(view).text()).toBe('Rings after 2 min, only while this page is open›')
     await pass(20_000)
-    expect(ringBox(view).text()).toBe('Ring if the sound stays gone for 2 minutes On')
+    expect(view.text()).not.toContain('Did you hear')
     await view.get('[role=switch]').trigger('click')
     expect(localStorage.getItem('riselight-lost-sound-ring-v1')).toBe('off')
   })
@@ -470,9 +476,10 @@ describe('what the watching page says of its ring', () => {
     await play(true)
     await pass(5_000)
     expect(view.text()).not.toMatch(/alarm can’t ring|No alarm/)
+    await openRing(view)
     await view.get('[role=switch]').trigger('click')
     await pass(3_000)
-    expect(ringBox(view).text()).toContain('couldn’t play')
+    expect(ringBox(view).text()).toContain('test beeps couldn’t play')
     expect(view.text()).toContain('the alarm can’t ring')
   })
 
@@ -497,6 +504,7 @@ describe('what the watching page says of its ring', () => {
     expect(view.find('[data-testid=lost-sound-ring]').exists()).toBe(false)
     room.native.value = { state: 'connected', lostSoundRing: false }
     await nextTick()
+    await openRing(view)
     expect(view.find('[role=switch]').exists()).toBe(true)
     expect(view.text()).not.toContain('can’t notify you')
   })
@@ -518,5 +526,60 @@ describe('what the watching page says of its ring', () => {
     await pass(20_000)
     expect(view.text()).toContain('Live')
     expect(start).not.toHaveBeenCalled()
+  })
+})
+
+describe.each([['on its own', page], ['as one of two', tile]] as const)('the sound button of a room %s', (_, show) => {
+  const button = (view: ReturnType<typeof page>) => { const found = view.find('.room-strip__sound'); return found.exists() ? found.text() : null }
+  const NOT_CONNECTED = ['disabled', 'connecting', 'asleep', 'switching', 'reconnecting', 'offline', 'error']
+
+  it.each(NOT_CONNECTED)('never says Sound on, nor the page Live, while %s', async state => {
+    const view = show() as ReturnType<typeof page>
+    room.state.value = state
+    await nextTick()
+    expect(button(view)).not.toBe('Sound on')
+    await play(false)
+    await pass(3_000)
+    expect(button(view)).toBe('Sound on')
+    room.state.value = state
+    // At once, not with the next look.
+    await nextTick()
+    for (let second = 0; second < 5; second++) {
+      expect(button(view)).not.toBe('Sound on')
+      expect(view.get('.room-strip').text()).not.toContain('Live')
+      await pass(1_000)
+    }
+  })
+
+  it('starts over when the room was let go of and is opened again', async () => {
+    const view = show() as ReturnType<typeof page>
+    await play(false)
+    await pass(3_000)
+    room.state.value = 'disabled'
+    await nextTick()
+    room.arriving = false
+    for (const state of ['connecting', 'connected', 'offline', 'connected']) {
+      room.state.value = state
+      await nextTick()
+      expect(button(view)).not.toBe('Sound on')
+      await pass(6_000)
+      expect(button(view)).not.toBe('Sound on')
+    }
+    room.arriving = true
+    await pass(3_000)
+    expect(button(view)).toBe('Sound on')
+  })
+
+  it('never says Sound on without a sound track, muted, or held back by the browser', async () => {
+    const view = show() as ReturnType<typeof page>
+    await play(false)
+    await pass(3_000)
+    room.sound.value = false
+    await nextTick()
+    expect(button(view)).not.toBe('Sound on')
+    room.sound.value = true
+    room.blocked.value = true
+    await nextTick()
+    expect(button(view)).toBe('Tap to hear')
   })
 })

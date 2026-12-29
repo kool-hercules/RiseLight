@@ -50,7 +50,7 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
       return { label: facts.microphone === 'live' ? 'Picture not checked' : 'Picture and microphone not checked', tone: 'waiting' }
     }
     if (facts.picture !== 'moving') return { label: 'Sound only, no picture', tone: 'waiting' }
-    if (facts.speaker === 'blocked') return { label: 'No sound yet', tone: 'bad' }
+    if (facts.speaker === 'blocked') return { label: 'Picture only, no sound yet', tone: 'waiting' }
     if (facts.speaker === 'muted') return { label: facts.microphone === 'live' ? 'Muted' : 'Muted, microphone not checked', tone: 'waiting' }
     return facts.microphone === 'live' ? { label: 'Live', tone: 'good' } : { label: 'Microphone not checked', tone: 'waiting' }
   }
@@ -59,10 +59,6 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.off && !seen) return { label: facts.lastSeenAt ? `Off · last seen ${timeAgo(facts.lastSeenAt)}` : 'Off', tone: 'bad' }
   return facts.heardBefore ? { label: 'No sound arriving', tone: 'bad' } : { label: seen ? 'Waiting for sound' : 'Waiting for the iPad', tone: 'waiting' }
 }
-
-export type SoundChoice = 'both' | string
-
-export const isChosen = (choice: SoundChoice, roomId: string): boolean => choice === 'both' || choice === roomId
 
 /** What a room on screen tells the page around it. */
 export interface RoomReport {
@@ -77,8 +73,8 @@ export interface RoomReport {
   notificationsOff: boolean
   /** iPhone app: iOS keeps it from the home Wi-Fi, so it plays through LiveKit. */
   localNetworkOff: boolean
-  /** The browser's own alarm; 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
-  alarm: 'off' | 'ready' | 'blocked' | 'unable'
+  /** The browser's own alarm; 'waiting' until the room's sound is here, 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
+  alarm: 'off' | 'waiting' | 'ready' | 'blocked' | 'unable'
   /** iPhone app: this build rings only where someone turned that on. Older ones always do. */
   ringSetting?: boolean
   /** iPhone app: whether iOS shows its notifications. */
@@ -98,6 +94,7 @@ export interface RoomHeard {
 /** One line that is only ever about sound really playing. The silent room comes first. */
 export const hearingSummary = (rooms: readonly RoomHeard[]): string => {
   const chosen = rooms.filter(room => room.chosen)
+  if (!chosen.length) return 'Every room is muted'
   if (chosen.some(room => room.blocked)) return 'Sound is off until you tap'
   const names = (wanted: (room: RoomHeard) => boolean): string[] => chosen.filter(wanted).map(room => room.name)
   const missing = names(room => !room.playing)

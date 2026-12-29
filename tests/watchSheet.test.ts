@@ -1,0 +1,50 @@
+// @vitest-environment happy-dom
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
+import { defineComponent, nextTick, ref } from 'vue'
+import WatchNotices from '../components/monitor/WatchNotices.vue'
+import WatchSheet from '../components/monitor/WatchSheet.vue'
+
+// Where the keyboard is while a sheet is open, and after it. The real page's
+// sheets are in e2e/watching.spec.ts.
+enableAutoUnmount(afterEach)
+const Page = defineComponent({
+  components: { WatchSheet },
+  setup: () => ({ open: ref(false), back: ref<HTMLElement | null>(null) }),
+  template: `<div><button ref="back" id="opener" @click="open = true">Open</button>
+    <WatchSheet v-if="open" title="More" :opener="back" @close="open = false"><button id="one">One</button><button id="two">Two</button></WatchSheet></div>`
+})
+const key = (name: string, shiftKey = false) => {
+  const event = new KeyboardEvent('keydown', { key: name, shiftKey, bubbles: true, cancelable: true })
+  document.activeElement!.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+it('is modal, keeps Tab inside both ways, and gives the focus back', async () => {
+  const page = mount(Page, { attachTo: document.body })
+  await page.get('#opener').trigger('click')
+  const sheet = page.get('[role=dialog]')
+  expect(sheet.attributes('aria-modal')).toBe('true')
+  const done = sheet.get('header button').element, last = page.get('#two').element as HTMLElement
+  expect(document.activeElement!.textContent).toBe('More')
+  expect(key('Tab', true)).toBe(true)
+  expect(document.activeElement).toBe(last)
+  expect(key('Tab')).toBe(true)
+  expect(document.activeElement).toBe(done)
+  key('Tab')
+  expect(document.activeElement!.id).toBe('one')
+  // Focus that got out comes back.
+  ;(page.get('#opener').element as HTMLElement).focus()
+  key('Tab')
+  expect(document.activeElement).toBe(done)
+  key('Escape')
+  await nextTick()
+  expect(page.find('[role=dialog]').exists()).toBe(false)
+  await vi.waitFor(() => expect(document.activeElement!.id).toBe('opener'))
+})
+
+it('in the iPhone app promises nothing about a room it isn’t listening to, while the other plays on', () => {
+  const show = (props: object) => mount(WatchNotices, { props: { inApp: true, ringSetting: false, backgroundSound: true, notificationsOff: false, localNetworkOff: false, rooms: [], ...props } }).text()
+  expect(show({})).toContain('Keeps playing')
+  expect(show({ notListeningTo: 'Blue room' })).toBe('This phone isn’t listening to Blue room, so nothing would alert you about it.')
+})

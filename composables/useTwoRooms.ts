@@ -56,16 +56,19 @@ export const useTwoRooms = () => {
     return rooms.value !== null
   }
 
-  /** The room on screen and the one last shown next to it, or the first other. False without two to show. */
-  const start = (deviceId: string, currentId: string | null, list: readonly NurseryChoice[]): boolean => {
+  /**
+   * The room on screen always stays: the list may be old, and nobody asked to stop
+   * watching it. Next to it, rooms that are on come first; among those, the ones
+   * last shown together, and then the family's order. False without two to show.
+   */
+  const start = (deviceId: string, currentId: string | null, list: readonly (NurseryChoice & { online?: boolean | null })[]): boolean => {
     if (!twoRoomsAvailable()) return false
     const last = read(deviceId)?.rooms.map(room => room.id) ?? []
-    const current = list.find(room => room.id === currentId) ?? list.find(room => last.includes(room.id)) ?? list[0]
-    const others = list.filter(room => room !== current)
-    const partner = others.find(room => last.includes(room.id)) ?? others[0]
-    if (!current || !partner) return false
+    const rank = (room: (typeof list)[number]): number => room.id === currentId ? 0 : (room.online === false ? 4 : 0) + (last.includes(room.id) ? 1 : 2)
+    const picked = [...list].sort((one, other) => rank(one) - rank(other)).slice(0, 2)
     // In the family's order, so a room keeps its place from one time to the next.
-    const [first, second] = list.filter(room => room === current || room === partner)
+    const [first, second] = list.filter(room => picked.includes(room))
+    if (!first || !second) return false
     rooms.value = [first, second]
     write(deviceId, true, rooms.value)
     return true

@@ -79,7 +79,7 @@ const parts = [
       'Now leave everything alone for 20 minutes, with RiseLight on both iPad screens. After that both have to say Ready.'
     ]]
   ], steps: [
-    { min: 1, stop: true, do: 'On the iPhone, open RiseLight in Safari. Tap See both rooms, if you don’t see both already. Tap the screen if it asks you to.',
+    { min: 1, stop: true, do: 'On the iPhone, open RiseLight in Safari. Tap Both at the top, if you don’t see both already. Tap the screen if it asks you to.',
       see: 'Both rooms show a picture within 10 seconds and say Live.',
       why: 'After 20 quiet minutes the iPads should have disconnected to save money, and this wakes them. No screen shows whether they had. Whoever switched your family on can see it at LiveKit.' },
     { min: 1, stop: true, do: 'Send someone into each room to talk, or leave a radio on in one and then in the other. Listen on the iPhone.',
@@ -324,7 +324,7 @@ const drawResults = () => {
       go(ready(p))
     }))
   })
-  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then write down: did it ring in the night, do both rooms say Live, does one show red words, do you hear both, and are the iPads hot? With two rooms on the screen RiseLight keeps no list of lost sounds, so a short gap that nobody noticed leaves no trace.', { className: 'small' }))
+  $('main').append(make('h2', 'Not today: a whole night'), make('p', 'On a night when the baby is also watched another way, leave both rooms on until morning. Then write down: did it ring in the night, do both rooms say Live, does one show red words, do you hear both, and are the iPads hot? The line at the foot of the phone’s screen opens a list of when the sound was lost in the last 24 hours, also with two rooms on the screen.', { className: 'small' }))
   $('main').append(button('Erase everything and start again', 'link', () => { if (confirm('Erase these results?')) { state = { ...fresh(), open: state.open }; save(); draw() } }))
   $('foot').append(copy)
 }

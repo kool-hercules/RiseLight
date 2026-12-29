@@ -27,7 +27,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     nativeStatus: ref(null),
     nativeError: ref(null),
     nativeAudioStopped: ref(false),
-    accessRemovedMessage: 'removed',
+    backgroundSound: ref(true), accessRemovedMessage: 'removed',
     loadCredential: vi.fn(async () => undefined),
     connect: vi.fn(async () => undefined),
     setVideoElement: vi.fn(),
@@ -56,42 +56,44 @@ import {
 const mountPage = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
 const toggleOf = (wrapper: ReturnType<typeof mountPage>) =>
   wrapper.findAll('button').find(button => button.text().startsWith('Night view'))!
+const openMore = async () => {
+  const wrapper = mountPage()
+  await wrapper.get('button[aria-label="More"]').trigger('click')
+  return wrapper
+}
 const videoFilter = (wrapper: ReturnType<typeof mountPage>) =>
-  (wrapper.find('video.monitor-video').element as HTMLElement).style.filter
+  (wrapper.find('video').element as HTMLElement).style.filter
 
 describe('night view on the parent screen', () => {
   beforeEach(() => localStorage.clear())
 
-  it('is off by default and sits between Volume and Full screen', () => {
-    const wrapper = mountPage()
-    const labels = wrapper.findAll('footer button').map(button => button.text())
-    // Above them: whether this device rings.
-    expect(labels.slice(-4)).toEqual(['Mute', 'Volume: Louder', 'Night view: Off', 'Full screen'])
+  it('is off by default', async () => {
+    const wrapper = await openMore()
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('false')
-    expect(wrapper.find('video.monitor-video').attributes('style') ?? '').not.toContain('filter')
+    expect(wrapper.find('video').attributes('style') ?? '').not.toContain('filter')
     wrapper.unmount()
   })
 
   it('cycles Off, On, Strong and back, applying the matching SVG filter', async () => {
-    const wrapper = mountPage()
+    const wrapper = await openMore()
     await toggleOf(wrapper).trigger('click')
-    expect(toggleOf(wrapper).text()).toBe('Night view: On')
+    expect(toggleOf(wrapper).text()).toBe('Night view On')
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('true')
     expect(videoFilter(wrapper)).toContain(`#${nightViewFilterId('on')}`)
 
     await toggleOf(wrapper).trigger('click')
-    expect(toggleOf(wrapper).text()).toBe('Night view: Strong')
+    expect(toggleOf(wrapper).text()).toBe('Night view Strong')
     expect(videoFilter(wrapper)).toContain(`#${nightViewFilterId('strong')}`)
 
     await toggleOf(wrapper).trigger('click')
-    expect(toggleOf(wrapper).text()).toBe('Night view: Off')
+    expect(toggleOf(wrapper).text()).toBe('Night view Off')
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('false')
     expect(videoFilter(wrapper)).toBe('')
     wrapper.unmount()
   })
 
-  it('renders each filter from the tuned curve, so the maths and the page agree', () => {
-    const wrapper = mountPage()
+  it('renders each filter from the tuned curve, so the maths and the page agree', async () => {
+    const wrapper = await openMore()
     for (const level of ['on', 'strong'] as const) {
       const curve = NIGHT_VIEW_CURVES[level]
       const filter = wrapper.find(`filter#${nightViewFilterId(level)}`)
@@ -114,19 +116,19 @@ describe('night view on the parent screen', () => {
 
   it('persists per device across remounts, and reads the old on/off value as On', async () => {
     localStorage.setItem(NIGHT_VIEW_STORAGE_KEY, '1')
-    const first = mountPage()
-    expect(toggleOf(first).text()).toBe('Night view: On')
+    const first = await openMore()
+    expect(toggleOf(first).text()).toBe('Night view On')
     await toggleOf(first).trigger('click')
     expect(localStorage.getItem(NIGHT_VIEW_STORAGE_KEY)).toBe('2')
     first.unmount()
 
-    const second = mountPage()
-    expect(toggleOf(second).text()).toBe('Night view: Strong')
+    const second = await openMore()
+    expect(toggleOf(second).text()).toBe('Night view Strong')
     expect(videoFilter(second)).toContain(nightViewFilterId('strong'))
     await toggleOf(second).trigger('click')
     second.unmount()
 
-    const third = mountPage()
+    const third = await openMore()
     expect(toggleOf(third).attributes('aria-pressed')).toBe('false')
     third.unmount()
   })
@@ -134,7 +136,7 @@ describe('night view on the parent screen', () => {
   it('still works when storage throws (private mode)', async () => {
     const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
-    const wrapper = mountPage()
+    const wrapper = await openMore()
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('false')
     await toggleOf(wrapper).trigger('click')
     expect(toggleOf(wrapper).attributes('aria-pressed')).toBe('true')
@@ -144,8 +146,8 @@ describe('night view on the parent screen', () => {
   })
 
   it('Volume steps to the next boost level', async () => {
-    const wrapper = mountPage()
-    await wrapper.findAll('footer button').find(button => button.text().startsWith('Volume'))!.trigger('click')
+    const wrapper = await openMore()
+    await wrapper.findAll('button').find(button => button.text().startsWith('Volume'))!.trigger('click')
     expect(viewerMock.setListenBoost).toHaveBeenCalledWith('max')
     wrapper.unmount()
   })

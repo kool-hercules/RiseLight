@@ -174,7 +174,30 @@ keeps the page it has open until it is reloaded.
    LiveKit is out of reach. If the sound stops, the family isn't on: check steps 4 to
    6. With the internet there, nothing on the screens tells the two paths apart.
 8. For the first family, go through `docs/phase-1-device-test.html`. If an answer is
-   marked serious, switch the family off.
+   marked serious, switch the family off. One part is
+   [still to be done](#follow-up-home-wi-fi-without-internet-on-real-devices).
+
+## Follow-up: home Wi-Fi without internet, on real devices
+
+Skipped in the device test of December 28, 2026. Still to do:
+
+1. Open both rooms on an iPhone on the home Wi-Fi, both **Live**. Unplug the router's
+   internet cable and leave the router on. After 1 minute both rooms should still be
+   heard, and within 30 seconds the iPads should say **On the home Wi-Fi only**.
+2. Plug it back in and wait until those words are gone. Then turn off Wi-Fi on the
+   phone: both rooms should come back over mobile data within 30 seconds.
+
+Until then it is unproven on real devices that the monitor survives an internet
+outage, that picture and sound really take the home Wi-Fi path, and that the phone can
+switch to mobile data. The lab (`lab/README.md`) passed the first two in Chromium, with
+LiveKit stopped in place of an unplugged cable. It has no mobile network: there the
+phone only went over to LiveKit when the direct path was cut.
+
+Passed on real devices the same day, with two iPads in Safari and an iPhone in Chrome:
+both rooms Live with sound at once, resting iPads coming back when a phone opens, the
+red message for a lost room while the other plays on, the 2-minute ring on the phone
+with the iPads silent, and recovery after reopening. That was with the old watching
+screen; the one that replaced it has not been tried on real devices yet.
 
 ## The iPhone app
 

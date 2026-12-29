@@ -50,7 +50,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     nativeStatus: ref(null),
     nativeError: ref(null),
     nativeAudioStopped: ref(false),
-    accessRemovedMessage: 'removed',
+    backgroundSound: ref(true), accessRemovedMessage: 'removed',
     loadCredential: vi.fn(async () => undefined),
     connect: vi.fn(async () => undefined),
     setVideoElement: vi.fn(),
@@ -74,9 +74,16 @@ const viewing = { audio: ref(true), capture: ref<string | null>(null) }
 
 import Monitor from '../pages/monitor.vue'
 
-const openSheet = async () => {
+const pressIn = (wrapper: { findAll: ReturnType<typeof mount>['findAll'] }, label: string) =>
+  wrapper.findAll('button').find(candidate => candidate.text().startsWith(label))!.trigger('click')
+const openMore = async () => {
   const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
-  await wrapper.find('button[aria-label="Family access"]').trigger('click')
+  await wrapper.get('button[aria-label="More"]').trigger('click')
+  return wrapper
+}
+const openSheet = async (part = 'People') => {
+  const wrapper = await openMore()
+  await pressIn(wrapper, part)
   return wrapper
 }
 const button = (wrapper: Awaited<ReturnType<typeof openSheet>>, label: string) =>
@@ -125,10 +132,13 @@ describe('family sheet', () => {
   it('shows the list of nurseries to owners and admins only', async () => {
     for (const [role, shown] of [['owner', true], ['viewer', false]] as const) {
       family.role = role
-      const wrapper = await openSheet()
-      expect(wrapper.find('.family-sheet').exists()).toBe(true)
-      expect(wrapper.find('#nurseries-heading').exists()).toBe(shown)
-      expect(wrapper.find('[data-testid="nursery-add"]').exists()).toBe(shown)
+      const wrapper = await openMore()
+      expect(wrapper.findAll('button').some(row => /^(Rooms|Add a nursery)/.test(row.text()))).toBe(shown)
+      if (shown) {
+        await pressIn(wrapper, 'Rooms')
+        expect(wrapper.find('.family-sheet #nurseries-heading').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="nursery-add"]').exists()).toBe(true)
+      }
       wrapper.unmount()
     }
     family.role = 'owner'
@@ -156,7 +166,7 @@ describe('family sheet', () => {
 
 describe('Leave this family', () => {
   it('forgets the credential (and with it the cached API responses) and the family data in memory', async () => {
-    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    const wrapper = await openMore()
     await button(wrapper as never, 'Leave this family').trigger('click')
     await button(wrapper as never, 'Leave').trigger('click')
     await vi.waitFor(() => expect(family.forget).toHaveBeenCalledTimes(1))
@@ -168,7 +178,7 @@ describe('Leave this family', () => {
   it('says so and keeps the family if the stored secret could not be removed', async () => {
     family.forget.mockClear()
     family.leave.mockRejectedValueOnce(new Error('storage locked'))
-    const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    const wrapper = await openMore()
     await button(wrapper as never, 'Leave this family').trigger('click')
     await button(wrapper as never, 'Leave').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Could not leave this family. Try again.'))

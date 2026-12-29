@@ -19,21 +19,26 @@ import { addNurseryWanted, offerJoinInvite, parseJoinPayload } from '../utils/jo
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
-import { LOCAL_NETWORK_OFF, NOTIFICATIONS_OFF, notificationsHere } from '../utils/nativeMonitorAudio'
+import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
-import LostSoundRing from '../components/monitor/LostSoundRing.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
 import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import TapToListen from '../components/monitor/TapToListen.vue'
+import RoomPicture from '../components/monitor/RoomPicture.vue'
+import RoomStrip from '../components/monitor/RoomStrip.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
+import WatchNotices from '../components/monitor/WatchNotices.vue'
+import WatchSheet from '../components/monitor/WatchSheet.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import type { Heard } from '../composables/useRoomWatch'
 import { useKeepAwake } from '../composables/useKeepAwake'
+import { provideWatchPlaces } from '../composables/useWatchPlaces'
 import { useWakeLock } from '../composables/useWakeLock'
 
+const { alerts, sheets, lostSoundOpen, opener } = provideWatchPlaces()
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
 // Remote invites: the badge on the family button, and the sheet's contents.
@@ -42,7 +47,6 @@ useFamilyInvitesPolling({ open: false })
 const nightView = useNightView()
 const nightViewFilters = (['on', 'strong'] as const).map(level => ({ id: nightViewFilterId(level), ...NIGHT_VIEW_CURVES[level] }))
 const listenBoostLabel = computed(() => LISTEN_BOOST_LABELS[viewer.listenBoost.value])
-const video = ref<HTMLVideoElement | null>(null)
 const audio = ref<HTMLAudioElement | null>(null)
 const scanVideo = ref<HTMLVideoElement | null>(null)
 const scanning = ref(false)
@@ -54,8 +58,10 @@ const inviteText = ref('')
 // else would ask for the tap it needs. It stays through every
 // retry, until the parent stops watching. The iPhone app has its own.
 const alarmOn = ref(false)
-/** What RoomAlarm knows of the sound: a moving picture alone is not Live. */
-const heard = ref<Heard>('none')
+/** What RoomAlarm last said of the sound: a moving picture alone is not Live. */
+const lastHeard = ref<Heard>('none')
+/** It looks once a second; a track or connection that ends counts at once. */
+const heard = computed<Heard>(() => viewer.state.value === 'connected' && viewer.soundAvailable.value ? lastHeard.value : 'none')
 /** The alarm couldn't ring now. */
 const alarmBlocked = ref(false)
 const roomAlarm = ref<InstanceType<typeof RoomAlarm> | null>(null)
@@ -64,7 +70,7 @@ const watchesSound = computed(() => !viewer.nativeAudio && ['connected', 'switch
 /** Only a room really playing from this phone's speaker is Live. The iPhone app plays its sound natively, and says how that goes. */
 const sounding = computed<Heard | 'muted' | 'blocked'>(() => {
   const native = viewer.nativeStatus.value
-  const arrives: Heard = !viewer.nativeAudio ? heard.value : native?.state === 'connected' && !native.alerting ? 'live' : 'none'
+  const arrives: Heard = !viewer.nativeAudio ? heard.value : native?.state === 'connected' && native.nurseryPresent && !native.alerting ? 'live' : 'none'
   if (arrives === 'silent') return 'silent'
   if (!viewer.muted.value && (viewer.audioBlocked.value || alarmBlocked.value)) return 'blocked'
   if (arrives === 'none') return 'none'
@@ -75,7 +81,8 @@ const sounding = computed<Heard | 'muted' | 'blocked'>(() => {
 /** This room was heard since it was opened: what is missing now is lost, not still to come. */
 const heardBefore = ref(false)
 watch([() => viewer.nurseryId.value, () => (viewer.nativeAudio ? sounding.value : heard.value)], ([id, now], [before]) => {
-  if (id !== before) heardBefore.value = false
+  // What is heard at that moment is still the last room.
+  if (id !== before) { heardBefore.value = false; return }
   if (now === 'live' || now === 'muted') heardBefore.value = true
 }, { flush: 'sync' })
 const soundBlocked = computed(() => viewer.audioBlocked.value && !viewer.muted.value)
@@ -86,9 +93,10 @@ const tapToListen = (): void => {
   void viewer.enableAudio().catch(() => undefined)
 }
 // Another room, perhaps one that is off: its alarm waits for its own sound.
-watch(viewer.nurseryId, () => { heard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
+watch(viewer.nurseryId, () => { lastHeard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
 watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted], ([home, state, sound, blocked, muted]) => {
-  if (state === 'disabled') alarmOn.value = false
+  // Let go of, as for two rooms at once: nothing said before it counts when it is opened again.
+  if (state === 'disabled') { alarmOn.value = heardBefore.value = false; lastHeard.value = 'none' }
   else if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!blocked || muted)))) alarmOn.value = true
 })
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
@@ -134,7 +142,9 @@ const deviceName = ref(defaultDeviceName())
 const fingerprint = ref<string | null>(null)
 // The nursery approved and the credential is being saved: too late to cancel.
 const approving = ref(false)
-const showFamily = ref(false)
+/** ••• and what it opens. */
+const showMore = ref(false)
+const showFamily = ref<'rooms' | 'people' | null>(null)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 // Which nursery that invitation says it is from. Null from an older nursery.
@@ -148,6 +158,7 @@ const confirmingLeave = ref(false)
 const leaveError = ref<string | null>(null)
 const familyRooms = useFamilyRooms()
 const askToLeave = (): void => {
+  showMore.value = false
   confirmingLeave.value = true
   void familyRooms.load()
 }
@@ -188,8 +199,12 @@ const addInstead = (): void => {
   dismissLink()
   addNurseryWanted.value = true
 }
+const addNursery = (): void => {
+  showMore.value = false
+  addNurseryWanted.value = true
+}
 const closeAdding = (): void => { addNurseryWanted.value = false }
-watch(addNurseryWanted, wanted => { if (wanted) showFamily.value = false })
+watch(addNurseryWanted, wanted => { if (wanted) showFamily.value = null })
 
 // A browser stops the picture and sound when the screen turns off, so keep it
 // on. Not in the iPhone app: its sound and alarm go on with the phone locked.
@@ -213,6 +228,30 @@ const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.er
   (!viewer.nativeAudio || viewer.nativeStatus.value?.lostSoundRing !== undefined))
 // Refused before (Low Power Mode, say), but perhaps not now.
 const retryScreen = (): void => { if (screenMaySleep.value) void wakeLock.acquire() }
+const noteOpener = (event: Event): void => {
+  const button = event.target instanceof Element ? event.target.closest<HTMLElement>('button') : null
+  if (button && !button.closest('.watch-sheet')) opener.value = button
+}
+/** Any tap turns on the sound the browser holds back, except one that does so itself. */
+const tapPage = (event: Event): void => {
+  retryScreen()
+  if (event.target instanceof Element && event.target.closest('.nursery-switcher, .tap-to-listen, .room-strip__sound')) return
+  if (twoRooms.rooms.value) twoRoomsView.value?.tapped()
+  else if (mustTap.value) tapToListen()
+}
+const enlarged = ref(false)
+watch(viewer.nurseryId, () => { enlarged.value = false })
+const { ring: ringOn } = useLostSoundRing()
+const openLostSound = (): void => {
+  showMore.value = false
+  lostSoundOpen.value = true
+}
+/** The whole page, so that its warnings stay in sight. Not on an iPhone, whose browsers can't. */
+const canFill = typeof document !== 'undefined' && document.fullscreenEnabled === true
+const fillScreen = (): void => {
+  showMore.value = false
+  void document.documentElement.requestFullscreen().catch(() => undefined)
+}
 
 // What is on screen is old, or never came although the camera is connected.
 const pictureStuck = computed(() => viewer.state.value === 'connected' && ['frozen', 'missing'].includes(viewer.picture.value))
@@ -233,11 +272,31 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && sounding.value !== 'live') {
     return {
       silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: heardBefore.value || viewer.nativeStatus.value?.alerting ? 'Connected · no sound' : 'Connected · no sound yet',
-      muted: 'Muted', blocked: 'No sound yet'
+      muted: 'Muted', blocked: 'Picture only, no sound yet'
     }[sounding.value]
   }
-  return viewer.state.value === 'connected' ? 'Live' : viewer.state.value
+  const { state } = viewer
+  return state.value === 'connected' ? 'Live' : state.value.charAt(0).toUpperCase() + state.value.slice(1)
 })
+const statusTone = computed(() => {
+  if (statusLabel.value === 'Live') return 'good'
+  if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent') return 'bad'
+  return heardBefore.value && sounding.value === 'none' ? 'bad' : 'waiting'
+})
+const soundButton = computed(() => {
+  if (viewer.nurseryUnavailable.value || viewer.state.value === 'error') return null
+  if (viewer.nativeAudioStopped.value) return 'blocked'
+  if (viewer.muted.value) return 'muted'
+  // Nothing of this room has come yet: nothing to mute, and nothing is missing.
+  if (sounding.value === 'none' && !heardBefore.value && !viewer.videoAvailable.value) return null
+  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: 'blocked', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
+})
+// Never a mute for a room that isn't heard: whoever taps then wants to hear it.
+const tapSound = (): void => {
+  if (soundButton.value === 'on' || soundButton.value === 'unchecked') return viewer.setMuted(true)
+  viewer.setMuted(false)
+  if (!viewer.nativeAudio || viewer.nativeAudioStopped.value) tapToListen()
+}
 
 const waitingReason = useNoPictureReason(viewer, {
   // Through LiveKit, a browser with one room on screen only knows whether there is a sound track.
@@ -302,15 +361,13 @@ const nativeAudioNotice = computed(() => {
 // stopped: nothing is listening to warn about, and the setting is only
 // re-read while it runs.
 const notifications = computed(() => notificationsHere(viewer.nativeStatus.value))
-const { alertsNobody } = useLostSoundRing()
-const notificationsOffNotice = computed(() =>
-  // The ring's switch says it then, and more.
-  !(ringOffered.value && alertsNobody(notifications.value)) &&
+const notificationsOff = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.state !== 'stopped' &&
-  viewer.nativeStatus.value?.notificationsAllowed === false
-    ? NOTIFICATIONS_OFF
-    : null
-)
+  viewer.nativeStatus.value?.notificationsAllowed === false)
+
+/** iPhone app: nothing is listening, so nothing keeps playing and nothing would alert. */
+const notListening = computed(() => viewer.nativeAudio &&
+  (viewer.nativeAudioStopped.value || Boolean(viewer.nativeError.value) || viewer.nurseryUnavailable.value || viewer.error.value === viewer.accessRemovedMessage))
 
 const localNetworkOff = computed(() =>
   viewer.nativeAudio && viewer.state.value !== 'error' && viewer.nativeStatus.value?.localNetworkBlocked === true)
@@ -452,7 +509,7 @@ const leaveFamily = async (): Promise<void> => {
       family.forget()
       familyInvites.forget()
       confirmingLeave.value = false
-      showFamily.value = false
+      showFamily.value = null
       addNurseryWanted.value = false
       movedElsewhere.value = true
       await openRooms()
@@ -478,12 +535,13 @@ const leaveFamily = async (): Promise<void> => {
   pairing.value = false
   fingerprint.value = null
   inviteText.value = ''
-  showFamily.value = false
+  showFamily.value = null
 }
 
-const toggleFamily = async (): Promise<void> => {
-  showFamily.value = !showFamily.value
-  if (showFamily.value) await family.refresh()
+const openFamily = async (part: 'rooms' | 'people'): Promise<void> => {
+  showMore.value = false
+  showFamily.value = part
+  await family.refresh()
 }
 
 const openRooms = async (): Promise<void> => {
@@ -526,7 +584,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="monitor-page" @click="retryScreen">
+  <main class="monitor-page" @click.capture="noteOpener" @click="tapPage">
     <template v-if="!viewer.credentialReady.value">
       <div class="monitor-card">Loading secure access…</div>
     </template>
@@ -595,105 +653,104 @@ onBeforeUnmount(() => {
           </feComponentTransfer>
         </filter>
       </svg>
-      <TwoRooms
-        ref="twoRoomsView"
-        v-if="twoRooms.rooms.value"
-        :credential="viewer.credential.value"
-        :rooms="twoRooms.rooms.value"
-        :boost="viewer.listenBoost.value"
-        :native-audio="viewer.nativeAudio"
-        :background-sound="viewer.backgroundSound.value"
-        :picture-filter="nightView.filter.value"
-        :screen-may-sleep="screenMaySleep"
-        @replace="replaceRoom"
-        @single="seeOne"
-        @refused="twoRoomsRefused"
-      >
-        <button @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
-        <button :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
-        <button v-if="viewer.nativeAudio" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)">
-          Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
-        </button>
-      </TwoRooms>
-      <template v-else>
-      <video :ref="element => { video = element as HTMLVideoElement | null; viewer.setVideoElement(video) }" class="monitor-video" :class="{ 'monitor-video--stuck': pictureStuck }" :style="{ filter: nightView.filter.value }" autoplay playsinline muted />
-      <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay />
-
-      </template>
+      <div class="watch">
+      <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
+      <div ref="alerts" class="watch__alerts">
+        <template v-if="!twoRooms.rooms.value">
+          <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @blocked="value => { alarmBlocked = value }" />
+          <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
+          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" @tap="tapToListen" />
+          <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
+        </template>
+      </div>
+      <div ref="sheets" class="watch__rest">
+      <div class="watch__view" :class="{ 'watch__view--one': !twoRooms.rooms.value }">
+        <header class="watch__bar">
+          <NurserySwitcher
+            :credential="viewer.credential.value"
+            :current-id="twoRooms.rooms.value ? null : viewer.nurseryId.value"
+            :state="viewer.state.value"
+            :video-available="viewer.videoAvailable.value"
+            :live="statusLabel === 'Live'"
+            :unavailable="viewer.nurseryUnavailable.value"
+            :two="twoRooms.rooms.value ? 'shown' : canSeeTwo ? 'offered' : undefined"
+            @switch="room => twoRooms.rooms.value ? seeOne(room) : viewer.switchNursery(room)"
+            @two="seeTwo"
+          />
+          <button class="watch__more" aria-label="More" aria-haspopup="dialog" @click="showMore = true">
+            •••
+            <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
+          </button>
+        </header>
+        <TwoRooms
+          v-if="twoRooms.rooms.value"
+          ref="twoRoomsView"
+          :credential="viewer.credential.value"
+          :rooms="twoRooms.rooms.value"
+          :boost="viewer.listenBoost.value"
+          :native-audio="viewer.nativeAudio"
+          :background-sound="viewer.backgroundSound.value"
+          :picture-filter="nightView.filter.value"
+          :screen-may-sleep="screenMaySleep"
+          @replace="replaceRoom"
+          @single="seeOne"
+          @refused="twoRoomsRefused"
+        />
+        <template v-else>
+          <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay class="hidden" />
+          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : statusLabel" :tone="statusTone" :sound="soundButton" @sound="tapSound" />
+          <RoomPicture v-show="viewer.videoAvailable.value" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
+          <div v-if="!viewer.videoAvailable.value" class="watch__empty">
+            <div v-if="!viewer.nurseryUnavailable.value && !waitingReason" class="pulse-ring" />
+            <template v-if="waitingReason">
+              <p class="text-xl font-semibold text-amber-300" role="alert">{{ waitingReason.title }}</p>
+              <p>{{ waitingReason.detail }}</p>
+            </template>
+            <p v-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
+            <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary" @click="leaveFamily">Join a different family</button>
+            <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
+          </div>
+          <WatchNotices
+            class="watch__notices"
+            :in-app="viewer.nativeAudio"
+            :ring-setting="ringOffered"
+            :notifications="notifications"
+            :notifications-off="notificationsOff"
+            :local-network-off="localNetworkOff"
+            :background-sound="viewer.backgroundSound.value"
+            :not-listening-to="notListening ? viewer.nurseryName.value ?? 'the nursery' : undefined"
+            :listens-to-none="notListening"
+            :screen-may-sleep="screenMaySleep"
+            :no-ring-for="alarmOn || viewer.nativeAudio ? undefined : viewer.nurseryName.value ?? 'the nursery'"
+            :rooms="viewer.nurseryId.value ? [{ id: viewer.nurseryId.value, name: viewer.nurseryName.value ?? 'the nursery' }] : []"
+          />
+        </template>
+      </div>
 
       <p v-if="pairingError === CLAIM_BY_SCANNING" class="monitor-claim-notice" role="alert">
         {{ pairingError }} <button class="underline" @click="pairingError = null">Dismiss</button>
       </p>
 
-      <!-- Everything over the one picture, one under the other, so that no text covers another. What doesn't fit scrolls. -->
-      <div :class="{ 'monitor-view': !twoRooms.rooms.value }">
-        <header class="monitor-toolbar" :class="{ 'monitor-toolbar--over': twoRooms.rooms.value }">
-          <NuxtLink to="/" class="monitor-icon-button" aria-label="Back to RiseLight">‹</NuxtLink>
-          <span v-if="!twoRooms.rooms.value" class="rounded-full bg-black/55 px-3 py-1.5 text-sm capitalize">{{ statusLabel }}</span>
-          <span class="flex items-center gap-2">
-            <button class="rounded-full bg-black/55 px-3 py-1.5 text-sm" @click="askToLeave">Leave this family</button>
-            <button class="monitor-icon-button relative" aria-label="Family access" @click="toggleFamily">
-              •••
-              <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
-            </button>
-          </span>
-        </header>
-        <div v-if="!twoRooms.rooms.value" class="monitor-body">
-          <NurserySwitcher
-            :credential="viewer.credential.value"
-            :current-id="viewer.nurseryId.value"
-            :state="viewer.state.value"
-            :video-available="viewer.videoAvailable.value"
-            :picture="viewer.picture.value"
-            :unavailable="viewer.nurseryUnavailable.value"
-            :sound="sounding"
-            @switch="viewer.switchNursery"
-          />
-          <p v-if="justLinked && viewer.nurseryName.value" class="monitor-room monitor-room--linked" role="status">Linked to {{ viewer.nurseryName.value }}</p>
-          <p v-else-if="!viewer.severalNurseries.value && viewer.videoAvailable.value && viewer.nurseryName.value" class="monitor-room" data-testid="room-name">{{ viewer.nurseryName.value }}</p>
-          <p v-if="soundNotice" class="monitor-audio-notice" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
-          <div class="monitor-middle">
-            <div v-if="!viewer.videoAvailable.value" class="monitor-empty">
-              <div v-if="!viewer.nurseryUnavailable.value" class="pulse-ring" />
-              <p v-if="viewer.nurseryName.value && !viewer.nurseryRemoved.value && !waitingReason" class="mt-5 -mb-4 max-w-full truncate px-6 text-lg font-semibold">{{ viewer.nurseryName.value }}</p>
-              <template v-if="waitingReason">
-                <p class="mt-5 max-w-sm px-6 text-center text-xl font-semibold text-amber-300 break-words" role="alert">{{ waitingReason.title }}</p>
-                <p class="mt-2 max-w-sm px-6 text-center">{{ waitingReason.detail }}</p>
-              </template>
-              <p v-else class="mt-5 capitalize">{{ statusLabel }}</p>
-              <p v-if="viewer.error.value" class="max-w-sm px-6 text-center text-sm text-red-300 mt-2" role="alert">{{ viewer.error.value }}</p>
-              <button v-if="viewer.error.value === viewer.accessRemovedMessage" class="monitor-round-button monitor-round-button--primary mt-4" @click="leaveFamily">Join a different family</button>
-              <p v-if="leaveError && !confirmingLeave" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
-            </div>
-            <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" @tap="tapToListen" />
-          </div>
-          <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { heard = value }" @blocked="value => { alarmBlocked = value }" />
-          <LostSoundRing v-if="ringOffered" :in-app="viewer.nativeAudio" :notifications="notifications" />
-          <footer class="monitor-controls">
-            <p v-if="notificationsOffNotice" class="monitor-hint monitor-hint--warning" role="status">{{ notificationsOffNotice }}</p>
-            <p v-if="localNetworkOff" class="monitor-hint" role="status">{{ LOCAL_NETWORK_OFF }}</p>
-            <p v-if="viewer.nativeAudio" class="monitor-hint">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
-            <button class="monitor-round-button" :aria-pressed="viewer.muted.value" @click="viewer.setMuted(!viewer.muted.value)">
-              {{ viewer.muted.value ? 'Unmute' : 'Mute' }}
-            </button>
-            <button class="monitor-round-button" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))">Volume: {{ listenBoostLabel }}</button>
-            <button class="monitor-round-button" :aria-pressed="nightView.enabled.value" @click="nightView.cycle">Night view: {{ nightView.label.value }}</button>
-            <button
-              v-if="viewer.nativeAudio"
-              class="monitor-round-button"
-              :aria-pressed="viewer.backgroundSound.value"
-              @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"
-            >
-              Background sound: {{ viewer.backgroundSound.value ? 'On' : 'Off' }}
-            </button>
-            <p v-if="screenMaySleep" class="monitor-hint monitor-hint--warning" role="status">This phone may turn its screen off by itself. The room is watched only while this page is open on your screen.</p>
-            <button v-if="pictureStuck" class="monitor-round-button monitor-round-button--primary" @click="viewer.retryPicture">Restart picture</button>
-            <button v-if="viewer.nativeAudioStopped.value" class="monitor-round-button monitor-round-button--primary" @click="viewer.enableAudio">Listen</button>
-            <button v-if="canSeeTwo" class="monitor-round-button" @click="seeTwo">{{ roomCount > 2 ? 'See two rooms' : 'See both rooms' }}</button>
-            <button class="monitor-round-button" @click="video?.requestFullscreen?.()">Full screen</button>
-          </footer>
-        </div>
-      </div>
+      <WatchSheet v-if="showMore" title="More" @close="showMore = false">
+        <h3 class="more__heading">Picture and sound</h3>
+        <button class="more__row" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))"><span>Volume</span> <span>{{ listenBoostLabel }}</span></button>
+        <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
+        <template v-if="viewer.nativeAudio">
+          <button class="more__row" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"><span>Background sound</span> <span>{{ viewer.backgroundSound.value ? 'On' : 'Off' }}</span></button>
+          <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
+        </template>
+        <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>If the sound is lost</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
+        <button v-if="canFill" class="more__row" @click="fillScreen"><span>Full screen</span></button>
+        <h3 class="more__heading">Family</h3>
+        <template v-if="credentialRole === 'owner'">
+          <button class="more__row" @click="addNursery"><span>Add a nursery</span> <span>›</span></button>
+          <button class="more__row" @click="openFamily('rooms')"><span>Rooms</span> <span>›</span></button>
+        </template>
+        <button class="more__row" @click="openFamily('people')"><span>People and invitations</span> <span>{{ familyInvites.waitingCount.value ? `${familyInvites.waitingCount.value} waiting` : '' }} ›</span></button>
+        <h3 class="more__heading">This phone</h3>
+        <NuxtLink to="/" class="more__row"><span>Open the night light</span> <span>›</span></NuxtLink>
+        <button class="more__row more__row--leave" @click="askToLeave">Leave this family</button>
+      </WatchSheet>
 
       <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
         <div class="monitor-leave__text" tabindex="0">
@@ -729,15 +786,19 @@ onBeforeUnmount(() => {
 
       <aside v-if="showFamily" class="family-sheet">
         <div class="flex justify-between items-center mb-4">
-          <h2 class="text-lg font-semibold">Family access</h2>
-          <button @click="showFamily = false">Done</button>
+          <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
+          <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
-        <FamilyInvites @changed="family.refresh" />
-        <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
-        <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
-        <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
-        <NurseryManager v-if="credentialRole === 'owner'" :credential="viewer.credential.value" />
+        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" />
+        <template v-else>
+          <FamilyInvites @changed="family.refresh" />
+          <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
+          <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
+          <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
+        </template>
       </aside>
+      </div>
+      </div>
     </template>
   </main>
 </template>
@@ -748,50 +809,55 @@ onBeforeUnmount(() => {
 .monitor-input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-white outline-none focus:border-blue-400; }
 .scan-preview { @apply w-full rounded-xl bg-black aspect-square object-cover; }
 .night-view-filters { position: absolute; width: 0; height: 0; overflow: hidden; }
-.monitor-video { @apply absolute inset-0 w-full h-full object-contain bg-black; }
-.monitor-video--stuck { opacity: .45; }
-.monitor-empty { @apply relative z-[1] w-full flex flex-col items-center justify-center text-white/75; }
 .pulse-ring { @apply w-16 h-16 rounded-full border-4 border-blue-400/50; animation: monitor-pulse 1.8s ease-in-out infinite; }
-.monitor-view { @apply absolute inset-0 z-10 flex flex-col gap-2; padding-top: max(1rem, env(safe-area-inset-top)); }
-.monitor-body { @apply flex flex-1 min-h-0 flex-col items-center gap-2 overflow-y-auto px-4; padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
-/* Above the darkening of TapToListen. As high as its words, in the order of the page. */
-.monitor-toolbar { @apply relative z-[1]; }
-.monitor-body > :deep(*) { @apply relative z-[1] order-none; flex: none; }
-.monitor-body > .monitor-middle { @apply z-0 w-full flex flex-col items-center justify-center gap-3; flex: 1 0 auto; }
-/* In sight wherever the rest is scrolled to. */
-.monitor-body > :deep(.room-alarm) { @apply sticky z-[2]; top: 0; bottom: max(1rem, env(safe-area-inset-bottom)); }
-.monitor-middle > .tap-to-listen { @apply static bg-transparent px-0; }
-.monitor-middle > .tap-to-listen::before { content: ''; @apply fixed inset-0 -z-10 bg-black/55; }
-.monitor-toolbar { @apply shrink-0 flex items-center justify-between gap-2 px-4; }
-.monitor-toolbar.monitor-toolbar--over { @apply absolute left-0 right-0 z-10; top: max(1rem, env(safe-area-inset-top)); }
-.monitor-controls { @apply flex w-full flex-wrap items-center justify-center gap-3; }
-.monitor-hint { @apply order-first basis-full max-w-sm mx-auto rounded-xl bg-black/45 px-3 py-1.5 text-center text-xs text-white/80; }
-.monitor-hint--warning { @apply bg-amber-600/85 text-white; }
-.monitor-room { @apply max-w-[80vw] truncate rounded-full bg-black/55 px-4 py-1.5 text-sm font-semibold; }
-.monitor-room--linked { @apply bg-green-700; }
-.monitor-audio-notice { @apply max-w-md rounded-2xl bg-red-600/85 px-4 py-1.5 text-center text-sm; overflow-wrap: anywhere; }
-.monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 7.25rem); }
-.monitor-icon-button { @apply w-11 h-11 rounded-full bg-black/55 flex items-center justify-center text-xl; }
+.watch { @apply absolute inset-0 flex flex-col; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.watch__alerts { @apply relative z-10 flex shrink-0 flex-col items-center gap-1 overflow-y-auto px-2; max-height: 75%; }
+.watch__alerts:not(:empty) { @apply pt-1; }
+/* What is lost comes first, whatever else has to be said. */
+.watch__alerts > :deep(.tap-to-listen) { order: 1; }
+.watch__rest { @apply relative min-h-0 flex-1; container-type: size; }
+.watch__view { @apply absolute inset-0 flex flex-col gap-1 overflow-y-auto; padding-bottom: 0; }
+.watch__bar { @apply flex shrink-0 items-center justify-end gap-2 px-2 pt-1; }
+.watch__more { @apply relative flex h-[3.25rem] w-12 shrink-0 items-center justify-center rounded-2xl bg-white/10; }
+/* Its own shape, and smaller where the words need the room. */
+.watch__picture { aspect-ratio: var(--ratio); flex: 0 1 auto; min-height: 8rem; }
+.watch__picture--large { aspect-ratio: auto; flex: 1 1 8rem; }
+.watch__empty { @apply flex shrink-0 flex-col items-center justify-center gap-2 bg-black px-6 py-4 text-center text-white/85; min-height: 10rem; overflow-wrap: anywhere; }
+.watch__listen { @apply min-h-[3.5rem] w-full max-w-md rounded-2xl bg-amber-400 px-4 text-lg font-bold text-gray-900; }
+.monitor-audio-notice { @apply w-full max-w-md rounded-xl bg-red-600 px-4 py-1.5 text-center text-sm font-semibold; overflow-wrap: anywhere; }
+/* The alarm above it says so already, with the time. */
+:deep(.room-alarm) ~ .monitor-audio-notice--same { display: none; }
+.more__heading { @apply mt-2 text-xs font-semibold text-white/65; }
+.more__row { @apply flex min-h-[2.75rem] w-full shrink-0 items-center justify-between gap-3 rounded-xl bg-white/10 px-4 py-1.5 text-left; }
+.more__row span + span { @apply shrink-0 text-white/65; }
+.more__row--leave { @apply text-red-300; }
+.more__note { @apply px-1 text-xs text-white/65; }
+.monitor-claim-notice { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 text-sm shadow-2xl; top: 4rem; }
 .monitor-badge { @apply absolute -top-1 -right-1 min-w-[1.25rem] h-5 px-1 rounded-full bg-blue-600 text-xs font-semibold flex items-center justify-center; }
 .monitor-round-button { @apply min-w-[5.5rem] h-12 rounded-full bg-black/65 px-4 text-sm; }
 .monitor-round-button--primary { @apply bg-blue-600; }
-.monitor-round-button[aria-pressed='true'] { @apply bg-white/25; }
-.monitor-leave { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 shadow-2xl; top: calc(max(1rem, env(safe-area-inset-top)) + 3.5rem); }
+.monitor-leave { @apply absolute z-20 left-4 right-4 mx-auto max-w-sm rounded-2xl bg-[#111827] p-4 shadow-2xl; top: 4rem; }
 /* Many long room names scroll; the buttons under them always stay on screen. */
-.monitor-leave { @apply flex flex-col; max-height: calc(100% - 3.5rem - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom))); }
+.monitor-leave { @apply flex flex-col; max-height: calc(100% - 4rem - max(1rem, env(safe-area-inset-bottom))); }
 .monitor-leave > * { flex-shrink: 0; }
 .monitor-leave > .monitor-leave__text { @apply min-h-0 overflow-y-auto; flex-shrink: 1; }
-.family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-top: max(1.25rem, env(safe-area-inset-top)); }
+.family-sheet { @apply absolute z-20 right-0 top-0 bottom-0 w-full max-w-sm bg-[#111827] p-5 overflow-y-auto shadow-2xl; padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
 @keyframes monitor-pulse { 0%, 100% { transform: scale(.85); opacity: .45; } 50% { transform: scale(1.1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse-ring { animation: none; } }
-/* A phone on its side: room for the words first. */
+/* A phone on its side: one picture on the left, and everything about it on the right. */
 @media (orientation: landscape) and (max-height: 500px) {
-  .monitor-view { @apply gap-1; padding-top: max(.5rem, env(safe-area-inset-top)); }
-  .monitor-body { @apply gap-1; padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); padding-bottom: max(.5rem, env(safe-area-inset-bottom)); }
-  .monitor-toolbar { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
-  .monitor-body > :deep(.room-alarm), .monitor-body > :deep(.room-alarm__note), .monitor-body > :deep(.room-alarm__back), .monitor-hint { @apply max-w-2xl py-1; }
-  .monitor-empty > p { @apply mb-0 mt-0.5 max-w-2xl px-0 text-sm; }
-  .monitor-controls { @apply gap-2; }
+  .watch__view--one { @apply grid gap-x-2; grid-template: 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) min(18rem, 45%); }
+  .watch__view--one > .watch__picture, .watch__view--one > .watch__empty { @apply sticky top-0; grid-area: picture; aspect-ratio: auto; height: 100cqh; min-height: 0; }
+  .watch__view--one > .watch__bar { grid-area: bar; }
+  .watch__view--one > .watch__strip { grid-area: strip; }
+  .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
+  /* Several notices would stack higher than the screen beside the picture, so they go under it, side by side. */
+  .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) { grid-template: 'picture bar' auto 'picture strip' 1fr 'notices notices' auto / minmax(0, 1fr) min(18rem, 45%); }
+  .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__picture, .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__empty { height: auto; contain: size; }
+  /* Each across the whole screen, except two rooms' own, which stand side by side as the rooms do. */
+  .watch__alerts { @apply flex-row flex-wrap items-stretch justify-center; }
+  .watch__alerts > :deep(*) { flex: 1 1 100%; }
+  .watch__alerts > :deep(.room-tile__alert) { flex: 1 1 40%; }
   .pulse-ring { @apply hidden; }
 }
 </style>

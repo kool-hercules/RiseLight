@@ -24,7 +24,7 @@ const family = (...nurseries: NurseryList['nurseries']): NurseryList => ({ famil
 
 const mountSwitcher = async (props = {}) => {
   const wrapper = mount(NurserySwitcher, {
-    props: { credential, currentId: 'maya', state: 'connected' as const, videoAvailable: true, unavailable: false, ...props }
+    props: { credential, currentId: 'maya', state: 'connected' as const, videoAvailable: true, live: true, unavailable: false, ...props }
   })
   await flushPromises()
   return wrapper
@@ -47,10 +47,10 @@ describe('nursery switcher', () => {
     expect((await mountSwitcher()).find('button').exists()).toBe(false)
   })
 
-  it('marks the live room, warns about a camera that is off, and switches on tap', async () => {
+  it('marks the room on screen, says which other one is off, and switches on tap', async () => {
     const wrapper = await mountSwitcher()
     const [first, second] = wrapper.findAll('button')
-    expect(first.text()).toMatch(/Maya\s*Live/)
+    expect(first.text()).toBe('Maya')
     expect(first.attributes('aria-pressed')).toBe('true')
     expect(second.text()).toMatch(/Leo\s*Off/)
     expect(second.attributes('aria-pressed')).toBe('false')
@@ -58,35 +58,15 @@ describe('nursery switcher', () => {
     expect(wrapper.emitted('switch')).toEqual([[{ id: 'leo', displayName: 'Leo' }]])
   })
 
-  it('never says Live before the room is', async () => {
-    expect((await mountSwitcher({ state: 'connecting', videoAvailable: false })).text()).toContain('Connecting')
-    expect((await mountSwitcher({ videoAvailable: false })).text()).toContain('No picture yet')
-    expect((await mountSwitcher({ state: 'reconnecting' })).text()).not.toContain('Live')
-    const silent = await mountSwitcher({ picture: 'moving', sound: 'unknown' })
-    expect(silent.text()).toContain('Sound not checked')
-    expect(silent.text()).not.toContain('Live')
-    expect(silent.find('.nursery-switcher__dot--live').exists()).toBe(false)
-    expect((await mountSwitcher({ picture: 'moving', sound: 'none' })).text()).toMatch(/Maya\s*No sound/)
-    expect((await mountSwitcher({ picture: 'moving', sound: 'silent' })).text()).toContain('Microphone is silent')
-  })
-
-  it('misses no sound from an iPad that is out of LiveKit on purpose, unless it was heard here before', async () => {
-    const [none, waiting] = [{ videoAvailable: false, picture: 'none', sound: 'none' } as const, /Maya\s*No picture yet/]
-    for (const away of [{ asleep: true }, { returning: true }]) {
-      useNurseries().forget()
-      api.getNurseries.mockResolvedValue(family({ ...maya, ...away }, leo))
-      const wrapper = await mountSwitcher(none)
-      expect(wrapper.text()).toMatch(waiting)
-      await wrapper.setProps({ videoAvailable: true, picture: 'moving' })
-      expect(wrapper.text()).toMatch(/Maya\s*No sound/)
-      await wrapper.setProps({ sound: 'live' })
-      await wrapper.setProps(none)
-      expect(wrapper.text()).toMatch(/Maya\s*No sound/)
-    }
-    // One that never left LiveKit: as before.
-    useNurseries().forget()
-    api.getNurseries.mockResolvedValue(family({ ...maya, arriving: true } as typeof maya, leo))
-    expect((await mountSwitcher(none)).text()).toMatch(/Maya\s*No sound/)
+  it('has a tab for both rooms only where that is possible, and marks it instead of a room', async () => {
+    expect((await mountSwitcher()).findAll('button')).toHaveLength(2)
+    const offered = await mountSwitcher({ two: 'offered' })
+    await offered.findAll('button')[2].trigger('click')
+    expect(offered.emitted('two')).toHaveLength(1)
+    const shown = await mountSwitcher({ two: 'shown', currentId: null })
+    expect(shown.findAll('button').map(tab => tab.attributes('aria-pressed'))).toEqual(['false', 'false', 'true'])
+    await shown.findAll('button')[2].trigger('click')
+    expect(shown.emitted('two')).toBeUndefined()
   })
 
   it('checks which cameras are on again when the room changes, so "Camera off" is not left over', async () => {

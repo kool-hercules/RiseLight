@@ -26,15 +26,14 @@ test('shows two rooms, each connecting by itself, and still does after a reload'
   await page.getByRole('button', { name: 'See both rooms' }).click()
   await expect(room(page, 'Maya')).toContainText('Reconnecting')
   await expect(room(page, 'Leo')).toContainText('Reconnecting')
-  expect(asked).toEqual(expect.arrayContaining([maya.id, leo.id]))
-  await expect(page.getByText('No sound from Maya or Leo right now')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Both', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(() => asked).toEqual(expect.arrayContaining([maya.id, leo.id]))
+  await expect(page.getByText('No sound from Maya or Leo right now')).toBeAttached()
+  await expect(page.getByRole('button', { name: 'See both rooms' })).toHaveAttribute('aria-pressed', 'true')
 
   await page.reload()
   await expect(room(page, 'Leo')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Leo', exact: true }).click()
-  await page.getByRole('button', { name: 'One room' }).click()
+  await page.getByRole('group', { name: 'Nursery' }).getByRole('button', { name: /Leo/ }).click()
   await expect(room(page, 'Maya')).toHaveCount(0)
   await expect(page.getByRole('group', { name: 'Nursery' }).getByRole('button', { name: /Leo/ })).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(() => asked.at(-1)).toBe(leo.id)
@@ -44,6 +43,7 @@ test('changes nothing for a family with one nursery', async ({ page }) => {
   const listed = page.waitForResponse('**/nurseries')
   await watch(page, [maya])
   await listed
-  await expect(page.getByRole('button', { name: 'Full screen' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Nursery' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^See (both|two) rooms$/ })).toHaveCount(0)
 })

@@ -1,0 +1,104 @@
+import { computed, reactive, ref } from 'vue'
+import type { useMonitorViewer as RealViewer, MonitorViewerOptions } from '../../composables/useMonitorViewer'
+import { readListenBoost, type ListenBoost } from '../../utils/listenBoost'
+import { useMonitorCredential } from '../../composables/useMonitorCredential'
+
+// Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
+// browser can show the real watching page in every state without a camera, a
+// server or a network. Everything after it is the real code: whether sound
+// arrives, when it counts as lost, the ring and all that the page says.
+
+/** What a test decides about one room. */
+export interface Facts {
+  state: string
+  error: string | null
+  picture: 'moving' | 'frozen' | 'missing' | 'waiting' | 'unchecked' | 'none'
+  /** Sound keeps arriving. */
+  arriving: boolean
+  /** The browser holds the sound back until a tap. */
+  blocked: boolean
+  capture: string | null
+  gone: boolean
+}
+const names: Record<string, string> = {}
+const rooms = reactive<Record<string, Facts>>({})
+export const room = (id: string): Facts => {
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, capture: null, gone: false }
+  return rooms[id]!
+}
+
+const cot = (upright: boolean): MediaStream => {
+  const canvas = document.createElement('canvas')
+  ;[canvas.width, canvas.height] = upright ? [720, 1280] : [1280, 720]
+  const draw = canvas.getContext('2d')!
+  const paint = (): void => {
+    draw.fillStyle = '#3b4252'
+    draw.fillRect(0, 0, canvas.width, canvas.height)
+    draw.translate(canvas.width / 2, canvas.height / 2)
+    draw.fillStyle = '#d8dee9'
+    draw.beginPath(); draw.ellipse(-60, 60, 190, 60, 0, 0, 7); draw.fill()
+    draw.fillStyle = '#eceff4'
+    draw.beginPath(); draw.arc(150, 40, 55, 0, 7); draw.fill()
+    draw.fillStyle = '#8f9bb3'
+    for (let x = -330; x <= 330; x += 66) draw.fillRect(x - 6, -130, 12, 300)
+    draw.fillRect(-340, -140, 680, 14); draw.fillRect(-340, 160, 680, 14)
+    draw.setTransform(1, 0, 0, 1, 0, 0)
+  }
+  paint()
+  const stream = canvas.captureStream()
+  // Only until every browser has a frame to show. A test runs minutes of its clock
+  // at once, and painting through them takes a slow computer longer than the test may.
+  let left = 10
+  const again = setInterval(() => { paint(); if (!--left) clearInterval(again) }, 200)
+  return stream
+}
+
+export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): ReturnType<typeof RealViewer> => {
+  const credentials = useMonitorCredential()
+  const list = (window as unknown as { family: { id: string; displayName: string }[] }).family
+  for (const { id, displayName } of list) names[id] = displayName
+  const id = ref(nursery?.id ?? list[0]!.id)
+  const facts = computed(() => room(id.value))
+  const on = ref(false)
+  const muted = ref(false)
+  const boost = ref<ListenBoost>(readListenBoost())
+  const state = computed(() => on.value ? facts.value.state : 'disabled')
+  const seen = computed(() => state.value === 'connected' && facts.value.picture !== 'none')
+  let bytes = 0
+  const viewer = {
+    credential: credentials.credential, credentialReady: credentials.ready, loadCredential: credentials.load, saveCredential: credentials.save,
+    state, muted, listenBoost: boost,
+    error: computed(() => facts.value.error),
+    nurseryId: id,
+    nurseryName: computed(() => names[id.value] ?? null),
+    severalNurseries: ref(list.length > 1),
+    nurseryUnavailable: computed(() => facts.value.gone),
+    nurseryRemoved: computed(() => facts.value.gone),
+    nurseryCapture: computed(() => facts.value.capture),
+    videoAvailable: seen,
+    picture: computed(() => seen.value ? facts.value.picture : 'none'),
+    soundAvailable: computed(() => state.value === 'connected' && facts.value.picture !== 'none'),
+    audioBlocked: computed(() => facts.value.blocked),
+    homeStreaming: ref(false),
+    nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
+    accessRemovedMessage: 'This device no longer has access to the monitor',
+    connect: async () => { on.value = true },
+    disconnect: () => { on.value = false },
+    leave: async () => { on.value = false },
+    switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = false; on.value = true },
+    setMuted: (value: boolean) => { muted.value = value },
+    setListenBoost: (next: ListenBoost) => { boost.value = next },
+    setAudioElement: () => undefined,
+    setVideoElement: (element: HTMLVideoElement | null) => {
+      if (!element || element.srcObject) return
+      element.srcObject = cot(location.search.includes('upright'))
+      void element.play().catch(() => undefined)
+    },
+    resumePicture: () => undefined,
+    retryPicture: () => { facts.value.picture = 'moving' },
+    enableAudio: async () => { facts.value.blocked = false },
+    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1 })
+  }
+  return viewer as unknown as ReturnType<typeof RealViewer>
+}
+Object.assign(window, { room })

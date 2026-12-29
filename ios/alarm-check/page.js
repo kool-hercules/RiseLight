@@ -17,20 +17,27 @@ if (!localStorage.getItem('riselight-monitor-two-rooms-v1')) {
 history.replaceState(null, '', 'START')
 const goTo = path => window.useNuxtApp?.().$router?.push(path) ?? setTimeout(goTo, 100, path)
 const text = (parent, selector) => parent.querySelector(selector)?.innerText.trim() ?? null
+// Warnings of lost sound stand together at the top of the page.
+const alertOf = name => [...document.querySelectorAll('[data-testid=room-alert]')].map(alert => alert.innerText.trim()).find(said => said.includes(name)) ?? null
+const press = name => [...document.querySelectorAll('button')].find(button => button.innerText.trim() === name || button.ariaLabel === name)?.click()
 setInterval(async () => {
   await post('/page', {
     path: location.pathname,
     summary: text(document, '.two-rooms__summary') ?? '',
     rooms: [...document.querySelectorAll('.room-tile')].map(tile => ({
-      name: text(tile, '.room-tile__name'), status: text(tile, '.room-tile__status'), sound: text(tile, '.room-tile__sound'), alert: text(tile, '[role=alert]')
+      name: text(tile, '.room-strip__name'), status: text(tile, '.room-strip__status'), sound: text(tile, '.room-strip__label'), alert: alertOf(text(tile, '.room-strip__name')) ?? text(tile, '[role=alert]')
     })),
-    ring: document.querySelector('.lost-ring [role=switch]')?.ariaChecked ?? null,
+    offersTwo: document.querySelector('.nursery-switcher__two')?.ariaPressed === 'false',
+    ring: { Rings: 'true', Ring: 'false' }[text(document, '[data-testid=ring-line]')?.split(' ')[0]] ?? null,
     nobody: text(document, '[data-testid=alerts-nobody]'),
     text: document.body?.innerText.slice(0, 1200) ?? ''
   })
   for (const { method, options } of await post('/commands', {})) {
     if (method === 'failKeychain') keychainFails = options
-    else if (method === 'ring') document.querySelector('.lost-ring [role=switch]')?.click()
+    else if (method === 'ring') {
+      document.querySelector('[data-testid=ring-line]')?.click()
+      setTimeout(() => { document.querySelector('[role=dialog] [role=switch]')?.click(); press('Done') }, 200)
+    }
     else if (method === 'forget') localStorage.removeItem('riselight-lost-sound-ring-v1')
     else if (method === 'open') goTo(options)
     else if (method === 'link') Object.assign(document.createElement('a'), { href: options }).click()
@@ -45,7 +52,7 @@ setInterval(async () => {
         frame.remove()
       }, 3000)
     }
-    else if (method === 'tap') [...document.querySelectorAll('button')].find(button => button.innerText.trim() === options)?.click()
+    else if (method === 'tap') press(options)
     else await native.call(Capacitor, 'MonitorAudio', method, options)
   }
 }, 500)

@@ -161,7 +161,11 @@ describe('two rooms with real viewers', () => {
   }
   type Page = Awaited<ReturnType<typeof openPage>>
   const press = async (page: Page, label: string) => {
-    await page.findAll('button').find(button => button.text() === label)!.trigger('click')
+    await page.findAll('button').find(button => button.text() === label || button.attributes('aria-label') === label)!.trigger('click')
+    await pass(100)
+  }
+  const mute = async (page: Page, name: string) => {
+    await tile(page, name).get('.room-strip__sound').trigger('click')
     await pass(100)
   }
   const openTwo = async () => {
@@ -171,7 +175,9 @@ describe('two rooms with real viewers', () => {
     return page
   }
   const tile = (page: Page, name: string) => page.get(`section[aria-label="${name}"]`)
-  const status = (page: Page, name: string) => tile(page, name).get('.room-tile__status').text()
+  /** What is said about its lost sound, at the top of the page. */
+  const alertOf = (page: Page, name: string) => page.findAll('[data-testid=room-alert]').find(alert => alert.text().includes(name))
+  const status = (page: Page, name: string) => tile(page, name).get('.room-strip__status').text()
 
   /** The room's picture and sound arrive, in its tile or the single view. `video.frames` is what the element has shown. */
   const arrive = async (page: Page, name: string, place: { get: Page['get'] } = tile(page, name), browser: Partial<HTMLVideoElement> = {}) => {
@@ -199,7 +205,7 @@ describe('two rooms with real viewers', () => {
     for (const room of rooms()) expect(room.options).toEqual({ adaptiveStream: { pixelDensity: 1 } })
     const { element, video } = await arrive(page, 'Leo')
     expect(video.attach).toHaveBeenCalledWith(element)
-    await press(page, 'One room')
+    await press(page, 'Maya')
     expect(rooms()).toHaveLength(1)
   })
 
@@ -208,11 +214,11 @@ describe('two rooms with real viewers', () => {
     await arrive(page, 'Maya')
     await arrive(page, 'Leo')
     await flushPromises()
-    expect(tile(page, 'Maya').get('.room-tile__sound').text()).toBe('Tap to hear')
-    expect(page.get('[data-testid=tap-to-listen]').text()).toContain('No sound yet. Tap to listen')
+    expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Tap to hear')
+    expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to listen to both rooms')
     // An audio context that isn't running measures nothing, whatever it returns.
     await pass(15_000)
-    expect(status(page, 'Maya')).toBe('No sound yet')
+    expect(status(page, 'Maya')).toBe('Picture only, no sound yet')
     BlockedContext.last.allow()
     await pass(1_500)
     expect(status(page, 'Maya')).toBe('Live')
@@ -239,7 +245,7 @@ describe('two rooms with real viewers', () => {
     video.paused = true
     await pass(1_500)
     expect(status(page, 'Maya')).toBe('Picture frozen')
-    await tile(page, 'Maya').get('.room-tile__retry').trigger('click')
+    await tile(page, 'Maya').get('.room-picture__retry').trigger('click')
     expect(element.play).toHaveBeenCalled()
     await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
@@ -254,20 +260,20 @@ describe('two rooms with real viewers', () => {
     say('maya', 'blocked')
     await pass(100)
     expect(status(page, 'Maya')).toBe('Needs camera permission')
-    expect(tile(page, 'Maya').get('.room-tile__reason').text()).toContain('Maya needs camera permission')
+    expect(tile(page, 'Maya').get('.room-tile__words').text()).toContain('Maya needs camera permission')
     expect(status(page, 'Leo')).toBe('Live')
-    expect(tile(page, 'Leo').find('.room-tile__reason').exists()).toBe(false)
+    expect(tile(page, 'Leo').find('.room-tile__words').exists()).toBe(false)
     say('maya', 'failed')
     await pass(100)
     expect(status(page, 'Maya')).toBe('Camera or microphone failed')
     // The warning about lost sound is its own, and still comes.
     for (let second = 0; second < 32; second += 3) { say('maya', 'failed'); await pass(3_000) }
-    expect(tile(page, 'Maya').get('.room-tile__warning').text()).toContain('Maya: nothing heard since')
+    expect(alertOf(page, 'Maya')!.text()).toContain('Nothing heard from Maya since')
     await arrive(page, 'Maya')
     say('maya', 'ready')
     await pass(3_000)
     expect(status(page, 'Maya')).toBe('Live')
-    expect(tile(page, 'Maya').find('.room-tile__reason').exists()).toBe(false)
+    expect(tile(page, 'Maya').find('.room-tile__words').exists()).toBe(false)
   })
 
   it('forgets what a nursery said once it leaves or goes quiet, and ignores a room that was left', async () => {
@@ -282,7 +288,7 @@ describe('two rooms with real viewers', () => {
     say()
     await pass(11_000)
     expect(status(page, 'Maya')).toBe('Waiting for the iPad')
-    await press(page, 'One room')
+    await press(page, 'Maya')
     say()
     await pass(100)
     expect(page.text()).not.toContain('needs camera permission')
@@ -293,7 +299,7 @@ describe('two rooms with real viewers', () => {
     api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: [{ ...maya, online: false, lastSeenAt }, { ...leo, online: true }] }))
     const page = await openTwo()
     expect(status(page, 'Maya')).toBe('Off · last seen 5 min ago')
-    expect(tile(page, 'Maya').get('.room-tile__reason').text()).toContain('Last seen 5 min ago')
+    expect(tile(page, 'Maya').get('.room-tile__words').text()).toContain('Last seen 5 min ago')
     api.list.mockRejectedValue(new Error('no network'))
     await pass(61_000)
     expect(status(page, 'Maya')).not.toContain('Off')
@@ -305,8 +311,8 @@ describe('two rooms with real viewers', () => {
     api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: [{ ...maya, displayName: 'Zoe', online: true }, { ...leo, online: true }] }))
     roomOf('maya').emit('metadata', JSON.stringify({ displayName: 'Zoe' }))
     await pass(100)
-    expect(page.findAll('.room-tile__name').map(name => name.text())).toEqual(['Zoe', 'Leo'])
-    expect(page.get('.two-rooms__sound').text()).toContain('Zoe')
+    expect(page.findAll('.room-strip__name').map(name => name.text())).toEqual(['Zoe', 'Leo'])
+    expect(page.get('.nursery-switcher').text()).toContain('Zoe')
   })
 
   it('a removed room leaves the single view\'s own choice alone', async () => {
@@ -455,21 +461,21 @@ describe('two rooms with real viewers', () => {
       native.emit(about('leo', lost))
       await pass(100)
       expect(status(page, 'Leo')).toBe('No sound arriving')
-      expect(tile(page, 'Leo').get('[role=alert]').text()).toMatch(/^Leo: no sound since .*3:07/)
+      expect(alertOf(page, 'Leo')!.text()).toMatch(/^No sound from Leo since .*3:07/)
       expect(status(page, 'Maya')).toBe('Live')
-      expect(tile(page, 'Maya').find('[role=alert]').exists()).toBe(false)
+      expect(alertOf(page, 'Maya')).toBeUndefined()
       expect(summary(page)).toBe('No sound from Leo. Hearing Maya')
       // Good news about one is no news about the other.
       native.emit(about('maya'))
       await pass(100)
-      expect(tile(page, 'Leo').find('[role=alert]').exists()).toBe(true)
+      expect(alertOf(page, 'Leo')).toBeDefined()
       native.emit(about('leo', { heard: false, microphoneSilent: true }))
       await pass(100)
       expect(status(page, 'Leo')).toBe('Microphone is silent')
       native.emit(about('leo'))
       await pass(100)
       expect(status(page, 'Leo')).toBe('Live')
-      expect(tile(page, 'Leo').find('[role=alert]').exists()).toBe(false)
+      expect(alertOf(page, 'Leo')).toBeUndefined()
     })
 
     describe('a room that sends only sound', () => {
@@ -482,12 +488,12 @@ describe('two rooms with real viewers', () => {
         await pass(1_500)
         const maya = tile(page, 'Maya')
         expect(status(page, 'Maya')).toBe(label)
-        expect(maya.get('.room-tile__sound').text()).toBe('Sound on')
-        expect(maya.get('.room-tile__reason').text()).toContain(`${reason}, but its microphone is`)
-        expect(maya.find('[role=alert]').exists()).toBe(false)
+        expect(maya.get('.room-strip__label').text()).toBe('Sound on')
+        expect(maya.get('.room-tile__words').text()).toContain(`${reason}, but its microphone is`)
+        expect(alertOf(page, 'Maya')).toBeUndefined()
         expect(summary(page)).toBe('Hearing Maya and Leo')
         expect(status(page, 'Leo')).toBe('Live')
-        const words = () => maya.get('.room-tile__reason').text()
+        const words = () => maya.get('.room-tile__words').text()
         const silent = { nurseryPresent: false, heard: false }
         // A short gap changes nothing; a longer one does, well before the alarm.
         native.emit(about('maya', silent))
@@ -504,7 +510,7 @@ describe('two rooms with real viewers', () => {
         native.emit(about('maya', silent))
         says('maya', capture)
         await pass(6_000)
-        expect(maya.find('[role=alert]').exists()).toBe(false)
+        expect(alertOf(page, 'Maya')).toBeUndefined()
         expect(words()).toContain(`${reason}, and no sound arrives either`)
         native.emit(about('maya'))
         await pass(100)
@@ -514,8 +520,8 @@ describe('two rooms with real viewers', () => {
         // Moments of sound don't end the alarm, nor what is said about it.
         native.emit(about('maya', { ...lost, nurseryPresent: true, heard: true }))
         await pass(100)
-        expect(maya.get('[role=alert]').text()).toContain('Maya: no sound')
-        expect(maya.get('.room-tile__reason').text()).toContain(`${reason}, and no sound arrives either`)
+        expect(alertOf(page, 'Maya')!.text()).toContain('No sound from Maya')
+        expect(maya.get('.room-tile__words').text()).toContain(`${reason}, and no sound arrives either`)
       })
 
       it('says so on its own too', async () => {
@@ -542,22 +548,22 @@ describe('two rooms with real viewers', () => {
 
     it('mutes one room only, and an older report does not undo it', async () => {
       const page = await openBoth()
-      await press(page, 'Leo')
+      await mute(page, 'Maya')
       expect(native.setMuted).toHaveBeenLastCalledWith({ muted: true, nurseryId: 'maya' })
       expect(native.setMuted).not.toHaveBeenCalledWith({ muted: true, nurseryId: 'leo' })
       native.emit(about('maya', { muted: false }))
       await pass(100)
-      expect(tile(page, 'Maya').get('.room-tile__sound').text()).toBe('Muted')
+      expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Muted')
       // Not heard by choice, but still watched.
       native.emit(about('maya', { muted: true, ...lost }))
       await pass(100)
-      expect(tile(page, 'Maya').get('[role=alert]').text()).toContain('Maya: no sound')
+      expect(alertOf(page, 'Maya')!.text()).toContain('No sound from Maya')
     })
 
     it('stops only the room that leaves, and goes back to one on its own', async () => {
       const page = await openBoth()
       native.stop.mockClear()
-      await press(page, 'One room')
+      await press(page, 'Maya')
       expect(native.stop.mock.calls).toEqual([[{ nurseryId: 'maya' }], [{ nurseryId: 'leo' }]])
       const last = starts().at(-1)!
       expect(last).toMatchObject({ nurseryId: 'maya', muted: false })
@@ -577,6 +583,7 @@ describe('two rooms with real viewers', () => {
 
     describe('leaving the family', () => {
       const leave = async (page: Page) => {
+        await press(page, 'More')
         await press(page, 'Leave this family')
         await press(page, 'Leave')
       }
@@ -589,13 +596,13 @@ describe('two rooms with real viewers', () => {
 
       it('that fails starts both rooms again, as they were', async () => {
         const page = await openBoth()
-        await press(page, 'Leo')
+        await mute(page, 'Maya')
         let fail = (_: Error): void => undefined
         clearCredential.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
         native.start.mockClear()
         await leave(page)
         // Nothing listens while the phone is still trying.
-        for (const name of ['Maya', 'Leo']) expect(tile(page, name).get('[role=alert]').text()).toBe(`${name}: not listening`)
+        for (const name of ['Maya', 'Leo']) expect(alertOf(page, name)!.text()).toBe(`${name}: not listening`)
         expect(starts()).toEqual([])
         fail(new Error('keychain busy'))
         await pass(500)
@@ -604,7 +611,7 @@ describe('two rooms with real viewers', () => {
           expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }),
           expect.objectContaining({ nurseryId: 'leo', alongside: true, muted: false })
         ])
-        for (const name of ['Maya', 'Leo']) expect(tile(page, name).find('[role=alert]').exists()).toBe(false)
+        for (const name of ['Maya', 'Leo']) expect(alertOf(page, name)).toBeUndefined()
         expect(summary(page)).toBe('Hearing Leo only')
       })
 
@@ -648,21 +655,21 @@ describe('two rooms with real viewers', () => {
 
     it('says so when nothing listens to a room, even one that is muted, and a tap starts it', async () => {
       const page = await openBoth()
-      await press(page, 'Leo')
+      await mute(page, 'Maya')
       native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
       await pass(100)
-      expect(tile(page, 'Maya').get('[role=alert]').text()).toBe('Maya: not listening')
+      expect(alertOf(page, 'Maya')!.text()).toBe('Maya: not listening')
       // Leo is still watched: nothing may cover the pictures.
       expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
       native.start.mockClear()
       await page.get('.two-rooms__unblock').trigger('click')
       await pass(100)
       expect(starts()).toContainEqual(expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }))
-      expect(tile(page, 'Maya').find('[role=alert]').exists()).toBe(false)
+      expect(alertOf(page, 'Maya')).toBeUndefined()
     })
 
     describe('of a family that streams over the home Wi-Fi', () => {
-      const browserAlarm = /alarm can't sound|Stop .*alarm|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      const browserAlarm = /alarm can[’']t (sound|ring)|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
       beforeEach(() => {
         localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
         api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>
@@ -678,7 +685,7 @@ describe('two rooms with real viewers', () => {
           await pass(5_000)
           expect(page.text()).not.toMatch(browserAlarm)
         }
-        expect(page.text()).toMatch(open === openTwo ? /Maya: no sound since/ : /audio lost/i)
+        expect(page.text()).toMatch(open === openTwo ? /No sound from Maya since/ : /audio lost/i)
         for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id) : native.playing)
         await pass(5_000)
         expect(page.text()).not.toMatch(browserAlarm)
@@ -709,7 +716,7 @@ describe('two rooms with real viewers', () => {
         const page = await openTwo()
         native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
         await pass(100)
-        expect(tile(page, 'Maya').get('[role=alert]').text()).toBe('Maya: not listening')
+        expect(alertOf(page, 'Maya')!.text()).toBe('Maya: not listening')
       })
 
       it.each([['one room', openPage], ['two rooms', openTwo]])('which a browser does itself, with %s', async (_, open) => {
@@ -729,6 +736,7 @@ describe('two rooms with real viewers', () => {
       for (const id of ['maya', 'leo']) native.emit(about(id, { lostSoundRing: false }))
       await pass(100)
       expect(page.text()).not.toContain('its own alarm')
+      await page.get('[data-testid=ring-line]').trigger('click')
       expect(page.findAll('[role=switch]')).toHaveLength(1)
       expect(page.text()).not.toContain('can’t notify you')
       for (const id of ['maya', 'leo']) native.emit(about(id, { lostSoundRing: false, notificationsAllowed: false, notifications: 'off' }))
@@ -739,9 +747,10 @@ describe('two rooms with real viewers', () => {
 
     it('says what Background sound does for both, and when notifications are off', async () => {
       const page = await openBoth()
-      expect(page.text()).toContain('Both rooms keep playing, each with its own alarm')
+      expect(page.text()).toContain('Keeps playing, with its alarm, when you leave the app')
       expect(page.text()).not.toContain('only while this page is open')
-      await press(page, 'Background sound: On')
+      await press(page, 'More')
+      await press(page, 'Background sound On')
       expect(native.setBackgroundAudio).toHaveBeenLastCalledWith({ enabled: false })
       expect(page.text()).toContain('only while RiseLight is open')
       native.emit(about('leo', { notificationsAllowed: false }))
@@ -757,7 +766,7 @@ describe('two rooms with real viewers', () => {
   })
 
   describe('the single view\'s picture', () => {
-    const header = (page: Page) => page.get('main .monitor-toolbar').text()
+    const header = (page: Page) => page.get('.room-strip').text()
     const hide = (hidden: boolean) => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' })
       document.dispatchEvent(new Event('visibilitychange'))
@@ -773,9 +782,8 @@ describe('two rooms with real viewers', () => {
       video.moving = false
       await pass(7_000)
       expect(header(page)).toContain('Picture frozen')
-      expect(page.get('.nursery-switcher [aria-pressed=true]').text()).toContain('Picture frozen')
       video.moving = true
-      await page.findAll('button').find(button => button.text() === 'Restart picture')!.trigger('click')
+      await page.get('.room-picture__retry').trigger('click')
       await pass(3_500)
       expect(header(page)).toContain('Live')
     })
@@ -806,8 +814,7 @@ describe('two rooms with real viewers', () => {
         expect(header(page)).not.toMatch(/Live|frozen|No picture/)
       }
       expect(header(page)).toContain('picture not checked')
-      expect(page.get('.nursery-switcher [aria-pressed=true]').text()).toContain('Picture not checked')
-      expect(page.find('.nursery-switcher__dot--live').exists()).toBe(false)
+      expect(page.find('.room-strip__dot--good').exists()).toBe(false)
     })
 
     it('counts frames by callback where the total stays at zero', async () => {
@@ -862,11 +869,11 @@ describe('two rooms with real viewers', () => {
       wakeLock.request.mockRejectedValue(new Error('Low Power Mode'))
       const page = await openPage()
       await pass(2_500)
-      expect(page.text()).toContain('may turn its screen off by itself')
+      expect(page.text()).toContain('This screen may turn off')
       await press(page, 'See both rooms')
-      expect(page.get('.two-rooms__note').text()).toContain('may turn its screen off by itself')
+      expect(page.get('.watch-notices').text()).toContain('This screen may turn off')
       wakeLock.request.mockImplementation(async () => Object.assign(new EventTarget(), { release: async () => undefined }))
-      await page.get('.room-tile__picture').trigger('click')
+      await page.get('.room-picture__tap').trigger('click')
       await pass(100)
       expect(page.text()).not.toContain('turn its screen off')
     })
@@ -921,12 +928,12 @@ describe('two rooms with real viewers', () => {
       BlockedContext.last.allow()
       await pass(3_000)
       expect(page.text()).toContain('Live')
-      expect(page.text()).toContain('It can ring only while')
+      expect(page.text()).toContain('Rings after 2 min, only')
       await page.findAll('.nursery-switcher__room').find(room => room.text().startsWith('Leo'))!.trigger('click')
       for (let second = 0; second < 120; second += 5) {
         await pass(5_000)
         expect(page.text()).not.toMatch(/No sound|Nothing heard/)
-        expect(page.text()).not.toContain('It can ring only while')
+        expect(page.text()).toContain('No ring for Leo until its sound comes')
       }
       expect(page.text()).toContain("Leo isn't answering")
       expect(home.ring).not.toHaveBeenCalled()
@@ -935,8 +942,8 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).not.toContain('Live')
       await arrive(page, 'Leo', page)
       await pass(3_000)
-      expect(page.text()).toContain('Leo Live')
-      expect(page.text()).toContain('It can ring only while')
+      expect(page.text()).toContain('LeoLive')
+      expect(page.text()).toContain('Rings after 2 min, only')
       expect(home.ring).not.toHaveBeenCalled()
     })
 
@@ -946,7 +953,7 @@ describe('two rooms with real viewers', () => {
       BlockedContext.last.allow()
       await pass(20_000)
       expect(status(page, 'Leo')).toBe('Waiting for the iPad')
-      expect(tile(page, 'Leo').find('.room-tile__warning').exists()).toBe(false)
+      expect(alertOf(page, 'Leo')).toBeUndefined()
       await pass(100_000)
       expect(tile(page, 'Leo').text()).not.toMatch(/no sound since/i)
       expect(tile(page, 'Leo').text()).toContain("Leo isn't answering")
@@ -958,7 +965,7 @@ describe('two rooms with real viewers', () => {
       await arrive(page, 'Leo')
       await pass(3_000)
       expect(status(page, 'Leo')).toBe('Live')
-      expect(tile(page, 'Leo').find('.room-tile__warning').exists()).toBe(false)
+      expect(alertOf(page, 'Leo')).toBeUndefined()
       expect(home.ring).not.toHaveBeenCalled()
     })
   })

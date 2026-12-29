@@ -22,16 +22,28 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   failOnFlakyTests: !!process.env.CI,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  // The watching page on its own, for e2e/watching.spec.ts.
+  globalSetup: './e2e/watching/build.ts',
   use: {
     baseURL: `http://127.0.0.1:${port}`,
-    trace: 'retain-on-failure',
-    launchOptions: {
-      // Pin the browser's autoplay rule to the real-world one (audio needs a
-      // user activation) so the unlock specs mean the same thing everywhere.
-      args: ['--autoplay-policy=document-user-activation-required']
-    }
+    trace: 'retain-on-failure'
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: {
+          // Pin the browser's autoplay rule to the real-world one (audio needs a
+          // user activation) so the unlock specs mean the same thing everywhere.
+          args: ['--autoplay-policy=document-user-activation-required']
+        }
+      }
+    },
+    // The engine of every browser on an iPhone, and of the app, for the watching page.
+    // Without the service worker: in WebKit its requests get past page.route.
+    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
+  ],
   webServer: {
     command: 'node e2e/serve.mjs .output/public',
     url: `http://127.0.0.1:${port}/`,

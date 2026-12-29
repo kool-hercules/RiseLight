@@ -38,10 +38,15 @@ const stub = async (page: Page, { credential = PHONE as typeof PHONE | null, nam
 const stored = (page: Page) => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.deviceId ?? null, KEY)
 const refused = (page: Page) => page.getByRole('group', { name: 'You’re already in a family' })
 
+const askToLeave = async (page: Page): Promise<void> => {
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('button', { name: 'Leave this family' }).click()
+}
+
 test('leaving names the rooms this phone will stop showing', async ({ page }) => {
   await stub(page)
   await page.goto('/monitor/')
-  await page.getByRole('button', { name: 'Leave this family' }).click()
+  await askToLeave(page)
   const leave = page.getByRole('group', { name: 'Leave this family' })
   await expect(leave).toContainText('This phone will stop showing Leo’s room and Maya’s room.')
   await leave.getByRole('button', { name: 'Cancel' }).click()
@@ -51,7 +56,7 @@ test('leaving names the rooms this phone will stop showing', async ({ page }) =>
 test('leaving still warns when the names cannot be loaded', async ({ page }) => {
   await stub(page, { names: false })
   await page.goto('/monitor/')
-  await page.getByRole('button', { name: 'Leave this family' }).click()
+  await askToLeave(page)
   await expect(page.getByRole('group', { name: 'Leave this family' })).toContainText('This phone will stop showing every room in your family.')
 })
 
@@ -85,7 +90,7 @@ test('after leaving on purpose, the link that was opened can be used', async ({ 
   const api = await stub(page)
   await page.goto(LINK)
   await expect(refused(page)).toBeVisible()
-  await page.getByRole('button', { name: 'Leave this family' }).click()
+  await askToLeave(page)
   await expect(refused(page)).toHaveCount(0)
   await page.getByRole('button', { name: 'Leave', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Link to Fox nursery?' })).toBeVisible()
@@ -93,7 +98,7 @@ test('after leaving on purpose, the link that was opened can be used', async ({ 
 
   api.status = { status: 'approved', credential: OTHER }
   await page.getByRole('button', { name: 'Link to Fox nursery' }).click()
-  await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
   await expect(refused(page)).toHaveCount(0)
   expect(await stored(page)).toBe('phone-again')
 })
@@ -130,9 +135,9 @@ for (const way of ['Leave', 'Join a different family']) {
     }
     await page.goto('/monitor/')
     // The page has read the first family by now.
-    await expect(page.getByRole('button', { name: removed ? way : 'Leave this family' })).toBeVisible()
+    await expect(page.getByRole('button', { name: removed ? way : 'More' })).toBeVisible()
     await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, JSON.stringify(OTHER)])
-    if (!removed) await page.getByRole('button', { name: 'Leave this family' }).click()
+    if (!removed) await askToLeave(page)
     await page.getByRole('button', { name: way, exact: true }).click()
 
     const moved = page.getByRole('group', { name: 'You’re in another family now' })
@@ -140,7 +145,7 @@ for (const way of ['Leave', 'Join a different family']) {
     expect(await stored(page)).toBe('phone-again')
     await moved.getByRole('button', { name: 'OK' }).click()
     await expect(moved).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Join a different family' })).toHaveCount(0)
   })
 }
@@ -161,7 +166,7 @@ test('an old tab showing two rooms goes over to the family another tab joined', 
   await page.getByRole('button', { name: 'See both rooms' }).click()
   await expect(page.getByRole('region', { name: 'Maya’s room' })).toBeVisible()
   await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, JSON.stringify(OTHER)])
-  await page.getByRole('button', { name: 'Leave this family' }).click()
+  await askToLeave(page)
   await page.getByRole('button', { name: 'Leave', exact: true }).click()
 
   await expect(page.getByRole('group', { name: 'You’re in another family now' })).toBeVisible()
@@ -172,7 +177,7 @@ test('an old tab showing two rooms goes over to the family another tab joined', 
   expect(asked.filter(id => id === 'leo' || id === 'maya')).toEqual([])
   expect(await stored(page)).toBe('phone-again')
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
   await expect(page.getByText(/Leo|Maya/)).toHaveCount(0)
 })
 
@@ -189,7 +194,7 @@ for (const viewport of [{ width: 844, height: 390 }, { width: 320, height: 568 }
       expect(await text.evaluate(element => { element.scrollTop = 9999; return element.scrollTop })).toBeGreaterThan(0)
     }
     await reachable(refused(page), ['Add this iPad to my family instead', 'Not now'])
-    await page.getByRole('button', { name: 'Leave this family' }).click()
+    await askToLeave(page)
     await reachable(page.getByRole('group', { name: 'Leave this family' }), ['Leave', 'Cancel'])
   })
 }

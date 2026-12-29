@@ -3,11 +3,11 @@ import { computed, ref, watch as whenever } from 'vue'
 import type { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useRoomWatch, type Heard } from '../../composables/useRoomWatch'
-import { noteSoundLoss, type SoundLoss } from '../../utils/soundLosses'
+import { recordSoundLoss } from '../../composables/useSoundLosses'
 import { formatClockTime } from '../../utils/time'
 
-// For a room on its own: the warning from the first moment nothing is heard, the
-// alarm once that has lasted, and what the alarm can't do. Two rooms have theirs in RoomTile.
+// For a room on its own: the warning from the first moment nothing is heard, and
+// the alarm once that has lasted. Two rooms have theirs in RoomTile.
 const props = defineProps<{
   viewer: ReturnType<typeof useMonitorViewer>
   /** Until then it only listens, and shows nothing. */
@@ -31,16 +31,8 @@ const doing = computed(() => ({ switching: 'Switching to the other connection', 
 // The last day's gaps with their times: a night can be read in the morning.
 const room = props.viewer.nurseryId.value ?? ''
 const opened = Date.now()
-const losses = ref(noteSoundLoss({ room, kind: 'opened', from: opened, until: opened }))
-whenever(watch.gap, gap => { if (gap) losses.value = noteSoundLoss({ room, ...gap }) }, { flush: 'sync' })
-const lostTimes = computed(() => losses.value.filter(entry => entry.kind === 'lost').length)
-const exactly = (at: number): string => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
-const tell = ({ kind, from, until }: SoundLoss): string => {
-  if (kind === 'opened') return `${exactly(from)}: page opened`
-  const time = `${exactly(from)} to ${until === null ? '?' : exactly(until)}`
-  if (kind === 'unchecked') return `${time}: not checked, the phone had stopped this page`
-  return until === null ? `${time}: no sound` : `${time}: no sound for ${Math.round((until - from) / 1_000)} s`
-}
+recordSoundLoss({ room, kind: 'opened', from: opened, until: opened })
+whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flush: 'sync' })
 </script>
 
 <template>
@@ -56,24 +48,21 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
     <p v-else-if="watch.wasQuietFor.value && !ended" class="room-alarm__back" role="status">Sound is back. There was none for {{ watch.wasQuietFor.value }} seconds.</p>
     <div v-if="lost || quiet !== null" class="room-alarm__frame" aria-hidden="true" />
     <p v-if="alarm.unable.value" class="room-alarm__unable" role="alert">No alarm: this browser can’t ring one. Update it, or use the RiseLight app.</p>
-    <p v-else-if="!alarm.quiet.value && !alarm.blocked.value && !ended" class="room-alarm__note">It can ring only while this page is open on your screen.</p>
-    <details class="room-alarm__note">
-      <summary>Sound losses in the last 24 hours: {{ lostTimes }}</summary>
-      <ul class="room-alarm__losses"><li v-for="entry in [...losses].reverse()" :key="`${entry.kind}${entry.from}`">{{ tell(entry) }}</li></ul>
-    </details>
   </template>
 </template>
 
 <style scoped>
-.room-alarm, .room-alarm__note, .room-alarm__back, .room-alarm__unable { @apply order-first basis-full max-w-sm mx-auto text-center; }
-.room-alarm { @apply w-full flex flex-col items-center gap-1 rounded-xl bg-red-600 px-4 py-3 text-sm font-semibold; overflow-wrap: anywhere; }
-.room-alarm__title { @apply text-xl; }
+.room-alarm, .room-alarm__back, .room-alarm__unable { @apply mx-auto w-full max-w-md rounded-xl px-4 py-2 text-center text-sm font-semibold; overflow-wrap: anywhere; }
+.room-alarm { @apply flex flex-col items-center gap-1.5 bg-red-600 text-base; }
+.room-alarm__title { @apply text-lg leading-tight; }
 /* Seen from across the room, whatever the picture shows. */
-.room-alarm__frame { @apply fixed inset-0 z-10 pointer-events-none; box-shadow: inset 0 0 0 8px #dc2626; }
-.room-alarm__back { @apply w-full rounded-xl bg-amber-400 px-4 py-3 text-sm font-semibold text-gray-900; }
-.room-alarm__unable { @apply w-full rounded-xl bg-amber-400 px-4 py-3 text-lg font-bold text-gray-900; }
-.room-alarm__stop { @apply h-12 w-full rounded-full bg-white px-4 text-base font-semibold text-red-700; touch-action: manipulation; }
-.room-alarm__note { @apply rounded-xl bg-black/45 px-3 py-1.5 text-xs text-white/80; }
-.room-alarm__note summary { @apply cursor-pointer py-1; }
-.room-alarm__losses { @apply max-h-40 overflow-y-auto text-left tabular-nums; }
+.room-alarm__frame { @apply fixed inset-0 z-30 pointer-events-none; box-shadow: inset 0 0 0 6px #dc2626; }
+.room-alarm__back, .room-alarm__unable { @apply bg-amber-400 text-gray-900; }
+.room-alarm__stop { @apply min-h-[2.75rem] w-full rounded-full bg-white px-4 font-semibold text-red-700; touch-action: manipulation; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .room-alarm { @apply max-w-2xl flex-row justify-center gap-4 py-1; }
+  .room-alarm__stop { @apply w-auto shrink-0; }
+}
+/* As in WatchNotices.vue. */
+@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .room-alarm { font-size: min(1rem, 16px); line-height: 1.25; } .room-alarm__title { font-size: min(1.125rem, 18px); } .room-alarm__stop { min-height: 44px; font-size: min(1rem, 16px); } }
 </style>

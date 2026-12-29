@@ -169,7 +169,7 @@ native apps are an additional target that reuses 100% of it.
   - iOS asks once whether RiseLight may use the local network. If the parent
     refuses, LiveKit plays and the monitor says where to change it
     (`LocalNetworkCheck.swift`).
-- **Background sound** (a toggle in the parent's bottom toolbar, native iOS
+- **Background sound** (a toggle under **•••**, native iOS
   only, default on, saved per device; `MonitorAudio.setBackgroundAudio`,
   called before `start` and on every change). On: audio keeps playing with
   the app in the background or the phone locked, alongside other apps, and

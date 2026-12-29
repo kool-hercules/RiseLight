@@ -90,9 +90,9 @@ describe('two rooms on one screen', () => {
   const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flushPromises() }
   type Wrapper = Awaited<ReturnType<typeof open>>
   const tile = (wrapper: Wrapper, name: string) => wrapper.get(`section[aria-label="${name}"]`)
-  const status = (wrapper: Wrapper, name: string) => tile(wrapper, name).get('.room-tile__status').text()
-  const choose = (wrapper: Wrapper, label: string) =>
-    wrapper.findAll('.two-rooms__sound button').find(button => button.text() === label)!.trigger('click')
+  const status = (wrapper: Wrapper, name: string) => tile(wrapper, name).get('.room-strip__status').text()
+  /** Its sound button: mutes it, or lets it be heard again. */
+  const tapSound = (wrapper: Wrapper, name: string) => tile(wrapper, name).get('.room-strip__sound').trigger('click')
   const summary = (wrapper: Wrapper) => wrapper.find('.two-rooms__summary').exists() ? wrapper.get('.two-rooms__summary').text() : null
 
   it('hears both by default, and shows which are heard', async () => {
@@ -100,18 +100,19 @@ describe('two rooms on one screen', () => {
     expect(viewer('maya').setMuted).toHaveBeenLastCalledWith(false)
     expect(viewer('leo').setMuted).toHaveBeenLastCalledWith(false)
     expect(summary(wrapper)).toBe('Hearing Maya and Leo')
-    await choose(wrapper, 'Leo')
+    await tapSound(wrapper, 'Maya')
     expect(viewer('maya').setMuted).toHaveBeenLastCalledWith(true)
     expect(summary(wrapper)).toBe('Hearing Leo only')
-    expect(tile(wrapper, 'Maya').get('.room-tile__sound').text()).toBe('Muted')
+    expect(tile(wrapper, 'Maya').get('.room-strip__label').text()).toBe('Muted')
   })
 
   it('ends on the last choice after quick taps', async () => {
     const wrapper = await open()
-    for (const label of ['Maya', 'Leo', 'Both', 'Leo', 'Maya']) void choose(wrapper, label)
-    await nextTick()
+    for (const name of ['Maya', 'Leo', 'Maya', 'Leo', 'Leo']) await tapSound(wrapper, name)
     expect(viewer('maya').setMuted).toHaveBeenLastCalledWith(false)
     expect(viewer('leo').setMuted).toHaveBeenLastCalledWith(true)
+    await tapSound(wrapper, 'Maya')
+    expect(summary(wrapper)).toBe('Every room is muted')
   })
 
   it('never claims sound the browser holds back, and one tap turns on both', async () => {
@@ -120,11 +121,11 @@ describe('two rooms on one screen', () => {
     viewer('leo').audioBlocked.value = true
     await nextTick()
     expect(summary(wrapper)).toBe('Sound is off until you tap')
-    expect(tile(wrapper, 'Leo').get('.room-tile__sound').text()).toBe('Tap to hear')
-    expect(status(wrapper, 'Leo')).toBe('No sound yet')
+    expect(tile(wrapper, 'Leo').get('.room-strip__label').text()).toBe('Tap to hear')
+    expect(status(wrapper, 'Leo')).toBe('Picture only, no sound yet')
     expect(wrapper.text()).not.toContain('Live')
-    const over = wrapper.get('.two-rooms__rooms [data-testid=tap-to-listen]')
-    expect(over.text()).toContain('No sound yet. Tap to listen')
+    const over = wrapper.get('[data-testid=tap-to-listen]')
+    expect(over.text()).toContain('Tap to listen to both rooms')
     await over.trigger('click')
     expect(viewer('maya').enableAudio).toHaveBeenCalled()
     expect(viewer('leo').enableAudio).toHaveBeenCalled()
@@ -132,13 +133,13 @@ describe('two rooms on one screen', () => {
 
   it('warns about a silent room by name, muted or not, and leaves the other alone', async () => {
     const wrapper = await open()
-    await choose(wrapper, 'Leo')
+    await tapSound(wrapper, 'Maya')
     viewer('maya').stalled = true
     await pass(5_000)
     expect(status(wrapper, 'Maya')).toBe('No sound arriving')
-    expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toContain('Maya: no sound')
+    expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toContain('No sound from Maya')
     await pass(28_000)
-    expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toMatch(/^Maya: no sound since /)
+    expect(tile(wrapper, 'Maya').get('[role=alert]').text()).toMatch(/^No sound from Maya since /)
     expect(status(wrapper, 'Leo')).toBe('Live')
     expect(tile(wrapper, 'Leo').find('[role=alert]').exists()).toBe(false)
     viewer('maya').stalled = false
@@ -151,7 +152,7 @@ describe('two rooms on one screen', () => {
     const wrapper = await open()
     viewer('leo').bytes = how
     await pass(70_000)
-    expect(tile(wrapper, 'Leo').get('[role=alert]').text()).toMatch(/^Leo: no sound since /)
+    expect(tile(wrapper, 'Leo').get('[role=alert]').text()).toMatch(/^No sound from Leo since /)
     expect(status(wrapper, 'Maya')).toBe('Live')
   })
 
@@ -170,11 +171,11 @@ describe('two rooms on one screen', () => {
     off.add('leo')
     const wrapper = await open()
     expect(status(wrapper, 'Leo')).toBe('Off · last seen 5 min ago')
-    expect(tile(wrapper, 'Leo').get('.room-tile__reason').text()).toContain('Leo is off')
-    expect(tile(wrapper, 'Maya').find('.room-tile__reason').exists()).toBe(false)
+    expect(tile(wrapper, 'Leo').get('.room-tile__words').text()).toContain('Leo is off')
+    expect(tile(wrapper, 'Maya').find('.room-tile__words').exists()).toBe(false)
     expect(status(wrapper, 'Maya')).toBe('Live')
     await pass(31_000)
-    expect(tile(wrapper, 'Leo').get('[role=alert]').text()).toMatch(/^Leo: nothing heard since /)
+    expect(tile(wrapper, 'Leo').get('[role=alert]').text()).toMatch(/^Nothing heard from Leo since /)
   })
 
   it('says a removed room is gone until the parent has seen it, then goes on with the other', async () => {
@@ -190,24 +191,24 @@ describe('two rooms on one screen', () => {
     expect(wrapper.emitted('single')).toEqual([[maya]])
   })
 
-  it('goes on with the room that is left, whichever one was enlarged or chosen', async () => {
+  it('goes on with the room that is left, also when the other was enlarged', async () => {
     const wrapper = await open()
-    await choose(wrapper, 'Maya')
+    await tile(wrapper, 'Maya').get('.room-picture__tap').trigger('click')
     viewer('maya').nurseryUnavailable.value = true
     await nextTick()
-    await wrapper.findAll('button').find(button => button.text() === 'One room')!.trigger('click')
+    await tile(wrapper, 'Maya').get('.room-tile__button').trigger('click')
     expect(wrapper.emitted('single')).toEqual([[leo]])
   })
 
   it('says when a picture is frozen, by room, and a tap tries it again', async () => {
     const wrapper = await open()
-    expect(tile(wrapper, 'Maya').find('.room-tile__retry').exists()).toBe(false)
+    expect(tile(wrapper, 'Maya').find('.room-picture__retry').exists()).toBe(false)
     viewer('maya').picture.value = 'frozen'
     await nextTick()
     expect(status(wrapper, 'Maya')).toBe('Picture frozen')
     expect(status(wrapper, 'Leo')).toBe('Live')
-    await tile(wrapper, 'Maya').get('.room-tile__retry').trigger('click')
-    await tile(wrapper, 'Maya').get('.room-tile__picture').trigger('click')
+    await tile(wrapper, 'Maya').get('.room-picture__retry').trigger('click')
+    await tile(wrapper, 'Maya').get('.room-picture__tap').trigger('click')
     expect(viewer('maya').retryPicture).toHaveBeenCalledTimes(1)
     expect(viewer('maya').resumePicture).toHaveBeenCalledTimes(1)
     expect(viewer('leo').retryPicture).not.toHaveBeenCalled()
@@ -219,7 +220,7 @@ describe('two rooms on one screen', () => {
     viewer('leo').peak = null
     await pass(1_000)
     expect(status(wrapper, 'Leo')).toBe('Microphone not checked')
-    expect(tile(wrapper, 'Leo').get('.room-tile__sound').text()).toBe('Playing')
+    expect(tile(wrapper, 'Leo').get('.room-strip__label').text()).toBe('Playing')
     expect(summary(wrapper)).toBe("Hearing Maya. Playing Leo, but this phone can't check the microphone")
     await pass(60_000)
     expect(tile(wrapper, 'Leo').find('[role=alert]').exists()).toBe(false)
@@ -227,19 +228,19 @@ describe('two rooms on one screen', () => {
 
   it('enlarges a tapped room and goes back on the next tap', async () => {
     const wrapper = await open()
-    await tile(wrapper, 'Leo').get('.room-tile__picture').trigger('click')
+    await tile(wrapper, 'Leo').get('.room-picture__tap').trigger('click')
     expect(tile(wrapper, 'Leo').classes()).toContain('room-tile--large')
     expect(tile(wrapper, 'Maya').classes()).toContain('room-tile--small')
-    await tile(wrapper, 'Leo').get('.room-tile__picture').trigger('click')
+    await tile(wrapper, 'Leo').get('.room-picture__tap').trigger('click')
     expect(tile(wrapper, 'Maya').classes()).toContain('room-tile--half')
   })
 
-  it('lets a third room take one place without restarting the other, and hears both again', async () => {
+  it('lets a third room take one place without restarting the other, and hears it even in the place of a muted one', async () => {
     api.list = listOf(...family)
     const wrapper = await open()
-    await choose(wrapper, 'Leo')
     const before = viewer('maya')
     await tile(wrapper, 'Leo').get('select').setValue('guest')
+    await tapSound(wrapper, 'Leo')
     expect(wrapper.emitted('replace')).toEqual([['leo', guest]])
     await wrapper.setProps({ rooms: [maya, guest] })
     await pass(1_500)
@@ -279,6 +280,19 @@ describe('which two rooms', () => {
     expect(useTwoRooms().restore('phone')).toBe(false)
     rooms.start('phone', 'maya', family)
     expect(rooms.rooms.value).toEqual([maya, guest])
+  })
+
+  it('keeps the room on screen, also when the list says it is off, and next to it takes one that is on first', () => {
+    const list = [{ ...maya, online: false }, { ...leo, online: true }, { ...guest, online: true }]
+    const rooms = useTwoRooms()
+    rooms.start('phone', 'maya', family)
+    expect(rooms.rooms.value).toEqual([maya, leo])
+    rooms.start('phone', 'maya', list)
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'leo'])
+    rooms.start('phone', 'maya', [{ ...maya, online: false }, { ...leo, online: false }, { ...guest, online: true }])
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'guest'])
+    rooms.start('phone', 'guest', [{ ...maya, online: false }, { ...leo, online: false }, { ...guest, online: true }])
+    expect(rooms.rooms.value!.map(room => room.id)).toEqual(['maya', 'guest'])
   })
 
   it('needs two rooms, and survives damaged storage', () => {
