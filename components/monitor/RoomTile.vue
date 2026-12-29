@@ -171,7 +171,8 @@ const { alerts } = useWatchPlaces()
     </Teleport>
     <RoomStrip :name="name" :status="status.label" :tone="status.tone" :sound="sound" @sound="tapSound">
       <label v-if="others.length" class="room-tile__pick">
-        <span aria-hidden="true">Change</span>
+        <span class="room-tile__pick-word" aria-hidden="true">Change</span>
+        <svg class="room-tile__pick-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h13l-3.5-3.5M17 13H4l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
         <select :aria-label="`Show another room instead of ${name}`" @change="pick">
           <option value="" selected disabled>Change room</option>
           <option v-for="room in others" :key="room.id" :value="room.id">{{ room.displayName }}</option>
@@ -210,6 +211,12 @@ const { alerts } = useWatchPlaces()
 .room-tile__stop { @apply min-h-[44px] shrink-0 rounded-full bg-white px-4 text-sm text-red-700; touch-action: manipulation; }
 .room-tile__pick { @apply relative flex min-h-[2.75rem] shrink-0 items-center rounded-full bg-white/10 px-3 text-xs; }
 .room-tile__pick select { @apply absolute inset-0 h-full w-full cursor-pointer opacity-0; font-size: 16px; }
+.room-tile__pick-icon { @apply hidden h-5 w-5; }
+/* The room's name and whether it is heard need the line more. */
+@container room-strip (max-width: 22rem) {
+  .room-tile__pick-word { display: none; }
+  .room-tile__pick-icon { display: block; }
+}
 .room-tile__pick:focus-within { outline: 2px solid #60a5fa; }
 @media (orientation: landscape) {
   .room-tile { flex-basis: 0; }

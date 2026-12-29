@@ -219,6 +219,35 @@ for (const viewport of PHONES.filter(({ width, height }) => width > height)) {
   }
 }
 
+for (const viewport of PHONES) {
+  test(`three rooms with larger letters: each name, state and sound can be read, ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await openWatching(page, { both: true, letters: 1.4, ring: 'on', names: ['Blue room', 'Green room', 'Guest room'] })
+    const lines = (): Promise<string[]> => page.locator('.room-strip').evaluateAll(strips => strips.flatMap(strip => {
+      const wrong: string[] = []
+      const name = strip.querySelector<HTMLElement>('.room-strip__name')!
+      if (name.scrollWidth > name.clientWidth) wrong.push(`cut: ${name.textContent}`)
+      const status = strip.querySelector<HTMLElement>('.room-strip__status')!
+      if (status.offsetHeight > parseFloat(getComputedStyle(status).lineHeight) * 1.5) wrong.push(`in pieces: ${status.textContent}`)
+      const box = strip.getBoundingClientRect()
+      for (const button of strip.querySelectorAll('button, label')) {
+        const { left, right } = button.getBoundingClientRect()
+        if (left < box.left || right > box.right) wrong.push(`over the edge: ${button.textContent}`)
+      }
+      return wrong
+    }))
+    await expect(page.locator('.room-strip')).toHaveCount(2)
+    expect(await lines()).toEqual([])
+    await page.getByTestId('room-name').first().click()
+    await page.clock.runFor(4_000)
+    for (const id of [BLUE, GREEN]) await change(page, id, lose)
+    await page.clock.runFor(135_000)
+    expect(await lines()).toEqual([])
+    await seen(page, 'No sound from Blue room since 10:07 PM', 'No sound from Green room since 10:07 PM')
+    await expect(page.getByRole('button', { name: /^Stop .*alarm$/ })).toHaveCount(2)
+  })
+}
+
 test('one tap turns on the sound and keeps the screen on', async ({ page }) => {
   await page.setViewportSize({ width: 670, height: 335 })
   await openWatching(page, { both: true, sleepy: 'until-tap', facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
