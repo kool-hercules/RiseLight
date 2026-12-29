@@ -55,7 +55,7 @@ const take = (video: HTMLVideoElement, curve?: NightViewCurve): string | null =>
 
 const two = (value: number): string => String(value).padStart(2, '0')
 const fileName = (now: Date): string =>
-  `RiseLight ${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${[now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join('.')}.jpg`
+  `RiseLight-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${[now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join('.')}.jpg`
 
 /** On an iPhone or iPad only the share sheet reaches Photos; a download ends in Files. */
 const sharesPictures = (file: File): boolean =>

@@ -7,6 +7,8 @@ import { BLUE, change, GREEN, openWatching, type Scene } from './watching/open'
 // makes WebKit run it too (playwright.config.ts).
 
 const PHONES = [{ width: 390, height: 664 }, { width: 320, height: 568 }, { width: 770, height: 340 }, { width: 568, height: 320 }]
+/** Where the warnings have the least room. The others are for the zoom: all of both takes CI minutes more. */
+const SMALL = [PHONES[1], PHONES[3]]
 const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone']
 const lose = { state: 'reconnecting', arriving: false }
 const live = (page: Page) => page.getByText('Live', { exact: true })
@@ -85,7 +87,7 @@ for (const viewport of PHONES) {
     test.describe(`${viewport.width}x${viewport.height}, ${both ? 'both rooms' : 'one room'}`, () => {
       test.use({ viewport })
 
-      test('zooms and moves each picture in its own frame, and nothing else', async ({ page }) => {
+      if (!SMALL.includes(viewport)) test('zooms and moves each picture in its own frame, and nothing else', async ({ page }) => {
         await start(page, { both, letters: 1.4, names: LONG, ring: 'on', sleepy: true })
         await change(page, BLUE, lose)
         await page.clock.runFor(135_000)
@@ -127,7 +129,7 @@ for (const viewport of PHONES) {
         expect(await places(page)).toEqual(before)
       })
 
-      test('goes dark, and every warning still shines', async ({ page }) => {
+      if (SMALL.includes(viewport)) test('goes dark, and every warning still shines', async ({ page }) => {
         await start(page, { both, letters: 1.4, names: LONG, ring: 'on' })
         await goDark(page)
         await expect(dim(page)).toContainText('The screen is kept on. Don’t lock the phone')
@@ -216,7 +218,7 @@ test('downloads the whole picture where there is no share sheet, sends it nowher
   const sent: string[] = []
   page.on('request', request => { if (!request.url().startsWith('blob:')) sent.push(`${request.method()} ${request.url()}`) })
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save a picture of Green room' }).click()])
-  expect(download.suggestedFilename()).toMatch(/^RiseLight 2027-01-11 22\.07\.\d\d\.jpg$/)
+  expect(download.suggestedFilename()).toMatch(/^RiseLight-2027-01-11-22\.07\.\d\d\.jpg$/)
   expect(jpegSize(readFileSync(await download.path()))).toEqual([1280, 720])
   await expect(page.getByTestId('picture-said')).toHaveText('Sent to your downloads. Check that it’s there (the whole picture)')
   expect(sent.filter(request => !request.startsWith('GET'))).toEqual([])
