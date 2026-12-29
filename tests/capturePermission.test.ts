@@ -14,6 +14,7 @@ vi.mock('@capacitor/core', () => ({
 import {
   asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, hasSafariSteps, lookAtCheck, PERMISSION_LAPSES_MS, willAsk
 } from '../utils/capturePermission'
+import { nurseryStatus } from '../utils/nurseryStatus'
 
 const SAFARI = 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
 const CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36'
@@ -128,6 +129,32 @@ describe('Safari and Home Screen apps', () => {
     expect(await capturePermission(from + PERMISSION_LAPSES_MS - 1)).toBe('unsure')
     expect(lookAtCheck(from + PERMISSION_LAPSES_MS - 1).left).toBe(1)
     expect(await capturePermission(from + PERMISSION_LAPSES_MS)).toBe('ready')
+  })
+
+  it('never counts more than the whole wait when the clock was set back, and still waits all of it', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const before = Date.now()
+    await capturePermission(before)
+    const now = before - 24 * 60 * MINUTE
+    expect(await capturePermission(now)).toBe('unsure')
+    expect(lookAtCheck(now).left).toBe(PERMISSION_LAPSES_MS)
+    expect(await awake(now, 10)).toBe('unsure')
+    expect(await capturePermission(now + PERMISSION_LAPSES_MS)).toBe('ready')
+  })
+
+  it('knows, while Safari still says "granted", that it would ask after a minute', async () => {
+    says('granted')
+    captureOpened()
+    captureClosed()
+    const later = Date.now() + 2 * MINUTE
+    expect(await awake(Date.now(), 2)).toBe('unsure')
+    expect(lookAtCheck(later).state).toBe('checking')
+    expect(willAsk(later)).toBe(true)
+    expect(nurseryStatus({
+      setUp: true, connection: 'connected', viewerCount: 0, publishing: false, phones: 1, error: null, capture: 'unsure', check: lookAtCheck(later)
+    }).detail).toContain('somebody here may have to tap Allow')
   })
 
   it('says that Safari would ask only once Safari says so itself, and of what', async () => {

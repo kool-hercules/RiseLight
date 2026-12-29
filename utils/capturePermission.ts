@@ -70,7 +70,8 @@ const lapsed = (now: number): boolean => {
   if (open) return false
   const awake = checkedAt !== null && now - checkedAt < AWAKE_GAP_MS
   // Granted, but no capture on record: there may have been one all the same.
-  if (closedAt === null || (!awake && now > closedAt)) remember({ closedAt: now })
+  // Closed in the future: the clock was set back, and only a whole new wait is certain.
+  if (closedAt === null || now < closedAt || !awake) remember({ closedAt: now })
   checkedAt = now
   return awake && closedAt !== null && now - closedAt >= PERMISSION_LAPSES_MS
 }
@@ -160,11 +161,12 @@ const whoAsks = (): CaptureCheck['who'] =>
  * What can honestly be said while capturePermission() answers 'unsure'. Ask it
  * first: this goes by what it found.
  *
- * WebKit turns "prompt" into "granted" for 10 minutes after a capture, and
- * never the other way round (WebPageProxy::queryPermission). So "prompt" is
- * certain: the website isn't on Allow, and no waiting changes that. "granted"
- * within those minutes says nothing yet. After a reload "prompt" can also stand
- * for Deny, so it is never said to be on Ask.
+ * WebKit turns "prompt" into "granted" for 10 minutes after a capture, but
+ * never Allow into "prompt" (WebPageProxy::queryPermission). So "prompt" is
+ * certain: the website isn't on Allow, and no waiting changes that. It can
+ * stand for Deny as well as Ask, once WebKit has forgotten the last answer, so
+ * neither is ever named. "granted" within those minutes says nothing yet, not
+ * even that a parent could watch: see willAsk().
  */
 export const lookAtCheck = (now = Date.now()): CaptureCheck => {
   const who = whoAsks()
@@ -173,7 +175,7 @@ export const lookAtCheck = (now = Date.now()): CaptureCheck => {
   if (notGranted.length || isOtherBrowserOnIOS()) return { state: 'asks', who, wouldAsk: notGranted, left: null }
   const { open, closedAt } = recall()
   // The same moment lapsed() waits for.
-  const left = open || closedAt === null || checkedAt === null ? null : Math.max(0, closedAt + PERMISSION_LAPSES_MS - now)
+  const left = open || closedAt === null || checkedAt === null ? null : Math.min(PERMISSION_LAPSES_MS, Math.max(0, closedAt + PERMISSION_LAPSES_MS - now))
   return { state: 'checking', who, wouldAsk: [], left }
 }
 

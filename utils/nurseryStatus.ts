@@ -20,8 +20,6 @@ export interface CaptureCheck {
   wouldAsk: ('camera' | 'microphone')[]
   /** Milliseconds until the check is over; null before it runs. */
   left: number | null
-  /** A phone could connect now. */
-  watchable?: boolean
 }
 /** What a waiting phone is told: also 'failed', for one that is busy, broken or being retried. 'camera' and
  * 'camera-blocked': only the camera failed, or was refused, and the sound goes on. */
@@ -89,17 +87,19 @@ const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'at
 
 const inSentence = (who: CaptureCheck['who']): string => who === 'Safari' ? who : who.charAt(0).toLowerCase() + who.slice(1)
 
-/** The check that only takes time, and how much of it. */
-const checking = ({ who, left }: CaptureCheck): string =>
-  `Checking that ${inSentence(who)} won’t ask for the camera again. ${left === null
-    ? 'That takes about 11 min once the camera is off.'
-    : `About ${Math.max(1, Math.ceil(left / 60_000))} min left.`}`
+/** What is left of the check that only takes time. */
+const timeLeft = ({ left }: CaptureCheck): string =>
+  left === null ? 'It takes about 11 min once the camera is off.' : `About ${Math.max(1, Math.ceil(left / 60_000))} min left.`
 
+// Never that a parent can watch: after a minute without the camera, WebKit asks
+// again unless the website is on Allow, long before it says so (willAsk()).
 const unsureStatus = (check: CaptureCheck | null | undefined): NurseryStatus => {
-  if (check?.state === 'checking') return { tone: 'unsure', title: 'You can watch now', detail: `${checking(check)} Leave RiseLight open.` }
+  if (check?.state === 'checking') {
+    return { tone: 'unsure', title: 'Checking the camera permission', detail: `${timeLeft(check)} Until it says Ready, somebody here may have to tap Allow.` }
+  }
   return check?.state === 'asks'
-    ? { tone: 'unsure', title: `${check.who} may ask again`, detail: 'You can watch now, but somebody here may first have to tap Allow. Tap to see why.' }
-    : { tone: 'unsure', title: 'You can watch now', detail: 'This device can’t tell if the camera will start by itself. Somebody here may first have to tap Allow.' }
+    ? { tone: 'unsure', title: `${check.who} may ask again`, detail: 'Before a parent can watch, somebody here may have to tap Allow. Tap to see why.' }
+    : { tone: 'unsure', title: 'The camera may need a tap', detail: 'This device can’t tell if it will start by itself. Somebody here may first have to tap Allow.' }
 }
 
 /**
@@ -134,9 +134,8 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (input.phones === 0) return attention('No phone linked', 'Nobody can watch. Tap, then open Settings > People & invites.')
   if (input.capture === 'ask') return attention('Camera not allowed yet', 'Tap, then tap Allow camera and microphone.')
   if (viewerCount > 0) return attention('Starting camera…', 'A parent is waiting for the picture.')
-  // Before "You can watch now", which needs a phone.
-  if (input.phones === null) return { tone: 'unsure', title: 'Checking…', detail: 'Not sure yet that a phone is linked.' }
   if (input.capture === 'unsure') return unsureStatus(input.check)
+  if (input.phones === null) return { tone: 'unsure', title: 'Checking…', detail: 'Not sure yet that a phone is linked.' }
   return { tone: 'ready', title: 'Ready', detail: 'Camera and microphone are off. They start when a parent opens the live view.' }
 }
 
@@ -147,23 +146,19 @@ export const captureNotice = (failed: boolean): string =>
 
 /** The same while it is unsure: what is known, and what that means. Never that something is wrong. */
 export const checkNotice = (check: CaptureCheck): { lead: string; detail: string } => {
-  const now = check.watchable ? 'You can watch now' : null
   if (check.state === 'asks') {
     return {
-      lead: now ? `${now}, but ${inSentence(check.who)} may ask for the camera again.` : `${check.who} may ask for the camera again.`,
-      detail: 'A parent then sees nothing until somebody here taps Allow. Waiting doesn’t change that.'
+      lead: `${check.who} may ask for the camera again.`,
+      detail: 'A parent may then see nothing until somebody here taps Allow. Waiting doesn’t change that.'
     }
   }
   if (check.state === 'checking') {
     return {
-      lead: `${now ? `${now}. ` : ''}${checking(check)}`,
-      detail: `Leave RiseLight open on this screen. Watching, leaving or reloading this page, or turning Monitor off and on starts the check again. That does no harm. Until it says Ready, ${inSentence(check.who)} may still ask here first.`
+      lead: `Checking the camera permission. ${timeLeft(check)}`,
+      detail: `Until it says Ready, ${inSentence(check.who)} may ask for the camera when a parent starts watching, and somebody here has to tap Allow. Leave RiseLight open on this screen. Watching, leaving or reloading this page, or turning Monitor off and on starts the check again. That does no harm.`
     }
   }
-  return {
-    lead: `${now ? `${now}. ` : ''}This device can’t tell if the camera will start by itself.`,
-    detail: 'Somebody here may first have to tap Allow.'
-  }
+  return { lead: 'This device can’t tell if the camera will start by itself.', detail: 'Somebody here may first have to tap Allow.' }
 }
 
 /** "5 min ago", for a device that is off. */

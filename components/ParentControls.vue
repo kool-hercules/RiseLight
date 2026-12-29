@@ -77,10 +77,9 @@ const resetIdle = (): void => {
   if (idleTimer) {
     clearTimeout(idleTimer)
   }
-  idleTimer = setTimeout(() => emit('close'), parentIdleMs(props.pinned || showingSteps.value))
+  idleTimer = setTimeout(() => emit('close'), parentIdleMs(props.pinned, showingSteps.value))
 }
 
-// Following the steps takes a while, and taps in Safari's own sheet don't count here.
 const showingSteps = ref(false)
 watch([() => props.pinned, showingSteps], resetIdle)
 

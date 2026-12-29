@@ -85,6 +85,7 @@
       :capture-help="captureHelp"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
+      @capture-steps="open => { settingsShowSteps = open }"
       @close="closeSettings"
       @update-schedule="updateSchedule"
       @update-day="updateDaySchedule"
@@ -118,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { refDebounced } from '@vueuse/core'
 import type { LightMode } from '../types'
 import { useSettings } from '../composables/useSettings'
@@ -195,10 +196,9 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
   : null)
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&
   (monitorPublisher.failed.value || monitorPublisher.asking.value || (!monitorPublisher.publishing.value && monitorPublisher.capture.value !== 'ready')))
-const captureCheck = computed(() => {
-  const check = monitorPublisher.failed.value || monitorPublisher.asking.value ? null : monitorPublisher.captureCheck.value
-  return check && { ...check, watchable: nurseryState.value?.tone === 'unsure' && family.loaded.value }
-})
+const captureCheck = computed(() => monitorPublisher.failed.value || monitorPublisher.asking.value ? null : monitorPublisher.captureCheck.value)
+/** Settings shows how to change something in Safari's own sheet. */
+const settingsShowSteps = ref(false)
 const captureHelp = computed(() => helpFor(monitorPublisher.capture.value))
 // Whether any phone is linked: asked once per connection, and again only until
 // there is an answer.
@@ -354,6 +354,7 @@ const {
 } = useParentLayer({
   childLock: computed(() => settings.value.childLock),
   isSettingsOpen,
+  showsSteps: settingsShowSteps,
   toggleSettings,
   stopPreview,
   firstRun: { pinned: showFirstRunPin, dismiss: dismissFirstRunHint },

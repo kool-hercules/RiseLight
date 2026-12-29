@@ -6,5 +6,8 @@
 export const PARENT_IDLE_MS = 15_000
 export const FIRST_RUN_IDLE_MS = 120_000
 
-export const parentIdleMs = (pinned: boolean): number =>
-  pinned ? FIRST_RUN_IDLE_MS : PARENT_IDLE_MS
+// Following steps in Safari's own sheet takes a while, and taps there don't count here.
+export const STEPS_IDLE_MS = 120_000
+
+export const parentIdleMs = (pinned: boolean, showsSteps = false): number =>
+  pinned ? FIRST_RUN_IDLE_MS : showsSteps ? STEPS_IDLE_MS : PARENT_IDLE_MS

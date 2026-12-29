@@ -12,6 +12,8 @@ const MINUTE = 60_000
 test.describe.configure({ timeout: 90_000 })
 
 const plate = (page: Page) => page.getByTestId('nameplate')
+/** Its words also stand in "Until it says Ready". */
+const title = (page: Page) => plate(page).locator('.nameplate__title')
 const box = (page: Page) => page.getByTestId('allow-capture')
 const minutes = (page: Page, left: number) => expect(plate(page)).toContainText(`About ${left} min left.`)
 const reveal = (page: Page) => page.locator('.night-light').click({ position: { x: 150, y: 300 } })
@@ -35,16 +37,17 @@ const lost = (page: Page): Promise<string[]> => box(page).evaluate(element => {
 
 test('counts down to Ready, and says Ready at that moment and not before', async ({ page }) => {
   await openNursery(page, { justOpened: true })
-  await expect(plate(page)).toContainText('You can watch now')
+  await expect(plate(page)).toContainText('Checking the camera permission')
   await minutes(page, 11)
   for (let left = 10; left >= 1; left--) {
     await pass(page, MINUTE)
     await minutes(page, left)
   }
-  await pass(page, MINUTE - 3_000)
-  await expect(plate(page)).not.toContainText('Ready')
-  await pass(page, 5_000)
-  await expect(plate(page)).toContainText('Ready')
+  // The page is half a minute old when the test takes over its clock.
+  await pass(page, 25_000)
+  await expect(title(page)).not.toHaveText('Ready')
+  await pass(page, 30_000)
+  await expect(title(page)).toHaveText('Ready')
   await reveal(page)
   await expect(box(page)).toHaveCount(0)
 })
@@ -90,9 +93,9 @@ for (const [what, startOver] of Object.entries({
     await minutes(page, 11)
     // And it really does.
     await pass(page, 7 * MINUTE)
-    await expect(plate(page)).not.toContainText('Ready')
+    await expect(title(page)).not.toHaveText('Ready')
     await pass(page, 5 * MINUTE)
-    await expect(plate(page)).toContainText('Ready')
+    await expect(title(page)).toHaveText('Ready')
   })
 }
 
@@ -103,14 +106,13 @@ test('says that Safari may ask again once Safari stops saying "granted", with no
   await pass(page, 11 * MINUTE)
   for (let look = 0; look < 2; look++) {
     await expect(plate(page)).toContainText('Safari may ask again')
-    await expect(plate(page)).toContainText('You can watch now, but')
-    await expect(plate(page)).not.toContainText(/ min |Ready/)
+    await expect(plate(page)).not.toContainText(/ min |Ready|can watch now/)
     await pass(page, 7 * MINUTE)
   }
   // Phones hear the word that pages of every age know.
   expect(await page.evaluate(() => (window as unknown as { reported: string }).reported)).toBe('unsure')
   await reveal(page)
-  await expect(box(page)).toContainText('You can watch now, but Safari may ask for the camera again.')
+  await expect(box(page)).toContainText('Safari may ask for the camera again.')
   await expect(box(page)).not.toContainText('min left')
   await expect(page.getByTestId('safari-steps')).toBeVisible()
   const done = page.getByRole('button', { name: 'I set both to Allow' })
@@ -121,7 +123,63 @@ test('says that Safari may ask again once Safari stops saying "granted", with no
   await done.click()
   await expect(box(page)).toContainText('About 11 min left')
   await pass(page, 11 * MINUTE + 2_000)
-  await expect(plate(page)).toContainText('Ready')
+  await expect(title(page)).toHaveText('Ready')
+})
+
+test('does not promise watching while Safari still says "granted" but asks after a minute', async ({ page }) => {
+  await openNursery(page, { justOpened: true, camera: 'prompt', microphone: 'prompt' })
+  await pass(page, 2 * MINUTE)
+  await minutes(page, 9)
+  await expect(plate(page)).toContainText('somebody here may have to tap Allow')
+  await expect(plate(page)).not.toContainText(/can watch/i)
+  await reveal(page)
+  await expect(box(page)).toContainText('Safari may ask for the camera when a parent starts watching')
+  // And so it does.
+  await watching(page, true)
+  await pass(page, 5_000)
+  await expect(plate(page)).toContainText('Tap Allow')
+})
+
+test('lets go of the parent controls as usual once a parent watching takes the steps away', async ({ page }) => {
+  await openNursery(page, { justOpened: true })
+  await reveal(page)
+  await page.getByRole('button', { name: 'How to stop Safari from asking' }).click()
+  await expect(page.getByTestId('safari-steps')).toBeVisible()
+  await watching(page, true)
+  await expect(box(page)).toHaveCount(0)
+  await expect(page.getByLabel('Parent controls')).toBeVisible()
+  await pass(page, 16_000)
+  await expect(page.getByLabel('Parent controls')).toHaveCount(0)
+})
+
+test('keeps Settings open for two minutes while the steps show, and one without them', async ({ page }) => {
+  await openNursery(page, { camera: 'prompt', microphone: 'prompt' })
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  const open = async () => {
+    await reveal(page)
+    await page.getByRole('button', { name: 'Open settings' }).click()
+    await page.locator('[data-section="nurseries"]').click()
+  }
+  await open()
+  await expect(page.getByTestId('safari-steps')).toBeVisible()
+  await pass(page, 110_000)
+  await expect(settings).toBeVisible()
+  await pass(page, 11_000)
+  await expect(settings).toHaveCount(0)
+  await setTo(page, { camera: 'granted', microphone: 'granted' })
+  await pass(page, 11_000)
+  await open()
+  await expect(page.getByTestId('safari-steps')).toHaveCount(0)
+  await pass(page, 61_000)
+  await expect(settings).toHaveCount(0)
+})
+
+test('shows no wait where Safari cannot say, and never claims what it takes to pass', async ({ page }) => {
+  await openNursery(page, { mute: true })
+  await expect(plate(page)).toContainText('The camera may need a tap')
+  await reveal(page)
+  await expect(box(page)).toContainText('can’t tell')
+  await expect(box(page)).not.toContainText(/It passes only if|min left|can watch now/)
 })
 
 test('notices Allow by itself, and lets go of the steps after two quiet minutes', async ({ page }) => {
@@ -152,8 +210,9 @@ test('never shows Safari’s steps or a countdown in Chrome on an iPad', async (
 
 test('speaks of the iPad, not of Safari’s settings, on the Home Screen', async ({ page }) => {
   await openNursery(page, { homeScreen: true, justOpened: true, camera: 'prompt', microphone: 'prompt' })
-  await expect(plate(page)).toContainText('Checking that the iPad won’t ask')
+  await expect(plate(page)).toContainText('Checking the camera permission')
   await reveal(page)
+  await expect(box(page)).toContainText('the iPad may ask for the camera')
   await expect(box(page)).toContainText('from the Home Screen')
   await expect(box(page).getByRole('button')).toHaveCount(0)
   await pass(page, 11 * MINUTE)

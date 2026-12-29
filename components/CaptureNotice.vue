@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { asksAgain, hasSafariSteps } from '../utils/capturePermission'
 import { captureNotice, checkNotice, type CaptureCheck } from '../utils/nurseryStatus'
 import SafariAllowSteps from './SafariAllowSteps.vue'
@@ -29,6 +29,7 @@ const asks = computed(() => props.check?.state === 'asks')
 const opened = ref(false)
 const showsSteps = computed(() => hasSteps && !props.failed && (asks.value || opened.value))
 watch(showsSteps, open => emit('steps', open), { immediate: true })
+onBeforeUnmount(() => emit('steps', false))
 
 // Tapping Allow here is worth something only where the browser can remember it.
 const canAllow = computed(() => !props.check || (props.check.who === 'This browser' && !asksAgain()))
@@ -51,7 +52,7 @@ watch(asks, () => { looked.value = false })
   <p v-if="help && !failed" class="mt-3">{{ help }}</p>
 
   <template v-if="hasSteps && !failed">
-    <p v-if="check && !asks" class="mt-2">It passes only if Camera and Microphone are on Allow in Safari’s website settings.</p>
+    <p v-if="check?.state === 'checking'" class="mt-2">It passes only if Camera and Microphone are on Allow in Safari’s website settings.</p>
     <button v-if="!asks" class="capture-notice__toggle" :aria-expanded="opened" @click="opened = !opened">
       {{ opened ? 'Hide the steps' : 'How to stop Safari from asking' }}
     </button>

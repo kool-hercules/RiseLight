@@ -138,7 +138,7 @@ useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pol
         <div v-else>
           <p class="font-medium break-words">{{ room.displayName }}</p>
           <p class="text-xs" :class="isReady(room, nurseries.stale.value) ? 'text-green-300' : room.online && room.capture && !nurseries.stale.value && !isUnsure(room) ? 'text-amber-300' : 'text-white/55'">{{ presenceLabel(room, nurseries.stale.value) }}</p>
-          <p v-if="isUnsure(room, nurseries.stale.value)" class="text-xs text-white/55">You can watch now. Until this says Ready, somebody there may first have to tap Allow.</p>
+          <p v-if="isUnsure(room, nurseries.stale.value)" class="text-xs text-white/55">Until this says Ready, somebody there may first have to tap Allow.</p>
         </div>
         <div v-if="editing !== room.id" class="flex items-center gap-1 -ml-2">
           <button class="nursery-action text-blue-300" :aria-label="`Which iPad is ${room.displayName}?`" @click="identify(room)">Which iPad is this?</button>

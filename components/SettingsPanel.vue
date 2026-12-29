@@ -46,6 +46,7 @@ const emit = defineEmits<{
   'flip-monitor-camera': []
   'allow-capture': []
   'check-capture': []
+  'capture-steps': [open: boolean]
   'preview-monitor-camera': [element: HTMLVideoElement]
   'stop-monitor-camera-preview': []
   'update-brightness': [state: keyof Settings['brightness'], value: number]
@@ -209,6 +210,7 @@ const updatePreviewColor = (event: Event) => {
           :capture-help="captureHelp"
           @allow-capture="emit('allow-capture')"
           @check-capture="emit('check-capture')"
+          @capture-steps="open => emit('capture-steps', open)"
           @update-enabled="enabled => emit('update-toggle', 'monitorEnabled', enabled)"
           @flip-camera="emit('flip-monitor-camera')"
           @preview-camera="element => emit('preview-monitor-camera', element)"

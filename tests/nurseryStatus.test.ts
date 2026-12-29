@@ -53,27 +53,24 @@ describe('what a nursery says about itself', () => {
 
   it('says "not sure yet", not that something is wrong, while it cannot promise', () => {
     for (const unknown of [{ capture: 'unsure' }, { phones: null }] as Partial<NurseryStatusInput>[]) expect(say(unknown).tone).toBe('unsure')
-    expect(say({ capture: 'unsure' })).toMatchObject({ title: 'You can watch now', detail: expect.stringContaining('can’t tell') })
-    // Not before it is known that there is a phone.
-    expect(say({ capture: 'unsure', phones: null }).title).toBe('Checking…')
+    expect(say({ capture: 'unsure' })).toMatchObject({ title: 'The camera may need a tap', detail: expect.stringContaining('can’t tell') })
     expect(isUnsure({ online: true, capture: 'unsure' })).toBe(true)
     expect(isUnsure({ online: true, capture: 'failed' })).toBe(false)
   })
 
-  const check = (change: Partial<CaptureCheck>): CaptureCheck => ({ state: 'checking', who: 'Safari', wouldAsk: [], left: null, watchable: true, ...change })
+  const check = (change: Partial<CaptureCheck>): CaptureCheck => ({ state: 'checking', who: 'Safari', wouldAsk: [], left: null, ...change })
   const MINUTE = 60_000
 
   it('counts down while waiting is all it takes', () => {
     for (const [left, minutes] of [[11 * MINUTE, 11], [10 * MINUTE + 1, 11], [10 * MINUTE, 10], [1, 1], [0, 1]]) {
       const waiting = check({ left: left! })
-      const words = `Checking that Safari won’t ask for the camera again. About ${minutes} min left.`
-      expect(say({ capture: 'unsure', check: waiting })).toEqual({ tone: 'unsure', title: 'You can watch now', detail: `${words} Leave RiseLight open.` })
-      expect(checkNotice(waiting).lead).toBe(`You can watch now. ${words}`)
+      expect(say({ capture: 'unsure', check: waiting })).toEqual({ tone: 'unsure', title: 'Checking the camera permission', detail: `About ${minutes} min left. Until it says Ready, somebody here may have to tap Allow.` })
+      expect(checkNotice(waiting).lead).toBe(`Checking the camera permission. About ${minutes} min left.`)
       expect(checkNotice(waiting).detail).toContain('That does no harm')
     }
     // The camera is on: there is no time to count yet.
     expect(checkNotice(check({})).lead).toContain('about 11 min once the camera is off')
-    expect(checkNotice(check({ who: 'The iPad', left: MINUTE })).lead).toContain('Checking that the iPad won’t ask')
+    expect(checkNotice(check({ who: 'The iPad', left: MINUTE })).detail).toContain('Until it says Ready, the iPad may ask')
   })
 
   it('shows no countdown where the browser would ask, because waiting solves nothing', () => {
@@ -81,18 +78,22 @@ describe('what a nursery says about itself', () => {
       const asks = check({ state: 'asks', who, wouldAsk: ['camera'] })
       const { title, detail, tone } = say({ capture: 'unsure', check: asks })
       expect([tone, title]).toEqual(['unsure', `${who} may ask again`])
-      expect(detail).toContain('You can watch now, but')
+      expect(detail).toContain('somebody here may have to tap Allow')
       const notice = checkNotice(asks)
-      expect(notice.lead).toMatch(/^You can watch now, but .* may ask for the camera again\.$/)
+      expect(notice.lead).toMatch(/ may ask for the camera again\.$/)
       expect(notice.detail).toContain('Waiting doesn’t change that')
       for (const text of [title, detail, notice.lead, notice.detail]) expect(text).not.toMatch(/ min/)
     }
   })
 
-  it('does not say that anybody can watch while nobody can', () => {
+  it('never promises that a parent can watch before it is Ready, and says who may have to do what', () => {
     for (const state of ['asks', 'checking', 'unknown'] as const) {
-      const { lead, detail } = checkNotice(check({ state, watchable: false }))
-      expect(lead + detail).not.toContain('You can watch')
+      const { title, detail } = say({ capture: 'unsure', check: check({ state }) })
+      const notice = checkNotice(check({ state }))
+      for (const words of [title + detail, notice.lead + notice.detail]) {
+        expect(words).not.toMatch(/can watch now/i)
+        expect(words).toMatch(/somebody here .*(tap|taps) Allow/i)
+      }
     }
   })
 

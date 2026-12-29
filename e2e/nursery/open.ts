@@ -12,12 +12,15 @@ export const AGENTS = {
 /**
  * Opens the light of a nursery that has been set up, in a browser that answers
  * as WebKit does: "granted" for 10 minutes after a capture, and after that
- * whatever the website is set to (UserMediaPermissionRequestManagerProxy.cpp).
+ * whatever the website is set to. It asks again after 1 idle minute all the
+ * same, and nobody answers (UserMediaPermissionRequestManagerProxy.cpp).
  */
 export const openNursery = async (page: Page, scene: {
   camera?: Setting; microphone?: Setting; agent?: keyof typeof AGENTS; homeScreen?: boolean
   /** A camera was open just now, as after setting up. */
   justOpened?: boolean
+  /** A browser that can't report permissions. */
+  mute?: boolean
 } = {}): Promise<void> => {
   await page.route('**/nursery-test/*', route => {
     const name = new URL(route.request().url()).pathname.split('/').at(-1)
@@ -45,13 +48,18 @@ export const openNursery = async (page: Page, scene: {
     const keep = () => sessionStorage.setItem('browser', JSON.stringify(memory))
     Object.assign(window, { browser: {
       settings,
-      opened: () => { memory.open++ },
+      opened: async () => {
+        const allowed = settings.camera === 'granted' && settings.microphone === 'granted'
+        const recent = memory.open > 0 || (memory.closedAt !== null && Date.now() - memory.closedAt <= 60_000)
+        if (!allowed && !recent) await new Promise(() => undefined)
+        memory.open++
+      },
       closed: () => { memory.open--; memory.closedAt = Date.now(); keep() }
     } })
     keep()
     const remembers = () => memory.open > 0 || (memory.closedAt !== null && Date.now() - memory.closedAt < 10 * 60_000)
     Object.defineProperty(navigator, 'permissions', { configurable: true, value: {
-      query: async ({ name }: { name: 'camera' | 'microphone' }) => ({ state: settings[name] === 'prompt' && remembers() ? 'granted' : settings[name] })
+      query: scene.mute ? async () => { throw new TypeError('camera') } : async ({ name }: { name: 'camera' | 'microphone' }) => ({ state: settings[name] === 'prompt' && remembers() ? 'granted' : settings[name] })
     } })
     Object.defineProperty(navigator, 'userAgent', { configurable: true, value: agent })
     Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 })
@@ -70,7 +78,8 @@ export const openNursery = async (page: Page, scene: {
   }, { scene, agent: AGENTS[scene.agent ?? 'Safari'] })
   await page.goto('/nursery-test/')
   await expect(page.getByTestId('nameplate')).toBeVisible()
-  await page.clock.runFor(1_000)
+  // Only the test moves it from here on, however slow the computer is.
+  await page.clock.pauseAt(new Date('2027-01-11T22:07:30'))
 }
 
 /** Somebody changes the website's settings in Safari's own sheet. */

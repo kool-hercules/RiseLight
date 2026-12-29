@@ -37,6 +37,8 @@ const emit = defineEmits<{
   'flip-camera': []
   'allow-capture': []
   'check-capture': []
+  /** The steps in Safari are on screen, or gone. */
+  'capture-steps': [open: boolean]
   'preview-camera': [element: HTMLVideoElement]
   'stop-camera-preview': []
 }>()
@@ -265,7 +267,7 @@ onBeforeUnmount(() => {
 
     <div v-if="needsCapture && enabled && isSetUp && !removed" class="rounded-2xl border p-4 mt-4" :class="captureCheck ? 'bg-gray-800/70 border-gray-700/60 text-gray-200' : 'bg-amber-900/30 border-amber-700/50 text-amber-200'" data-testid="allow-capture">
       <!-- Why this browser asks again stands above already. -->
-      <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureCheck && overnight ? null : captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" />
+      <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureCheck && overnight ? null : captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => emit('capture-steps', open)" />
     </div>
 
     <div v-if="removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-again">

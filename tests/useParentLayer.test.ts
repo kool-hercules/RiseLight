@@ -7,6 +7,7 @@ import { PANEL_IDLE_MS, useParentLayer } from '../composables/useParentLayer'
 const mountLayer = ({ pinned = false, childLock = true } = {}) => {
   const lock = ref(childLock)
   const isSettingsOpen = ref(false)
+  const showsSteps = ref(false)
   const pin = ref(pinned)
   const toggleSettings = vi.fn(() => { isSettingsOpen.value = !isSettingsOpen.value })
   const stopPreview = vi.fn()
@@ -19,6 +20,7 @@ const mountLayer = ({ pinned = false, childLock = true } = {}) => {
       layer = useParentLayer({
         childLock: lock,
         isSettingsOpen,
+        showsSteps,
         toggleSettings,
         stopPreview,
         firstRun: { pinned: pin, dismiss },
@@ -28,7 +30,7 @@ const mountLayer = ({ pinned = false, childLock = true } = {}) => {
     }
   }))
 
-  return { wrapper, layer, lock, isSettingsOpen, pin, toggleSettings, stopPreview, dismiss, toggleLight }
+  return { wrapper, layer, lock, isSettingsOpen, showsSteps, pin, toggleSettings, stopPreview, dismiss, toggleLight }
 }
 
 const press = (key: string, init: KeyboardEventInit = {}) => {
@@ -47,6 +49,21 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+it('gives somebody who follows steps in Safari two minutes, and only while they show', async () => {
+  const { layer, isSettingsOpen, showsSteps } = mountLayer()
+  layer.handleToggleSettings()
+  showsSteps.value = true
+  await nextTick()
+  vi.advanceTimersByTime(119_000)
+  expect(isSettingsOpen.value).toBe(true)
+  showsSteps.value = false
+  await nextTick()
+  vi.advanceTimersByTime(PANEL_IDLE_MS - 1)
+  expect(isSettingsOpen.value).toBe(true)
+  vi.advanceTimersByTime(1)
+  expect(isSettingsOpen.value).toBe(false)
 })
 
 describe('useParentLayer keyboard', () => {

@@ -1,6 +1,6 @@
 // Stands in for livekit-client in e2e/nursery.spec.ts: a room that is always
-// there, and a camera and microphone that open at once. Opening them is what
-// WebKit counts from, so the page's own browser is told (see open.ts).
+// there, and a camera and microphone that open at once, unless the page's own browser
+// asks first (see open.ts). It is told, because WebKit counts from there.
 
 type Listener = (...args: unknown[]) => void
 class Emitter {
@@ -11,7 +11,7 @@ class Emitter {
   }
   emit(event: string, ...args: unknown[]): void { for (const listener of this.listeners.get(event) ?? []) listener(...args) }
 }
-const browser = (window as unknown as { browser: { opened(): void; closed(): void } }).browser
+const browser = (window as unknown as { browser: { opened(): Promise<void>; closed(): void } }).browser
 
 export class Room extends Emitter {
   state = 'disconnected'
@@ -40,7 +40,7 @@ export const TrackEvent = { Ended: 'ended', Restarted: 'restarted' }
 export const VideoPresets = { h720: { resolution: {} } }
 
 const open = async () => {
-  browser.opened()
+  await browser.opened()
   let live = true
   return Object.assign(new Emitter(), {
     mediaStreamTrack: { muted: false, readyState: 'live' },

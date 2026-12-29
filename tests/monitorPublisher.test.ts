@@ -138,7 +138,7 @@ const mountNursery = async () => {
 /** What the light says. */
 const light = (publisher: ReturnType<typeof useMonitorPublisher>): string => nurseryStatus({
   setUp: true, phones: 1, connection: publisher.state.value, viewerCount: publisher.viewerCount.value, publishing: publisher.publishing.value,
-  capture: publisher.capture.value, asking: publisher.asking?.value, failed: publisher.failed?.value,
+  capture: publisher.capture.value, check: publisher.captureCheck.value, asking: publisher.asking?.value, failed: publisher.failed?.value,
   cameraOnly: publisher.cameraOnly.value, cameraRefused: publisher.cameraRefused.value, error: publisher.error.value
 }).title
 
@@ -213,7 +213,7 @@ describe('camera permission on the nursery', () => {
     expect(publisher.capture.value).toBe('unsure')
     await publisher.allowCapture()
     await idle()
-    expect(light(publisher)).toBe('You can watch now')
+    expect(light(publisher)).toBe('Checking the camera permission')
   })
 
   it.each([
