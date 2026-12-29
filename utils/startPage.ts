@@ -66,6 +66,15 @@ export const readMonitorOn = (storage: StorageLike | null): boolean => {
   }
 }
 
+/** Somebody switched it off here, as opposed to nothing readable being stored about it. */
+export const readMonitorOff = (storage: StorageLike | null): boolean => {
+  try {
+    return JSON.parse(safeGetItem(storage, SETTINGS_STORAGE_KEY) ?? 'null')?.settings?.monitorEnabled === false
+  } catch {
+    return false
+  }
+}
+
 type Device = Pick<Navigator, 'userAgent' | 'maxTouchPoints'>
 /** An iPad says it is a Mac, and so does an iPhone that asks for desktop pages: only the screen tells those apart. */
 export const isPhoneDevice = (device: Device, screen: Pick<Screen, 'width' | 'height'>): boolean =>

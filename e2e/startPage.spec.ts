@@ -79,6 +79,21 @@ test.describe('a nursery', () => {
     await expect.poll(() => api.rooms, { timeout: 15_000 }).toBeGreaterThan(0)
   })
 
+  test('that lost its settings but not its link starts its monitor, but not one switched off by hand', async ({ page }) => {
+    const api = await stub(page)
+    await seed(page, { [KEY]: JSON.stringify(NURSERY) })
+    await page.goto('/')
+    await runs(page, api)
+    await page.evaluate(value => localStorage.setItem('nightlight-settings', value), settings(false))
+    await page.goto('/manifest.webmanifest')
+    await page.evaluate(value => localStorage.setItem('nightlight-settings', value), settings(false))
+    const before = api.rooms
+    await page.goto('/')
+    await onLight(page)
+    await page.waitForTimeout(2_000)
+    expect(api.rooms).toBe(before)
+  })
+
   test('that lost its link but not its settings stays on its light', async ({ page }) => {
     await stub(page)
     await seed(page, { 'nightlight-settings': settings(true), 'riselight-onboarded': '1' })

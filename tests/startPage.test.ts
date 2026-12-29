@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryStorage } from './helpers/memoryStorage'
-import { isPhoneDevice, readLightUsed, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
+import { isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
 
 const nothing: StartFacts = { linkedAs: null, monitorOn: false, opensOn: null, joining: false, lightUsed: false, phone: true }
 const every = <K extends keyof StartFacts>(fixed: Pick<StartFacts, K>): StartFacts[] => {
@@ -68,6 +68,15 @@ describe('what is stored', () => {
     expect(readLightUsed(null)).toBe(false)
     expect(writeOpensOn(null, 'rooms')).toBe(false)
   })
+})
+
+it('tells a monitor that was switched off from settings that are lost, damaged or older', () => {
+  const stored = (value: string) => readMonitorOff(new MemoryStorage({ 'nightlight-settings': value }))
+  expect(stored(JSON.stringify({ version: 3, settings: { monitorEnabled: false } }))).toBe(true)
+  expect(stored(JSON.stringify({ version: 3, settings: { monitorEnabled: true } }))).toBe(false)
+  expect(stored('{')).toBe(false)
+  expect(readMonitorOff(new MemoryStorage())).toBe(false)
+  expect(readMonitorOff(null)).toBe(false)
 })
 
 describe('telling a phone from an iPad', () => {

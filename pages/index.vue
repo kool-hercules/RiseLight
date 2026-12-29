@@ -116,7 +116,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { refDebounced } from '@vueuse/core'
 import type { LightMode } from '../types'
 import { useSettings } from '../composables/useSettings'
@@ -138,10 +138,14 @@ import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
+import { getBrowserStorage } from '../utils/safeStorage'
+import { readMonitorOff } from '../utils/startPage'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import KidScene from '../components/KidScene.vue'
 import KidSceneLines from '../components/KidSceneLines.vue'
 
+// Before useSettings() stores its defaults.
+const monitorOff = readMonitorOff(getBrowserStorage())
 const {
   settings,
   isSettingsOpen,
@@ -172,6 +176,13 @@ const monitorPublisher = useMonitorPublisher(settings)
 const identity = useNurseryIdentity()
 const family = useMonitorFamily()
 const { credential, ready: credentialReady } = useMonitorCredential()
+// The iPad app's keychain keeps this device a nursery when its settings are
+// lost. Its monitor goes on then, as nobody may be there to switch it on.
+const stopLooking = watch(credential, found => {
+  if (!found) return
+  if (found.role === 'monitor' && !monitorOff && !isSettingsOpen.value) updateToggle('monitorEnabled', true)
+  void nextTick(() => stopLooking())
+}, { immediate: true })
 const setUp = computed(() => credential.value?.role === 'monitor' && !identity.unfinished.value)
 const nurseryState = computed(() => settings.value.monitorEnabled && credentialReady.value
   ? nurseryStatus({
