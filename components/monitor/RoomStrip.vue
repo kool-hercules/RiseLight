@@ -54,4 +54,6 @@ const does = computed(() => props.sound === 'on' || props.sound === 'unchecked' 
   /* The one button for that is right above. */
   .room-strip__sound--blocked { display: none; }
 }
+/* On the smallest phones the camera button leaves the name its room, and stands beside the sound. */
+@media (max-width: 340px) { .room-strip__title:has(~ .snapshot) { flex-basis: 8.5rem; } }
 </style>
