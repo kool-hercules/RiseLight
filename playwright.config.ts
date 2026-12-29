@@ -22,7 +22,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   failOnFlakyTests: !!process.env.CI,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
-  // The watching page on its own, for e2e/watching.spec.ts.
+  // The watching page and the light on their own, for e2e/watching.spec.ts and e2e/nursery.spec.ts.
   globalSetup: './e2e/watching/build.ts',
   use: {
     baseURL: `http://127.0.0.1:${port}`,
@@ -40,9 +40,9 @@ export default defineConfig({
         }
       }
     },
-    // The engine of every browser on an iPhone, and of the app, for the watching page and what a device opens on.
+    // The engine of every browser on an iPhone, and of the app: the watching page, the nursery's own, and what a device opens on.
     // Without the service worker: in WebKit its requests get past page.route.
-    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones|startPage)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
+    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones|startPage|nursery)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
   ],
   webServer: {
     command: 'node e2e/serve.mjs .output/public',

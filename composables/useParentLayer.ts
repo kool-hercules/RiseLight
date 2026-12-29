@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { AUDIO_UNLOCK_EVENTS } from '../utils/audioUnlock'
+import { STEPS_IDLE_MS } from '../utils/parentLayer'
 
 export const PANEL_IDLE_MS = 60_000
 
@@ -8,6 +9,8 @@ export const PANEL_IDLE_MS = 60_000
 export const useParentLayer = (options: {
   childLock: Readonly<Ref<boolean>>
   isSettingsOpen: Readonly<Ref<boolean>>
+  /** Settings shows steps to follow in Safari's own sheet, where taps don't count here. */
+  showsSteps?: Readonly<Ref<boolean>>
   toggleSettings: () => void
   stopPreview: () => void
   firstRun: { pinned: Readonly<Ref<boolean>>; dismiss: () => void }
@@ -93,12 +96,12 @@ export const useParentLayer = (options: {
         closeHelp()
         closeSettings()
         parentOpen.value = false
-      }, PANEL_IDLE_MS)
+      }, options.showsSteps?.value ? STEPS_IDLE_MS : PANEL_IDLE_MS)
     }
   }
 
   watch(
-    () => [isSettingsOpen.value, showHelp.value, childLock.value] as const,
+    () => [isSettingsOpen.value, showHelp.value, childLock.value, options.showsSteps?.value] as const,
     armPanelIdle
   )
 

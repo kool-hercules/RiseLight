@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AmbientSoundId, DaySchedule, LightMode, PictureChoice, Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
-import type { NurseryStatus } from '../utils/nurseryStatus'
+import type { CaptureCheck, NurseryStatus } from '../utils/nurseryStatus'
 import type { SettingsSectionId } from '../utils/settingsSections'
 import SettingsShell from './settings/SettingsShell.vue'
 import LightSection from './settings/LightSection.vue'
@@ -28,7 +28,7 @@ interface Props {
   monitorStatus?: NurseryStatus | null
   needsCapture?: boolean
   captureFailed?: boolean
-  captureUnsure?: boolean
+  captureCheck?: CaptureCheck | null
   captureHelp?: string | null
 }
 
@@ -45,6 +45,8 @@ const emit = defineEmits<{
   'update-picture': [choice: PictureChoice]
   'flip-monitor-camera': []
   'allow-capture': []
+  'check-capture': []
+  'capture-steps': [open: boolean]
   'preview-monitor-camera': [element: HTMLVideoElement]
   'stop-monitor-camera-preview': []
   'update-brightness': [state: keyof Settings['brightness'], value: number]
@@ -204,9 +206,11 @@ const updatePreviewColor = (event: Event) => {
           :status="monitorStatus"
           :needs-capture="needsCapture"
           :capture-failed="captureFailed"
-          :capture-unsure="captureUnsure"
+          :capture-check="captureCheck"
           :capture-help="captureHelp"
           @allow-capture="emit('allow-capture')"
+          @check-capture="emit('check-capture')"
+          @capture-steps="open => emit('capture-steps', open)"
           @update-enabled="enabled => emit('update-toggle', 'monitorEnabled', enabled)"
           @flip-camera="emit('flip-monitor-camera')"
           @preview-camera="element => emit('preview-monitor-camera', element)"

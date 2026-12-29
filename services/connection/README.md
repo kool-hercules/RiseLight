@@ -18,8 +18,8 @@ service can reach it.** On any doubt it joins LiveKit by itself.
 - 15 minutes have passed since it joined LiveKit, and since LiveKit last lost sight
   of a phone. Such a phone may rejoin without asking our server, so nobody would
   call the iPad.
-- Its screen would say **Ready**, and the page is on screen. An iPad that says
-  "Camera not confirmed yet" stays in LiveKit.
+- Its screen would say **Ready**, and the page is on screen. An iPad that is still
+  checking whether the camera will ask again stays in LiveKit.
 - `/connection-check` has just reached it, and the service answered `sleep-ok`.
 
 While away it checks again every 2 minutes. It goes back at once if a check
