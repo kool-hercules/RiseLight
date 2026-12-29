@@ -181,11 +181,12 @@ const leaveHome = away => away ? writeFileSync(`${dropFlag}-home`, '') : rmSync(
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 let pid = 0
-const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
+const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...SILENT, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 /** The parent has refused notifications; made up, as nobody can tap iOS's question here. */
 const REFUSE = { SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' }
 const command = (method, options) => { commands.push({ method, options }) }
+const SILENT = process.env.SILENT && { SIMCTL_CHILD_ALARM_CHECK_SILENT: '1' }
 const start = (nurseryId, nurseryName) => command('start', { apiBase: `http://localhost:${PORT}`, deviceId: 'phone', secret: 'secret', nurseryId, nurseryName, muted: true })
 const seen = room => room ? roomStatuses[room] : statuses
 const latest = room => seen(room).at(-1)
@@ -375,7 +376,157 @@ const onDirect = (what, room, timeout = 30_000) => until(status => status.direct
 const onLiveKit = (what, room, timeout = 30_000) => until(status => !status.direct && status.nurseryPresent && status.state === 'connected', timeout, room)
   .then(at => { expect(`${what}: plays through LiveKit`, at !== null, at === null ? JSON.stringify(latest(room)) : ''); return at })
 
+const loudId = room => `riselight-monitor-loud${room ? `-${room}` : ''}`
+/** What the parent was told about loud rooms since the event numbered `from`. */
+const toldLoud = (from = 0) => events().slice(from).filter(event => event.posted?.startsWith('riselight-monitor-loud'))
+/** A notification about a loud room comes `min` to `max` seconds after `from`. */
+const tellsLoud = async (what, from, min, max, title) => {
+  const before = events().findIndex(event => event.at >= from)
+  const count = before < 0 ? events().length : before
+  while (!toldLoud(count).length && Date.now() - from < (max + 10) * 1000) await wait(100)
+  const [told] = toldLoud(count)
+  const took = told && (told.at - from) / 1000
+  expect(`${what}: told in ${min} to ${max} s`, Boolean(told) && took >= min && took <= max, told ? `after ${took.toFixed(1)} s` : 'never')
+  expect(`${what}: a normal notification, apart from the others`, told?.title === title && told?.level === 1 && told?.thread === 'riselight-monitor-loud', JSON.stringify(told))
+  return told
+}
+/** A loud room, with one room on either path. Lost sound comes first in all of it. */
+const loudRoom = async nursery => {
+  const cry = on => nursery.call('setCry', on)
+  const cried = async (what, ms) => { const from = events().length; await cry(true); await wait(ms); await cry(false); return { what, from } }
+  const leave = async () => { simctl('launch', device, 'com.apple.Preferences'); await wait(3000) }
+  const open = async () => { simctl('launch', device, BUNDLE); await wait(3000) }
+  expect('off until the parent turns it on', latest().loudAlerts === false && !latest().loud, JSON.stringify(latest()))
+  await leave()
+  let { from } = await cried('off', 25_000)
+  expect('off: nothing is said', toldLoud(from).length === 0)
+  await open()
+  command('setLoudAlerts', { enabled: true })
+  await wait(15_000)
+  expect('on, and the app says so', latest().loudAlerts === true && !latest().loud, JSON.stringify(latest()))
+
+  let at = Date.now()
+  await cry(true)
+  let loud = await until(status => status.loud, 30_000)
+  expect('app open: says loud in 5 to 15 s, muted here', loud !== null && loud - at >= 5000 && loud - at <= 15_000 && latest().muted, `after ${loud && seconds(loud - at)}`)
+  await wait(3000)
+  expect('app open: no notification', toldLoud().length === 0)
+  await cry(false)
+  const over = await until(status => !status.loud, 30_000)
+  expect('and that it is over', over !== null)
+
+  // A new spell without waiting for five calm minutes.
+  const afresh = async () => { command('setLoudAlerts', { enabled: false }); await wait(1500); command('setLoudAlerts', { enabled: true }); await wait(15_000) }
+  await afresh()
+  await leave()
+  const bang = await cried('a cry of 3 s', 3000)
+  await wait(20_000)
+  expect('3 s of crying: nothing is said', toldLoud(bang.from).length === 0)
+  at = Date.now()
+  await cry(true)
+  await tellsLoud('in the background', at, 3, 15, 'First room is loud')
+
+  log('the sound is lost while the room is loud')
+  setRing(true)
+  // The page is frozen in the background, and takes commands only in the open app.
+  await open()
+  expect('opening the app takes the notification down', !notifications()[loudId()])
+  await wait(2000)
+  await leave()
+  from = events().length
+  await nursery.call('setSending', false)
+  at = Date.now()
+  while (!notifications()['riselight-monitor-drop'] && Date.now() - at < 60_000) await wait(100)
+  const drop = notifications()['riselight-monitor-drop']
+  expect('the loss is told in 28 to 38 s', drop && drop.at - at >= 28_000 && drop.at - at <= 38_000, drop && seconds(drop.at - at))
+  expect('with its own sound and words', drop?.title === 'First room: monitor lost' && drop?.level === 1 && drop?.sound === true, JSON.stringify(drop))
+  await rings('and the ring comes', at)
+  expect('nothing is said about loud meanwhile, and nothing of it is left', toldLoud(from).length === 0 && !notifications()[loudId()])
+  expect('the warning is still there', Boolean(notifications()['riselight-monitor-drop']))
+  await nursery.call('setSending', true)
+  await goesSilent('sound again')
+  await cry(false)
+  await open()
+  await clears('sound again', Date.now())
+
+  log('a nursery is never told')
+  await afresh()
+  setRing(false, true)
+  await wait(2000)
+  from = events().length
+  await leave()
+  await cried('as a nursery', 25_000)
+  expect('a nursery: nothing is said', toldLoud(from).length === 0)
+}
+
 const CHECKS = {
+  async loud() {
+    command('setBackgroundAudio', { enabled: true })
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await hearing()
+    await wait(8000)
+    await loudRoom(nursery)
+  },
+  async 'direct-loud'() {
+    command('setBackgroundAudio', { enabled: true })
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('before', undefined, 60_000)
+    await wait(12_000)
+    await loudRoom(nursery)
+  },
+  // One room is lost and rings while the other cries for over five minutes: each is told on
+  // its own time, and the loud one neither covers the warning nor sounds over the ring.
+  async 'two-rooms-loud'() {
+    const nursery = { [FIRST]: await openNursery(FIRST), [SECOND]: await openNursery(SECOND) }
+    command('setBackgroundAudio', { enabled: true })
+    setRing(true)
+    command('setLoudAlerts', { enabled: true })
+    startNextTo(FIRST, true)
+    startNextTo(SECOND, true)
+    await hearing('hears the first room', FIRST)
+    await hearing('hears the second room', SECOND)
+    await wait(15_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(3000)
+    const from = events().length
+    await nursery[FIRST].call('setSending', false)
+    const lost = Date.now()
+    await wait(25_000)
+    const cried = Date.now()
+    await nursery[SECOND].call('setCry', true)
+    await tellsLoud('the second room', cried, 3, 15, 'Second room is loud')
+    const warned = events().find(event => event.posted === dropId(FIRST))
+    await rings('the first room', lost)
+    const drop = notifications()[dropId(FIRST)] ?? warned
+    expect('its warning came in 28 to 38 s', drop && drop.at - lost >= 28_000 && drop.at - lost <= 38_000, drop && seconds(drop.at - lost))
+    expect('both stand next to each other', Boolean(notifications()[dropId(FIRST)] && notifications()[loudId(SECOND)]) && drop.thread !== 'riselight-monitor-loud')
+    await wait(cried + 340_000 - Date.now())
+    const told = toldLoud(from)
+    expect('the second room is told twice in over five minutes', told.length === 2 && told.every(event => event.posted === loudId(SECOND)) && told[1].title === 'Second room is still loud', JSON.stringify(told))
+    expect('the second time without a sound: it rings', told[0]?.sound === true && told[1]?.sound === false && alarmSounds())
+    expect('the ring never stopped, and the warning stayed', !events().slice(from).some(event => event.sounding === false) && Boolean(notifications()[dropId(FIRST)]))
+  },
+  // Whether Apple's own sound classifier answers with the app in the background.
+  // A simulator isn't a locked iPhone: this only shows that the test itself works.
+  async 'apple-detector'() {
+    command('setBackgroundAudio', { enabled: true })
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await hearing()
+    await nursery.call('setCry', true)
+    command('startDetectorTest', {})
+    await wait(20_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(30_000)
+    simctl('launch', device, BUNDLE)
+    await wait(5000)
+    command('detectorTestResult', {})
+    await until(status => status.open, 10_000)
+    const result = statuses.findLast(status => status.open)
+    expect('the test counted sound, open and in the background', result?.open.seconds > 10 && result?.background.seconds > 20, JSON.stringify(result))
+  },
   // One room: direct, away from home, back again. Then the ways it can fail.
   async direct() {
     watchLiveKit()

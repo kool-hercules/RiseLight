@@ -28,6 +28,8 @@ struct RoomStatus: Equatable {
     var alerting = false
     /// The alarm sounds for it.
     var ringing = false
+    /// The room is loud now. Only while the parent wants to be told, and never while it is lost.
+    var loud = false
     var accessRemoved = false
     /// `nurseryId` was removed from the family; stopped, with no alarm.
     var nurseryRemoved = false
@@ -51,6 +53,7 @@ struct RoomStatus: Equatable {
             "alerting": alerting, "ringing": ringing, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
             "notificationsAllowed": notificationsAllowed
         ]
+        if loud { values["loud"] = true }
         if isDirect { values["direct"] = true }
         if localNetworkBlocked { values["localNetworkBlocked"] = true }
         values["nurseryId"] = nurseryId
@@ -128,6 +131,8 @@ protocol RoomMonitorHost: AnyObject {
     func remember(_ nurseryId: String?)
     func alarmStarted(in room: RoomMonitor, cause: LossCause)
     func alarmCleared(in room: RoomMonitor)
+    /// Worth telling the parent, if the app isn't open.
+    func isLoud(_ room: RoomMonitor, _ alert: LoudAlerts.Alert)
     /// The server refused this phone.
     func accessRemoved()
     /// The family removed the room.
@@ -175,6 +180,8 @@ final class RoomMonitor {
     /// Listening boost: watches the nursery's level and picks a gain that
     /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
     private let meter = BoostMeter()
+    /// Whether the room is loud; nil unless the parent wants to be told.
+    private var loud: LoudWatch?
     private var lastSubscribeAttempt = Date.distantPast
     /// Ticks in a row the nursery's microphone stayed unsubscribed.
     private var subscribeFailures = 0
@@ -219,6 +226,18 @@ final class RoomMonitor {
         meter.setBoost(gain)
         applyVolume()
     }
+
+    func setLoudAlerts(_ wanted: Bool) {
+        meter.setListensForLoud(wanted)
+        if !wanted {
+            loud = nil
+            status.loud = false
+        } else if loud == nil {
+            loud = LoudWatch()
+        }
+    }
+
+    func setTest(_ test: AppleDetectorTest?) { meter.setTest(test) }
 
     func setLocalNetworkBlocked(_ blocked: Bool) { status.localNetworkBlocked = blocked }
 
@@ -267,6 +286,7 @@ final class RoomMonitor {
         let old = source
         source = nil
         status.isDirect = false
+        status.loud = false
         return old
     }
 
@@ -574,6 +594,7 @@ final class RoomMonitor {
         next.alerting = alerting
         if !alerting { next.ringing = false }
         next.sound?.lostSince = alerting ? lastHeard : nil
+        if alerting { next.loud = false }
         status = next
     }
 
@@ -583,6 +604,17 @@ final class RoomMonitor {
         retryFailedSubscriptions()
         recordSound()
         evaluate()
+        // After the alarm has had its say.
+        lookForLoud()
+    }
+
+    /// Only of a room that is heard, muted here or not, and not counted as lost.
+    private func lookForLoud() {
+        guard loud != nil, let host else { return }
+        let isHeard = status.nurseryPresent && !status.alerting && !host.isInterrupted
+        let alert = loud?.look(meter.takeMoments(), isHeard: isHeard, now: ProcessInfo.processInfo.systemUptime)
+        status.loud = loud?.isLoud == true
+        if let alert { host.isLoud(self, alert) }
     }
 
     /// The nursery's microphone is subscribed, so LiveKit's audio engine has reason to run.

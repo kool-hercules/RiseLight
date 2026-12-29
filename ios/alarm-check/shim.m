@@ -126,7 +126,7 @@ __attribute__((constructor)) static void follow(void) {
     Class center = UNUserNotificationCenter.class;
     SEL add = @selector(addNotificationRequest:withCompletionHandler:);
     replace(center, add, ^id(IMP original) { return (id)^(id self, UNNotificationRequest *request, id done) {
-        note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil), @"sound": @(request.content.sound != nil), @"level": @(request.content.interruptionLevel)});
+        note(@{@"posted": request.identifier, @"title": request.content.title, @"body": request.content.body, @"later": @(request.trigger != nil), @"sound": @(request.content.sound != nil), @"level": @(request.content.interruptionLevel), @"thread": request.content.threadIdentifier});
         timed(@"add", ^{ ((void (*)(id, SEL, id, id))original)(self, add, request, done); });
     }; });
     SEL removal = @selector(removeDeliveredNotificationsWithIdentifiers:);
@@ -156,6 +156,8 @@ __attribute__((constructor)) static void follow(void) {
         SEL selector = NSSelectorFromString(name);
         replace(AVAudioPlayer.class, selector, ^id(IMP original) { return (id)^BOOL(AVAudioPlayer *self) {
             if (self.duration > 1.1) { note(@{@"alarm": name}); siren = self; self.meteringEnabled = YES; }
+            // With ALARM_CHECK_SILENT nothing the app plays by itself reaches the Mac's speakers.
+            if (getenv("ALARM_CHECK_SILENT")) self.volume = 0;
             return ((BOOL (*)(id, SEL))original)(self, selector);
         }; });
     }
@@ -171,8 +173,9 @@ __attribute__((constructor)) static void follow(void) {
         static BOOL sounding;
         NSTimeInterval time = NSProcessInfo.processInfo.systemUptime;
         [siren updateMeters];
-        if (siren.isPlaying && [siren averagePowerForChannel:0] > -40) loud = time;
-        BOOL now = siren.isPlaying && siren.volume > 0 && siren.currentTime != position && time - loud < 1.2;
+        BOOL silent = getenv("ALARM_CHECK_SILENT") != NULL;
+        if (siren.isPlaying && (silent || [siren averagePowerForChannel:0] > -40)) loud = time;
+        BOOL now = siren.isPlaying && (silent || siren.volume > 0) && siren.currentTime != position && time - loud < 1.2;
         position = siren.currentTime;
         if (now != sounding) note(@{@"sounding": @(sounding = now)});
     });

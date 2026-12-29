@@ -25,6 +25,10 @@ export interface NativeMonitorAudioStatus {
    * Absent: an older build, which always rings after 30s and has no setting.
    */
   lostSoundRing?: boolean
+  /** "Tell me when a room gets loud", as the app has it stored. Absent: a build that can't. */
+  loudAlerts?: boolean
+  /** The room is loud now. Only with `loudAlerts` on, and never while the room is lost. */
+  loud?: boolean
   /**
    * Whether iOS shows RiseLight's notifications. 'unanswered': the parent hasn't
    * answered iOS's question. Absent from older builds, and until iOS has said.
@@ -114,6 +118,12 @@ export interface MonitorAudioPlugin {
    * `enabled` says. Older builds don't have it (see `lostSoundRing`).
    */
   setLostSoundRing(options: { enabled: boolean; nursery: boolean }): Promise<void>
+  /**
+   * "Tell me when a room gets loud" on this device, for every room: a normal
+   * notification while the app isn't open. The app keeps it; never sent means
+   * off, and a nursery never sends one. Older builds don't have it (see `loudAlerts`).
+   */
+  setLoudAlerts(options: { enabled: boolean }): Promise<void>
   /** The alarm's beeps once, next to the room's sound. Nothing on a nursery, or while the ring is off. Not in older builds. */
   playRingSample(): Promise<{ played: boolean }>
   /** Asks iOS's question about notifications, or once it is answered opens RiseLight's page in Settings. Not in older builds. */
