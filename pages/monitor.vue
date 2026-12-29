@@ -836,6 +836,9 @@ onBeforeUnmount(() => {
   .watch__view--one > .watch__bar { grid-area: bar; }
   .watch__view--one > .watch__strip { grid-area: strip; }
   .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
+  /* Several notices would stack higher than the screen beside the picture, so they go under it, side by side. */
+  .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) { grid-template: 'picture bar' auto 'picture strip' 1fr 'notices notices' auto / minmax(0, 1fr) min(18rem, 45%); }
+  .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__picture, .watch__view--one:has(.watch-notices__warning, .lost-ring__line--warning, .lost-ring__nothing) > .watch__empty { height: auto; contain: size; }
   .watch__alerts { @apply flex-row justify-center; }
   .pulse-ring { @apply hidden; }
 }

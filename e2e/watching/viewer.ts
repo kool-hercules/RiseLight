@@ -46,7 +46,10 @@ const cot = (upright: boolean): MediaStream => {
   }
   paint()
   const stream = canvas.captureStream()
-  setInterval(paint, 200)
+  // Only until every browser has a frame to show. A test runs minutes of its clock
+  // at once, and painting through them takes a slow computer longer than the test may.
+  let left = 10
+  const again = setInterval(() => { paint(); if (!--left) clearInterval(again) }, 200)
   return stream
 }
 
