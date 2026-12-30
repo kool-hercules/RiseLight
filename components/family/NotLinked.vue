@@ -15,7 +15,7 @@ onMounted(() => heading.value?.focus({ preventScroll: true }))
 <template>
   <div data-testid="not-linked">
     <h1 ref="heading" tabindex="-1" class="join-title">{{ inApp ? 'This app isn’t linked to a family' : 'This browser isn’t linked to a family' }}</h1>
-    <NoPhoneWorks v-if="noPhone" class="text-center" @go="next => emit('go', next)" @back="noPhone = false" />
+    <NoPhoneWorks v-if="noPhone" @go="next => emit('go', next)" @back="noPhone = false" />
     <template v-else>
       <p class="join-text">Scan the iPad’s code with what you already watch on: {{ inApp ? 'your browser' : 'the RiseLight app, another browser' }}, or another phone.</p>
       <p class="join-text">Or link this one. Where you see your rooms, tap <b>•••</b>, <b>People and invitations</b>, <b>Add another phone of mine</b>.</p>
