@@ -40,14 +40,9 @@ const quiet = computed(() => !props.on || lost.value || ended.value ? null : wat
 const doing = computed(() => ({ switching: 'Switching to the other connection', offline: 'This phone is offline', connected: 'Connected, but nothing is heard' } as Record<string, string>)[props.viewer.state.value] ?? 'Reconnecting')
 
 // The last day's gaps with their times: a night can be read in the morning.
-const opened = Date.now()
 let room = ''
 // The first connection may have to say which room this is.
-whenever(() => props.viewer.nurseryId.value, id => {
-  if (!id || room) return
-  room = id
-  recordSoundLoss({ room, kind: 'opened', from: opened, until: opened })
-}, { immediate: true, flush: 'sync' })
+whenever(() => props.viewer.nurseryId.value, id => { if (id && !room) room = id }, { immediate: true, flush: 'sync' })
 whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flush: 'sync' })
 </script>
 

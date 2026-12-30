@@ -18,7 +18,7 @@ const linked = computed(() => credential.value !== null && !nursery.value)
 
 const storage = getBrowserStorage()
 const opensOnRooms = ref(startPage({
-  linkedAs: 'parent', monitorOn: readMonitorOn(storage), opensOn: readOpensOn(storage), joining: false, lightUsed: true, phone: isPhoneHere()
+  linkedAs: 'parent', monitorOn: readMonitorOn(storage), monitorOff: !readMonitorOn(storage), opensOn: readOpensOn(storage), joining: false, lightUsed: true, phone: isPhoneHere()
 }) === 'rooms')
 const setOpensOn = (rooms: boolean): void => {
   writeOpensOn(storage, rooms ? 'rooms' : 'light')

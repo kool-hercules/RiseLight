@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import type { RouteLocationNormalized } from 'vue-router'
 import { joinInviteFromHash, joinLinkNotice } from '../utils/joinInvite'
 import { getBrowserStorage } from '../utils/safeStorage'
-import { canReadStart, isPhoneDevice, readLightUsed, readMonitorOn, readOpensOn, START_PATHS, startPage, type StartPage } from '../utils/startPage'
+import { canReadStart, isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, START_PATHS, startPage, type StartPage } from '../utils/startPage'
 import { useMonitorCredential } from './useMonitorCredential'
 import { usePendingJoin } from './usePendingJoin'
 
@@ -49,6 +49,7 @@ const look = async (): Promise<StartPage> => {
   return startPage({
     linkedAs: canReadStart(storage) ? linkedAs() : 'unknown',
     monitorOn: readMonitorOn(storage),
+    monitorOff: readMonitorOff(storage),
     opensOn: readOpensOn(storage),
     joining: waiting !== null && Date.parse(waiting.expiresAt) > Date.now(),
     lightUsed: readLightUsed(storage),
@@ -96,7 +97,7 @@ const onLoad = async (to: RouteLocationNormalized): Promise<string | null> => {
     // Also one that has run out: the join screen says so.
     return usePendingJoin().pendingJoin.value ? '/join/' : '/link/'
   }
-  const next = start === null || (page === '/' && start === 'rooms' && isLightVisit()) ? 'light' : start
+  const next = start === null || (page === '/' && (start === 'rooms' || start === 'ask') && isLightVisit()) ? 'light' : start
   return where(START_PATHS[next]) === page ? null : START_PATHS[next]
 }
 
@@ -112,7 +113,7 @@ const guard = async (to: RouteLocationNormalized): Promise<string | null> => {
   const page = where(to.path)
   // Even by a link inside the app, a nursery stays on its light.
   if (linkedAs() === 'nursery') return page === '/' ? null : '/'
-  if (page === '/') setLightVisit(linkedAs() === 'parent')
+  if (page === '/') setLightVisit(true)
   else if (page === '/monitor') setLightVisit(false)
   return null
 }

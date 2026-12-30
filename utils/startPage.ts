@@ -23,6 +23,8 @@ export interface StartFacts {
   linkedAs: 'nursery' | 'parent' | 'unknown' | null
   /** The monitor was switched on in this device's settings. */
   monitorOn: boolean
+  /** They could be read, and say that it is off. */
+  monitorOff: boolean
   /** What somebody chose here, or what linking it said. */
   opensOn: OpensOn | null
   /** A request to join a family waits for its approval. */
@@ -45,7 +47,9 @@ export const startPage = (facts: StartFacts): StartPage => {
   // Its link is gone, but it was a nursery.
   if (facts.monitorOn) return 'light'
   if (facts.opensOn === 'rooms' && facts.phone) return 'link'
-  return facts.opensOn === 'light' || facts.lightUsed ? 'light' : 'ask'
+  if (facts.opensOn === 'light') return 'light'
+  // A phone is rarely a child's light. One whose monitor may have been on stays one.
+  return facts.lightUsed && !(facts.phone && facts.monitorOff) ? 'light' : 'ask'
 }
 
 const OPENS_ON_KEY = 'riselight-opens-on-v1'
