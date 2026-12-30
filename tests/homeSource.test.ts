@@ -25,7 +25,7 @@ vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false, pictureOnly = false) => {
   const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
-  const liveKit = { asked: 0, joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
+  const liveKit = { asked: 0, joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, hangs: false, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
   const grant = vi.fn()
@@ -40,6 +40,7 @@ const room = (liveKitNow = false, pictureOnly = false) => {
     liveKit: async told => {
       liveKit.asked++
       if (liveKit.fails) throw liveKit.fails
+      if (liveKit.hangs) await new Promise(() => undefined)
       liveKit.events = told
       return {
         join: async () => { liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
@@ -176,18 +177,77 @@ describe('a room that plays directly when it can', () => {
   describe('while no token can be had', () => {
     const minute = 60_000
     const down = () => { home.liveKit.fails = new TypeError('down') }
-    const patterns = [[1_500, 1_500], [3_000, 3_000], [6_000, 2_000], [20_000, 3_000], [30_000, 10_000], [90_000, 30_000]] as const
+    /** Direct there for, gone for, and the most requests in 20 minutes. Without a limit: 800, 600, 600, 260, 180 and 70. */
+    const patterns = [[1_500, 1_500, 125], [3_000, 3_000, 430], [6_000, 2_000, 340], [20_000, 3_000, 170], [30_000, 10_000, 140], [90_000, 30_000, 70]] as const
 
-    it.each(patterns)('asks no more often however direct comes and goes: there for %s ms, gone for %s ms', async (on, off) => {
+    it.each(patterns)('asks less often while direct comes and goes: there for %s ms, gone for %s ms', async (on, off, most) => {
       home = room()
       directSound()
       await pass(2_000)
       down()
       await comeAndGo(home, on, off, 20 * minute)
-      // Two runs of growing waits, then once a minute, and once more a minute at worst.
-      expect(home.liveKit.asked).toBeLessThanOrEqual(55)
+      expect(home.liveKit.asked).toBeLessThanOrEqual(most)
       expect(home.events.lost).not.toHaveBeenCalled()
     }, 60_000)
+
+    /** Until LiveKit plays, from the moment direct is gone for good. */
+    const silence = async (link: { sound: boolean }, downFor = 0) => {
+      const from = performance.now()
+      link.sound = false
+      if (!downFor) home.liveKit.fails = null
+      while (!(home.playing.mock.lastCall?.[0] === 'livekit' && home.liveKit.joined > home.liveKit.left) && performance.now() - from < minute) {
+        await pass(100)
+        if (performance.now() - from >= downFor) home.liveKit.fails = null
+      }
+      return performance.now() - from
+    }
+
+    it.each([1, 2, 4, 12])('goes to LiveKit at once when direct really breaks, after it stopped %s times in an outage', async stops => {
+      for (const outage of [10, 70, 200]) for (const back of [3, 8, 40, 150]) for (const downFor of [0, 2_000]) {
+        links.length = 0
+        home = room()
+        let link = directSound()
+        await pass(10_000)
+        down()
+        for (let stop = 1; stop <= stops; stop++) {
+          link.sound = false
+          await pass(outage * 1_000)
+          window.dispatchEvent(new Event('online'))
+          await pass(300)
+          link = directSound()
+          await pass(back * 1_000)
+        }
+        expect(await silence(link, downFor)).toBeLessThanOrEqual(downFor ? 4_000 : 1_000)
+        home.source.leave()
+      }
+      home = room()
+    }, 60_000)
+
+    it.each([[0, 1_000], [2_000, 4_000]])('and after an hour of coming and going, also if tokens fail for another %s ms', async (downFor, most) => {
+      home = room()
+      directSound()
+      await pass(2_000)
+      down()
+      await comeAndGo(home, 6_000, 2_000, 60 * minute)
+      expect(await silence(links.at(-1)!, downFor)).toBeLessThanOrEqual(most)
+    }, 60_000)
+
+    it('does not wait for a request from before the break that nobody answers', async () => {
+      home = room()
+      let link = directSound()
+      await pass(10_000)
+      home.liveKit.hangs = true
+      link.sound = false
+      await pass(5_000)
+      window.dispatchEvent(new Event('online'))
+      await pass(300)
+      link = directSound()
+      await pass(20_000)
+      expect(home.liveKit.asked).toBe(1)
+      home.liveKit.hangs = false
+      expect(await silence(link)).toBeLessThanOrEqual(1_000)
+      expect(home.liveKit.asked).toBe(2)
+    })
 
     it('nor when something hints every few seconds that the network is back', async () => {
       home = room()
@@ -199,7 +259,7 @@ describe('a room that plays directly when it can', () => {
         window.dispatchEvent(new Event('online'))
         await pass(3_000)
       }
-      expect(home.liveKit.asked).toBeLessThanOrEqual(55)
+      expect(home.liveKit.asked).toBeLessThanOrEqual(125)
     }, 60_000)
 
     it('still asks at once when direct first stops, and soon again when the network returns after a long time', async () => {

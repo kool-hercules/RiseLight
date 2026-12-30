@@ -35,8 +35,20 @@ export const LONGEST_RETRY_MS = 30 * 60_000
 /** Each try asks our server for a token, which counts towards the site's monthly calls. */
 const LONGEST_LIVEKIT_RETRY_MS = 60_000
 const GOOD_LIVEKIT_MS = 30_000
-/** The waits between those tries start over this often at most, whatever happens to direct or the network. */
-const FRESH_LIVEKIT_WAITS_MS = 10 * 60_000
+/**
+ * The waits between those tries start over each time direct stops or the network
+ * may be back. While tokens keep failing that could be every few seconds, so only
+ * this often in a row, and once more for every such while that has passed.
+ */
+const FRESH_WAITS = 15
+const FRESH_WAITS_EVERY_MS = 5 * 60_000
+/** Beyond that, direct that ran for this long and stops still gets one try at once and another soon: it may be gone for good. */
+const DIRECT_RAN_MS = 2_500
+const SOON_MS = 2_500
+/** And any other hint doesn't bring the next try closer to the last one than this. */
+const HINTED_RETRY_MS = 20_000
+/** A token normally takes well under this. */
+const TOKEN_LATE_MS = 2_000
 /** The iPad says once a second that it sends no picture, so a pause shorter than this means nothing. */
 const PICTURE_STALE_MS = 3_000
 /** Not looked at for this long, the app was asleep: what it missed says nothing about the path. */
@@ -116,8 +128,14 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   let liveKitAttempt = 0
   let liveKitFailures = 0
   let liveKitAt = 0
-  let freshAt = -Infinity
-  let hastenedAt = -Infinity
+  /** Since when a token has been asked for; null while none is. */
+  let tokenSince: number | null = null
+  let liveKitAskedAt = -Infinity
+  let freshWaits = FRESH_WAITS
+  let freshWaitsAt = now()
+  let trySoon = false
+  /** How long direct had run without a break when it was last heard. */
+  let directRan = 0
   /** LiveKit ended for good and a new connection replaces it; this source goes on. */
   let rejoining = false
   let leaveOtherAt: number | null = null
@@ -214,7 +232,13 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (moving) return
     trust.failed()
     moving = true
-    hastenLiveKit()
+    // Asked before the break, on a network that may be gone: don't wait for that one.
+    if (tokenSince !== null && now() - tokenSince > TOKEN_LATE_MS) {
+      liveKitAttempt = 0
+      tokenSince = null
+      liveKitFailed()
+    }
+    hastenLiveKit(directRan >= DIRECT_RAN_MS)
     events.switching()
     // The phone may have left the Wi-Fi, and its line to the service with it.
     signal.check?.()
@@ -281,20 +305,19 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   const unseen = (): boolean => pictureOnly && document.visibilityState === 'hidden'
 
   // --- LiveKit
-  /**
-   * There is reason to try at once: direct has stopped, or the network may be
-   * back. While tokens keep failing that may come every few seconds, so it cuts
-   * a wait short once a minute at most, and rarely starts the waits over.
-   */
-  const hastenLiveKit = (): void => {
+  /** There is reason to try at once. `gone`: direct ran, and has stopped. */
+  const hastenLiveKit = (gone = false): void => {
     if (!liveKitFailures) return
     const at = now()
-    if (at - freshAt >= FRESH_LIVEKIT_WAITS_MS) {
-      freshAt = at
-      liveKitFailures = 0
-    } else if (at - hastenedAt < LONGEST_LIVEKIT_RETRY_MS) return
-    hastenedAt = at
-    liveKitAt = 0
+    freshWaits = Math.min(FRESH_WAITS, freshWaits + (at - freshWaitsAt) / FRESH_WAITS_EVERY_MS)
+    freshWaitsAt = at
+    if (freshWaits >= 1) {
+      freshWaits--
+      liveKitAt = liveKitFailures = 0
+    } else if (gone) {
+      liveKitAt = 0
+      trySoon = true
+    } else liveKitAt = Math.min(liveKitAt, liveKitAskedAt + HINTED_RETRY_MS)
   }
   const needLiveKit = (): void => {
     if (left) return
@@ -310,9 +333,13 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   }
   const closeLiveKit = (): void => {
     // Joining only to be lost again must not turn into a stream of new tokens.
-    if (liveKitJoined && now() - liveKitSince >= GOOD_LIVEKIT_MS) liveKitFailures = 0
+    if (liveKitJoined && now() - liveKitSince >= GOOD_LIVEKIT_MS) {
+      liveKitFailures = 0
+      freshWaits = FRESH_WAITS
+    }
     liveKitWanted = false
     liveKitAttempt = 0
+    tokenSince = null
     liveKitJoined = false
     const closing = liveKit
     liveKit = null
@@ -322,13 +349,15 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   }
   const liveKitFailed = (): void => {
     liveKitFailures++
-    liveKitAt = now() + Math.min(LONGEST_LIVEKIT_RETRY_MS, 1_000 * 2 ** (liveKitFailures - 1))
+    liveKitAt = now() + Math.min(trySoon ? SOON_MS : LONGEST_LIVEKIT_RETRY_MS, 1_000 * 2 ** (liveKitFailures - 1))
+    trySoon = false
   }
   let attempts = 0
   const joinLiveKit = async (): Promise<void> => {
     const attempt = liveKitAttempt = ++attempts
     const current = (): boolean => liveKitAttempt === attempt && !left
     let opened: RoomSource | null = null
+    tokenSince = liveKitAskedAt = now()
     try {
       opened = await options.liveKit({
         track: track => { if (current()) arrived('livekit', track) },
@@ -351,6 +380,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
         renamed: name => { if (current()) events.renamed(name) }
       })
       if (!current()) return opened.leave()
+      tokenSince = null
       liveKit = opened
       await opened.join()
       if (!current()) return opened.leave()
@@ -366,6 +396,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       if (!current()) return
       liveKit = null
       liveKitAttempt = 0
+      tokenSince = null
       liveKitFailed()
       // Once it has played, keep trying both. A new source would only ask our
       // server for more.
@@ -415,6 +446,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
 
   const decide = (at: number): void => {
     const directFresh = arrival.fresh(at)
+    if (directFresh) directRan = arrival.steadyFor(at)
     if (directFresh && arrival.steadyFor(at) >= trust.hold()) {
       if (playing !== 'direct' || moving) play('direct')
       else if (liveKitWanted) leaveOtherAt ??= at + OVERLAP_MS
