@@ -53,14 +53,15 @@ for (const both of [false, true]) {
   test(`asks again for a room whose request nobody answers, with ${both ? 'two rooms' : 'one room'}`, async ({ page }) => {
     await watch(page, both ? [maya, leo] : [maya])
     if (both) await page.getByRole('button', { name: 'See both rooms' }).click()
-    // Held for good. Only the page after the reload counts.
+    // Held for good, from a page of its own on.
+    const address = page.url()
+    await page.goto('about:blank')
     const asked: Request[] = []
     const ended: Request[] = []
-    page.on('framenavigated', () => { asked.length = ended.length = 0 })
     page.on('requestfailed', request => { if (asked.includes(request)) ended.push(request) })
     await page.route('**/media-token', route => { asked.push(route.request()) })
     await page.clock.install()
-    await page.reload()
+    await page.goto(address)
     const status = both ? room(page, 'Maya').locator('.room-strip__status') : page.locator('.room-strip__status')
     const rooms = both ? 2 : 1
     await expect.poll(() => asked.length).toBe(rooms)
