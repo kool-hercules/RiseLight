@@ -15,8 +15,9 @@ import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFam
 import { useFamilyRooms } from '../composables/useFamilyRooms'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
-import { addNurseryWanted, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
+import { addNurseryWanted, ipadCodeUnused, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
 import type { DeviceCredential } from '../types/monitor'
+import { scannerProblem } from '../utils/capturePermission'
 import { readCode } from '../utils/riseLightCode'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
@@ -39,7 +40,7 @@ import RoomStrip from '../components/monitor/RoomStrip.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import WatchNotices from '../components/monitor/WatchNotices.vue'
 import WatchSheet from '../components/monitor/WatchSheet.vue'
-import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
+import { CONFIRM_REFUSAL_MS, useNurseries, type NurseryChoice } from '../composables/useNurseries'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import type { Heard } from '../composables/useRoomWatch'
 import { useKeepAwake } from '../composables/useKeepAwake'
@@ -199,6 +200,19 @@ const cancelPairing = (): void => {
 // A link never starts adding an iPad: whoever sent it may not be in the room.
 /** This page was opened from the code an iPad shows, with the phone's own camera or from a message. */
 const openedClaim = ref(false)
+/** Known not to be signed out, or no answer: there is no use in sending a signed-out phone to scan. */
+const claimAccess = ref(false)
+const checkClaimAccess = async (credential: DeviceCredential): Promise<void> => {
+  while (openedClaim.value && viewer.error.value !== viewer.accessRemovedMessage) {
+    const access = await nurseries.checkAccess(credential)
+    // No answer says nothing against it, and the scanner checks again.
+    if (access === 'allowed' || access === 'unknown') {
+      claimAccess.value = true
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, CONFIRM_REFUSAL_MS))
+  }
+}
 /**
  * The same code on a phone that is in no family here. One that could also start
  * a family asks first: somebody who watches a room elsewhere would end up with two.
@@ -568,7 +582,7 @@ const startScan = async (): Promise<void> => {
       if (result) void useCode(result.getText())
     })
   } catch (cause) {
-    handlePairingError(cause)
+    pairingError.value = scannerProblem(cause)
     stopScan()
   }
 }
@@ -656,21 +670,23 @@ onMounted(async () => {
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
   }
   await viewer.loadCredential()
+  // Waiting to be approved into a family: back to that screen, also with an iPad's code. It would start another family, or needs this one first.
+  if (!viewer.credential.value && (claimed || !invited) && await usePendingJoin().load()) {
+    ipadCodeUnused.value = claimed
+    await navigateTo('/join/', { replace: true })
+    return
+  }
   // One code may carry both: in a family it is about the iPad, without one about this phone.
   if (claimed && viewer.credential.value) {
     dismissLink()
     pairingError.value = null
     openedClaim.value = true
+    void checkClaimAccess(viewer.credential.value as DeviceCredential)
   } else if (claimed && !pairingError.value) ipadCode.value = linkInvite.value ? 'ask' : 'notLinked'
-  // Waiting to be approved into a family: back to that screen.
-  if (!viewer.credential.value && !invited && !claimed && await usePendingJoin().load()) {
-    await navigateTo('/join/', { replace: true })
-    return
-  }
   await openRooms()
 })
 onBeforeUnmount(() => {
-  addNurseryWanted.value = false
+  addNurseryWanted.value = openedClaim.value = false
   stopScan()
   cancelPairing()
   if (silentTimer) clearTimeout(silentTimer)
@@ -845,7 +861,11 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <div v-if="openedClaim" class="monitor-leave" role="group" aria-labelledby="claim-opened" data-testid="claim-opened">
+      <div v-if="openedClaim && !claimAccess && viewer.error.value !== viewer.accessRemovedMessage" class="monitor-leave" data-testid="claim-checking">
+        <p class="font-medium" role="status">Checking this phone’s access…</p>
+        <button class="monitor-round-button w-full mt-3" @click="openedClaim = false">Not now</button>
+      </div>
+      <div v-else-if="openedClaim && viewer.error.value !== viewer.accessRemovedMessage" class="monitor-leave" role="group" aria-labelledby="claim-opened" data-testid="claim-opened">
         <div class="monitor-leave__text" tabindex="0">
           <p id="claim-opened" class="font-medium" role="alert">{{ familyRooms.canAdd.value ? 'Scan the iPad again from here' : 'This phone can’t add an iPad' }}</p>
           <p class="text-sm mt-1">{{ familyRooms.canAdd.value ? 'To keep your family safe, RiseLight only adds an iPad you scan inside RiseLight.' : 'It can watch your rooms. Ask the person who set up RiseLight, or another admin, to scan the code.' }}</p>

@@ -141,10 +141,13 @@ const loadSettings = (): void => {
   const storage = getBrowserStorage()
   const { settings: found, status, monitorOff } = readStoredSettings(storage)
   if (status === 'unavailable') {
-    settingsState.value = found
-    unreadBefore = copyOf(found)
-    settingsUnread.value = true
-    readAgain()
+    // Only the first time: what is here since then may have been changed by somebody.
+    if (!hasInitialized) {
+      settingsState.value = found
+      unreadBefore = copyOf(found)
+      settingsUnread.value = true
+    }
+    if (settingsUnread.value) readAgain()
   } else {
     newerSettingsStored.value = status === 'newer'
     if (newerSettingsStored.value) {

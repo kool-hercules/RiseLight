@@ -55,6 +55,9 @@ export const takeOfferedJoinInvite = (): JoinInvite | null => {
 /** Set when a link was opened on a device that is already in a family, which stays where it is. */
 export const joinLinkNotice = ref(false)
 
+/** Set when an iPad's code was opened on a phone that still waits to be let into a family: the waiting screen says it wasn't used. */
+export const ipadCodeUnused = ref(false)
+
 /** Set to open the scanner for an iPad's code on the monitor page, from wherever that is offered. */
 export const addNurseryWanted = ref(false)
 /** The room it was opened for, because its iPad is off. It is only listed first: the parent still says which room it is. */

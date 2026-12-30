@@ -66,6 +66,35 @@ test('a phone that was signed out finds the way back where it wanted to scan', a
   expect(await stored(page)).toBeNull()
 })
 
+const CLAIM_LINK = `/monitor/?claim=${'c'.repeat(43)}`
+test('a signed-out phone that opens an iPad’s code hears that first, and is never sent to scan', async ({ page }) => {
+  await stub(page)
+  await page.route('**/nurseries', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  const said: string[] = []
+  await page.exposeFunction('said', (text: string) => { said.push(text) })
+  await page.addInitScript(() => {
+    new MutationObserver(() => { (window as unknown as { said: (text: string) => void }).said(document.body?.innerText ?? '') })
+      .observe(document, { subtree: true, childList: true, characterData: true })
+  })
+  await page.goto(CLAIM_LINK)
+  await expect(page.getByTestId('claim-checking')).toContainText('Checking this phone’s access…')
+  await expect(page.getByTestId('signed-out')).toContainText('This phone was signed out', { timeout: 15_000 })
+  await expect(page.getByTestId('claim-checking')).toHaveCount(0)
+  expect(said.length).toBeGreaterThan(0)
+  expect(said.filter(text => text.includes('Scan the iPad again'))).toEqual([])
+  await page.getByRole('button', { name: 'Link this phone again' }).click()
+  await expect(page.getByTestId('link-phone')).toBeVisible()
+})
+
+test('a phone refused once by a passing fault is still told to scan the iPad’s code', async ({ page }) => {
+  await stub(page)
+  let looks = 0
+  await page.route('**/nurseries', route => ++looks < 3 ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }) : route.fallback())
+  await page.goto(CLAIM_LINK)
+  await expect(page.getByTestId('claim-checking')).toBeVisible()
+  await expect(page.getByTestId('claim-opened')).toContainText('Scan the iPad again from here', { timeout: 15_000 })
+})
+
 test('leaving still warns when the names cannot be loaded', async ({ page }) => {
   await stub(page, { names: false })
   await page.goto('/monitor/')

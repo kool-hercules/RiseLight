@@ -11,10 +11,11 @@ const api = vi.hoisted(() => ({
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 vi.mock('qrcode', () => ({ default: { toDataURL: async () => 'data:image/png;base64,x' } }))
 // The camera sees whatever the test holds up to it.
-const scanned = vi.hoisted(() => ({ payload: '' }))
+const scanned = vi.hoisted(() => ({ payload: '', refused: null as Error | null }))
 vi.mock('@zxing/browser', () => ({
   BrowserQRCodeReader: class {
     decodeFromVideoDevice = async (_id: unknown, _video: unknown, found: (result: { getText: () => string }) => void) => {
+      if (scanned.refused) throw scanned.refused
       queueMicrotask(() => found({ getText: () => scanned.payload }))
       return { stop: () => undefined }
     }
@@ -51,6 +52,7 @@ let wrapper: Wrapper
 beforeEach(() => {
   vi.useFakeTimers()
   vi.resetAllMocks()
+  scanned.refused = null
   useNurseries().forget()
   save.mockImplementation(async value => { credential.value = value })
   credential.value = nursery
@@ -352,27 +354,129 @@ describe('a parent\'s phone adding a nursery', () => {
     api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'Device authorization failed'))
     wrapper = mount(NurseryAdd, { props: { credential: owner } })
     await press(wrapper, 'Scan an iPad’s code')
-    expect(title()).toBe('This phone was signed out')
-    expect(wrapper.find('video').exists()).toBe(false)
     // A single refusal may be a passing fault: nothing to give the family up for.
-    expect(wrapper.text()).toContain('Check again')
-    expect(wrapper.text()).not.toContain('Link this phone again')
+    expect(title()).toBe('Checking this phone’s access…')
+    expect(wrapper.find('video').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('signed out')
     await pass(6_000)
-    expect(wrapper.text()).not.toContain('Check again')
+    expect(wrapper.text()).toContain('This phone was signed out')
+    expect(wrapper.text()).not.toContain('Checking')
     await press(wrapper, 'Link this phone again')
     expect(wrapper.emitted('leave')).toEqual([['/link/']])
   })
 
-  it('goes on after a refusal that was a passing fault', async () => {
+  it('goes on by itself after a refusal that was a passing fault', async () => {
     api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'Device authorization failed'))
     scanned.payload = link
     wrapper = mount(NurseryAdd, { props: { credential: owner } })
     await press(wrapper, 'Scan an iPad’s code')
     api.getNurseries.mockResolvedValue(family(maya, blue))
     await pass(6_000)
-    expect(wrapper.text()).not.toContain('Link this phone again')
-    await press(wrapper, 'Check again')
+    expect(title()).toBe('Which room is this iPad in?')
     expect(wrapper.findAll('.add__room')).toHaveLength(3)
+  })
+
+  it('keeps asking about its access while there is no answer', async () => {
+    api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'Device authorization failed'))
+    scanned.payload = link
+    wrapper = mount(NurseryAdd, { props: { credential: owner } })
+    await press(wrapper, 'Scan an iPad’s code')
+    api.getNurseries.mockRejectedValue(new TypeError('Failed to fetch'))
+    await pass(20_000)
+    expect(title()).toBe('Checking this phone’s access…')
+    expect(wrapper.find('[role="alert"]').text()).toContain('Still checking')
+    api.getNurseries.mockResolvedValue(family(maya, blue))
+    await pass(10_000)
+    expect(title()).toBe('Which room is this iPad in?')
+  })
+
+  it('keeps the scanned code through a passing refusal of the room', async () => {
+    await show()
+    api.redeemNurseryClaim.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed')).mockResolvedValue(asked)
+    await press(wrapper, 'Blue roomOff')
+    await pass(6_000)
+    expect(title()).toBe('Which room is this iPad in?')
+    await press(wrapper, 'Blue roomOff')
+    expect(title()).toBe('Now look at the iPad')
+    expect(api.redeemNurseryClaim).toHaveBeenLastCalledWith(code, { replaceNurseryId: 'blue' }, owner)
+  })
+
+  const request = (nurseryName: string, replaces: boolean) => ({ request: { id: 'r1', nurseryName, fingerprint: '123 456', replaces, status: 'pending' } })
+  it('goes on with the request when only its answer was lost', async () => {
+    await show()
+    api.redeemNurseryClaim.mockRejectedValue(new TypeError('Failed to fetch'))
+    api.getUnfinishedNurseryClaim.mockResolvedValue(request('Blue room', true))
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'confirm' })
+    await press(wrapper, 'Blue roomOff')
+    expect(title()).toBe('Now look at the iPad')
+    expect(wrapper.text()).toContain('123 456')
+    expect(wrapper.text()).not.toContain('already asked')
+    await pass(2000)
+    expect(title()).toBe('Use this iPad for Blue room?')
+    expect(wrapper.text()).toContain('It replaces the device')
+  })
+
+  it.each([
+    ['the same room', 'Blue room', true, false],
+    ['a new room', "Leo's room", false, true]
+  ])('finds the request on the next tap, for %s, when nothing could be asked before', async (_what, nurseryName, replaces, differs) => {
+    await show()
+    api.redeemNurseryClaim.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValue(new MonitorApiError(410, 'already used'))
+    api.getUnfinishedNurseryClaim.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(request(nurseryName, replaces))
+    if (differs) await nameNew("Leo's  room")
+    else await press(wrapper, 'Blue roomOff')
+    expect(wrapper.find('[role="alert"]').text()).toContain('Could not ask the iPad')
+    if (differs) await press(wrapper, 'Choose another room')
+    await press(wrapper, 'Blue roomOff')
+    expect(title()).toBe('Now look at the iPad')
+    // Never quietly another room than the one just tapped.
+    expect(wrapper.text().includes(`It was already asked to be in ${nurseryName}.`)).toBe(differs)
+  })
+
+  it('does not take a request left over from another iPad for this one', async () => {
+    await show()
+    api.redeemNurseryClaim.mockRejectedValue(new MonitorApiError(410, 'expired'))
+    api.getUnfinishedNurseryClaim.mockResolvedValue(request('Maya', true))
+    await press(wrapper, 'Blue roomOff')
+    expect(title()).toBe('That code ran out')
+  })
+
+  it.each([401, 403, 404])('goes on waiting for the iPad after a single %s', async status => {
+    await show()
+    api.redeemNurseryClaim.mockResolvedValue(asked)
+    api.getNurseryClaimStatus.mockRejectedValueOnce(new MonitorApiError(status, 'no')).mockResolvedValue({ status: 'confirm' })
+    await press(wrapper, 'Blue roomOff')
+    await pass(2_000)
+    expect(title()).toBe('Now look at the iPad')
+    await pass(5_000)
+    expect(title()).toBe('Use this iPad for Blue room?')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it.each([
+    [401, 'This phone was signed out'],
+    [403, 'This phone can’t add an iPad'],
+    [404, 'This request has ended']
+  ])('says what has ended after a second %s', async (status, said) => {
+    await show()
+    api.redeemNurseryClaim.mockResolvedValue(asked)
+    api.getNurseryClaimStatus.mockRejectedValue(new MonitorApiError(status, 'no'))
+    await press(wrapper, 'Blue roomOff')
+    await pass(7_100)
+    expect(wrapper.text()).toContain(said)
+    expect(wrapper.text()).not.toContain('Now look at the iPad')
+    const looks = api.getNurseryClaimStatus.mock.calls.length
+    await pass(30_000)
+    expect(api.getNurseryClaimStatus).toHaveBeenCalledTimes(looks)
+  })
+
+  it('says where to allow a camera that was refused', async () => {
+    scanned.refused = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })
+    await show()
+    expect(wrapper.find('[role="alert"]').text()).toContain('RiseLight isn’t allowed to use the camera.')
+    scanned.refused = Object.assign(new Error('in use'), { name: 'NotReadableError' })
+    await press(wrapper, 'Scan the iPad’s code')
+    expect(wrapper.find('[role="alert"]').text()).toContain('Could not open the camera.')
   })
 
   it('offers no new room while it does not know the family’s rooms', async () => {

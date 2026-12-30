@@ -251,6 +251,32 @@ describe('storage that gives no answer at first', () => {
     expect(store.monitorSwitchedOff.value).toBe(!on)
   })
 
+  it('keeps a monitor that somebody turned on when a later look fails too', async () => {
+    put({ ...custom(), monitorEnabled: false })
+    const real = window.localStorage
+    // Fails, answers whether it can be read, fails for the settings, and then works.
+    const answers = [false, true, false]
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => {
+        if (key === SETTINGS_STORAGE_KEY && answers.length && !answers.shift()) throw new Error('locked')
+        return real.getItem(key)
+      },
+      setItem: (key: string, value: string) => real.setItem(key, value),
+      removeItem: (key: string) => real.removeItem(key)
+    } as never)
+    const store = await freshStore()
+    store.updateToggle('monitorEnabled', true)
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(answers).toEqual([])
+    expect(store.settingsUnread.value).toBe(true)
+    expect(store.settings.value.monitorEnabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.settingsUnread.value).toBe(false)
+    expect(store.settings.value).toEqual({ ...custom(), monitorEnabled: true })
+    expect(store.monitorSwitchedOff.value).toBe(false)
+    expect(stored().settings.monitorEnabled).toBe(true)
+  })
+
   it('lets an explicit reset replace them', async () => {
     expect(await meanwhile(store => store.resetSettings())).toEqual(createDefaultSettings())
   })

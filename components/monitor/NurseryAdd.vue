@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
-import type { DeviceCredential, Nursery, NurseryClaimStatus } from '../../types/monitor'
-import { useNurseries, useNurseriesRefresh, type NurseryChoice } from '../../composables/useNurseries'
+import type { DeviceCredential, Nursery, NurseryClaimResume, NurseryClaimStatus } from '../../types/monitor'
+import { CONFIRM_REFUSAL_MS, useNurseries, useNurseriesRefresh, type NurseryChoice } from '../../composables/useNurseries'
 import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
+import { scannerProblem } from '../../utils/capturePermission'
 import { isMadeUpName } from '../../utils/nurseryNames'
 import { presenceLabel } from '../../utils/nurseryStatus'
 import { readCode } from '../../utils/riseLightCode'
@@ -45,6 +46,10 @@ const chosen = ref<{ id: string | null; name: string } | null>(null)
 /** The working room somebody said may be replaced. */
 const accepted = ref<string | null>(null)
 const first = ref<string | null>(null)
+/** Every room this code was asked for. The answer may have been lost, though the iPad is asking already. */
+let asked: { id: string | null; name: string }[] = []
+/** The iPad was asked about another room than the one just chosen. */
+const askedOther = ref(false)
 const fingerprint = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -72,17 +77,44 @@ const PROBLEMS = {
   forPhones: { title: 'That code is for adding a phone', detail: `To add an iPad, scan the code for that. ${HOW}`, button: 'Scan again' },
   unknown: { title: 'That’s not a RiseLight code', detail: HOW, button: 'Scan again' },
   noRights: { title: 'This phone can’t add an iPad', detail: 'It can watch your rooms. Ask the person who set up RiseLight, or another admin, to scan the code.', button: null },
-  signedOut: { title: 'This phone was signed out', detail: 'Its access to your family ended, so it can’t watch or add an iPad.', button: 'Check again' }
+  gone: { title: 'This request has ended', detail: 'RiseLight no longer has it. Check your rooms. If the iPad isn’t there, get a new code on it and scan that.', button: 'Scan the new code' },
+  // Until it is refused a second time. Then SignedOut.vue says it.
+  signedOut: { title: 'Checking this phone’s access…', detail: 'This takes a few seconds.', button: null }
 } as const
 const problem = ref<keyof typeof PROBLEMS>('unknown')
 /** Refused twice, so not a passing fault: from here only linking it again helps. */
-const isOut = computed(() => step.value === 'problem' && problem.value === 'signedOut' &&
-  Boolean(props.credential) && nurseries.refusal.value?.deviceId === props.credential?.deviceId)
+const refusedTwice = ref(false)
+const isOut = computed(() => step.value === 'problem' && problem.value === 'signedOut' && refusedTwice.value)
 const fail = (what: keyof typeof PROBLEMS): void => {
   stopScan()
-  code.value = null
+  const back = !code.value ? 'scan' : step.value === 'name' ? 'name' : 'choose'
+  requestId = null
+  error.value = null
+  offline.value = false
   problem.value = what
   step.value = 'problem'
+  if (what === 'signedOut') void lookAgain(attempt, back)
+  // It is still good if this turns out to be a passing fault.
+  else code.value = null
+}
+/** After a refusal: until it is refused again, or it was a passing fault and this goes on where it was. */
+const lookAgain = async (mine: number, back: 'scan' | 'name' | 'choose'): Promise<void> => {
+  while (!refusedTwice.value) {
+    const access = await nurseries.checkAccess(props.credential as DeviceCredential)
+    if (mine !== attempt) return
+    offline.value = access === 'unknown' || access === 'unsure'
+    if (access === 'refused') refusedTwice.value = true
+    else if (access === 'allowed') {
+      if (nurseries.list.value?.canManage === false) return fail('noRights')
+      if (back === 'scan') return void scan()
+      if (back === 'choose') chosen.value = accepted.value = null
+      step.value = back
+      return
+    } else {
+      await new Promise(resolve => setTimeout(resolve, CONFIRM_REFUSAL_MS))
+      if (mine !== attempt) return
+    }
+  }
 }
 
 const isOff = (room: Nursery): boolean => !nurseries.stale.value && room.online === false && !room.asleep && !room.returning
@@ -109,7 +141,7 @@ const reset = (): void => {
   if (poll) clearTimeout(poll)
   poll = null
   requestId = null
-  unwanted.value = false
+  unwanted.value = refusedTwice.value = askedOther.value = false
   stillOpen.value = connected.value = false
   offline.value = false
   stopScan()
@@ -153,6 +185,7 @@ const useScanned = (payload: string): void => {
   const found = readCode(payload)
   if (!found?.claim) return fail(found ? 'forPhones' : 'unknown')
   stopScan()
+  if (code.value !== found.claim) asked = []
   code.value = found.claim
   scanned.value = found.name
   if (chosen.value) return void go()
@@ -178,10 +211,10 @@ const scan = async (): Promise<void> => {
     })
     if (mine !== attempt || !scanning.value) controls.stop()
     else scanner = controls
-  } catch {
+  } catch (cause) {
     if (mine !== attempt || step.value !== 'scan') return
     stopScan()
-    error.value = 'Could not open the camera. Allow camera access for RiseLight, then try again.'
+    error.value = scannerProblem(cause)
   }
 }
 
@@ -238,11 +271,12 @@ const finish = (status: NurseryClaimStatus['status']): void => {
   fail(status === 'rejected' ? 'turnedDown' : 'unanswered')
 }
 
-const watchDecision = (id: string, mine: number, waited = 0): void => {
+/** `refused`: how the server turned down the last look. Once may be a passing fault, so it asks again a little later. */
+const watchDecision = (id: string, mine: number, waited = 0, refused = 0): void => {
   if (poll) clearTimeout(poll)
   poll = setTimeout(async () => {
     poll = null
-    if (busy.value && waited < POLLS_TO_WAIT) return watchDecision(id, mine, waited + 1)
+    if (busy.value && waited < POLLS_TO_WAIT) return watchDecision(id, mine, waited + 1, refused)
     try {
       const { status } = await getNurseryClaimStatus(id, props.credential as DeviceCredential)
       // Left, or an answer to the confirmation got here first.
@@ -254,13 +288,14 @@ const watchDecision = (id: string, mine: number, waited = 0): void => {
     } catch (cause) {
       if (mine !== attempt || requestId !== id) return
       if (cause instanceof MonitorApiError && [401, 403, 404].includes(cause.status)) {
-        error.value = cause.message
-        return
+        if (cause.status !== refused) return watchDecision(id, mine, 0, cause.status)
+        refusedTwice.value = cause.status === 401
+        return fail(cause.status === 404 ? 'gone' : cause.status === 401 ? 'signedOut' : 'noRights')
       }
       offline.value = true
     }
     watchDecision(id, mine)
-  }, POLL_MS)
+  }, refused ? CONFIRM_REFUSAL_MS : POLL_MS)
 }
 
 // The last word, and what actually lets the device in (claim_nursery, 0004).
@@ -326,32 +361,55 @@ const giveUp = async (): Promise<void> => {
   }
 }
 
+/** Waits for the iPad, and then for the last word here. */
+const carryOn = (request: NonNullable<NurseryClaimResume['request']>, mine: number): void => {
+  stopScan()
+  error.value = null
+  requestId = request.id
+  added.value = request.nurseryName
+  replacing.value = request.replaces
+  fingerprint.value = request.fingerprint
+  step.value = request.status === 'confirm' ? 'confirm' : 'waiting'
+  watchDecision(request.id, mine)
+}
+
 const submit = async (): Promise<void> => {
   const wanted = chosen.value
   if (!props.credential || !code.value || !wanted || busy.value) return
   const mine = attempt
   busy.value = true
+  asked.push(wanted)
   try {
     const request = await redeemNurseryClaim(
       code.value, wanted.id ? { replaceNurseryId: wanted.id } : { displayName: wanted.name }, props.credential as DeviceCredential)
     if (mine !== attempt) return
-    replacing.value = Boolean(wanted.id)
-    added.value = wanted.name
-    fingerprint.value = request.fingerprint
-    requestId = request.requestId
-    step.value = 'waiting'
-    watchDecision(request.requestId, mine)
+    carryOn({ id: request.requestId, nurseryName: wanted.name, fingerprint: request.fingerprint, replaces: Boolean(wanted.id), status: 'pending' }, mine)
   } catch (cause) {
     if (mine !== attempt) return
     const status = cause instanceof MonitorApiError ? cause.status : 0
-    const refused = refusedBy(cause)
+    let refused = refusedBy(cause)
+    if (!refused && (status === 410 || status === 0 || status >= 500)) {
+      // Expired, or used up by this very phone, whose answer got lost: then the iPad is asking already.
+      const found = await getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch((again: unknown) => {
+        refused = refusedBy(again)
+        return null
+      })
+      if (mine !== attempt) return
+      const request = found?.request
+      const isFor = (room: { id: string | null; name: string }): boolean =>
+        request?.replaces === Boolean(room.id) && request.nurseryName === room.name.replace(/\s+/g, ' ')
+      // Not one left over from another iPad.
+      if (request && asked.some(isFor)) {
+        askedOther.value = !isFor(wanted)
+        return carryOn(request, mine)
+      }
+      if (found && status === 410) return fail('ranOut')
+    }
     if (refused) return fail(refused)
-    // Used up or expired: it has to start from a new code.
-    if (status === 410) return fail('ranOut')
     // Only the name, or the room, was refused: the code still works.
     step.value = wanted.id ? 'choose' : 'name'
     error.value = status === 404 ? `${wanted.name} isn’t in your family any more. Choose another room.`
-      : status > 0 && status < 500 ? (cause as Error).message : 'Could not ask the iPad. Check the connection and try again.'
+      : status > 0 && status < 500 && status !== 410 ? (cause as Error).message : 'Could not ask the iPad. Check the connection and try again.'
     chosen.value = accepted.value = null
     if (status === 404) void checkAccess(mine)
   } finally {
@@ -373,13 +431,7 @@ onMounted(async () => {
   if (!props.credential) return
   const resumed = getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch(() => ({ request: null })).then(({ request }) => {
     if (!request || mine !== attempt || code.value) return
-    stopScan()
-    requestId = request.id
-    added.value = request.nurseryName
-    replacing.value = request.replaces
-    fingerprint.value = request.fingerprint
-    step.value = request.status === 'confirm' ? 'confirm' : 'waiting'
-    watchDecision(request.id, mine)
+    carryOn(request, mine)
   })
   if (!props.startOpen) return
   await Promise.race([resumed, new Promise(resolve => setTimeout(resolve, CHECK_MS))])
@@ -418,7 +470,7 @@ defineExpose({ open })
 
       <template v-else-if="step === 'problem'">
         <h3 ref="heading" tabindex="-1" class="add__title">{{ PROBLEMS[problem].title }}</h3>
-        <p class="add__text">{{ PROBLEMS[problem].detail }}</p>
+        <p class="add__text" :role="problem === 'signedOut' ? 'status' : undefined">{{ PROBLEMS[problem].detail }}</p>
         <button v-if="PROBLEMS[problem].button" class="add__main" @click="scan">{{ PROBLEMS[problem].button }}</button>
       </template>
 
@@ -462,12 +514,14 @@ defineExpose({ open })
       <template v-else-if="step === 'waiting'">
         <h3 ref="heading" tabindex="-1" class="add__title">Now look at the iPad</h3>
         <p class="add__number">{{ fingerprint }}</p>
+        <p v-if="askedOther" class="add__text text-amber-200">It was already asked to be in {{ added }}. For another room, tap Stop and scan a new code.</p>
         <p class="add__text">If it shows this number, tap <b>Approve</b> there. Then come back here to confirm.</p>
       </template>
 
       <div v-else-if="step === 'confirm'" class="contents" data-testid="nursery-confirm">
         <h3 ref="heading" tabindex="-1" class="add__title">Use this iPad for {{ added }}?</h3>
         <p class="add__number">{{ fingerprint }}</p>
+        <p v-if="askedOther" class="add__text text-amber-200">It was already asked to be in {{ added }}. For another room, tap Don’t use it and scan a new code.</p>
         <p class="add__text">Confirm only if it’s in front of you and shows this number.</p>
         <p v-if="replacedIsOn" class="add__text text-amber-200">{{ added }} is working now. Its iPad would stop.</p>
         <p class="add__text text-amber-200">{{ replacing ? 'It replaces the device set up there before, and can add and remove people, including you.' : 'It can add and remove people in your family, including you.' }}</p>
