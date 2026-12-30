@@ -143,7 +143,7 @@ const onWakeDuration = (event: Event) => {
     <label class="flex items-center justify-between gap-4 cursor-pointer mb-4">
       <span>
         <span class="block text-sm font-medium">Run automatically every day</span>
-        <span class="block text-xs text-gray-500 mt-1">
+        <span class="block text-xs text-gray-400 mt-1">
           Story time, lights out and wake-up happen on their own. Off: use Start now each night.
         </span>
       </span>
@@ -187,7 +187,7 @@ const onWakeDuration = (event: Event) => {
     <!-- Weekdays & weekends -->
     <div v-else-if="preset === 'split'" class="space-y-3 mb-2">
       <div v-for="group in SPLIT_GROUPS" :key="group.key">
-        <p class="text-xs text-gray-300 mb-1">{{ group.title }} <span class="text-gray-500">{{ group.days }}</span></p>
+        <p class="text-xs text-gray-300 mb-1">{{ group.title }} <span class="text-gray-400">{{ group.days }}</span></p>
         <div class="grid grid-cols-2 gap-3">
           <label class="block">
             <span class="okay-label mb-1"><span class="okay-swatch" :style="{ backgroundColor: settings.colors.awake }" />Okay to get up</span>
@@ -212,14 +212,14 @@ const onWakeDuration = (event: Event) => {
           <span class="text-sm text-gray-300 pt-2">{{ row.label }}</span>
           <div>
             <input type="time" :min="OKAY_TIME_EARLIEST" :max="OKAY_TIME_LATEST" :value="settings.schedule[row.day].okayTime" @change="setDay(row.day, 'okayTime', $event)" class="time-input time-input--compact" :aria-label="`${row.label} okay to get up`">
-            <span class="block text-[11px] text-gray-500 mt-0.5 tabular-nums">Sunrise {{ sunriseAt(settings.schedule[row.day].okayTime) }}</span>
+            <span class="block text-[11px] text-gray-400 mt-0.5 tabular-nums">Sunrise {{ sunriseAt(settings.schedule[row.day].okayTime) }}</span>
           </div>
           <input type="time" min="15:00" max="23:59" :value="settings.schedule[row.day].bedtime" @change="setDay(row.day, 'bedtime', $event)" class="time-input time-input--compact" :aria-label="`${row.label} bedtime`">
         </template>
       </div>
     </div>
     <p v-if="timeError" class="text-xs text-amber-300 mb-5" role="alert">{{ timeError }}</p>
-    <p v-else class="text-xs text-gray-500 mb-5">The sunrise eases in over the wake-up window and changes to the get-up colour right on time. Okay to get up between 4 AM and 1 PM; bedtime between 3 PM and midnight.</p>
+    <p v-else class="text-xs text-gray-400 mb-5">The sunrise eases in over the wake-up window and changes to the get-up colour right on time. Okay to get up between 4 AM and 1 PM; bedtime between 3 PM and midnight.</p>
 
     <label class="block text-sm font-medium mb-2">Story time before bed</label>
     <div class="timer-row mb-1">
@@ -234,7 +234,7 @@ const onWakeDuration = (event: Event) => {
         {{ minutes === 0 ? 'Off' : `${minutes}m` }}
       </button>
     </div>
-    <p class="text-xs text-gray-500 mb-5">A warm, soft light to wind down before lights out.</p>
+    <p class="text-xs text-gray-400 mb-5">A warm, soft light to wind down before lights out.</p>
 
     <label class="block text-sm font-medium mb-2">
       Wake-up window: {{ settings.wakeDuration }} minutes
@@ -249,7 +249,7 @@ const onWakeDuration = (event: Event) => {
       class="slider w-full"
       aria-label="Wake-up window in minutes"
     >
-    <p class="text-xs text-gray-500 mt-1 mb-5">
+    <p class="text-xs text-gray-400 mt-1 mb-5">
       How long the sunrise eases in before “okay to get up”. Okay to get up stays at the time you set.
     </p>
 
@@ -266,11 +266,36 @@ const onWakeDuration = (event: Event) => {
         {{ minutes < 60 ? `${minutes}m` : `${minutes / 60}h` }}
       </button>
     </div>
-    <p class="text-xs text-gray-500">Then the screen goes quiet for the day.</p>
+    <p class="text-xs text-gray-400">Then the screen goes quiet for the day.</p>
   </div>
 </template>
 
 <style scoped>
+.timer-chip {
+  min-height: 44px;
+}
+
+.slider {
+  height: 44px;
+  background: transparent;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
+.slider::-webkit-slider-thumb {
+  margin-top: -8px;
+}
+
+.slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
 .okay-label {
   @apply flex items-center gap-1.5 text-xs text-gray-400;
 }
