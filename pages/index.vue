@@ -181,6 +181,7 @@ const {
   updateColor,
   updateChimeEnabled,
   updateLastNapMinutes,
+  switchMonitor,
   resetSettings
 } = useSettings()
 
@@ -411,7 +412,7 @@ const {
 const nurserySetUp = useNurserySetUp({
   ready: computed(() => credentialReady.value && !settingsUnread.value),
   enabled: computed(() => settings.value.monitorEnabled),
-  setEnabled: enabled => updateToggle('monitorEnabled', enabled),
+  setEnabled: switchMonitor,
   publisher: monitorPublisher
 })
 const openSetUp = (): void => {

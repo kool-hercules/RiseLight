@@ -197,6 +197,28 @@ describe('another tab that saves while this one can’t', () => {
     expect(store.settings.value.brightness.night).toBe(55)
   })
 
+  it('loses to the last choice made here, also one that is back to what it was', async () => {
+    const { store, full, real } = await failing()
+    full.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    const theirs = stored()
+    const again = vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => real.getItem(key), setItem: () => { throw new Error('full') }, removeItem: () => undefined
+    } as never)
+    store.updateToggle('monitorEnabled', false)
+    await settle()
+    store.updateToggle('monitorEnabled', true)
+    await settle()
+    theirs.settings.monitorEnabled = false
+    theirs.settings.brightness.night = 55
+    real.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(theirs))
+    // Still failing with theirs taken in, and then not.
+    await vi.advanceTimersByTimeAsync(6_000)
+    again.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 55 } })
+  })
+
   it('never writes over a newer version’s, unless somebody resets on purpose', async () => {
     const { store, full, real } = await failing()
     const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { other: true } })
@@ -219,6 +241,14 @@ describe('storage that gives no answer at first', () => {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, settings }))
     window.localStorage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
   }
+
+  it('saves the monitor as on at once, also where this page has it on and another tab saved it as off', async () => {
+    put({ ...custom(), monitorEnabled: true })
+    const store = await freshStore()
+    put({ ...custom(), monitorEnabled: false })
+    store.switchMonitor(true)
+    expect(stored().settings.monitorEnabled).toBe(true)
+  })
 
   it('never saves defaults over what is stored, and takes it up once it can be read', async () => {
     put(custom())

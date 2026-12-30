@@ -40,7 +40,7 @@ const newerSettingsStored = ref(false)
 // missing: this session runs on defaults, saves nothing, and keeps asking. The
 // answer replaces the defaults, but nothing that was changed here meanwhile.
 const settingsUnread = ref(false)
-/** Each single value, as `brightness.night` or `schedule.3.bedtime`. */
+/** What was changed here since storage last answered: each single value, as `brightness.night` or `schedule.3.bedtime`. */
 const changedUnread = new Set<string>()
 let unreadBefore: Settings | null = null
 /** Somebody switched the monitor off here, as opposed to nothing readable being stored about it. */
@@ -69,7 +69,11 @@ const saveSettings = (): boolean => {
   // It couldn't be saved for a while, in which another tab may have saved.
   if (storage && saveFailed.value && !takeInOthers(storage)) return false
   const ok = storage !== null && saveSettingsToStorage(storage, settingsState.value)
-  if (ok) noteStored(storage, settingsState.value)
+  if (ok) {
+    noteStored(storage, settingsState.value)
+    unreadBefore = null
+    changedUnread.clear()
+  } else noteChanges()
   saveFailed.value = !ok
   // Storage may come back, and nobody may be here to change anything again.
   if (!ok) scheduleSave(SAVE_AGAIN_MS)
@@ -130,9 +134,11 @@ const withValue = (value: unknown, [key, ...rest]: string[], next: unknown): unk
   copy[key] = withValue(copy[key], rest, next)
   return copy
 }
+const withChanges = (found: Settings): Settings => valuesIn(settingsState.value).filter(([path]) => changedUnread.has(path))
+  .reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
 /** Chosen here, also where that is what the defaults say already. */
 const keepChosen = (part: Partial<Settings>): void => {
-  if (settingsUnread.value) for (const [path] of valuesIn(part)) changedUnread.add(path)
+  if (unreadBefore) for (const [path] of valuesIn(part)) changedUnread.add(path)
 }
 
 const rawIn = (storage: StorageLike): string | null | undefined => {
@@ -146,6 +152,13 @@ const noteStored = (storage: StorageLike | null, settings: Settings): void => {
   const raw = storage ? rawIn(storage) : undefined
   lastStored = raw === undefined ? null : { raw, settings: copyOf(settings) }
 }
+/** From here on every choice counts, also one that is back to what it was. */
+const noteChanges = (): void => {
+  if (unreadBefore || !lastStored) return
+  const before = new Map(valuesIn(lastStored.settings))
+  for (const [path, value] of valuesIn(settingsState.value)) if (value !== before.get(path)) changedUnread.add(path)
+  unreadBefore = copyOf(settingsState.value)
+}
 /** Puts what was changed here on top of what another tab has saved since. False if that is a newer version's, which stays. */
 const takeInOthers = (storage: StorageLike): boolean => {
   const raw = rawIn(storage)
@@ -157,11 +170,12 @@ const takeInOthers = (storage: StorageLike): boolean => {
     return false
   }
   if (status !== 'stored') return true
-  const before = new Map(valuesIn(lastStored.settings))
-  const changed = valuesIn(settingsState.value).filter(([path, value]) => value !== before.get(path))
-  if (!changed.some(([path]) => path === 'monitorEnabled')) monitorSwitchedOff.value = monitorOff
-  settingsState.value = changed.reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
-  // The write may fail again, and theirs must not count as changed here then.
+  noteChanges()
+  const merged = withChanges(found)
+  if (!changedUnread.has('monitorEnabled')) monitorSwitchedOff.value = monitorOff
+  // Theirs is not a change made here.
+  unreadBefore = copyOf(merged)
+  settingsState.value = merged
   lastStored = { raw, settings: copyOf(found) }
   return true
 }
@@ -191,8 +205,7 @@ const loadSettings = (): void => {
       console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
     }
     const here = settingsState.value
-    const merged = valuesIn(here).filter(([path]) => changedUnread.has(path))
-      .reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
+    const merged = withChanges(found)
     monitorSwitchedOff.value = changedUnread.has('monitorEnabled') ? !here.monitorEnabled : monitorOff
     unreadBefore = null
     changedUnread.clear()
@@ -261,6 +274,13 @@ type ToggleKey = 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabl
 
 const updateToggle = (key: ToggleKey, enabled: boolean): void => {
   settingsState.value[key] = Boolean(enabled)
+}
+
+/** Saved at once and in any case: another tab may have saved the other one, which this page doesn't hear of. */
+const switchMonitor = (on: boolean): void => {
+  settingsState.value.monitorEnabled = on
+  keepChosen({ monitorEnabled: on })
+  if (!saveSettings()) keepChosen({ monitorEnabled: on })
 }
 
 // Off keeps the saved style, so turning the picture back on brings back the
@@ -364,6 +384,7 @@ const settingsApi = {
   updateAwakeHoldMinutes,
   updateLastNapMinutes,
   updateToggle,
+  switchMonitor,
   updatePicture,
   updateBrightness,
   updateColor,

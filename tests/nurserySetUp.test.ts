@@ -36,6 +36,13 @@ const wantsFamily = { id: 'p1', displayName: 'Parent iPhone', fingerprint: '730 
 const lost = new TypeError('Failed to fetch')
 
 const enabled = ref(false)
+/** Every time the monitor's state is saved, as useSettings does. */
+const saved: boolean[] = []
+const saveMonitor = (value: boolean) => {
+  enabled.value = value
+  saved.push(value)
+  localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: value } }))
+}
 const ready = ref(true)
 const publisher = { capture: ref<CapturePermission>('ask'), asking: ref(false), failed: ref(false), allowCapture: vi.fn(async () => undefined) }
 let wrapper: ReturnType<typeof mount>
@@ -58,6 +65,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.resetAllMocks()
   localStorage.clear()
+  sessionStorage.clear()
+  saved.length = 0
   shown.codes = []
   credential.value = null
   enabled.value = publisher.asking.value = publisher.failed.value = false
@@ -78,7 +87,7 @@ beforeEach(() => {
 const start = () => {
   wrapper = mount(defineComponent({
     setup: () => {
-      setUp = useNurserySetUp({ ready, enabled: computed(() => enabled.value), setEnabled: value => { enabled.value = value }, publisher })
+      setUp = useNurserySetUp({ ready, enabled: computed(() => enabled.value), setEnabled: saveMonitor, publisher })
       return () => setUp.isOpen.value ? h(NurserySetUp, { setUp, asking: publisher.asking.value, failed: publisher.failed.value }) : h('p', 'light')
     }
   }))
@@ -304,6 +313,121 @@ describe('a page loaded in the middle of it', () => {
     await pass(10_000)
     expect(enabled.value).toBe(true)
     expect(api.getNurseryClaimState).not.toHaveBeenCalled()
+  })
+})
+
+describe('another tab that is setting this device up', () => {
+  const KEY = 'riselight-set-up-v1'
+  const load = async (locks?: { held: { name: string }[] }) => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks && { query: async () => locks, request: async () => undefined } })
+    localStorage.setItem(KEY, JSON.stringify({ on: true, tab: 'other', at: Date.now() }))
+    saveMonitor(true)
+    credential.value = nursery
+    useNurseryIdentity().setUnfinished(true)
+    saved.length = 0
+    await reload()
+    await pass(10_000)
+  }
+  afterEach(() => { Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined }) })
+
+  it('is left to it, and to undo it', async () => {
+    await load()
+    expect(saved).toEqual([])
+    expect(JSON.parse(localStorage.getItem(KEY)!).tab).toBe('other')
+    // Through: it is on, and stays on.
+    localStorage.removeItem(KEY)
+    await pass(10_000)
+    expect(enabled.value).toBe(true)
+    expect(saved).toEqual([])
+  })
+
+  it('takes this page’s monitor off with its own', async () => {
+    await load()
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: false } }))
+    localStorage.removeItem(KEY)
+    await pass(3_000)
+    expect(enabled.value).toBe(false)
+  })
+
+  it('is cleaned up after once it is closed for good', async () => {
+    const locks = { held: [{ name: 'riselight-set-up' }] }
+    await load(locks)
+    expect(enabled.value).toBe(true)
+    locks.held = []
+    await pass(5_000)
+    expect(enabled.value).toBe(false)
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('is cleaned up after in time where a browser can’t say whether it is closed', async () => {
+    await load()
+    await pass(21 * 60_000)
+    expect(enabled.value).toBe(false)
+  })
+
+  it('is not undone by a Cancel here', async () => {
+    await load()
+    await open()
+    await press('Cancel')
+    expect(enabled.value).toBe(true)
+    expect(JSON.parse(localStorage.getItem(KEY)!).tab).toBe('other')
+  })
+
+  it('has the last word when it is through before a Cancel here', async () => {
+    await open()
+    expect(enabled.value).toBe(true)
+    localStorage.removeItem(KEY)
+    localStorage.removeItem('riselight-set-up-turned-on-v1')
+    await press('Cancel')
+    await pass(3_000)
+    expect(enabled.value).toBe(true)
+  })
+
+  it('can’t leave a finished nursery off', async () => {
+    await open()
+    asks({ ...pending, approvedHere: true })
+    await pass(2_100)
+    // Whatever that tab saved, this page doesn't hear of it.
+    saved.length = 0
+    api.getNurseryClaimState.mockResolvedValue(after)
+    await pass(2_100)
+    expect(text()).toContain('is connected')
+    expect(saved).toEqual([true])
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+})
+
+describe('a browser that refuses to note that a set-up is under way', () => {
+  beforeEach(() => {
+    const real = window.localStorage
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => real.getItem(key),
+      setItem: (key: string, value: string) => {
+        if (key.startsWith('riselight-set-up')) throw new Error('full')
+        real.setItem(key, value)
+      },
+      removeItem: (key: string) => real.removeItem(key)
+    } as never)
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('leaves no warning after a reload, as the monitor goes on only at the end', async () => {
+    await open()
+    expect(text()).toContain('Scan this with the phone you watch on')
+    expect(enabled.value).toBe(false)
+    await reload()
+    await pass(10_000)
+    expect(enabled.value).toBe(false)
+  })
+
+  it('still gets set up, and asks for the camera then', async () => {
+    await open()
+    expect(publisher.allowCapture).not.toHaveBeenCalled()
+    api.getNurseryClaimState.mockResolvedValue(after)
+    await pass(2_100)
+    expect(text()).toContain('is connected')
+    expect(enabled.value).toBe(true)
+    expect(publisher.allowCapture).toHaveBeenCalledTimes(1)
   })
 })
 

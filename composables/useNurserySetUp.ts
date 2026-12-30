@@ -8,7 +8,9 @@ import {
 import { isMadeUpName, withNurseryName } from '../utils/nurseryNames'
 import { isInPersonRequest } from '../utils/pairingSlot'
 import { combineCodes } from '../utils/riseLightCode'
-import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { getBrowserStorage } from '../utils/safeStorage'
+import { clearSetUp, holdSetUp, isAbandoned, isOwnSetUp, markSetUp, readSetUp } from '../utils/setUpMarker'
+import { canReadStart, readMonitorOn } from '../utils/startPage'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorFamily } from './useMonitorFamily'
 import { CONFIRM_REFUSAL_MS } from './useNurseries'
@@ -29,11 +31,6 @@ const FAMILY_EVERY = 2
 const CODE_MARGIN_MS = 5000
 /** How long the camera gets to appear in its room before this says it hasn't. */
 const CAMERA_TIMEOUT_MS = 30_000
-/**
- * A set-up is under way, for a page loaded in the middle of it. 'on': it switched
- * the monitor on itself. Without that, the monitor was somebody's choice.
- */
-const TURNED_ON_KEY = 'riselight-set-up-turned-on-v1'
 const CHECKING = 'No answer from the server. Checking whether the approval went through…'
 const NOT_THROUGH = 'The approval did not go through. Check the connection and approve again.'
 const CHECKING_ACCESS = 'Checking this device’s access…'
@@ -61,6 +58,7 @@ export interface SetUpOptions {
   /** The settings and this device's identity have been read. */
   ready: Readonly<Ref<boolean>>
   enabled: Readonly<Ref<boolean>>
+  /** Saves it too, also where this page has it like that already. */
   setEnabled: (enabled: boolean) => void
   publisher: {
     capture: Readonly<Ref<CapturePermission>>
@@ -104,6 +102,8 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
   let turnedOn = false
   /** Loaded in the middle of a set-up, and not known yet whether an approval is still open. */
   let resuming = false
+  /** The camera can only be asked for once this is a nursery. */
+  let askLater = false
   let looks = 0
   let decisions = 0
   /** Starting a family was approved here, and the answer isn't in: the phone may be linked already. */
@@ -135,19 +135,31 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
   const touch = (): void => {
     if (idle) clearTimeout(idle)
     idle = isOpen.value ? setTimeout(() => close(), SET_UP_IDLE_MS) : null
+    if (turnedOn && isOwnSetUp(readSetUp())) markSetUp(true)
   }
 
-  const setTurnedOn = (value: boolean): void => {
-    turnedOn = value
-    if (value) safeSetItem(getBrowserStorage(), TURNED_ON_KEY, 'on')
-    else safeRemoveItem(getBrowserStorage(), TURNED_ON_KEY)
+  let release: (() => void) | null = null
+  /** Only with a note of it stored, or a page loaded in the middle would leave it on. False without. */
+  const turnOn = (): boolean => {
+    if (!markSetUp(true)) return false
+    release ??= holdSetUp()
+    stopFollowing()
+    turnedOn = true
+    setEnabled(true)
+    return true
   }
-
+  const letGo = (): void => {
+    turnedOn = false
+    release?.()
+    release = null
+  }
   // Off again, by whoever: from here on it is only on if somebody wants it to be.
   watch(enabled, on => {
-    if (on || !turnedOn) return
+    if (on) return
+    stopFollowing()
+    if (!turnedOn) return
     turnedOn = false
-    safeSetItem(getBrowserStorage(), TURNED_ON_KEY, 'off')
+    markSetUp(false)
   }, { flush: 'sync' })
 
   // Off the screen, an approved request is still watched until it is over, so
@@ -175,8 +187,17 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     stopPolling()
     maybeLinked = resuming = false
     identity.setJoinOnScreen(false)
+    // Another tab's to undo, and it still may.
+    if (following) return letGo()
+    const marker = readSetUp()
+    if (turnedOn && !isOwnSetUp(marker) && canReadStart(getBrowserStorage())) {
+      // Another tab has taken it over, or finished it.
+      letGo()
+      return void followSetUp()
+    }
     if (turnedOn) setEnabled(false)
-    setTurnedOn(false)
+    if (isOwnSetUp(marker)) clearSetUp()
+    letGo()
   }
 
   /** Linked, or moved: says whether parents can really reach the camera. */
@@ -208,9 +229,14 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     error.value = note.value = null
     offline.value = maybeLinked = false
     identity.setUnfinished(false)
-    setTurnedOn(false)
-    if (!enabled.value) setEnabled(true)
+    // Another tab may have saved it as off, whatever this page has.
+    setEnabled(true)
+    stopFollowing()
+    clearSetUp()
+    letGo()
     if (!shown) return leave()
+    if (askLater) void publisher.allowCapture()
+    askLater = false
     step.value = 'connected'
     touch()
     void checkCamera()
@@ -420,9 +446,9 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     error.value = null
     step.value = 'camera'
     touch()
-    if (!enabled.value) {
-      setTurnedOn(true)
-      setEnabled(true)
+    if (!enabled.value && !turnOn()) {
+      askLater = true
+      return newCode()
     }
     await publisher.allowCapture()
     if (mine !== visit || step.value !== 'camera') return
@@ -445,7 +471,7 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     if (role && role !== 'monitor') return
     visit++
     resumed = true
-    resuming = false
+    resuming = askLater = false
     cancelledLate.value = false
     camera.value = 'checking'
     identity.setJoinOnScreen(true)
@@ -456,23 +482,58 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     } else await askForCamera()
   }
 
+  // Another tab is setting this device up. What it did to the monitor is its own
+  // to undo, until it is closed: then this page does that.
+  let following: symbol | null = null
+  const stopFollowing = (): void => { following = null }
+  const followSetUp = async (): Promise<void> => {
+    if (following) return
+    const mine = following = Symbol('following')
+    const over = (): boolean => disposed || following !== mine
+    for (let marker = readSetUp(); marker; marker = readSetUp()) {
+      const abandoned = await isAbandoned(marker)
+      if (over()) return
+      if (abandoned) {
+        stopFollowing()
+        return pickUp(marker.on)
+      }
+      await wait(POLL_MS)
+      if (over()) return
+    }
+    stopFollowing()
+    // It is through, or was left: either way it saved how the monitor is now.
+    const storage = getBrowserStorage()
+    if (enabled.value && canReadStart(storage) && !readMonitorOn(storage)) setEnabled(false)
+  }
+
   // The page may have been closed or reloaded in the middle of a set-up. Then a
   // monitor that it switched on goes off again, unless a phone may still finish it.
   let resumed = false
-  const resume = (): void => {
-    if (resumed || !ready.value) return
-    const underWay = safeGetItem(getBrowserStorage(), TURNED_ON_KEY)
-    turnedOn = underWay === 'on' && enabled.value
-    if (!current()) {
-      if (underWay) leave()
-      return
+  const pickUp = (on: boolean): void => {
+    turnedOn = on && enabled.value
+    // Nothing more can be noted here: back to how it was, right away.
+    if (markSetUp(turnedOn)) release ??= holdSetUp()
+    else {
+      clearSetUp()
+      if (turnedOn) setEnabled(false)
     }
+    if (isOpen.value) return
+    if (!current()) return leave()
     resumed = true
-    if (!underWay && !identity.unfinished.value) return
+    lookAround()
+  }
+  const lookAround = (): void => {
     identity.setJoinOnScreen(true)
     resuming = true
     maybeLinked = identity.unfinished.value
     look(0)
+  }
+  const resume = (): void => {
+    if (resumed || !ready.value) return
+    if (readSetUp()) return void followSetUp()
+    if (!current()) return
+    resumed = true
+    if (identity.unfinished.value) lookAround()
   }
   watch([ready, () => current()?.deviceId], resume, { immediate: true })
 
@@ -590,6 +651,7 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
 
   onBeforeUnmount(() => {
     disposed = true
+    release?.()
     if (idle) clearTimeout(idle)
     stopTicker()
     stopPolling()

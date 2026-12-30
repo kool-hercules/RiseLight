@@ -207,6 +207,52 @@ test('a nursery that lost its setup goes on warning until somebody switches it o
   await isLight(page)
 })
 
+test('a second tab opened in the middle can’t leave the finished nursery off', async ({ page, context }) => {
+  const { api, ask } = await open(page, { justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  ask()
+  await until(page, 'Use this iPad for Blue room?')
+
+  const second = await context.newPage()
+  // What is stored is the first tab's, not a new device's.
+  await second.addInitScript(() => sessionStorage.setItem('seeded', '1'))
+  await open(second)
+  for (let times = 0; times < 5; times++) {
+    await second.clock.runFor(3_000)
+    await second.waitForTimeout(100)
+  }
+
+  await page.bringToFront()
+  await tap(page, 'Approve')
+  await until(page, 'Now confirm on Parent iPhone')
+  api.moved = true
+  await until(page, 'Blue room is connected')
+  await second.close()
+  await page.clock.runFor(1_000)
+  await page.reload()
+  await page.clock.runFor(5_000)
+  await expect(page.getByTestId('nameplate')).toContainText('Blue room')
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings')!).settings.monitorEnabled)).toBe(true)
+})
+
+test('a set-up whose tab was closed for good leaves no warning in the next one', async ({ page, context }) => {
+  await open(page, { justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  const second = await context.newPage()
+  await second.addInitScript(() => sessionStorage.setItem('seeded', '1'))
+  await open(second)
+  await second.clock.runFor(5_000)
+  await expect(second.getByTestId('nameplate')).toContainText('Not set up')
+  await page.close()
+  await expect(async () => {
+    await second.clock.runFor(2_000)
+    await expect(second.getByTestId('nameplate')).toHaveCount(0, { timeout: 300 })
+  }).toPass({ timeout: 15_000 })
+  await isLight(second)
+})
+
 test('another iPad browser says that it is not for overnight use, before and after', async ({ page }) => {
   const { api, ask } = await open(page, { agent: 'Chrome', justOpened: true })
   await start(page)

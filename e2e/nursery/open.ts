@@ -38,7 +38,7 @@ export const openNursery = async (page: Page, scene: {
     if (route.request().resourceType() !== 'fetch') return route.fallback()
     const name = new URL(route.request().url()).pathname.split('/').at(-1)
     if (name === 'media-token') return route.fulfill({ json: { token: 't', wsUrl: 'wss://test', roomName: 'r', role: 'monitor', purpose: 'video', nursery } })
-    if (name === 'family-devices') return route.fulfill({ json: { devices: [{ id: 'phone', displayName: 'Phone', role: 'owner', revokedAt: null }], pending: [] } })
+    if (name === 'family-devices') return route.fulfill({ json: { devices: scene.fresh ? [] : [{ id: 'phone', displayName: 'Phone', role: 'owner', revokedAt: null }], pending: [] } })
     return route.fulfill({ status: 503, json: { error: 'down' } })
   })
   // First, so that the browser's memory below goes by the same clock.
