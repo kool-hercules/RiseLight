@@ -1,4 +1,5 @@
 import { directIsOff } from './direct/grant'
+import { inLimit, TOKEN_LIMIT_MS } from './inLimit'
 import type {
   CreatedFamilyInvite,
   CreateFamilyInvite,
@@ -72,6 +73,12 @@ const request = async <T>(
   const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string }
   if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason, payload.nurseryName)
   return payload as T
+}
+
+/** For what a device needs before it can connect: without an answer in time it is ended, and fails. */
+const requestInTime = <T>(path: string, options: RequestInit, credential: DeviceCredential): Promise<T> => {
+  const asking = new AbortController()
+  return inLimit(request<T>(path, { ...options, signal: asking.signal }, credential), TOKEN_LIMIT_MS, () => asking.abort())
 }
 
 export const bootstrapMonitor = (displayName: string): Promise<MonitorBootstrapResponse> => request('/monitor-bootstrap', {
@@ -173,10 +180,12 @@ export const getMediaToken = (
   purpose: MediaTokenResponse['purpose'] = 'video',
   /** Which room to open; omitted means the device's home nursery. */
   nurseryId?: string,
+  /** For whoever gives up by itself; otherwise it fails without an answer in time. */
   signal?: AbortSignal
-): Promise<MediaTokenResponse> => request('/media-token', {
-  method: 'POST', body: JSON.stringify({ purpose, nurseryId }), signal
-}, credential)
+): Promise<MediaTokenResponse> => {
+  const options = { method: 'POST', body: JSON.stringify({ purpose, nurseryId }) }
+  return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential)
+}
 
 /**
  * `grant` and `publicKey` as from getDirectGrant, if a fingerprint was sent.
@@ -191,7 +200,7 @@ export type ConnectionTicket = { enabled: false } | {
 /** How this device connects to the connection service, if its family has it. A phone says for which nursery. */
 export const getConnectionTicket = (
   credential: DeviceCredential, nurseryId?: string, fingerprint?: string
-): Promise<ConnectionTicket> => request('/connection-ticket', {
+): Promise<ConnectionTicket> => requestInTime('/connection-ticket', {
   method: 'POST', body: JSON.stringify({ ...(nurseryId && { nurseryId, purpose: 'video' }), fingerprint })
 }, credential)
 
@@ -203,7 +212,7 @@ export const checkConnection = (pass: string): Promise<{ reached: boolean }> =>
 export const getDirectGrant = async (
   credential: DeviceCredential, fingerprint: string, nurseryId?: string
 ): Promise<{ grant: string; publicKey: string }> => {
-  const answer = await request<{ enabled: false } | { enabled: true; grant: string; publicKey: string }>('/direct-grant', {
+  const answer = await requestInTime<{ enabled: false } | { enabled: true; grant: string; publicKey: string }>('/direct-grant', {
     method: 'POST', body: JSON.stringify({ fingerprint, nurseryId })
   }, credential)
   if (!answer.enabled) throw directIsOff()

@@ -119,6 +119,7 @@ import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
 import { NURSERY_CHOICE_STORAGE_KEY, useNurseries } from '../composables/useNurseries'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { MonitorApiError } from '../utils/monitorApi'
+import { formatClockTime } from '../utils/time'
 import { CAPTURE_TOPIC, encodeCapture, type CaptureReport } from '../utils/nurseryStatus'
 
 enableAutoUnmount(afterEach)
@@ -967,6 +968,150 @@ describe('two rooms with real viewers', () => {
       expect(status(page, 'Leo')).toBe('Live')
       expect(alertOf(page, 'Leo')).toBeUndefined()
       expect(home.ring).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a request for a token that nobody answers', () => {
+    const SECOND = 1_000
+    interface Ask { room: string; at: number; ended: number | null }
+    let asks: Ask[] = []
+    /** When the nth request for a room is answered: seconds from then, 'never', or a refusal at once. */
+    let answers: (room: string, n: number) => number | 'never' | 'refused' = () => 0
+    const answer = (body: object, status = 200) => ({ ok: status < 400, status, json: async () => body })
+    beforeEach(async () => {
+      asks = []
+      const { getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      api.token.mockImplementation(getMediaToken)
+      // Ending a request doesn't keep its answer from coming here, which is the worst case.
+      vi.stubGlobal('fetch', async (_path: string, options: RequestInit) => {
+        const { nurseryId = 'maya' } = JSON.parse(options.body as string) as { nurseryId?: string }
+        const ask: Ask = { room: nurseryId, at: performance.now(), ended: null }
+        asks.push(ask)
+        options.signal?.addEventListener('abort', () => { ask.ended = performance.now() })
+        const n = of(nurseryId).length
+        const when = answers(nurseryId, n)
+        if (when === 'never') return new Promise(() => undefined)
+        if (when === 'refused') return answer({ error: 'no' }, 401)
+        if (when) await new Promise(resolve => setTimeout(resolve, when * SECOND))
+        return answer({ token: nurseryId, wsUrl: 'wss://test', nursery: nurseryId === 'leo' ? leo : maya, nurseryCount: 2 })
+      })
+    })
+    const of = (room: string) => asks.filter(ask => ask.room === room)
+    const says = (page: Page, name: string, both: boolean) => both ? status(page, name) : page.get('.room-strip__status').text()
+    /** Two rooms are chosen, so the page opens with them. */
+    const start = async (both: boolean) => {
+      if (both) {
+        const usual = answers
+        answers = () => 0
+        const before = await openTwo()
+        before.unmount()
+        asks = []
+        liveKit.FakeRoom.all = []
+        answers = usual
+      }
+      const page = mount(MonitorPage, { global: { stubs: { NuxtLink: true } } })
+      await pass(100)
+      return page
+    }
+    const views: [string, boolean][] = [['one room', false], ['two rooms', true]]
+
+    it.each(views)('is given up after 15 seconds and asked again, with %s', async (_, both) => {
+      const wanted = both ? ['maya', 'leo'] : ['maya']
+      answers = (_room, n) => n === 1 ? 'never' : 0
+      const page = await start(both)
+      await pass(14 * SECOND)
+      for (const room of wanted) expect(of(room)).toHaveLength(1)
+      expect(says(page, 'Maya', both)).toBe('Connecting')
+      expect(rooms()).toHaveLength(0)
+      await pass(1 * SECOND)
+      expect(says(page, 'Maya', both)).toBe('Reconnecting')
+      await pass(1_500)
+      for (const room of wanted) expect(of(room)).toHaveLength(2)
+      expect(rooms().map(room => room.token).sort()).toEqual([...wanted].sort())
+    })
+
+    it.each(views)('changes nothing when its answer comes after 36 seconds, with %s', async (_, both) => {
+      const wanted = both ? ['maya', 'leo'] : ['maya']
+      answers = (_room, n) => n === 1 ? 36 : 0
+      const page = await start(both)
+      await pass(17 * SECOND)
+      const opened = [...liveKit.FakeRoom.all]
+      expect(opened.map(room => room.token).sort()).toEqual([...wanted].sort())
+      await pass(60 * SECOND)
+      // The same rooms, never left, and no other ever made.
+      expect(liveKit.FakeRoom.all).toEqual(opened)
+      expect(rooms()).toHaveLength(wanted.length)
+      for (const room of wanted) expect(of(room)).toHaveLength(2)
+      expect(says(page, 'Maya', both)).not.toMatch(/connecting/i)
+    })
+
+    it('leaves the other room alone', async () => {
+      answers = room => room === 'leo' ? 'never' : 0
+      const page = await start(true)
+      await arrive(page, 'Maya')
+      BlockedContext.last.allow()
+      const room = roomOf('maya')
+      for (let waited = 0; waited < 180; waited += 5) {
+        await pass(5 * SECOND)
+        expect(status(page, 'Maya')).toBe('Live')
+        expect(status(page, 'Leo')).toMatch(/^(Connecting|Reconnecting)$/)
+      }
+      expect(rooms()).toEqual([room])
+      expect(of('maya')).toHaveLength(1)
+    })
+
+    it.each(views)('is asked less and less often, one at a time, for as long as it takes, with %s', async (_, both) => {
+      const wanted = both ? ['maya', 'leo'] : ['maya']
+      answers = () => 'never'
+      const page = await start(both)
+      await pass(3_600 * SECOND)
+      for (const room of wanted) {
+        const [mine, gaps] = [of(room), of(room).slice(1).map((ask, index) => Math.round((ask.at - of(room)[index]!.ended!) / SECOND))]
+        // Never two at once, and the usual waits between them.
+        expect(gaps.slice(0, 7)).toEqual([1, 2, 4, 8, 16, 30, 30])
+        expect(mine.length).toBeLessThanOrEqual(85)
+        expect(mine.length).toBeGreaterThanOrEqual(75)
+      }
+      expect(liveKit.FakeRoom.all).toHaveLength(0)
+      answers = () => 0
+      await pass(46 * SECOND)
+      expect(rooms().map(room => room.token).sort()).toEqual([...wanted].sort())
+      expect(says(page, 'Maya', both)).not.toMatch(/connecting/i)
+    })
+
+    it.each(views)('is not asked again after a clear refusal, with %s', async (_, both) => {
+      answers = (_room, n) => n === 1 ? 'never' : 'refused'
+      const page = await start(both)
+      await pass(20 * SECOND)
+      expect(page.text()).toContain('This device no longer has access')
+      const asked = asks.length
+      await pass(3_600 * SECOND)
+      expect(asks).toHaveLength(asked)
+      expect(liveKit.FakeRoom.all).toHaveLength(0)
+    })
+
+    it.each(views)('tells a lost sound, and rings, from the moment it was lost, with %s', async (_, both) => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      answers = () => 0
+      const page = await start(both)
+      if (both) await arrive(page, 'Leo')
+      await arrive(page, 'Maya', both ? undefined : page)
+      BlockedContext.last.allow()
+      await pass(5 * SECOND)
+      const since = new Date()
+      answers = room => room === 'maya' ? 'never' : 0
+      roomOf('maya').emit('disconnected', 5)
+      home.ring.mockClear()
+      await pass(100)
+      expect(page.text()).toContain('No sound from Maya')
+      await pass(32 * SECOND)
+      expect(page.text()).toContain(`No sound from Maya since ${formatClockTime(since)}`)
+      await pass(83 * SECOND)
+      expect(home.ring).not.toHaveBeenCalled()
+      expect(of('maya').length).toBeGreaterThan(3)
+      await pass(8 * SECOND)
+      expect(home.ring).toHaveBeenCalledTimes(1)
+      expect(page.text()).toContain(`No sound from Maya since ${formatClockTime(since)}`)
     })
   })
 })

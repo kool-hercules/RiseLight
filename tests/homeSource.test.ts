@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { DirectLinkOptions } from '../utils/direct/phone'
 import type { RoomSourceEvents } from '../utils/roomSource'
 
@@ -25,7 +25,7 @@ vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false, pictureOnly = false) => {
   const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
-  const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
+  const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, token: async (): Promise<unknown> => null, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
   const grant = vi.fn()
@@ -39,6 +39,7 @@ const room = (liveKitNow = false, pictureOnly = false) => {
     identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, pictureOnly, liveKitNow, playing, closed, off,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
+      await liveKit.token()
       liveKit.events = told
       return {
         join: async () => { liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
@@ -170,6 +171,35 @@ describe('a room that plays directly when it can', () => {
     await pass(700)
     expect(home.events.reconnected).toHaveBeenCalled()
     expect(heard(home.events)).toBe('direct')
+  })
+
+  it('asks for LiveKit again when its token does not come, stays Switching, and joins once', async () => {
+    const { getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+    let asked = 0
+    vi.stubGlobal('fetch', async () => {
+      const seconds = [Infinity, 36][asked++] ?? 0
+      await new Promise(resolve => { if (seconds !== Infinity) setTimeout(resolve, seconds * 1_000) })
+      return { ok: true, status: 200, json: async () => ({ token: 't' }) }
+    })
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.stubGlobal('MediaStream', class { }) })
+    home = room()
+    home.liveKit.token = () => getMediaToken({ deviceId: 'd', secret: 's' } as never)
+    const link = directSound()
+    await pass(2_000)
+    link.sound = false
+    await pass(1_000)
+    expect(asked).toBe(1)
+    await pass(16_000)
+    expect(asked).toBe(2)
+    expect(home.events.switching).toHaveBeenCalledTimes(1)
+    expect(home.events.reconnected).not.toHaveBeenCalled()
+    await pass(19_000)
+    expect(asked).toBe(3)
+    expect(heard(home.events)).toBe('livekit')
+    expect(home.events.lost).not.toHaveBeenCalled()
+    await pass(60_000)
+    expect(asked).toBe(3)
+    expect(home.liveKit).toMatchObject({ joined: 1, left: 0 })
   })
 
   it('has LiveKit ready while direct has only just come back, and leaves it once steady', async () => {
