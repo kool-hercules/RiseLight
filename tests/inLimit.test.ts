@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createPatience, QUIET_SPELL_MS, RESTART_EVERY_MS } from '../utils/inLimit'
+import { createPatience, QUIET_SPELL_MS } from '../utils/inLimit'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
@@ -43,34 +43,59 @@ it('starts from the shortest limit again after a quiet spell, and not before', a
   expect(await limit(inTime)).toBe(15)
 })
 
-it('ends a request from before the network returned and asks again, not more often than every 10 seconds', async () => {
+const back = () => window.dispatchEvent(new Event('online'))
+
+it('ends a request from before the network returned and asks again, once until something is answered', async () => {
   const inTime = createPatience()
   const signals: AbortSignal[] = []
-  let answer!: (value: string) => void
-  const got = inTime(signal => {
+  let answer!: { resolve: (value: string) => void; reject: (cause: unknown) => void }
+  const ask = () => inTime(signal => {
     signals.push(signal)
-    return new Promise<string>(resolve => { answer = resolve })
+    return new Promise<string>((resolve, reject) => { answer = { resolve, reject } })
   })
-  const back = () => window.dispatchEvent(new Event('online'))
+  const got = ask()
   await vi.advanceTimersByTimeAsync(5_000)
   const late = answer
   back()
   await vi.advanceTimersByTimeAsync(0)
   expect(signals.map(({ aborted }) => aborted)).toEqual([true, false])
-  back()
-  await vi.advanceTimersByTimeAsync(RESTART_EVERY_MS - 1)
+  await vi.advanceTimersByTimeAsync(14_000)
   back()
   await vi.advanceTimersByTimeAsync(0)
   expect(signals).toHaveLength(2)
-  await vi.advanceTimersByTimeAsync(1)
-  back()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(signals).toHaveLength(3)
-  late('old')
-  answer('new')
+  late.resolve('old')
+  answer.resolve('new')
   expect(await got).toBe('new')
   // Nothing listens any more.
   back()
   await vi.advanceTimersByTimeAsync(60_000)
-  expect(signals).toHaveLength(3)
+  expect(signals).toHaveLength(2)
+
+  // The server's error is an answer too, a network that fails is none.
+  for (const [cause, more] of [[Object.assign(new Error('busy'), { status: 503 }), 2], [new TypeError('no network'), 1]] as const) {
+    const first = ask().catch(() => undefined)
+    back()
+    await vi.advanceTimersByTimeAsync(0)
+    answer.reject(cause)
+    await first
+    const asked = signals.length
+    const second = ask().catch(() => undefined)
+    back()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(signals).toHaveLength(asked + more)
+    answer.resolve('done')
+    await second
+  }
+})
+
+it('keeps the longer limit when it asks again for the network', async () => {
+  const inTime = createPatience()
+  await limit(inTime)
+  const from = Date.now()
+  let took = 0
+  void inTime(never).catch(() => { took = (Date.now() - from) / 1_000 })
+  await vi.advanceTimersByTimeAsync(5_000)
+  back()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(took).toBe(35)
 })

@@ -7,8 +7,6 @@ export const TOKEN_LIMIT_MS = 15_000
 export const ANSWER_LIMITS_MS = [TOKEN_LIMIT_MS, 30_000, 60_000] as const
 /** Nothing asked for this long: how slow the server was says nothing any more. */
 export const QUIET_SPELL_MS = 2 * 60_000
-/** The network can come and go every few seconds, and each request costs. */
-export const RESTART_EVERY_MS = 10_000
 /**
  * Only a backstop, for a request of LiveKit's own that is never answered. One
  * connect() tries several regions, each with its own limits and pauses, and a
@@ -25,26 +23,34 @@ export const inLimit = <T>(work: Promise<T>, limit: number, giveUp: () => void):
   work.then(resolve, reject).finally(() => clearTimeout(timer))
 })
 
+/** An error with a status is the server's own word. */
+const isAnswer = (cause: unknown): boolean => typeof (cause as { status?: unknown } | null)?.status === 'number'
+
 /**
  * One question a phone asks our server, from one try to the next. Each gets
  * longer after one that ran out, and the shortest limit again after any answer,
  * refusal or quick failure. When the network returns, a request from before is
- * ended and asked again at once: its answer would never come.
+ * ended and asked again at once: its answer may never come. Only once until our
+ * server answers, and with no less time: on a network that comes and goes, a slow
+ * answer would be cut off every time.
  */
 export const createPatience = () => {
   let step = 0
+  let mayRestart = true
   let endedAt = -Infinity
   return async <T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    if (Date.now() - endedAt >= QUIET_SPELL_MS) step = 0
-    let restartedAt = -Infinity
+    if (Date.now() - endedAt >= QUIET_SPELL_MS) {
+      step = 0
+      mayRestart = true
+    }
     for (;;) {
       const mine = step
       const asking = new AbortController()
       let ranOut = false
       let restart = (): void => undefined
       const restarted = new Promise<'restarted'>(resolve => { restart = () => {
-        if (Date.now() - restartedAt < RESTART_EVERY_MS) return
-        restartedAt = Date.now()
+        if (!mayRestart) return
+        mayRestart = false
         resolve('restarted')
       } })
       globalThis.window?.addEventListener('online', restart)
@@ -53,9 +59,12 @@ export const createPatience = () => {
           restarted,
           inLimit(ask(asking.signal), ANSWER_LIMITS_MS[mine]!, () => { ranOut = true }).then(value => ({ value }))
         ])
+        if (answer === 'restarted') continue
         step = 0
-        if (answer !== 'restarted') return answer.value
+        mayRestart = true
+        return answer.value
       } catch (cause) {
+        if (isAnswer(cause)) mayRestart = true
         step = ranOut ? Math.max(step, Math.min(mine + 1, ANSWER_LIMITS_MS.length - 1)) : 0
         throw cause
       } finally {

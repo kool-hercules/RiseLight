@@ -1167,10 +1167,22 @@ describe('two rooms with real viewers', () => {
         await pass(2 * SECOND)
       }
       for (const room of wanted) {
-        expect(of(room).length).toBeLessThanOrEqual(365)
+        expect(of(room).length).toBeLessThanOrEqual(46)
         expect(of(room).filter(ask => ask.ended === null).length).toBeLessThanOrEqual(1)
       }
     })
+
+    it.each([2, 5, 10, 14].flatMap(every => views.map(([view, both]) => ({ every, view, both }))))(
+      'gets in with answers after 17 seconds although the network returns every $every seconds, with $view', async ({ every, both }) => {
+        answers = () => 17
+        await start(both)
+        for (let second = 0; second < 60; second += every) {
+          await pass(every * SECOND)
+          window.dispatchEvent(new Event('online'))
+        }
+        expect(rooms().map(room => room.token).sort()).toEqual(both ? ['leo', 'maya'] : ['maya'])
+        for (const room of rooms()) expect(of(room.token as string)).toHaveLength(3)
+      })
 
     it('gets 15 seconds again after an error', async () => {
       answers = (_room, n) => n === 3 ? 'failing' : 'never'
@@ -1228,6 +1240,8 @@ describe('two rooms with real viewers', () => {
 
     it.each(views)('tells a lost sound, and rings, from the moment it was lost, with %s', async (_, both) => {
       localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      // Well away from the turn of a minute: the page may count from the second before.
+      vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 5))
       answers = () => 0
       const page = await start(both)
       if (both) await arrive(page, 'Leo')
