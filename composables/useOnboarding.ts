@@ -27,12 +27,20 @@ const restartOnboarding = (): void => {
   showOnboarding.value = true
 }
 
+/** Storage couldn't be read before: true if this was no first run after all. */
+const lookAgain = (): boolean => {
+  if (!showOnboarding.value || !readOnboardingComplete(getBrowserStorage())) return false
+  showOnboarding.value = false
+  return true
+}
+
 export const useOnboarding = () => {
   initialize()
 
   return {
     showOnboarding: readonly(showOnboarding),
     completeOnboarding,
+    lookAgain,
     restartOnboarding
   }
 }
