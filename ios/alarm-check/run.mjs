@@ -448,13 +448,14 @@ const loudRoom = async nursery => {
   from = events().length
   await nursery.call('setSending', true)
   await goesSilent('sound again')
-  await tellsLoud('still loud after the loss: told again', Date.now(), 10, 40, 'First room is loud')
+  const again = await tellsLoud('still loud after the loss: told again', Date.now(), 10, 40, 'First room is loud')
   await open()
   await wait(8000)
   from = events().length
   await leave()
-  await wait(3000)
-  expect('locked while it is loud: told at once, though it was loud in the open app', toldLoud(from).length === 1 && toldLoud(from)[0].title === 'First room is loud', JSON.stringify(toldLoud(from)))
+  await wait((again?.at ?? Date.now()) + 65_000 - Date.now())
+  const locked = toldLoud(from)
+  expect('locked while it is loud: told, a minute after the last time', locked.length === 1 && locked[0].title === 'First room is loud' && locked[0].at - again?.at >= 59_000, JSON.stringify(locked))
   await cry(false)
   await open()
   await clears('sound again', Date.now())

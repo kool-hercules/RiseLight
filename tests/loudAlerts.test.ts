@@ -56,7 +56,7 @@ describe('the switch for a loud room', () => {
     const view = await open(false)
     expect(view.get('h2').text()).toBe('Alerts on this phone')
     expect(view.get(SWITCH).attributes('aria-checked')).toBe('false')
-    expect(view.text()).toContain('This is a help, not a safety device. It can miss crying.')
+    expect(view.text()).toContain('This is a help, not a safety device. It can miss crying, and music can count as crying.')
     await view.get(SWITCH).trigger('click')
     expect(app.told).toEqual([{ enabled: true }])
     expect(view.get(SWITCH).attributes('aria-checked')).toBe('true')
@@ -66,11 +66,11 @@ describe('the switch for a loud room', () => {
 
   it('says its limits, and on an iPad that it makes no sound', async () => {
     const phone = await open(true)
-    expect(phone.text()).toContain('crying is told at most every half hour, and other noise only once the room has been calm for 5 minutes')
+    expect(phone.text()).toContain('You’re told once more, then at most every half hour for crying. Other noise is told again only after 5 calm minutes.')
     expect(phone.text()).toContain('Sleep or another Focus can hide it.')
     expect(phone.text()).not.toContain('iPad')
     phone.unmount()
-    expect((await open(true, {}, true)).text()).toContain('On an iPad it makes no sound.')
+    expect((await open(true, {}, true)).text()).toContain('On an iPad it makes no sound, and Sleep or another Focus can hide it.')
   })
 
   it('goes by the app, and goes back when the app refuses', async () => {
@@ -100,7 +100,9 @@ describe('the switch for a loud room', () => {
     ['waiting', false, 'Background sound is off', false],
     ['waiting', true, 'hasn’t said yet whether notifications are allowed, so this may not reach you', false]
   ])('says so when nothing would reach the parent (notifications %s, background sound %s)', async (notifications, backgroundSound, words, offers) => {
+    if (notifications === 'waiting') vi.useFakeTimers()
     const view = await open(true, { notifications, backgroundSound })
+    if (notifications === 'waiting') await vi.advanceTimersByTimeAsync(10_000)
     const said = view.get('[data-testid=loud-unheard]')
     expect(said.text()).toContain(words)
     expect(said.find('button').exists()).toBe(offers)
@@ -111,6 +113,15 @@ describe('the switch for a loud room', () => {
     await view.get(SWITCH).trigger('click')
     expect(view.find('[data-testid=loud-unheard]').exists()).toBe(false)
   })
+})
+
+it('gives iOS ten seconds to answer about notifications before it says so', async () => {
+  vi.useFakeTimers()
+  const view = await open(true, { notifications: 'waiting' })
+  await vi.advanceTimersByTimeAsync(9_900)
+  expect(view.find('[data-testid=loud-unheard]').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(view.get('[data-testid=loud-unheard]').text()).toContain('hasn’t said yet')
 })
 
 describe('the hidden test of Apple’s detector', () => {

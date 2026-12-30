@@ -13,7 +13,7 @@ public struct LoudAlerts: Equatable {
     static let calm: TimeInterval = 300
     /// Crying that never stops, or noise taken for it, mustn't silence the rest of the night.
     static let cryingAgainAfter: TimeInterval = 1800
-    /// Never two alerts closer than this. The second one waits.
+    /// Never two alerts of a room closer than this, whatever happened between them. The second one waits.
     static let apart: TimeInterval = 60
 
     private struct Spell: Equatable {
@@ -35,15 +35,21 @@ public struct LoudAlerts: Equatable {
     /// Any sound, crying too.
     private var any = Spell()
     private var crying = Spell()
+    private var lastAlert: TimeInterval?
 
     public init() {}
+
+    /// What was told no longer stands: what is loud now is told again, but no sooner than `apart` allows.
+    mutating func startAfresh() {
+        (any, crying) = (Spell(), Spell())
+    }
 
     /// Once a second or so, with what the room is loud with, if it is.
     public mutating func look(_ sound: LoudRule.Sound?, now: TimeInterval) -> Alert? {
         guard let sound else { return nil }
         any.goesOn(now)
         if sound == .crying { crying.goesOn(now) }
-        if let toldAt = any.toldAt, now - toldAt < Self.apart { return nil }
+        if let lastAlert, now - lastAlert < Self.apart { return nil }
         let spell = sound == .crying ? crying : any
         if let toldAt = spell.toldAt {
             switch spell.times {
@@ -51,9 +57,9 @@ public struct LoudAlerts: Equatable {
             default: guard sound == .crying, now - toldAt >= Self.cryingAgainAfter else { return nil }
             }
         }
+        lastAlert = now
         any.told(now)
-        // Also when it is noise that is told now: the crying was told already.
-        if sound == .crying || (crying.toldAt != nil && now - crying.last < Self.calm) { crying.told(now) }
+        if sound == .crying { crying.told(now) }
         return spell.toldAt == nil ? .loud : .stillLoud
     }
 }
@@ -96,7 +102,7 @@ public struct LoudWatch: Equatable {
             self.lastHeard = nil
         }
         // Lost or open, what was told of it has been taken down. If it is loud after that, it is told again.
-        if room.isLost || room.isShown { alerts = LoudAlerts() }
+        if room.isLost || room.isShown { alerts.startAfresh() }
         guard room.isPresent, !room.isLost, !room.isInCall else {
             isLoud = false
             return nil

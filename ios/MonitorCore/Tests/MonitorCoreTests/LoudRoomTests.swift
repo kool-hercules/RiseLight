@@ -150,6 +150,28 @@ final class LoudRoomTests: XCTestCase {
         XCTAssertEqual(rule.sound, .crying)
     }
 
+    /// Crying is also compared with the last few seconds, not only with the last minute.
+    func testCryingIsHeardRightAfterALouderFanWentOff() throws {
+        for _ in 0 ..< 90 { rule.hear(steady(-30)) }
+        var second = 0
+        // Two seconds of breath, three of crying, that the fan would have covered.
+        let after = try XCTUnwrap(loudAfter(15) { _ in
+            defer { second += 1 }
+            return second % 5 < 2 ? self.steady(-65) : [SoundMoment](repeating: SoundMoment(level: -35, isCryLike: true), count: 10)
+        })
+        XCTAssertLessThanOrEqual(after, 12)
+        XCTAssertEqual(rule.sound, .crying)
+    }
+
+    /// The louder steady noise is usual for two hours, but only hides steady noise.
+    func testNoiseWithPausesIsLoudAlsoAfterALouderSteadyNoise() throws {
+        for _ in 0 ..< 90 { rule.hear(steady(-30)) }
+        for _ in 0 ..< 90 { rule.hear(steady(-65)) }
+        let after = try XCTUnwrap(loudAfter(60) { $0.second(level: -35, on: self.breath) })
+        XCTAssertGreaterThanOrEqual(after, 30)
+        XCTAssertEqual(rule.sound, .noise)
+    }
+
     func testKnowsAfterABreakWhatIsUsualButNotWhatWasJustHeard() throws {
         for _ in 0 ..< 200 { rule.hear(steady(-30)) }
         rule.forgetRecent()
@@ -254,6 +276,10 @@ final class LoudAlertsTests: XCTestCase {
         XCTAssertEqual(night.count, 10)
     }
 
+    func testOtherNoiseDoesNotUseUpTheReminderOfCrying() {
+        XCTAssertEqual(told(until: 2000) { $0 < 60 ? nil : $0 < 120 || $0 >= 390 ? .crying : .noise }, [60: .loud, 360: .stillLoud, 420: .stillLoud])
+    }
+
     func testCryingRightAfterAnAlertWaitsAMinuteButIsNotLost() {
         XCTAssertEqual(told(until: 300) { $0 < 10 ? .noise : .crying }, [0: .loud, 60: .loud])
     }
@@ -355,5 +381,21 @@ final class LoudWatchTests: XCTestCase {
         // And once more, when it is over.
         XCTAssertEqual(look(calm, 60, Self.room(shown: true)), [:])
         XCTAssertEqual(look(calm, 60), [:])
+    }
+    func testOpeningAndLeavingTheAppOrLosingTheSoundNeverBringsAlertsCloserThanAMinute() {
+        for away in [Self.room(shown: true), Self.room(lost: true)] {
+            setUp()
+            XCTAssertEqual(look(calm, 20), [:])
+            var told: [Int] = []
+            for _ in 0 ..< 30 {
+                let from = now
+                told += look(cry, 18).keys.map { from + $0 }
+                XCTAssertEqual(look(cry, 2, away), [:])
+            }
+            told.sort()
+            XCTAssertGreaterThanOrEqual(told.count, 5)
+            XCTAssertLessThanOrEqual(told.count, 10)
+            for (one, next) in zip(told, told.dropFirst()) { XCTAssertGreaterThanOrEqual(next - one, 60) }
+        }
     }
 }

@@ -50,7 +50,6 @@ final class AppleDetectorTest: NSObject, SNResultsObserving, @unchecked Sendable
     /// On the queue the sound is decoded on, which this must not hold up.
     func hear(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
-        let isFull = waiting >= Self.mostWaiting
         let takes = !isFinished && waiting < Self.mostWaiting
         if takes { waiting += 1 }
         lock.unlock()

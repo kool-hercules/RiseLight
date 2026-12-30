@@ -117,7 +117,8 @@ native apps are an additional target that reuses 100% of it.
   it on for that device (`MonitorAudio.setLoudAlerts({ enabled })`, kept by the app);
   never on a nursery, without sound on an iPad, and never a ring. In the open app only the
   status says it (`loud`), and that uses up nothing: a room that is still loud when the
-  phone is locked, or when its sound is back after a loss, is told then.
+  phone is locked, or when its sound is back after a loss, is told then, but never
+  within a minute of the last time.
   `BoostMeter` already gets each room's decoded sound before volume and mute, on either
   path. `SoundMoments` makes ten moments a second of it (how loud without the rumble, and
   whether it has the clear pitch of a cry). `LoudRule` wants 6 seconds of crying within
@@ -133,7 +134,7 @@ native apps are an additional target that reuses 100% of it.
   nor cover the warning. It is a help and misses crying; no text may say more.
   The switch is in the sheet "Alerts on this phone" (`LostSoundRing.vue`), which says when
   nothing would come: notifications off or unanswered, or Background sound off. It also
-  says how often it tells, and on an iPad that it makes no sound. The app's
+  says how often it tells, that music can count as crying, and on an iPad that it makes no sound. The app's
   own answer (`loudAlerts`) decides what it shows; builds without it keep the old sheet.
   The room's status line says "Loud now", and so does the dimmed screen, brightly.
   **Apple's sound classifier** tells crying better, but developers report that it fails

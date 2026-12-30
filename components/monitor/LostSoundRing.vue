@@ -59,7 +59,7 @@ const loudUnheard = computed(() => {
   if (props.notifications === 'off') return 'Notifications are off or hidden on this phone, so this can’t reach you.'
   if (props.notifications === 'unanswered') return 'Notifications aren’t allowed on this phone yet, so this can’t reach you.'
   if (!props.backgroundSound) return 'Background sound is off: RiseLight stops listening when you leave it, so this can’t reach you.'
-  if (props.notifications === 'waiting') return 'iOS hasn’t said yet whether notifications are allowed, so this may not reach you.'
+  if (props.notifications === 'waiting' && waitedLong.value) return 'iOS hasn’t said yet whether notifications are allowed, so this may not reach you.'
   return null
 })
 // iOS's question, or its settings once that was answered. The app reports the outcome.
@@ -129,9 +129,9 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
             <p>{{ loudUnheard }}</p>
             <button v-if="notifications === 'off' || notifications === 'unanswered'" @click="allow">Allow notifications</button>
           </div>
-          <p>You get a notification after about 10 seconds of crying, or 30 seconds of other noise that is clearly louder than usual, also when the device is locked or the room is muted. {{ noSound ? 'On an iPad it makes no sound.' : 'Sleep or another Focus can hide it.' }}</p>
-          <p>If it stays loud, you’re told once more after 5 minutes. After that, crying is told at most every half hour, and other noise only once the room has been calm for 5 minutes. A fan or white noise counts when it starts, not when it was on already.</p>
-          <DetectorTest><p class="text-white/75">This is a help, not a safety device. It can miss crying.</p></DetectorTest>
+          <p>You get a notification after about 10 seconds of crying, or 30 seconds of other noise that is clearly louder than usual, also when the device is locked or the room is muted. {{ noSound ? 'On an iPad it makes no sound, and Sleep or another Focus can hide it.' : 'Sleep or another Focus can hide it.' }}</p>
+          <p>Still loud after 5 minutes? You’re told once more, then at most every half hour for crying. Other noise is told again only after 5 calm minutes. A fan that was already on doesn’t count.</p>
+          <DetectorTest><p class="text-white/75">This is a help, not a safety device. It can miss crying, and music can count as crying.</p></DetectorTest>
           <h3 class="lost-ring__heading">If the sound is lost</h3>
         </template>
         <p v-if="about">{{ about }}</p>
