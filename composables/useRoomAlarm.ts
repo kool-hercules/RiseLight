@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
-import { holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
+import { hasListenContext, holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { createAlarmRule, GRACE_MS, ring } from '../utils/roomAlarm'
 import { RING_AFTER_MS } from '../utils/soundEvidence'
 import { useLostSoundRing } from './useLostSoundRing'
@@ -28,6 +28,8 @@ export const useRoomAlarm = (room: {
   place: number
 }) => {
   const ringing = ref(false)
+  /** The ring is due, whether or not the browser lets it sound. */
+  const due = ref(false)
   /** The browser would not let it sound now. */
   const blocked = ref(false)
   /** This browser has nothing to ring with, whatever is tapped. */
@@ -42,6 +44,8 @@ export const useRoomAlarm = (room: {
   const rule = createAlarmRule(Date.now())
   /** Since when it is on. */
   let began: number | null = null
+  /** The browser has let it sound since it is on. */
+  let ready = false
   let asking = false
   /** The loss the parent has stopped the alarm for: it doesn't ring again before steady sound has ended that one. */
   let stoppedFor: number | null = null
@@ -65,13 +69,19 @@ export const useRoomAlarm = (room: {
     asking = false
     if (began === null) return
     sync()
-    if (ringing.value && context && !silence) silence = ring(context, room.place)
+    // Given to a context that never played, it would sound the moment a tap lets it, also after a sleep.
+    if (ringing.value && context && !silence && (ready || !blocked.value)) silence = ring(context, room.place)
   }
   watch(here.quiet, sync, { flush: 'sync' })
-  /** Call it from a tap. */
+  const resume = async (): Promise<void> => {
+    if (!context || listenContextPlays()) return
+    await resumeListenContext()
+    sync()
+  }
+  /** Call it from a tap. What is due rings with it, not with the next look. */
   const unlock = (): void => {
     if (!context || listenContextPlays()) return
-    void resumeListenContext().finally(sync)
+    void resume().then(() => { if (began !== null && listenContextPlays()) look() })
   }
   const look = (): void => {
     const now = Date.now()
@@ -79,18 +89,21 @@ export const useRoomAlarm = (room: {
     // A first sound that comes late is no loss: before it, only the time since this alarm is on counts.
     const from = room.everReal.value ? since : since !== null && began !== null ? Math.max(since, began) : null
     const lost = from !== null && since !== stoppedFor && now - from >= RING_AFTER_MS
-    const rings = rule.look(lost && (!room.ended.value || ringing.value), now)
+    const rings = rule.look(lost && (!room.ended.value || ringing.value), now, ready)
+    due.value = rings && (began === null ? hasListenContext() : context !== null)
     if (began === null) return
     if (!room.lostSince.value || now - began >= GRACE_MS) settling.value = false
     ringing.value = rings
     // A call may have taken the sound away and given it back.
     sync()
-    if (ringing.value) unlock()
+    ready ||= listenContextPlays()
+    if (ringing.value) void resume()
     void askThenRing()
   }
   const end = (): void => {
     if (began === null) return
     began = null
+    ready = false
     document.removeEventListener('click', unlock, true)
     ringing.value = false
     sync()
@@ -121,6 +134,8 @@ export const useRoomAlarm = (room: {
     /** Not while the browser holds it back: there is nothing to stop yet. */
     ringing: computed(() => ringing.value && !blocked.value),
     blocked: readonly(blocked),
+    /** A tap would sound it. */
+    waitsForTap: computed(() => due.value && !here.quiet.value && (began === null || blocked.value)),
     unable: readonly(unable),
     /** Why this device doesn't ring, whatever happens; null where it does. */
     quiet: here.quiet,

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch as whenever } from 'vue'
+import { computed, onBeforeUnmount, ref, watch as whenever } from 'vue'
 import type { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useRoomWatch, type Heard } from '../../composables/useRoomWatch'
 import { recordSoundLoss } from '../../composables/useSoundLosses'
+import { WARN_AFTER_MS } from '../../utils/soundEvidence'
 import { formatClockTime } from '../../utils/time'
 
 // For a room on its own: the warning from the first moment nothing is heard, and
@@ -24,10 +25,15 @@ whenever(watch.everReceived, () => emit('received'))
 const ended = computed(() => props.viewer.nurseryUnavailable.value || props.viewer.error.value === props.viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: computed(() => props.on), lostSince: watch.lostSince, goneSince: watch.goneSince, everReal: watch.everReal, ended, place: 0 })
 whenever(() => alarm.blocked.value && !ended.value, value => emit('blocked', value), { immediate: true })
-defineExpose({ unlock: alarm.unlock })
+defineExpose({ unlock: alarm.unlock, waitsForTap: alarm.waitsForTap })
 const name = computed(() => props.viewer.nurseryName.value ?? 'the nursery')
-// While it is connected, the page says what a room never heard is waiting for.
-const told = computed(() => props.on || watch.everReceived.value || props.viewer.state.value !== 'connected')
+// While it is connected, the page says what a room never heard is waiting for, and a short reconnect changes nothing about that.
+/** Seconds in a row without a connection. Counted, so that the time a phone slept isn't one. */
+const cutFor = ref(0)
+const counting = setInterval(() => { if (props.viewer.state.value !== 'connected') cutFor.value++ }, 1_000)
+onBeforeUnmount(() => clearInterval(counting))
+whenever(() => props.viewer.state.value, state => { if (state === 'connected') cutFor.value = 0 }, { flush: 'sync' })
+const told = computed(() => props.on || watch.everReceived.value || cutFor.value * 1_000 >= WARN_AFTER_MS)
 const lost = computed(() => watch.lostSince.value && told.value && !alarm.settling.value && (!ended.value || alarm.ringing.value) ? formatClockTime(watch.lostSince.value as Date) : null)
 // Before that: a normal change of path takes a second or two, and has to show too.
 const quiet = computed(() => !props.on || lost.value || ended.value ? null : watch.quietFor.value)

@@ -207,10 +207,13 @@ for (const both of [false, true]) {
         await seen(page, RED, /^Tap to listen/, /You hear nothing until you tap, and the alarm can’t ring/, 'No ring until you tap this page')
         await expect(page.getByText(/^Rings after/)).toHaveCount(0)
         await drop(page, 100)
-        await seen(page, RED, /^Tap to listen/, 'No ring until you tap this page')
+        // Now it is due, so the tap is no longer only for listening.
+        await seen(page, RED, /^Tap to listen/, /You hear nothing until you tap\. The alarm will then sound/, 'No ring until you tap this page')
+        await expect(page.getByText(/alarm can’t ring/)).toHaveCount(0)
         await expect(stop(page)).toHaveCount(0)
         expect(await loudness(page)).toBe(0)
         await back(page)
+        await expect(page.getByText(/alarm will then sound/)).toHaveCount(0)
         await expect(red(page)).toHaveCount(0)
         const [loss, ...more] = await losses(page)
         expect(more).toEqual([])
@@ -224,6 +227,7 @@ for (const both of [false, true]) {
         await page.setViewportSize(PHONES[0]!)
         await open(page)
         const tap = async () => {
+          await expect(page.getByText(/alarm will then sound/)).toHaveCount(tapAt > 120 ? 1 : 0)
           await tapToListen(page).click()
           await expect(tapToListen(page)).toHaveCount(0)
         }
@@ -259,6 +263,30 @@ for (const both of [false, true]) {
       await expect(stop(page)).toHaveCount(0)
       expect(await loudness(page)).toBe(0)
       expect(await losses(page)).toHaveLength(1)
+    })
+
+    if (!both) test('never received, with its iPad off: a short reconnect shows nothing, 30 s without a connection do', async ({ page }) => {
+      await page.setViewportSize(PHONES[0]!)
+      await openWatching(page, { off: [BLUE], ring: 'on', facts: { [BLUE]: { arriving: false, picture: 'none' } } })
+      await page.clock.runFor(60_000)
+      const nothing = async (): Promise<void> => {
+        await expect(page.locator('.room-alarm, .room-alarm__frame')).toHaveCount(0)
+        await expect(red(page)).toHaveCount(0)
+      }
+      await nothing()
+      for (let i = 0; i < 2; i++) {
+        await drop(page, 25)
+        await nothing()
+        await change(page, BLUE, { state: 'connected' })
+        await page.clock.runFor(3_000)
+        await nothing()
+      }
+      await drop(page, 35)
+      // Nothing was heard since the page was opened, not only since the connection is gone.
+      await seen(page, 'Nothing heard from Blue room since 10:07 PM')
+      await change(page, BLUE, { state: 'connected' })
+      await page.clock.runFor(1_000)
+      await nothing()
     })
 
     test('never received at all: says so after 30 s and after minutes, and promises no ring', async ({ page }) => {

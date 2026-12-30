@@ -672,7 +672,7 @@ onBeforeUnmount(() => {
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
-          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :sleepy="screenMaySleep" @tap="tapToListen" />
+          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :rings="roomAlarm?.waitsForTap" :sleepy="screenMaySleep" @tap="tapToListen" />
           <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
         </template>
       </div>

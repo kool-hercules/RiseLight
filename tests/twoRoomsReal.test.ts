@@ -671,7 +671,7 @@ describe('two rooms with real viewers', () => {
     })
 
     describe('of a family that streams over the home Wi-Fi', () => {
-      const browserAlarm = /alarm can[’']t (sound|ring)|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      const browserAlarm = /alarm can[’']t (sound|ring)|sound the alarm|alarm will then sound|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
       beforeEach(() => {
         localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
         api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>
@@ -817,7 +817,10 @@ describe('two rooms with real viewers', () => {
     it('goes on asking for the tap, and says the loss next to it', async () => {
       const page = await begin(both ? [maya, leo] : [maya])
       await dropped('maya')()
-      await pass(130_000)
+      await pass(110_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('the alarm can’t ring')
+      await pass(20_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('until you tap. The alarm will then sound.')
       expect(page.text()).toContain('No sound from Maya since')
       expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to listen')
       expect(page.get('[data-testid=ring-line]').text()).toContain('No ring until you tap')

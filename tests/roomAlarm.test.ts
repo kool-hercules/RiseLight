@@ -62,6 +62,27 @@ describe('when the alarm rings', () => {
   })
 })
 
+describe('after a sleep, for a ring the browser has not allowed yet', () => {
+  it('gives a room that was long lost its moment again, after every sleep', () => {
+    const rule = createAlarmRule(0)
+    expect(rule.look(true, 1_000, false)).toBe(true)
+    for (const woke of [600_000, 603_000 + 60_000]) {
+      for (let at = woke; at < woke + GRACE_MS; at += 1_000) {
+        expect(rule.look(true, at, false)).toBe(false)
+        if (woke === 600_000 && at === 602_000) break
+      }
+    }
+    expect(rule.look(true, 663_000 + GRACE_MS, false)).toBe(true)
+  })
+  it('never puts off one that is allowed, however far apart the looks are', () => {
+    const rule = createAlarmRule(0)
+    rule.look(true, 1_000, false)
+    expect(rule.look(true, 60_000, false)).toBe(false)
+    expect(rule.look(true, 120_000, true)).toBe(true)
+    expect(rule.look(true, 180_000, true)).toBe(true)
+  })
+})
+
 it('is a loud sound that never clips, and starts and ends without a click', () => {
   for (const pitch of [880, 1175]) {
     const wave = alarmWave(48_000, pitch)
@@ -163,6 +184,61 @@ describe("a room's alarm on the page", () => {
     expect(context().started).toBe(before)
     await vi.advanceTimersByTimeAsync(4_000)
     expect(other.alarm.ringing.value).toBe(true)
+  })
+
+  it.each([['before the first tap on LiveKit', false], ['on the home Wi-Fi, where it only waits for the tap', true]])('gives a room that was lost for minutes 8 seconds after a sleep, %s', async (_, start) => {
+    web.Context.allowed = false
+    const { on, goneSince, alarm } = room(0, start)
+    goneSince.value = Date.now()
+    await vi.advanceTimersByTimeAsync(RING_AFTER_MS + 30_000)
+    vi.setSystemTime(Date.now() + 3_600_000)
+    // The tap may even come before the first look.
+    web.Context.allowed = true
+    on.value = true
+    document.body.click()
+    for (let ms = 0; ms < GRACE_MS - 1_000; ms += 500) {
+      await vi.advanceTimersByTimeAsync(500)
+      expect(alarm.ringing.value).toBe(false)
+      expect(context().started).toBe(0)
+    }
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(context().ringing).toBe(1)
+  })
+
+  it('goes on ringing after a sleep once it has rung', async () => {
+    const { goneSince, alarm } = room()
+    goneSince.value = Date.now()
+    await vi.advanceTimersByTimeAsync(RING_AFTER_MS + 5_000)
+    expect(context().ringing).toBe(1)
+    vi.setSystemTime(Date.now() + 60_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(alarm.ringing.value).toBe(true)
+    expect(context()).toMatchObject({ ringing: 1, started: 1 })
+  })
+
+  it('says that a tap sounds it only once it is due, and rings with that tap', async () => {
+    web.Context.allowed = false
+    const { goneSince, alarm } = room()
+    goneSince.value = Date.now()
+    await vi.advanceTimersByTimeAsync(RING_AFTER_MS - 2_000)
+    expect(alarm.waitsForTap.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(alarm.waitsForTap.value).toBe(true)
+    useLostSoundRing().setRing(false)
+    expect(alarm.waitsForTap.value).toBe(false)
+    useLostSoundRing().setRing(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(alarm.waitsForTap.value).toBe(true)
+    goneSince.value = null
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(alarm.waitsForTap.value).toBe(false)
+    goneSince.value = Date.now() - RING_AFTER_MS
+    await vi.advanceTimersByTimeAsync(1_000)
+    web.Context.allowed = true
+    document.body.click()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(context().ringing).toBe(1)
+    expect(alarm.waitsForTap.value).toBe(false)
   })
 
   it('never counts from before it was on for a room that was never heard', async () => {
