@@ -182,6 +182,8 @@ const leaveHome = away => away ? writeFileSync(`${dropFlag}-home`, '') : rmSync(
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 let pid = 0
 const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...SILENT, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
+// iOS's question stays up after the check that really asked it, and then the next one's app never counts as open.
+if (['no-notifications', 'ring-page'].includes(check)) cleanup.push(() => { try { simctl('shutdown', device) } catch {} })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
 /** The parent has refused notifications; made up, as nobody can tap iOS's question here. */
 const REFUSE = { SIMCTL_CHILD_ALARM_CHECK_REFUSE: '1' }
