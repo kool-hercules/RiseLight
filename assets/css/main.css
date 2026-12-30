@@ -22,6 +22,24 @@
 }
 
 @layer components {
+  /* A card with one step on it: joining, linking a phone, and what a new
+     device is for. */
+  /* The page itself never scrolls (main.css), so this does when a keyboard or
+     large text leaves too little room. */
+  .join-page {
+    @apply fixed inset-0 bg-[#05070d] text-white overflow-y-auto flex;
+    padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  }
+  .join-card { @apply w-full max-w-md m-auto rounded-2xl bg-white/10 p-6; }
+  .join-title { @apply text-2xl font-semibold mb-2 outline-none; overflow-wrap: anywhere; text-wrap: balance; }
+  .join-text { @apply text-sm text-white/70 mb-4; }
+  .join-label { @apply block text-sm mb-2; }
+  .join-input { @apply w-full rounded-lg border border-white/15 bg-black/30 px-3 text-base text-white outline-none focus:border-blue-400; min-height: 48px; }
+  .join-code { @apply font-mono text-4xl tracking-widest text-center tabular-nums my-5; }
+  .join-error { @apply text-red-300 text-sm mt-3; }
+  .join-primary { @apply flex w-full items-center justify-center rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors disabled:opacity-50 mt-4; min-height: 48px; }
+  .join-secondary { @apply flex w-full items-center justify-center text-sm text-blue-300 mt-2; min-height: 44px; }
+
   .night-light {
     @apply relative overflow-hidden;
     width: 100vw;

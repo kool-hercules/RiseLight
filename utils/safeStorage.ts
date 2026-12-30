@@ -20,6 +20,16 @@ export const getBrowserStorage = (): StorageLike | null => {
   }
 }
 
+/** Whether it answers at all. A failed read is no answer, unlike a key with nothing stored. */
+export const canRead = (storage: StorageLike | null, key: string): storage is StorageLike => {
+  try {
+    storage?.getItem(key)
+    return storage !== null
+  } catch {
+    return false
+  }
+}
+
 // Null when there is no storage, nothing stored, or the read throws.
 export const safeGetItem = (storage: StorageLike | null, key: string): string | null => {
   if (!storage) {

@@ -66,6 +66,9 @@ export const holdListenContext = (holder: object, changed: () => void): AudioCon
   return context
 }
 
+/** Whether this browser gave a context, playing or not. */
+export const hasListenContext = (): boolean => context !== null
+
 /** Stops telling `holder` about changes, but keeps the context open for it. */
 export const quietListenContext = (holder: object): void => {
   if (!holders.has(holder)) return

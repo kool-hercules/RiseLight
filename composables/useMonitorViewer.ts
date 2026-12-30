@@ -236,7 +236,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   const syncListenContextState = (): void => {
-    if (!listenContext || !listenGraph) return
+    if (!listenContext) return
+    if (!listenGraph) {
+      // Between two connections there is no sound to play, but a tap may already have allowed the next.
+      if (!audioTrack) audioBlocked.value = !listenContextPlays()
+      return
+    }
     // iOS suspends or interrupts the context (a call, Siri, autoplay rules):
     // show Listen so a tap can resume it.
     audioBlocked.value = !listenContextPlays() || zeros >= DEAF_LOOKS
@@ -831,7 +836,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (zeros >= DEAF_LOOKS) connectListenGraph()
     // A tap is the user gesture iOS needs to start (or restart) Web Audio, so
     // resume before any await, while the gesture still counts.
-    const resuming = listenGraph && listenContext ? resumeListenContext() : null
+    const resuming = listenContext && (listenGraph || !audioTrack) ? resumeListenContext() : null
+    // Said as soon as it is so: with the connection down, the rest may fail or never answer.
+    void resuming?.then(syncListenContextState)
     await source?.startAudio()
     // Without a track, play() would wait for one and never settle.
     if (audioElement && audioTrack) await audioElement.play()

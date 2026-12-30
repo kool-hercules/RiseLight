@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { defineComponent, nextTick, ref } from 'vue'
 import WatchNotices from '../components/monitor/WatchNotices.vue'
 import WatchSheet from '../components/monitor/WatchSheet.vue'
+import { provideWatchPlaces } from '../composables/useWatchPlaces'
 
 // Where the keyboard is while a sheet is open, and after it. The real page's
 // sheets are in e2e/watching.spec.ts.
@@ -20,11 +21,30 @@ const key = (name: string, shiftKey = false) => {
   return event.defaultPrevented
 }
 
-it('is modal, keeps Tab inside both ways, and gives the focus back', async () => {
+it('keeps what is under it out of reach, but not the Stop of a ring that starts', async () => {
+  const Watching = defineComponent({
+    components: { WatchSheet },
+    setup: () => ({ open: ref(false), ...provideWatchPlaces() }),
+    template: `<div><div ref="alerts"><button v-if="open" id="stop">Stop</button></div><div ref="sheets"><div class="watch__view"><button id="under">Under</button></div><WatchSheet v-if="open" title="More" @close="open = false"><button id="last">Last</button></WatchSheet></div></div>`
+  })
+  const page = mount(Watching, { attachTo: document.body })
+  ;(page.vm as unknown as { open: boolean }).open = true
+  await vi.waitFor(() => expect(page.get('.watch__view').attributes('inert')).toBeDefined())
+  key('Tab')
+  expect(document.activeElement!.id).toBe('stop')
+  key('Tab', true)
+  expect(document.activeElement!.id).toBe('last')
+  key('Tab')
+  expect(document.activeElement!.id).toBe('stop')
+  key('Escape')
+  await nextTick()
+  expect(page.get('.watch__view').attributes('inert')).toBeUndefined()
+})
+
+it('keeps Tab inside both ways, and gives the focus back', async () => {
   const page = mount(Page, { attachTo: document.body })
   await page.get('#opener').trigger('click')
   const sheet = page.get('[role=dialog]')
-  expect(sheet.attributes('aria-modal')).toBe('true')
   const done = sheet.get('header button').element, last = page.get('#two').element as HTMLElement
   expect(document.activeElement!.textContent).toBe('More')
   expect(key('Tab', true)).toBe(true)

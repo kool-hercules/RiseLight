@@ -6,6 +6,7 @@ const builtAssets = join(process.cwd(), '.output/public/_nuxt')
 
 test('a fresh parent device can open the secure monitor pairing flow', async ({ page }) => {
   await page.goto('/monitor/')
+  await page.getByRole('link', { name: 'Scan the code instead' }).click()
   await expect(page.getByRole('heading', { name: 'Join family monitor' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Scan invitation QR' })).toBeVisible()
   await expect(page.getByLabel('Name this device')).toHaveValue(/^Parent /)
@@ -21,6 +22,7 @@ test('an invitation link opens straight into joining and drops the code from the
 
 test('manual pairing rejects short reusable room codes before making a request', async ({ page }) => {
   await page.goto('/monitor/')
+  await page.getByRole('link', { name: 'Scan the code instead' }).click()
   await page.getByText('Enter invitation manually').click()
   await page.getByLabel('Invitation code').fill('123456')
   await page.getByRole('button', { name: 'Request access' }).click()
@@ -57,6 +59,7 @@ test('the optional media engine is not loaded by the bedside light', async ({ pa
     .filter(file => file.endsWith('.js') && statSync(join(builtAssets, file)).size > 500_000)
   expect(optionalMediaChunks.length).toBeGreaterThan(0)
 
+  await page.addInitScript(() => localStorage.setItem('riselight-opens-on-v1', 'light'))
   await page.goto('/?clock=19:40')
   await expect(page.locator('[aria-label="Parent controls"]')).toBeVisible()
   await page.waitForTimeout(500)

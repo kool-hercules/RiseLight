@@ -8,6 +8,8 @@ import { CORNER, PARENT_CONTROLS } from './helpers'
 // @close wiring and useOnboarding's storage, which no unit test spans.
 test('the first-run controls let go after two quiet minutes, for good', async ({ page }) => {
   await page.clock.install()
+  // “Put it in a child’s room” was just chosen.
+  await page.addInitScript(() => localStorage.setItem('riselight-opens-on-v1', 'light'))
   await page.goto('/?clock=19:40')
   const controls = page.locator(PARENT_CONTROLS)
   await expect(controls).toBeVisible()

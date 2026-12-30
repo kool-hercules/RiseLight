@@ -20,6 +20,8 @@ const props = defineProps<{
   localNetworkOff?: boolean
   /** The browser doesn't ring for these yet: their sound hasn't come. */
   noRingFor?: string
+  /** The browser lets no ring sound before a tap. */
+  tapFirst?: boolean
   /** iPhone app: it is listening to no room now. */
   listensToNone?: boolean
   rooms?: readonly { id: string; name: string }[]
@@ -52,6 +54,7 @@ const line = computed(() => {
   // Nothing to ring for, which the page says above this.
   if (props.inApp && props.listensToNone) return rings.value ? 'Ring on' : 'Ring off'
   if (props.inApp) return rings.value ? 'Rings after 2 min without sound' : nothing.value ? 'Ring off' : 'Ring off. A Focus can hide the notification'
+  if (rings.value && props.tapFirst) return 'No ring until you tap this page'
   if (rings.value && props.noRingFor) return `No ring for ${props.noRingFor} until its sound comes`
   return rings.value ? 'Rings after 2 min, only while this page is open' : 'Ring off. No alert while the phone is locked'
 })
