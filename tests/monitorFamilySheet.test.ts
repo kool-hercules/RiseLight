@@ -74,6 +74,8 @@ const viewing = { audio: ref(true), capture: ref<string | null>(null) }
 
 import Monitor from '../pages/monitor.vue'
 
+vi.stubGlobal('navigateTo', vi.fn(async () => undefined))
+
 const pressIn = (wrapper: { findAll: ReturnType<typeof mount>['findAll'] }, label: string) =>
   wrapper.findAll('button').find(candidate => candidate.text().startsWith(label))!.trigger('click')
 const openMore = async () => {

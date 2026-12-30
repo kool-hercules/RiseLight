@@ -124,7 +124,7 @@ test('a family joined in another tab is kept, before and after the link is used'
   expect(await stored(page)).toBe('phone')
 })
 
-for (const way of ['Leave', 'Join a different family']) {
+for (const way of ['Leave', 'Link this phone again']) {
   test(`an old tab cannot drop the family another tab joined: ${way}`, async ({ page }) => {
     await stub(page)
     const removed = way !== 'Leave'
@@ -147,7 +147,7 @@ for (const way of ['Leave', 'Join a different family']) {
     await moved.getByRole('button', { name: 'OK' }).click()
     await expect(moved).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Join a different family' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Link this phone again' })).toHaveCount(0)
   })
 }
 

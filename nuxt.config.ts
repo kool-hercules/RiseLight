@@ -55,7 +55,7 @@ export default defineNuxtConfig({
   nitro: {
     preset: 'static',
     prerender: {
-      routes: ['/', '/monitor', '/join']
+      routes: ['/', '/monitor', '/join', '/link', '/start']
     }
   },
   ssr: false

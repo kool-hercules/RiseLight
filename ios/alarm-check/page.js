@@ -13,7 +13,7 @@ Capacitor.nativePromise = (plugin, method, options) => {
 if (!localStorage.getItem('riselight-monitor-two-rooms-v1')) {
   localStorage.setItem('riselight-monitor-two-rooms-v1', JSON.stringify({ deviceId: 'phone', on: true, rooms: ROOMS }))
 }
-// The app opens on the light; `open` goes on from there.
+// The app opens on the rooms of a linked phone; `open` goes on from there.
 history.replaceState(null, '', 'START')
 const goTo = path => window.useNuxtApp?.().$router?.push(path) ?? setTimeout(goTo, 100, path)
 const text = (parent, selector) => parent.querySelector(selector)?.innerText.trim() ?? null

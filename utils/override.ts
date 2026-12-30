@@ -1,6 +1,6 @@
 import type { LightState } from '../types'
 import type { Override } from './routine'
-import { safeRemoveItem, type StorageLike } from './safeStorage'
+import { canRead, safeRemoveItem, type StorageLike } from './safeStorage'
 import { isRecord, isValidNapMinutes } from './settings'
 
 export const OVERRIDE_STORAGE_KEY = 'riselight-override'
@@ -106,7 +106,8 @@ const migrateLegacySession = (storage: StorageLike, now: Date): Override | null 
  * from current settings), so expiry is not checked here.
  */
 export const readOverride = (storage: StorageLike | null, now: Date): Override | null => {
-  if (!storage) {
+  // Without an answer nothing is known about it, so nothing is cleared either.
+  if (!canRead(storage, OVERRIDE_STORAGE_KEY)) {
     return null
   }
 

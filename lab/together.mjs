@@ -103,8 +103,10 @@ const stays = async (...pads) => {
 const asleep = async room => (await listed(room)).asleep === true && !await inLiveKit(room, room.pad)
 
 // --- The devices ------------------------------------------------------------
-// Each room sends a tone of its own, so what a phone plays tells whose it is.
-const TONE = { Maya: 500, Leo: 700 }
+// Each room sends a tone of its own, so what a phone plays tells whose it is. WebKit in a
+// container cuts the pretend microphone's sound, which 700 and 1400 Hz come
+// through whole. 500 Hz became two lines, equally loud, and the wrong one looked like a lost room.
+const TONE = { Maya: 1400, Leo: 700 }
 const inPage = ({ credential, tone, ring, fast }) => {
   if (!localStorage.getItem('riselight_riselight-monitor-credential-v1') || credential.role === 'monitor') localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify(credential))
   localStorage.setItem('riselight-onboarded', '1')
@@ -219,8 +221,8 @@ const hears = (phone, room) => phone.page.evaluate(tone => [...window.lab.taps, 
   const bins = new Float32Array(tap.frequencyBinCount)
   tap.getFloatFrequencyData(bins)
   const top = bins.indexOf(Math.max(...bins)), heard = top * tap.context.sampleRate / tap.fftSize
-  // WebKit in a container plays the pretend microphone up to a sixth too low, and not cleanly.
-  return bins[top] > -50 && heard > tone * 0.82 && heard < tone * 1.03
+  // WebKit in a container plays the pretend microphone a little too low.
+  return bins[top] > -50 && heard > tone * 0.9 && heard < tone * 1.03
 }), TONE[room.name])
 const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/g, ' '))
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)

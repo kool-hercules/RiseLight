@@ -135,8 +135,34 @@ The nursery device enables **Baby monitor** in Settings > Nurseries, says
 whether it is a new nursery or one the family already has, allows the camera and
 microphone, then invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
-parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
-for the displayed fingerprint to be approved.
+parent device chooses **Watch a room**, scans the five-minute QR invitation, and
+waits for the displayed fingerprint to be approved.
+
+### What a device opens on
+
+The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`):
+
+| Stored on the device | Opens on |
+| --- | --- |
+| Set up as a nursery, or its monitor switched on | Always the light, also from `/monitor/` |
+| A phone linked as a parent's | Its rooms |
+| An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
+| Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup and settings are looked for again every few seconds, and nothing is saved over them until they are read |
+| A request to join that still waits, no link | The join screen, also if this device's monitor was left on |
+| Night light settings, no link | The light |
+| **Watch a room** chosen on a phone, no link yet | "Link this phone", where **Use as a night light instead** leads to the light for good |
+| Nothing | The question "What is this device for?" |
+
+Nobody may be there to answer that question (an iPad can lose its storage at
+night), so two minutes without a touch bring the light on. Once somebody has begun
+to link it, that takes 20 minutes, as the code is on another phone. A light that is on
+never changes to the rooms by itself, also not through a reload.
+
+The app plans its "okay to get up" notifications a week ahead each time it opens,
+also when it opens on the rooms, if the light was used on that phone.
+
+An iPhone's or iPad's Home Screen icon has storage of its own, apart from
+Safari's, so it is linked once like another phone.
 
 A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
 name and state on the light: ready, streaming, or what needs attention. The

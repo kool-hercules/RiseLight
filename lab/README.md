@@ -45,8 +45,8 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | Older pages | An older iPad is heard and never leaves LiveKit. An older phone wakes an iPad |
 | Sound on the iPads | None, at any time |
 
-In a container WebKit plays the tones too low and not cleanly, which the lab allows
-for. Its page can also hang for good, seen once under heavy load, blocked inside the
+In a container WebKit plays the tones a little too low, and cuts most of them into
+several lines. The two in use come through whole. Its page can also hang for good, seen once under heavy load, blocked inside the
 browser itself. The lab then says that the page has stopped answering.
 
 In WebKit some phone reloads (about one in 15) leave a room heard but its picture

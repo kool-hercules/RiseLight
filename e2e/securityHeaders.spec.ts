@@ -103,6 +103,7 @@ test('a parent device connects to LiveKit and shows an invitation QR under the C
 
 test('the QR scanner can open the camera', async ({ page }) => {
   await page.goto('/monitor/')
+  await page.getByRole('link', { name: 'Scan the code instead' }).click()
   await page.getByRole('button', { name: 'Scan invitation QR' }).click()
   const preview = page.getByLabel('QR scanner preview')
   await expect.poll(() => preview.evaluate(video => (video as HTMLVideoElement).srcObject !== null)).toBe(true)
@@ -135,7 +136,7 @@ test.describe('blocked on purpose', () => {
     await page.goto('http://embed.example/')
     // Chromium swaps a refused frame for its own error page.
     await expect.poll(() => page.frames().find(frame => frame !== page.mainFrame())?.url()).toBe('chrome-error://chromewebdata/')
-    await expect(page.frameLocator('iframe').getByRole('heading', { name: 'Join family monitor' })).toHaveCount(0)
+    await expect(page.frameLocator('iframe').getByRole('heading', { name: 'Link this phone' })).toHaveCount(0)
   })
 
   test('the page cannot send data to an origin outside connect-src', async ({ page, cspViolations }) => {
