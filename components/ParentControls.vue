@@ -204,7 +204,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="plan.length" class="plan mt-8 mx-auto max-w-[16rem] text-left">
-        <p class="text-xs uppercase tracking-wide text-white/50 mb-3 text-center">Tonight’s plan</p>
+        <p class="text-xs uppercase tracking-wide text-white/70 mb-3 text-center">Tonight’s plan</p>
         <ul class="space-y-2.5">
           <li v-for="phase in plan" :key="phase.key" class="flex items-center gap-3">
             <span
@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
               <ModeIcon :name="phase.icon" class="w-4 h-4 text-black/70" />
             </span>
             <span class="flex-1 text-sm text-white/85">{{ phase.label }}</span>
-            <span class="text-xs text-white/60 tabular-nums">{{ phase.time }}</span>
+            <span class="text-sm text-white/80 tabular-nums">{{ phase.time }}</span>
           </li>
         </ul>
       </div>
@@ -300,6 +300,27 @@ onBeforeUnmount(() => {
 
 .legible {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.5);
+}
+
+.quick-row .slider {
+  height: 44px;
+  background: transparent;
+}
+
+.quick-row .slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
+.quick-row .slider::-webkit-slider-thumb {
+  margin-top: -8px;
+}
+
+.quick-row .slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
 }
 
 .quick-row {

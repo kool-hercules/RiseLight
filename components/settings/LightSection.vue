@@ -61,7 +61,7 @@ const updateColor = (state: LightMode, event: Event) => {
     />
 
     <h3 class="settings-section__heading mt-8">Colors &amp; brightness</h3>
-    <p class="text-xs text-gray-500 mb-3">Tap Preview to see any color fill the screen.</p>
+    <p class="text-xs text-gray-400 mb-3">Tap Preview to see any color fill the screen.</p>
 
     <div class="mb-4">
       <span id="picture-label" class="block text-sm font-medium mb-2">Picture</span>
@@ -78,7 +78,7 @@ const updateColor = (state: LightMode, event: Event) => {
           {{ option.label }}
         </button>
       </div>
-      <p class="text-xs text-gray-500 mt-2">{{ pictureHelp }}</p>
+      <p class="text-xs text-gray-400 mt-2">{{ pictureHelp }}</p>
     </div>
 
     <div
@@ -99,7 +99,7 @@ const updateColor = (state: LightMode, event: Event) => {
           :aria-label="`${mode.label} color`"
         >
       </div>
-      <p class="text-xs text-gray-500 mb-2">{{ mode.settingHelp }}</p>
+      <p class="text-xs text-gray-400 mb-2">{{ mode.settingHelp }}</p>
       <div class="mb-3">
         <label class="block text-xs text-gray-400 mb-1">
           Brightness: {{ settings.brightness[mode.key] }}%
@@ -123,6 +123,31 @@ const updateColor = (state: LightMode, event: Event) => {
 </template>
 
 <style scoped>
+.timer-chip {
+  min-height: 44px;
+}
+
+.slider {
+  height: 44px;
+  background: transparent;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
+.slider::-webkit-slider-thumb {
+  margin-top: -8px;
+}
+
+.slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
 /* Touch-friendly color swatch (>= 44px hit area) */
 .color-swatch {
   @apply bg-transparent border-0 rounded cursor-pointer;
