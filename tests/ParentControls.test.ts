@@ -200,11 +200,11 @@ describe('ParentControls first-run chrome', () => {
 
   it('tapping the backdrop closes only when not pinned', async () => {
     const free = mountControls()
-    await free.find('.parent-layer').trigger('click')
+    await free.find('.parent-scroll').trigger('click')
     expect(free.emitted('close')).toHaveLength(1)
 
     const pinned = mountControls({ pinned: true })
-    await pinned.find('.parent-layer').trigger('click')
+    await pinned.find('.parent-scroll').trigger('click')
     expect(pinned.emitted('close')).toBeUndefined()
   })
 })

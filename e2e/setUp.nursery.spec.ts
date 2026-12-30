@@ -158,6 +158,11 @@ for (const [device, [width, height]] of Object.entries(SCREENS)) {
       const inReach = async () => { expect(await outOfReach(page, PANEL)).toEqual([]) }
       await reveal(page)
       expect(await outOfReach(page, '[data-testid=monitor-line]')).toEqual([])
+      // The buttons at the bottom never lie over what scrolls above them.
+      const row = (await page.getByRole('button', { name: 'Open settings' }).boundingBox())!
+      const scroller = (await page.locator('.parent-scroll').boundingBox())!
+      expect(scroller.y + scroller.height).toBeLessThanOrEqual(row.y)
+      expect(row.y + row.height).toBeLessThanOrEqual(height)
       await page.getByRole('button', { name: 'Set up baby monitor' }).click()
       await until(page, /^(Allow the camera|Scan this)/)
       await inReach()
