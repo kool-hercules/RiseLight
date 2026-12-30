@@ -11,9 +11,10 @@ export interface SoundLoss {
   room: string
   /**
    * 'opened': the page was opened then, so it can't tell of the time before.
+   * 'unheard': from then on nothing had been heard yet, however often it tried.
    * 'unchecked': the phone had stopped the page, so sound may have played or not.
    */
-  kind: 'opened' | 'unchecked' | 'lost'
+  kind: 'opened' | 'unheard' | 'unchecked' | 'lost'
   from: number
   /** Null while it lasts, and for good if the page closed before the sound was back. */
   until: number | null

@@ -1,5 +1,5 @@
 import { directIsOff } from './direct/grant'
-import { createPatience } from './inLimit'
+import { createPatience, inLimit, TOKEN_LIMIT_MS } from './inLimit'
 import type {
   CreatedFamilyInvite,
   CreateFamilyInvite,
@@ -79,13 +79,17 @@ const request = async <T>(
 const patience = new Map<string, ReturnType<typeof createPatience>>()
 export const forgetPatienceForTests = (): void => patience.clear()
 
-/** For what a device needs before it can connect: without an answer in time it is ended, and fails. */
+/** For what a device needs before it can connect: without an answer in time it is ended, and fails. A nursery always gives it the same time. */
 const requestInTime = <T>(path: string, options: RequestInit, credential: DeviceCredential, nurseryId = ''): Promise<T> => {
+  const ask = (signal: AbortSignal): Promise<T> => request<T>(path, { ...options, signal }, credential)
+  if (credential.role === 'monitor') {
+    const asking = new AbortController()
+    return inLimit(ask(asking.signal), TOKEN_LIMIT_MS, () => asking.abort())
+  }
   const key = `${path} ${credential.deviceId} ${nurseryId}`
   const inTime = patience.get(key) ?? createPatience()
   patience.set(key, inTime)
-  const asking = new AbortController()
-  return inTime(request<T>(path, { ...options, signal: asking.signal }, credential), () => asking.abort())
+  return inTime(ask)
 }
 
 export const bootstrapMonitor = (displayName: string): Promise<MonitorBootstrapResponse> => request('/monitor-bootstrap', {

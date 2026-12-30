@@ -228,6 +228,22 @@ describe('direct streaming over that line', () => {
       expect(ticketsAsked()).toBe(seconds > 30 ? 3 : 2)
     })
 
+    it('gives a nursery 15 seconds every time, whatever its network does', async () => {
+      answers = () => 'never'
+      const { getConnectionTicket } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      for (let n = 1; n <= 4; n++) {
+        const ended = vi.fn()
+        getConnectionTicket({ deviceId: 'one', secret: 's', role: 'monitor' } as never).catch(ended)
+        await pass(5_000)
+        window.dispatchEvent(new Event('online'))
+        await pass(9_900)
+        expect(ended).not.toHaveBeenCalled()
+        await pass(200)
+        expect(ended).toHaveBeenCalledTimes(1)
+        expect(ticketsAsked()).toBe(n)
+      }
+    })
+
     it('asks less and less often', async () => {
       answers = () => 'never'
       open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { computed, defineComponent, ref } from 'vue'
 
 // The monitor page with its real viewers, one per room; only LiveKit, the
@@ -979,7 +979,16 @@ describe('two rooms with real viewers', () => {
     /** When the nth request for a room is answered: seconds from then, 'never', or a refusal at once. */
     let answers: (room: string, n: number) => number | 'never' | 'refused' | 'failing' = () => 0
     const answer = (body: object, status = 200) => ({ ok: status < 400, status, json: async () => body })
+    const online: EventListenerOrEventListenerObject[] = []
+    // A request still waiting when its test ends would ask again in the next one.
+    afterEach(() => { for (const listener of online.splice(0)) window.removeEventListener('online', listener) })
     beforeEach(async () => {
+      const add = window.addEventListener.bind(window)
+      const spy = vi.spyOn(window, 'addEventListener').mockImplementation((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'online') online.push(listener)
+        add(type, listener)
+      })
+      onTestFinished(() => { spy.mockRestore() })
       asks = []
       const { forgetPatienceForTests, getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
       forgetPatienceForTests()
@@ -1082,6 +1091,93 @@ describe('two rooms with real viewers', () => {
         await start(false)
         expect(soundLosses('maya').filter(({ kind }) => kind === 'opened')).toHaveLength(opened.length + 1)
       })
+
+    it.each(views)('says in the list how long an opened room was not heard, in one line, with %s', async (_, both) => {
+      answers = (_room, n) => n % 3 ? 'never' : 'failing'
+      const page = await start(both)
+      const since = Date.now()
+      const unheard = () => soundLosses('maya').filter(({ kind }) => kind === 'unheard')
+      await pass(12 * SECOND)
+      expect(unheard()).toEqual([{ room: 'maya', kind: 'unheard', from: expect.any(Number), until: null }])
+      const { from } = unheard()[0]!
+      expect(Math.abs(from - since)).toBeLessThan(SECOND)
+      await pass(2 * 3_600 * SECOND)
+      expect(unheard()).toHaveLength(1)
+      answers = () => 0
+      await pass(91 * SECOND)
+      if (both) await arrive(page, 'Leo')
+      await arrive(page, 'Maya', both ? undefined : page)
+      BlockedContext.last.allow()
+      await pass(5 * SECOND)
+      expect(unheard()).toHaveLength(1)
+      expect((unheard()[0]!.until! - from) / 3_600 / SECOND).toBeGreaterThan(2)
+      await page.get('[data-testid="ring-line"]').trigger('click')
+      expect(page.text() + document.body.textContent).toMatch(/ to .*: nothing heard since the page was opened/)
+      // Heard once, what is missing later is a loss.
+      const { until } = unheard()[0]!
+      roomOf('maya').emit('disconnected', 5)
+      answers = () => 'never'
+      await pass(60 * SECOND)
+      expect(unheard()).toEqual([expect.objectContaining({ until })])
+      expect(soundLosses('maya').at(-1)).toMatchObject({ kind: 'lost', until: null })
+    })
+
+    it.each(views)('adds no such line for a room heard soon, and ends it when the page is closed, with %s', async (_, both) => {
+      const kinds = () => soundLosses('maya').filter(({ kind }) => kind === 'unheard')
+      answers = () => 0
+      const page = await start(both)
+      if (both) await arrive(page, 'Leo')
+      await arrive(page, 'Maya', both ? undefined : page)
+      await pass(60 * SECOND)
+      expect(kinds()).toEqual([])
+      page.unmount()
+      answers = () => 'never'
+      const next = await start(false)
+      await pass(60 * SECOND)
+      expect(kinds()).toMatchObject([{ until: null }])
+      next.unmount()
+      const { from, until } = kinds()[0]!
+      expect(Math.round((until! - from) / SECOND)).toBe(60)
+    })
+
+    it.each(views)('is asked again at once when the network returns, with %s', async (_, both) => {
+      const wanted = both ? ['maya', 'leo'] : ['maya']
+      answers = () => 'never'
+      const page = await start(both)
+      // Until it may take 60 seconds.
+      await pass(60 * SECOND)
+      for (const room of wanted) expect(of(room)).toHaveLength(3)
+      answers = () => 0
+      window.dispatchEvent(new Event('online'))
+      await pass(100)
+      for (const room of wanted) {
+        expect(of(room)).toHaveLength(4)
+        expect(of(room)[2]!.ended).not.toBeNull()
+      }
+      expect(rooms().map(room => room.token).sort()).toEqual([...wanted].sort())
+      expect(says(page, 'Maya', both)).not.toMatch(/connecting/i)
+    })
+
+    it.each(views)('makes no storm of a network that comes and goes, with %s', async (_, both) => {
+      const wanted = both ? ['maya', 'leo'] : ['maya']
+      answers = () => 'never'
+      await start(both)
+      for (let second = 0; second < 3_600; second += 2) {
+        window.dispatchEvent(new Event('online'))
+        await pass(2 * SECOND)
+      }
+      for (const room of wanted) {
+        expect(of(room).length).toBeLessThanOrEqual(365)
+        expect(of(room).filter(ask => ask.ended === null).length).toBeLessThanOrEqual(1)
+      }
+    })
+
+    it('gets 15 seconds again after an error', async () => {
+      answers = (_room, n) => n === 3 ? 'failing' : 'never'
+      await start(false)
+      await pass(90 * SECOND)
+      expect(of('maya').map(ask => ask.ended && Math.round((ask.ended - ask.at) / SECOND)).slice(0, 4)).toEqual([15, 30, 0, 15])
+    })
 
     it('leaves the other room alone', async () => {
       answers = room => room === 'leo' ? 'never' : 0
