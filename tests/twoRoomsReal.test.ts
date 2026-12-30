@@ -1423,8 +1423,9 @@ describe('two rooms with real viewers', () => {
 
     it.each(views)('tells a lost sound, and rings, from the moment it was lost, with %s', async (_, both) => {
       localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
-      // Well away from the turn of a minute: the page may count from the second before.
-      vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 5))
+      // Lost in the second half of a minute, so a time counted from the warning 30 s later is another one,
+      // but not at its very turn: the page may count from the second before.
+      vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 35))
       answers = () => 0
       const page = await start(both)
       if (both) await arrive(page, 'Leo')
