@@ -352,7 +352,8 @@ for (const [device, [width, height]] of Object.entries(SCREENS)) {
       await until(page, /^(Allow the camera|Scan this)/)
       await inReach()
       const without = panel(page).getByRole('button', { name: 'Finish setup without it' })
-      if (await without.count()) await without.click()
+      // The screen goes on by itself once the camera works, perhaps just before this tap.
+      if (await without.count()) await without.click({ timeout: 2_000 }).catch(() => undefined)
       await until(page, 'Scan this with the phone you watch on')
       await expect(panel(page).getByRole('img')).toBeVisible()
       await inReach()
