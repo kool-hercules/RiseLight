@@ -7,6 +7,8 @@ defineProps<{
   sound: boolean
   /** The alarm couldn't ring now. */
   alarm: boolean
+  /** It is due, so the tap will sound it. */
+  rings?: boolean
   /** One tap turns on two rooms. */
   both?: boolean
   /** The screen may turn off too. The same tap asks the browser to keep it on. */
@@ -18,8 +20,8 @@ defineEmits<{ tap: [] }>()
 <template>
   <button class="tap-to-listen" data-testid="tap-to-listen" @click="$emit('tap')">
     <span role="alert">
-      <span class="tap-to-listen__title">{{ sound ? both ? 'Tap to listen to both rooms' : 'Tap to listen' : 'The alarm can’t ring yet. Tap to turn it on' }}</span>
-      <span v-if="sound" class="tap-to-listen__detail">You hear nothing until you tap{{ alarm ? ', and the alarm can’t ring' : '' }}.</span>
+      <span class="tap-to-listen__title">{{ sound ? both ? 'Tap to listen to both rooms' : 'Tap to listen' : rings ? 'Tap to sound the alarm' : 'The alarm can’t ring yet. Tap to turn it on' }}</span>
+      <span v-if="sound" class="tap-to-listen__detail">You hear nothing until you tap{{ rings ? '. The alarm will then sound' : alarm ? ', and the alarm can’t ring' : '' }}.</span>
       <span v-if="sleepy" class="tap-to-listen__detail tap-to-listen__sleepy">This screen may turn off.</span>
     </span>
   </button>

@@ -14,9 +14,20 @@ export const createAlarmRule = (begin: number) => {
   let lostFrom: { at: number; afterGap: boolean } | null = null
   let ringing = false
   return {
-    /** One look at the room, about every second. Returns whether the alarm rings. */
-    look(lost: boolean, now: number): boolean {
-      if (now - looked > GAP_MS) gapAt = now
+    /**
+     * One look at the room, about every second. Returns whether the alarm rings.
+     * `ready`: before this look the browser let it sound. A page that slept before
+     * that has rung for nobody yet, so the room gets its moment again. Never once it
+     * could sound: where looks are always far apart, the ring would never come.
+     */
+    look(lost: boolean, now: number, ready = true): boolean {
+      if (now - looked > GAP_MS) {
+        gapAt = now
+        if (!ready) {
+          lostFrom = null
+          ringing = false
+        }
+      }
       looked = now
       if (!lost) {
         lostFrom = null

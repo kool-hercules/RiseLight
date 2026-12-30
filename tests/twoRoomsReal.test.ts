@@ -40,6 +40,7 @@ const liveKit = vi.hoisted(() => {
     left = false
     handlers = new Map<string, ((...args: unknown[]) => void)[]>()
     remoteParticipants = new Map()
+    tracks: { audio?: unknown } = {}
     connect = async (_url: string, token: string) => { this.token = token }
     disconnect = async () => { this.left = true }
     startAudio = async () => undefined
@@ -192,6 +193,7 @@ describe('two rooms with real viewers', () => {
     for (const [key, value] of Object.entries(browser)) Object.defineProperty(element, key, { value })
     const audio = { kind: 'audio', bytes: 0, mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: audio.bytes += 100 }) }
     const room = roomOf(name.toLowerCase())
+    room.tracks = { audio }
     room.emit('trackSubscribed', video, { kind: 'video' })
     room.emit('trackSubscribed', audio, { kind: 'audio', setSubscribed: vi.fn() })
     return { element, video, audio }
@@ -671,7 +673,7 @@ describe('two rooms with real viewers', () => {
     })
 
     describe('of a family that streams over the home Wi-Fi', () => {
-      const browserAlarm = /alarm can[’']t (sound|ring)|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      const browserAlarm = /alarm can[’']t (sound|ring)|sound the alarm|alarm will then sound|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
       beforeEach(() => {
         localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
         api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>
@@ -841,6 +843,67 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).toContain('turn on Local Network in Settings > Apps > RiseLight')
       // The single view's own notices are about a sound that isn't playing.
       expect(page.find('.monitor-audio-notice').exists()).toBe(false)
+    })
+  })
+
+  // Real viewers: whatever they do between two connections, a tap has to count.
+  describe.each([['one room', openPage], ['both rooms', openTwo]] as const)('a connection that drops before the first tap, with %s', (_, open) => {
+    const both = open === openTwo
+    const begin = async (rooms: (typeof maya)[]) => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      const page = await open()
+      for (const { displayName } of rooms) await arrive(page, displayName, both ? undefined : page)
+      await pass(5_000)
+      expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(true)
+      return page
+    }
+    const dropped = (id: string) => {
+      const room = roomOf(id)
+      const audio = room.tracks.audio
+      api.token.mockRejectedValue(new TypeError('no network'))
+      room.emit('reconnecting')
+      return async () => {
+        room.emit('trackUnsubscribed', audio)
+        room.emit('disconnected', 5)
+        await pass(0)
+      }
+    }
+    const tap = async (page: Page) => {
+      BlockedContext.last.resume = async () => { BlockedContext.last.allow() }
+      await page.get('[data-testid=tap-to-listen]').trigger('click')
+      await pass(100)
+    }
+
+    it.each([['while LiveKit still tries', 10, 60], ['between two tries', 10, 5]])('rings 2 minutes after the loss for a tap 10 s into it, %s', async (_, tapAt, endsAt) => {
+      const page = await begin(both ? [maya, leo] : [maya])
+      const end = dropped('maya')
+      let rangAt: number | null = null
+      for (let second = 1; second <= 125; second++) {
+        await pass(1_000)
+        if (second === endsAt) await end()
+        if (second === tapAt) {
+          await tap(page)
+          expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+        }
+        if (second > 33) expect(page.text()).toContain('No sound from Maya since')
+        if (home.ring.mock.calls.length) rangAt ??= second
+      }
+      expect(rangAt).toBeGreaterThanOrEqual(117)
+      expect(rangAt).toBeLessThanOrEqual(122)
+      expect(home.ring).toHaveBeenCalledTimes(1)
+    })
+
+    it('goes on asking for the tap, and says the loss next to it', async () => {
+      const page = await begin(both ? [maya, leo] : [maya])
+      await dropped('maya')()
+      await pass(110_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('the alarm can’t ring')
+      await pass(20_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('until you tap. The alarm will then sound.')
+      expect(page.text()).toContain('No sound from Maya since')
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to listen')
+      expect(page.get('[data-testid=ring-line]').text()).toContain('No ring until you tap')
+      expect(home.ring).not.toHaveBeenCalled()
     })
   })
 

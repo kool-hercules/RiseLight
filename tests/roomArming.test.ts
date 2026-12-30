@@ -197,8 +197,8 @@ it.each([['on its own', page, false], ['as one of two', tile, false], ['on its o
 })
 
 it('says that sound was lost, not that it is still to come, once the room was heard', async () => {
-  const view = page()
   room.arriving = false
+  const view = page()
   await play(false)
   await pass(3_000)
   expect(view.text()).toContain('no sound yet')
@@ -248,7 +248,8 @@ describe('while this phone plays nothing', () => {
       expect(over(view).text()).toContain('Tap to listenYou hear nothing until you tap')
     }
     expect(view.get('.room-strip').text()).toContain('no sound yet')
-    expect(over(view).text().includes('the alarm can’t ring')).toBe(home)
+    expect(over(view).text()).toContain('the alarm can’t ring')
+    expect(view.get('[data-testid=ring-line]').text()).toContain('No ring until you tap')
     Context.allowed = true
     await over(view).trigger('click')
     await pass(2_000)
@@ -348,6 +349,120 @@ describe('while this phone plays nothing', () => {
     }
     await pass(6_000)
     expect(view.text()).toContain('Maya needs someone to tap Allow')
+  })
+})
+
+// A phone's browser that reloads the page at night waits for a tap before it plays anything.
+describe.each([['on its own', page], ['as one of two', tile]] as const)('a room %s that is lost', (_, show) => {
+  const RED = /(No sound|Nothing heard) from Maya since/
+  const losses = () => (JSON.parse(localStorage.getItem('riselight.monitor.soundLosses') ?? '[]') as { kind: string; from: number; until: number | null }[]).filter(({ kind }) => kind === 'lost')
+  const open = async (blocked: boolean) => {
+    Context.allowed = !blocked
+    room.blocked.value = blocked
+    const view = show()
+    await play(false)
+    await pass(6_000)
+    return view
+  }
+  const tap = async (view: { findComponent: ReturnType<typeof page>['findComponent']; get: ReturnType<typeof page>['get'] }) => {
+    Context.allowed = true
+    if (show === page) await view.get('[data-testid=tap-to-listen]').trigger('click')
+    else {
+      document.body.click()
+      await (view as unknown as ReturnType<typeof tile>).vm.enableAudio()
+    }
+  }
+  /** As the viewer goes through a connection that drops and doesn't come back. */
+  const drop = async (seconds: number, during: (second: number) => Promise<void> | void = () => undefined) => {
+    room.arriving = room.sound.value = room.video.value = false
+    for (let second = 0; second < seconds; second++) {
+      room.state.value = ['reconnecting', 'connecting', 'offline', 'connecting'][second % 4]!
+      await pass(1_000)
+      await during(second + 1)
+    }
+  }
+  const back = async () => {
+    Object.assign(room, { arriving: true })
+    room.sound.value = room.video.value = true
+    room.state.value = 'connected'
+    await pass(4_000)
+  }
+
+  it.each([['tapped before', 0], ['never tapped', null], ['tapped 10 s into it', 10], ['tapped 45 s into it', 45], ['tapped when the 2 minutes are over', 150]])('tells it at 30 s and lists it once, %s', async (_, tapAt) => {
+    const view = await open(tapAt !== 0)
+    const lostAt = Date.now()
+    let rangAt: number | null = null
+    await drop(170, async second => {
+      if (second < 28) expect(view.text()).not.toMatch(RED)
+      if (second > 33) expect(view.text()).toMatch(RED)
+      if (Context.ringing) rangAt ??= second
+      if (second === tapAt) await tap(view)
+    })
+    if (tapAt === null) expect(rangAt).toBe(null)
+    else {
+      expect(rangAt).toBeGreaterThanOrEqual(Math.max(118, tapAt))
+      expect(rangAt).toBeLessThanOrEqual(Math.max(122, tapAt + 2))
+    }
+    expect(stops(view)).toBe(tapAt !== null)
+    expect(losses()).toHaveLength(1)
+    await back()
+    expect(Context.ringing).toBe(0)
+    expect(view.text()).not.toMatch(RED)
+    const [loss, ...more] = losses()
+    expect(more).toEqual([])
+    expect(Math.abs(loss!.from - lostAt)).toBeLessThan(1_500)
+    expect(Math.abs(loss!.until! - lostAt - 170_000)).toBeLessThan(3_500)
+  })
+
+  it('tells it while still connected, never tapped, and a tap then rings from its first moment', async () => {
+    const view = await open(true)
+    room.arriving = false
+    await pass(35_000)
+    expect(view.text()).toMatch(RED)
+    await pass(60_000)
+    expect(Context.ringing).toBe(0)
+    await tap(view)
+    await pass(20_000)
+    expect(Context.ringing).toBe(0)
+    expect(view.text()).toMatch(RED)
+    await pass(10_000)
+    expect(Context.ringing).toBe(1)
+    expect(losses()).toHaveLength(1)
+  })
+
+  it('offers nothing to stop on the home Wi-Fi while the ring waits for a tap, and rings right after it', async () => {
+    Context.allowed = false
+    room.blocked.value = true
+    const view = show()
+    await play(true)
+    await pass(6_000)
+    room.arriving = false
+    await pass(135_000)
+    expect(view.text()).toMatch(RED)
+    expect(stops(view)).toBe(false)
+    await tap(view)
+    await pass(2_000)
+    expect(stops(view)).toBe(true)
+    expect(Context.ringing).toBe(1)
+  })
+
+  it('shows no warning before the first tap for a reconnect of 25 s, and lists it', async () => {
+    const view = await open(true)
+    await drop(25, () => { expect(view.text()).not.toMatch(/No sound from|Nothing heard/) })
+    await back()
+    expect(view.text()).not.toMatch(/No sound from|Nothing heard/)
+    expect(losses()).toHaveLength(1)
+  })
+
+  it('says after 30 s that nothing was heard where it can\'t connect at all, and rings for nothing', async () => {
+    const view = show()
+    await drop(200, second => {
+      if (second < 28) expect(view.text()).not.toMatch(RED)
+      if (second > 33) expect(view.text()).toContain('Nothing heard from Maya since')
+    })
+    expect(Context.ringing).toBe(0)
+    expect(losses()).toEqual([])
+    if (show === page) expect(view.get('[data-testid=ring-line]').text()).toContain('No ring for Maya until its sound comes')
   })
 })
 

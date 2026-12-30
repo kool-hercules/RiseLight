@@ -76,8 +76,10 @@ export interface RoomReport {
   notificationsOff: boolean
   /** iPhone app: iOS keeps it from the home Wi-Fi, so it plays through LiveKit. */
   localNetworkOff: boolean
-  /** The browser's own alarm; 'waiting' until the room's sound is here, 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
+  /** The browser's own alarm; 'waiting' until the room's sound is here, 'blocked' until a tap, 'unable' where the browser can't ring one. Always off in the iPhone app, whose alarm is native. */
   alarm: 'off' | 'waiting' | 'ready' | 'blocked' | 'unable'
+  /** Its ring is due, and only waits for a tap. */
+  ringsOnTap?: boolean
   /** iPhone app: this build rings only where someone turned that on. Older ones always do. */
   ringSetting?: boolean
   /** iPhone app: whether iOS shows its notifications. */
