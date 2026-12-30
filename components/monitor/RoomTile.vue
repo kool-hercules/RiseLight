@@ -8,12 +8,15 @@ import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
 import { recordSoundLoss } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
+import { lockedPhone } from '../../utils/lockedPhone'
+import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
+import SnapshotButton from './SnapshotButton.vue'
 
 // One of two rooms on screen together. It owns everything about its room: the
 // connection, the check that sound arrives and the warning, so nothing that
@@ -86,16 +89,16 @@ const status = computed(() => roomStatus({
   speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? 'blocked' : 'playing',
   heardBefore: roomWatch.everReceived.value
 }))
-// Over the home Wi-Fi at once, on LiveKit once its sound is here and may play:
-// the alarm watches too, heard or not, through every retry. Never in the iPhone
-// app, whose sound is LiveKit's and whose alarm is native.
+// Over the home Wi-Fi at once, on LiveKit once its sound is or was here and may play,
+// also when the tap comes during a loss: the alarm watches too, heard or not, through
+// every retry. Never in the iPhone app, whose sound is LiveKit's and whose alarm is native.
 const alarmOn = ref(false)
-watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen], ([home, state, sound, held, chosen]) => {
-  if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!held || !chosen)))) alarmOn.value = true
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen, roomWatch.everReceived], ([home, state, sound, held, chosen, received]) => {
+  if (!viewer.nativeAudio && (home || ((received || (state === 'connected' && sound)) && (!held || !chosen)))) alarmOn.value = true
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
-const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, ended, place: props.place })
-const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
+const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, everReal: roomWatch.everReal, ended, place: props.place })
+const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? viewer.audioBlocked.value && props.chosen ? 'blocked' : 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
@@ -127,9 +130,11 @@ const sound = computed(() => {
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
 const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
 const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
+const { quiet: ringQuiet } = useLostSoundRing()
+const locked = computed(() => !viewer.nativeAudio ? undefined : stopped.value || gone.value ? 'unsure' : lockedPhone(viewer.nativeStatus.value, ringQuiet.value === null))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value
+watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
@@ -154,21 +159,28 @@ const tapSound = (): void => {
   if (!viewer.nativeAudio || stopped.value) void enableAudio()
 }
 const { alerts } = useWatchPlaces()
+const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 </script>
 
 <template>
   <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <audio :ref="element => viewer.setAudioElement(element as HTMLAudioElement | null)" autoplay />
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <div v-if="warning || soundBack || alarm.ringing.value" class="room-tile__alert" :class="{ 'room-tile__alert--back': !warning && soundBack }" data-testid="room-alert">
-        <p v-if="warning" role="alert">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
-        <p v-else-if="soundBack" role="status">{{ name }}: sound is back after {{ soundBack }} s</p>
+      <!-- Stop is part of the alert, so that the start of the ring is announced. -->
+      <div v-if="warning || alarm.ringing.value" class="room-tile__alert" role="alert" data-testid="room-alert">
+        <p v-if="warning">{{ warning }}<span v-if="quiet !== null" aria-hidden="true"> for {{ quiet }} s</span></p>
         <button v-if="alarm.ringing.value" class="room-tile__stop" :aria-label="`Stop ${name} alarm`" @click="alarm.stop">Stop</button>
+      </div>
+      <div v-else-if="soundBack" class="room-tile__alert room-tile__alert--back" role="status" data-testid="room-alert">
+        <p>{{ name }}: sound is back after {{ soundBack }} s</p>
       </div>
     </Teleport>
     <RoomStrip :name="name" :status="status.label" :tone="status.tone" :sound="sound" @sound="tapSound">
+      <!-- First, so that only the name gets wider when it leaves, and nothing else moves under a finger. -->
+      <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
       <label v-if="others.length" class="room-tile__pick">
-        <span aria-hidden="true">Change</span>
+        <span class="room-tile__pick-word" aria-hidden="true">Change</span>
+        <svg class="room-tile__pick-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h13l-3.5-3.5M17 13H4l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
         <select :aria-label="`Show another room instead of ${name}`" @change="pick">
           <option value="" selected disabled>Change room</option>
           <option v-for="room in others" :key="room.id" :value="room.id">{{ room.displayName }}</option>
@@ -180,7 +192,7 @@ const { alerts } = useWatchPlaces()
       <button class="room-tile__button" @click="emit('dismiss')">OK, show one room</button>
     </div>
     <template v-else>
-      <RoomPicture v-show="viewer.videoAvailable.value" class="room-tile__picture" :viewer="viewer" :name="name" :large="size === 'large'" :filter="pictureFilter" @resize="emit('resize')" />
+      <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="room-tile__picture" :viewer="viewer" :name="name" :large="size === 'large'" :filter="pictureFilter" @resize="emit('resize')" />
       <div v-if="!viewer.videoAvailable.value" class="room-tile__words" role="status">
         <template v-if="noPicture">
           <p class="room-tile__reason-title">{{ noPicture.title }}</p>
@@ -207,6 +219,12 @@ const { alerts } = useWatchPlaces()
 .room-tile__stop { @apply min-h-[44px] shrink-0 rounded-full bg-white px-4 text-sm text-red-700; touch-action: manipulation; }
 .room-tile__pick { @apply relative flex min-h-[2.75rem] shrink-0 items-center rounded-full bg-white/10 px-3 text-xs; }
 .room-tile__pick select { @apply absolute inset-0 h-full w-full cursor-pointer opacity-0; font-size: 16px; }
+.room-tile__pick-icon { @apply hidden h-5 w-5; }
+/* The room's name and whether it is heard need the line more. */
+@container room-strip (max-width: 22rem) {
+  .room-tile__pick-word { display: none; }
+  .room-tile__pick-icon { display: block; }
+}
 .room-tile__pick:focus-within { outline: 2px solid #60a5fa; }
 @media (orientation: landscape) {
   .room-tile { flex-basis: 0; }

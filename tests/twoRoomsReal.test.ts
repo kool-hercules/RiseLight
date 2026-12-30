@@ -2,6 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, ref } from 'vue'
+import { LOCKED_WORDS } from '../utils/lockedPhone'
 
 // The monitor page with its real viewers, one per room; only LiveKit, the
 // server and Web Audio are made up.
@@ -39,6 +40,7 @@ const liveKit = vi.hoisted(() => {
     left = false
     handlers = new Map<string, ((...args: unknown[]) => void)[]>()
     remoteParticipants = new Map()
+    tracks: { audio?: unknown } = {}
     connect = async (_url: string, token: string) => { this.token = token }
     disconnect = async () => { this.left = true }
     startAudio = async () => undefined
@@ -141,6 +143,7 @@ describe('two rooms with real viewers', () => {
     api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, nurseries: [{ ...maya, online: true }, { ...leo, online: true }] }))
     vi.stubGlobal('AudioContext', BlockedContext)
     vi.stubGlobal('MediaStream', class {})
+    vi.stubGlobal('navigateTo', vi.fn(async () => undefined))
     wakeLock.request.mockImplementation(async () => Object.assign(new EventTarget(), { release: async () => undefined }))
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: wakeLock })
   })
@@ -190,6 +193,7 @@ describe('two rooms with real viewers', () => {
     for (const [key, value] of Object.entries(browser)) Object.defineProperty(element, key, { value })
     const audio = { kind: 'audio', bytes: 0, mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn(), getReceiverStats: async () => ({ bytesReceived: audio.bytes += 100 }) }
     const room = roomOf(name.toLowerCase())
+    room.tracks = { audio }
     room.emit('trackSubscribed', video, { kind: 'video' })
     room.emit('trackSubscribed', audio, { kind: 'audio', setSubscribed: vi.fn() })
     return { element, video, audio }
@@ -336,12 +340,12 @@ describe('two rooms with real viewers', () => {
     await pass(1_500)
     expect(page.find('.room-tile').exists()).toBe(false)
     expect(rooms()).toHaveLength(0)
-    expect(page.text()).toContain('This device no longer has access')
+    expect(page.text()).toContain('This phone was signed out')
   })
 
   describe('a refused check of the list', () => {
     const no = () => new MonitorApiError(401, 'no')
-    const lost = 'This device no longer has access'
+    const lost = 'This phone was signed out'
 
     it('ends both rooms once a second one, seconds later, is refused too', async () => {
       const page = await openTwo()
@@ -639,7 +643,7 @@ describe('two rooms with real viewers', () => {
       for (const id of ['maya', 'leo']) native.emit(about(id, { state: 'stopped', accessRemoved: true, heard: false, nurseryPresent: false }))
       await pass(500)
       expect(page.find('.room-tile').exists()).toBe(false)
-      expect(page.text()).toContain('This device no longer has access')
+      expect(page.text()).toContain('This phone was signed out')
       expect(rooms()).toHaveLength(0)
     })
 
@@ -669,7 +673,7 @@ describe('two rooms with real viewers', () => {
     })
 
     describe('of a family that streams over the home Wi-Fi', () => {
-      const browserAlarm = /alarm can[’']t (sound|ring)|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
+      const browserAlarm = /alarm can[’']t (sound|ring)|sound the alarm|alarm will then sound|Rings after 2 min, only|an alarm rings|alarm can ring|Sound losses|sound is back|not checked|no sound yet/i
       beforeEach(() => {
         localStorage.setItem('riselight-monitor-direct-v1', JSON.stringify({ deviceId: 'phone', home: maya, away: false }))
         api.token.mockImplementation(async (_credential: unknown, _purpose: string, id = 'maya') =>
@@ -684,6 +688,7 @@ describe('two rooms with real viewers', () => {
         for (let waited = 0; waited < 90; waited += 5) {
           await pass(5_000)
           expect(page.text()).not.toMatch(browserAlarm)
+          expect(page.find('.room-alarm__stop, .room-tile__stop').exists()).toBe(false)
         }
         expect(page.text()).toMatch(open === openTwo ? /No sound from Maya since/ : /audio lost/i)
         for (const id of ['maya', 'leo']) native.emit(open === openTwo ? about(id) : native.playing)
@@ -745,6 +750,82 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).not.toContain("RiseLight's notifications are off")
     })
 
+    describe('promises for a locked phone only what can come', () => {
+      const alerts = 'the sound and its alerts go on'
+      const silent = 'nothing would alert you if it is lost'
+      const unsure = 'Don’t count on a locked phone now'
+      const setting = { lostSoundRing: false, notifications: 'allowed' }
+      const note = (page: Page) => page.findAll('.more__note').map(words => words.text()).find(words => /lock/i.test(words) && !words.startsWith('On:'))!
+      const cases: [string, object, 'on' | 'off', string][] = [
+        ['a ring', { ...setting, lostSoundRing: true, notifications: 'off' }, 'on', alerts],
+        ['a notification', setting, 'off', 'you get a notification, which a Focus can hide'],
+        ['neither', { ...setting, notifications: 'off' }, 'off', silent],
+        ['no answer from iOS', { ...setting, notifications: 'unanswered' }, 'off', silent],
+        ['iOS not heard from yet', { ...setting, notifications: undefined }, 'off', silent],
+        ['an older build, which always rings', {}, 'off', alerts],
+        ['native sound that stopped', { ...setting, lostSoundRing: true, state: 'stopped' }, 'on', unsure],
+        ['native sound that is still reconnecting', { ...setting, lostSoundRing: true, state: 'reconnecting' }, 'on', unsure],
+        ['a room that is lost', { ...setting, lostSoundRing: true, ...lost }, 'on', unsure]
+      ]
+      const prepare = (ring: 'on' | 'off') => localStorage.setItem('riselight-lost-sound-ring-v1', ring)
+      for (const [what, status, ring, words] of cases) {
+        it(`with ${what}, for one room and as the worse of two`, async () => {
+          prepare(ring)
+          const good = { ...setting, lostSoundRing: ring === 'on' }
+          const one = await openPage()
+          native.emit({ ...native.playing, ...good, ...(Object.keys(status).length ? status : { lostSoundRing: undefined }) })
+          await press(one, 'More')
+          expect(note(one)).toContain(words)
+          one.unmount()
+          const both = await openBoth()
+          native.emit(about('maya', words === alerts ? status : good))
+          native.emit(about('leo', status))
+          await pass(100)
+          await press(both, 'More')
+          expect(note(both)).toContain(words)
+          if (words !== alerts) expect(both.text()).not.toContain(alerts)
+        })
+      }
+
+      it('but not through a phone call, which native tells only about two rooms', async () => {
+        prepare('on')
+        const one = await openPage()
+        // Exactly as before the call: one room never gets `heard`.
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true })
+        expect(native.playing).not.toHaveProperty('heard')
+        await press(one, 'More')
+        expect(note(one)).toContain('but a phone call stops them')
+        one.unmount()
+        const both = await openBoth()
+        native.emit(about('maya', { ...setting, lostSoundRing: true }))
+        native.emit(about('leo', { ...setting, lostSoundRing: true, heard: false }))
+        await pass(100)
+        await press(both, 'More')
+        expect(note(both)).toContain(unsure)
+      })
+
+      it('and names the call in every other promise too', () => {
+        for (const locked of ['rings', 'notifies', 'silent'] as const) {
+          for (const words of [LOCKED_WORDS[locked].more, LOCKED_WORDS[locked].sleepy]) expect(words).toContain('a phone call stops')
+        }
+      })
+
+      it('and takes it back in the dark once native sound stops', async () => {
+        prepare('on')
+        keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
+        const page = await openPage()
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true })
+        await press(page, 'More')
+        await press(page, 'Dim the screen for the night')
+        await pass(2_500)
+        expect(page.get('.dim').text()).toContain('The sound and its alerts go on, but a phone call stops them.')
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true, state: 'stopped' })
+        await pass(100)
+        expect(page.get('.dim').text()).toContain('not everything here is being heard')
+        expect(page.get('.dim').text()).not.toContain('go on')
+      })
+    })
+
     it('says what Background sound does for both, and when notifications are off', async () => {
       const page = await openBoth()
       expect(page.text()).toContain('Keeps playing, with its alarm, when you leave the app')
@@ -762,6 +843,67 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).toContain('turn on Local Network in Settings > Apps > RiseLight')
       // The single view's own notices are about a sound that isn't playing.
       expect(page.find('.monitor-audio-notice').exists()).toBe(false)
+    })
+  })
+
+  // Real viewers: whatever they do between two connections, a tap has to count.
+  describe.each([['one room', openPage], ['both rooms', openTwo]] as const)('a connection that drops before the first tap, with %s', (_, open) => {
+    const both = open === openTwo
+    const begin = async (rooms: (typeof maya)[]) => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      const page = await open()
+      for (const { displayName } of rooms) await arrive(page, displayName, both ? undefined : page)
+      await pass(5_000)
+      expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(true)
+      return page
+    }
+    const dropped = (id: string) => {
+      const room = roomOf(id)
+      const audio = room.tracks.audio
+      api.token.mockRejectedValue(new TypeError('no network'))
+      room.emit('reconnecting')
+      return async () => {
+        room.emit('trackUnsubscribed', audio)
+        room.emit('disconnected', 5)
+        await pass(0)
+      }
+    }
+    const tap = async (page: Page) => {
+      BlockedContext.last.resume = async () => { BlockedContext.last.allow() }
+      await page.get('[data-testid=tap-to-listen]').trigger('click')
+      await pass(100)
+    }
+
+    it.each([['while LiveKit still tries', 10, 60], ['between two tries', 10, 5]])('rings 2 minutes after the loss for a tap 10 s into it, %s', async (_, tapAt, endsAt) => {
+      const page = await begin(both ? [maya, leo] : [maya])
+      const end = dropped('maya')
+      let rangAt: number | null = null
+      for (let second = 1; second <= 125; second++) {
+        await pass(1_000)
+        if (second === endsAt) await end()
+        if (second === tapAt) {
+          await tap(page)
+          expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+        }
+        if (second > 33) expect(page.text()).toContain('No sound from Maya since')
+        if (home.ring.mock.calls.length) rangAt ??= second
+      }
+      expect(rangAt).toBeGreaterThanOrEqual(117)
+      expect(rangAt).toBeLessThanOrEqual(122)
+      expect(home.ring).toHaveBeenCalledTimes(1)
+    })
+
+    it('goes on asking for the tap, and says the loss next to it', async () => {
+      const page = await begin(both ? [maya, leo] : [maya])
+      await dropped('maya')()
+      await pass(110_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('the alarm can’t ring')
+      await pass(20_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('until you tap. The alarm will then sound.')
+      expect(page.text()).toContain('No sound from Maya since')
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to listen')
+      expect(page.get('[data-testid=ring-line]').text()).toContain('No ring until you tap')
+      expect(home.ring).not.toHaveBeenCalled()
     })
   })
 
@@ -886,6 +1028,30 @@ describe('two rooms with real viewers', () => {
       expect(keepAwake.keepAwake).not.toHaveBeenCalled()
       expect(keepAwake.allowSleep).not.toHaveBeenCalled()
       expect(page.text()).not.toContain('turn its screen off')
+    })
+
+    it('is kept on in the iPhone app while it is dimmed, and never said to be where that failed', async () => {
+      platform.name = 'ios'
+      const page = await openPage()
+      const dim = async () => {
+        await page.get('button[aria-label="More"]').trigger('click')
+        await page.findAll('button').find(button => button.text().startsWith('Dim the screen'))!.trigger('click')
+        await pass(2_500)
+      }
+      await page.get('button[aria-label="More"]').trigger('click')
+      expect(page.text()).toContain('You can also lock the phone: the sound and its alerts go on, but a phone call stops them.')
+      await dim()
+      expect(keepAwake.keepAwake).toHaveBeenCalledTimes(1)
+      expect(page.get('.dim').text()).toContain('The screen is kept on.')
+      expect(page.get('.dim').text()).not.toContain('Don’t lock')
+      await page.get('.dim').trigger('click')
+      await pass(500)
+      expect(keepAwake.allowSleep).toHaveBeenCalledTimes(1)
+      keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
+      await dim()
+      const words = page.findAll('.dim').at(-1)!.text()
+      expect(words).toContain('This screen may turn off. The sound and its alerts go on, but a phone call stops them.')
+      expect(words).not.toContain('kept on')
     })
 
     it('is kept on natively in the Android app, also across to and from the night light', async () => {

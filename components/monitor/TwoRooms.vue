@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
+import { worstLocked } from '../../utils/lockedPhone'
 import { hearingSummary, type RoomReport } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
@@ -75,7 +76,14 @@ const tiles = ref<InstanceType<typeof RoomTile>[]>([])
 const enableAudio = (): void => { for (const tile of tiles.value) void tile.enableAudio() }
 /** A tap anywhere on the page. In the iPhone app one room can stop while the other plays, so there each has its own button. */
 const tapped = (): void => { if (!props.nativeAudio && (blocked.value || alarmBlocked.value)) enableAudio() }
-defineExpose({ listenAgain: enableAudio, tapped })
+/** For the dim screen. */
+const night = computed(() => ({
+  status: summary.value,
+  well: report.value.some(room => room.chosen) && report.value.every(room => !room.chosen || (room.playing && room.checked && !room.blocked)),
+  gone: Object.values(heard).some(room => room.gone),
+  locked: worstLocked(props.rooms.map(room => heard[room.id]?.locked ?? 'unsure'))
+}))
+defineExpose({ listenAgain: enableAudio, tapped, night })
 const choose = (id: string, hear: boolean): void => { if (hear) muted.delete(id); else muted.add(id) }
 
 watch(() => props.rooms.map(room => room.id), ids => {
@@ -96,7 +104,7 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :both="bothBlocked" :sleepy="screenMaySleep" @tap="enableAudio" />
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :sleepy="screenMaySleep" @tap="enableAudio" />
       <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
     </Teleport>
     <p class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -134,6 +142,7 @@ useNurseriesRefresh(() => props.credential)
       :listens-to-none="notListening.length === rooms.length"
       :screen-may-sleep="screenMaySleep"
       :no-ring-for="nativeAudio ? undefined : report.filter((_, place) => alarms[place] === 'waiting').map(room => room.name).join(' or ') || undefined"
+      :tap-first="alarmBlocked"
       :unable="alarms.includes('unable')"
       :rooms="rooms.map(room => ({ id: room.id, name: nameOf(room) }))"
     />

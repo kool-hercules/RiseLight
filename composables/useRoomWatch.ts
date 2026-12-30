@@ -29,6 +29,8 @@ export const useRoomWatch = (room: {
   const goneSince = ref<number | null>(null)
   /** It was received at some point since this view opened. */
   const everReceived = ref(false)
+  /** And it was more than the zeros of a dead microphone, as far as this phone could tell. */
+  const everReal = ref(false)
   /** For how many seconds there has been no sound, from the first moment; null while there is, or before the first. */
   const quietFor = ref<number | null>(null)
   /** For how many seconds there was none, for a while after it is back. */
@@ -78,7 +80,10 @@ export const useRoomWatch = (room: {
     loss.look(evidence.isReal(), now)
     goneSince.value = loss.since(now)
     // Not for the zeros a dead microphone sends for a while after a reconnect.
-    if (evidence.isReal()) lastReceived = now
+    if (evidence.isReal()) {
+      lastReceived = now
+      everReal.value = true
+    }
     if (arriving.value) {
       everReceived.value = true
       soundBack(now)
@@ -106,6 +111,7 @@ export const useRoomWatch = (room: {
     lostSince: readonly(lostSince),
     goneSince: readonly(goneSince),
     everReceived: readonly(everReceived),
+    everReal: readonly(everReal),
     quietFor: readonly(quietFor),
     wasQuietFor: readonly(wasQuietFor),
     gap: readonly(gap)

@@ -1,6 +1,11 @@
+import { whenServiceWorkerControls } from '../utils/serviceWorkerControl'
+
 // Register the offline app-shell service worker in the browser. Skipped in dev
 // so it never caches un-fingerprinted dev assets; only runs in a secure context
 // (https or localhost) where service workers are allowed.
+const CONTROL_LIMIT_MS = 30_000
+const SETTLED_MS = 5_000
+
 export default defineNuxtPlugin(() => {
   if (import.meta.dev) {
     // A worker left behind by a static preview on the same port would keep
@@ -37,7 +42,17 @@ export default defineNuxtPlugin(() => {
     navigator.serviceWorker
       .register('/sw.js')
       .then(() => navigator.serviceWorker.ready)
-      .then(registration => sendLoadedAssets(registration.active))
+      .then(registration => {
+        sendLoadedAssets(registration.active)
+        // The page itself may open only now (composables/useStartPage.ts asks
+        // storage first): its files can load after that, or be on their way
+        // when the worker takes over.
+        const again = () => sendLoadedAssets(registration.active)
+        return whenServiceWorkerControls(navigator.serviceWorker, CONTROL_LIMIT_MS).then(() => {
+          again()
+          setTimeout(again, SETTLED_MS)
+        })
+      })
       .catch(() => {
         // A registration failure just means no offline support — never fatal.
       })

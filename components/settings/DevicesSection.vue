@@ -1,10 +1,29 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import type { Settings } from '../../types'
+import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import { useStartPage } from '../../composables/useStartPage'
+import { getBrowserStorage } from '../../utils/safeStorage'
+import { readMonitorOn, readOpensOn, startPage, writeOpensOn } from '../../utils/startPage'
 
 // This device. Family access adds "My devices" (a person's own phones) here.
 
 defineProps<{ settings: Settings }>()
 const emit = defineEmits<{ 'update-toggle': [key: 'childLock', enabled: boolean] }>()
+
+const { credential } = useMonitorCredential()
+const { isPhoneHere } = useStartPage()
+const nursery = computed(() => credential.value?.role === 'monitor')
+const linked = computed(() => credential.value !== null && !nursery.value)
+
+const storage = getBrowserStorage()
+const opensOnRooms = ref(startPage({
+  linkedAs: 'parent', monitorOn: readMonitorOn(storage), opensOn: readOpensOn(storage), joining: false, lightUsed: true, phone: isPhoneHere()
+}) === 'rooms')
+const setOpensOn = (rooms: boolean): void => {
+  writeOpensOn(storage, rooms ? 'rooms' : 'light')
+  opensOnRooms.value = rooms
+}
 
 const checked = (event: Event): boolean => (event.target as HTMLInputElement).checked
 </script>
@@ -29,8 +48,32 @@ const checked = (event: Event): boolean => (event.target as HTMLInputElement).ch
       >
     </label>
 
-    <h3 class="settings-section__heading mt-8">Watch from this device</h3>
-    <p class="text-xs text-gray-500 mb-3">Use this phone or tablet as a parent screen for a nursery in your family.</p>
-    <NuxtLink to="/monitor/" class="control-button block text-center text-sm">Join a family monitor on this device</NuxtLink>
+    <!-- Not on a nursery: it always stays on its light. -->
+    <template v-if="!nursery">
+      <h3 class="settings-section__heading mt-8">Watch from this device</h3>
+      <template v-if="linked">
+        <label class="flex items-center justify-between gap-4 cursor-pointer mb-4">
+          <span>
+            <span class="block text-sm font-medium">Open on my rooms</span>
+            <span class="block text-xs text-gray-500 mt-1">
+              On: RiseLight starts with your rooms on this device. Off: it starts with this night light.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            :checked="opensOnRooms"
+            @change="setOpensOn(checked($event))"
+            class="chime-toggle shrink-0"
+            aria-label="Open on my rooms"
+          >
+        </label>
+        <NuxtLink to="/monitor/" class="control-button block text-center text-sm">Watch my rooms now</NuxtLink>
+      </template>
+      <template v-else>
+        <p class="text-xs text-gray-500 mb-3">Use this phone or tablet as a parent screen for a nursery in your family.</p>
+        <NuxtLink to="/link/" class="control-button block text-center text-sm">Watch a room on this device</NuxtLink>
+      </template>
+    </template>
   </div>
 </template>

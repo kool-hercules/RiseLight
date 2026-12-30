@@ -32,6 +32,7 @@
 		3F0C1A7D52E94B86A1D7C415 /* DirectLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C416 /* DirectLink.swift */; };
 		3F0C1A7D52E94B86A1D7C417 /* HomeSoundSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C418 /* HomeSoundSource.swift */; };
 		3F0C1A7D52E94B86A1D7C419 /* LocalNetworkCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C41A /* LocalNetworkCheck.swift */; };
+		3F0C1A7D52E94B86A1D7C421 /* PictureSaverPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F0C1A7D52E94B86A1D7C422 /* PictureSaverPlugin.swift */; };
 		3F0C1A7D52E94B86A1D7C41B /* LiveKitWebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 3F0C1A7D52E94B86A1D7C41C /* LiveKitWebRTC */; };
 /* End PBXBuildFile section */
 
@@ -64,6 +65,7 @@
 		3F0C1A7D52E94B86A1D7C416 /* DirectLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectLink.swift; sourceTree = "<group>"; };
 		3F0C1A7D52E94B86A1D7C418 /* HomeSoundSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeSoundSource.swift; sourceTree = "<group>"; };
 		3F0C1A7D52E94B86A1D7C41A /* LocalNetworkCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNetworkCheck.swift; sourceTree = "<group>"; };
+		3F0C1A7D52E94B86A1D7C422 /* PictureSaverPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureSaverPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -122,6 +124,7 @@
 				3F0C1A7D52E94B86A1D7C416 /* DirectLink.swift */,
 				3F0C1A7D52E94B86A1D7C418 /* HomeSoundSource.swift */,
 				3F0C1A7D52E94B86A1D7C41A /* LocalNetworkCheck.swift */,
+				3F0C1A7D52E94B86A1D7C422 /* PictureSaverPlugin.swift */,
 				3F0C1A7D52E94B86A1D7C402 /* BoostMeter.swift */,
 				37FC7BBB9A188538DE06372A /* AppleDetectorTest.swift */,
 				D8676421D580EAFF40013A7E /* AudioSessionMode.swift */,
@@ -282,6 +285,7 @@
 				3F0C1A7D52E94B86A1D7C415 /* DirectLink.swift in Sources */,
 				3F0C1A7D52E94B86A1D7C417 /* HomeSoundSource.swift in Sources */,
 				3F0C1A7D52E94B86A1D7C419 /* LocalNetworkCheck.swift in Sources */,
+				3F0C1A7D52E94B86A1D7C421 /* PictureSaverPlugin.swift in Sources */,
 				3F0C1A7D52E94B86A1D7C401 /* BoostMeter.swift in Sources */,
 				490F6EFE0000F8C678CA1C61 /* AppleDetectorTest.swift in Sources */,
 				8E6D8672B51620157238B3E8 /* AudioSessionMode.swift in Sources */,

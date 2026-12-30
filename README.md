@@ -135,8 +135,34 @@ The nursery device enables **Baby monitor** in Settings > Nurseries, says
 whether it is a new nursery or one the family already has, allows the camera and
 microphone, then invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
-parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
-for the displayed fingerprint to be approved.
+parent device chooses **Watch a room**, scans the five-minute QR invitation, and
+waits for the displayed fingerprint to be approved.
+
+### What a device opens on
+
+The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`):
+
+| Stored on the device | Opens on |
+| --- | --- |
+| Set up as a nursery, or its monitor switched on | Always the light, also from `/monitor/` |
+| A phone linked as a parent's | Its rooms |
+| An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
+| Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup and settings are looked for again every few seconds, and nothing is saved over them until they are read |
+| A request to join that still waits, no link | The join screen, also if this device's monitor was left on |
+| Night light settings, no link | The light |
+| **Watch a room** chosen on a phone, no link yet | "Link this phone", where **Use as a night light instead** leads to the light for good |
+| Nothing | The question "What is this device for?" |
+
+Nobody may be there to answer that question (an iPad can lose its storage at
+night), so two minutes without a touch bring the light on. Once somebody has begun
+to link it, that takes 20 minutes, as the code is on another phone. A light that is on
+never changes to the rooms by itself, also not through a reload.
+
+The app plans its "okay to get up" notifications a week ahead each time it opens,
+also when it opens on the rooms, if the light was used on that phone.
+
+An iPhone's or iPad's Home Screen icon has storage of its own, apart from
+Safari's, so it is linked once like another phone.
 
 A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
 name and state on the light: ready, streaming, or what needs attention. The
@@ -227,7 +253,26 @@ A family can have several nurseries, each with its own device:
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
-- **The watching page** has nothing over a picture. Above it stand the room, whether
+- **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
+  times. It stays in its own frame, never zooms the page, and ends when another room
+  is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for
+  as sharp a stream as one room does, but not while the screen is dimmed (`composables/usePictureZoom.ts`).
+- **Save a picture.** The camera button above a picture saves it to this phone, with
+  night view if that is on, and never uploads or records anything. It is always the whole picture: Photos
+  can cut it later, but what a zoom left out could not be had back. On an iPhone's browser
+  it opens the share sheet, for **Save Image**; other browsers download it. Neither tells the
+  page whether it was kept, so only the iPhone app, which may add to Photos and see nothing there,
+  says **Saved**. The Android app doesn't offer it yet (`utils/savePicture.ts`). It needs a live
+  connection and a picture that moves. Where the button would make the picture smaller, as with
+  larger letters, it stands under **•••** instead (`components/monitor/SnapshotButton.vue`).
+- **Dim the screen for the night**, under **•••**, makes the page almost black while it
+  stays open and the sound goes on. Any tap brings it back. A lost sound, **Tap to listen**, **Stop**
+  and a phone that won't keep its screen on stay as bright as ever, and it is never
+  dark while a room is gone. It isn't the same as locking the phone, which stops a web page and its
+  warnings. The iPhone app goes on when locked, and says what a lost sound would do then: ring, notify,
+  or nothing at all (`utils/lockedPhone.ts`), and that a phone call stops the sound. A page can't turn down the backlight, so screens that
+  aren't OLED still glow a little (`components/monitor/DimScreen.vue`).
+- **The watching page** has nothing over a picture but the sign of a zoom and, for a moment, whether a picture was saved. Above it stand the room, whether
   it is live and whether it is heard. Warnings of lost sound, and **Tap to listen**,
   have a place at the top that no sheet covers and nothing scrolls away. What to know
   before the night stays at the foot, a line each: whether this device rings, that a
@@ -239,6 +284,13 @@ A family can have several nurseries, each with its own device:
   beforehand. Nothing rings unless someone turned on **Ring if the sound stays
   gone for 2 minutes** on that device. It is off by default, and turning it on
   plays the beeps once, so they know that they can hear them.
+- **Before the first tap** a browser plays nothing, so it can't ring, and the page
+  says so. A room that was received is watched all the same, through every retry: its loss
+  shows at 30 seconds, next to **Tap to listen**, and is in the list. A tap during a loss
+  turns the ring on, counted from the moment of the loss. If the 2 minutes are already
+  over, the page says that the tap will sound the alarm, and it does, except that a room
+  gets 8 seconds to be heard again when the phone was just asleep. A room that was never
+  received says **Nothing heard** once there was no connection for 30 seconds in a row.
 - **The ring in a browser** works on the home Wi-Fi and on LiveKit, muted or
   not. On LiveKit it needs the room's sound to have been there once, so a room
   that is off when the page opens doesn't ring. It can ring only while the page
@@ -371,7 +423,8 @@ QA tips:
 
 ## Testing
 
-Three layers, all run in CI (`.github/workflows/ci.yml`):
+Three layers, all run in CI (`.github/workflows/ci.yml`; the browser tests are
+shared out over three machines, which together run each of them once):
 
 - **Engine tests** (`tests/*.test.ts`, node): the routine, settings, audio
   engines, service worker and the e2e static server, with `TZ` pinned to
@@ -381,7 +434,8 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   hold, the parent controls, and the page wiring extracted into
   `composables/useRoutineAudio.ts` and `composables/useParentLayer.ts`, which
   take their players as arguments so tests can pass fakes.
-- **Browser tests** (`e2e/`, Playwright, Chromium only): the child lock, the
+- **Browser tests** (`e2e/`, Playwright, Chromium, and WebKit for the
+  watching page and the nursery's own): the child lock, the
   first-run hand-off, offline launch from the service worker, the monitor's
   privacy rules (the worker never caches API responses; leaving a family
   removes the device secret and any cached API response), and the mobile
