@@ -217,13 +217,15 @@ for (const both of [false, true]) {
         await expect(page.getByText(/alarm can’t ring/)).toHaveCount(0)
         await expect(stop(page)).toHaveCount(0)
         expect(await loudness(page)).toBe(0)
+        // The page's clock also runs while the test looks, so by now it is more than 135 s.
+        const backAt = await now(page)
         await back(page)
         await expect(page.getByText(/alarm will then sound/)).toHaveCount(0)
         await expect(red(page)).toHaveCount(0)
         const [loss, ...more] = await losses(page)
         expect(more).toEqual([])
         expect(Math.abs(loss!.from - lostAt)).toBeLessThan(1_500)
-        expect(Math.abs(loss!.until! - lostAt - 135_000)).toBeLessThan(3_500)
+        expect(Math.abs(loss!.until! - backAt)).toBeLessThan(3_500)
       })
     }
 
@@ -365,6 +367,8 @@ for (const viewport of PHONES) {
       if (status.offsetHeight > parseFloat(getComputedStyle(status).lineHeight) * 1.5) wrong.push(`in pieces: ${status.textContent}`)
       const box = strip.getBoundingClientRect()
       for (const button of strip.querySelectorAll('button, label')) {
+        // Left out where it doesn't fit; ••• has it then, as is checked below.
+        if (button.matches('.snapshot') && button.getClientRects().length === 0) continue
         const { left, right } = button.getBoundingClientRect()
         if (left < box.left || right > box.right) wrong.push(`over the edge: ${button.textContent}`)
       }
@@ -372,6 +376,12 @@ for (const viewport of PHONES) {
     }))
     await expect(page.locator('.room-strip')).toHaveCount(2)
     expect(await lines()).toEqual([])
+    const cameras = page.locator('.room-strip .snapshot')
+    await expect(cameras).toHaveCount(2)
+    const leftOut = await cameras.evaluateAll(all => all.filter(camera => camera.getClientRects().length === 0).map(camera => camera.getAttribute('aria-label')))
+    await page.getByRole('button', { name: 'More' }).click()
+    await expect(page.getByRole('dialog').getByRole('button', { name: /^Save a picture of/ })).toHaveText(leftOut as string[])
+    await page.getByRole('button', { name: 'Done' }).click()
     await page.getByTestId('room-name').first().click()
     await page.clock.runFor(4_000)
     for (const id of [BLUE, GREEN]) await change(page, id, lose)

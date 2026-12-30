@@ -20,6 +20,8 @@ export interface Scene {
   sleepy?: boolean | 'until-tap'
   /** The size of the letters, against the usual. Larger ones are set wide too, as in some computers' fonts. */
   letters?: number
+  /** The last picture stays on screen while its connection is lost, as LiveKit leaves it at first. */
+  keepsPicture?: boolean
   /** Rooms whose iPad is off. */
   off?: string[]
   /** Rooms whose iPad can't promise that the camera starts by itself. */
@@ -51,7 +53,10 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
     Object.assign(window, { family, facts: scene.facts })
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => {
       if (scene.sleepy === 'until-tap' ? !navigator.userActivation.isActive : scene.sleepy) throw new Error('no')
-      return Object.assign(new EventTarget(), { released: false, release: async () => undefined })
+      const lock = Object.assign(new EventTarget(), { released: false, release: async () => undefined })
+      // The phone takes it back: from then on for good, as with a battery that runs low.
+      Object.assign(window, { takeScreenBack: () => { scene.sleepy = true; lock.dispatchEvent(new Event('release')) } })
+      return lock
     } } })
     if (sessionStorage.getItem('seeded')) return
     sessionStorage.setItem('seeded', '1')
@@ -61,7 +66,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
     if (scene.both) localStorage.setItem('riselight-monitor-two-rooms-v1', JSON.stringify({ deviceId: 'phone', on: true, rooms: [family[0], family[1]] }))
   }, { family, scene })
   await page.clock.install({ time: new Date('2027-01-11T22:07:00') })
-  await page.goto(`/watching-test/${scene.upright ? '?upright' : ''}`)
+  await page.goto(`/watching-test/?${scene.upright ? 'upright' : ''}${scene.keepsPicture ? 'keeps' : ''}`)
   await page.clock.runFor(3_000)
 }
 

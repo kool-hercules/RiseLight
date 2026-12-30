@@ -2,6 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, ref } from 'vue'
+import { LOCKED_WORDS } from '../utils/lockedPhone'
 
 // The monitor page with its real viewers, one per room; only LiveKit, the
 // server and Web Audio are made up.
@@ -749,6 +750,82 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).not.toContain("RiseLight's notifications are off")
     })
 
+    describe('promises for a locked phone only what can come', () => {
+      const alerts = 'the sound and its alerts go on'
+      const silent = 'nothing would alert you if it is lost'
+      const unsure = 'Don’t count on a locked phone now'
+      const setting = { lostSoundRing: false, notifications: 'allowed' }
+      const note = (page: Page) => page.findAll('.more__note').map(words => words.text()).find(words => /lock/i.test(words) && !words.startsWith('On:'))!
+      const cases: [string, object, 'on' | 'off', string][] = [
+        ['a ring', { ...setting, lostSoundRing: true, notifications: 'off' }, 'on', alerts],
+        ['a notification', setting, 'off', 'you get a notification, which a Focus can hide'],
+        ['neither', { ...setting, notifications: 'off' }, 'off', silent],
+        ['no answer from iOS', { ...setting, notifications: 'unanswered' }, 'off', silent],
+        ['iOS not heard from yet', { ...setting, notifications: undefined }, 'off', silent],
+        ['an older build, which always rings', {}, 'off', alerts],
+        ['native sound that stopped', { ...setting, lostSoundRing: true, state: 'stopped' }, 'on', unsure],
+        ['native sound that is still reconnecting', { ...setting, lostSoundRing: true, state: 'reconnecting' }, 'on', unsure],
+        ['a room that is lost', { ...setting, lostSoundRing: true, ...lost }, 'on', unsure]
+      ]
+      const prepare = (ring: 'on' | 'off') => localStorage.setItem('riselight-lost-sound-ring-v1', ring)
+      for (const [what, status, ring, words] of cases) {
+        it(`with ${what}, for one room and as the worse of two`, async () => {
+          prepare(ring)
+          const good = { ...setting, lostSoundRing: ring === 'on' }
+          const one = await openPage()
+          native.emit({ ...native.playing, ...good, ...(Object.keys(status).length ? status : { lostSoundRing: undefined }) })
+          await press(one, 'More')
+          expect(note(one)).toContain(words)
+          one.unmount()
+          const both = await openBoth()
+          native.emit(about('maya', words === alerts ? status : good))
+          native.emit(about('leo', status))
+          await pass(100)
+          await press(both, 'More')
+          expect(note(both)).toContain(words)
+          if (words !== alerts) expect(both.text()).not.toContain(alerts)
+        })
+      }
+
+      it('but not through a phone call, which native tells only about two rooms', async () => {
+        prepare('on')
+        const one = await openPage()
+        // Exactly as before the call: one room never gets `heard`.
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true })
+        expect(native.playing).not.toHaveProperty('heard')
+        await press(one, 'More')
+        expect(note(one)).toContain('but a phone call stops them')
+        one.unmount()
+        const both = await openBoth()
+        native.emit(about('maya', { ...setting, lostSoundRing: true }))
+        native.emit(about('leo', { ...setting, lostSoundRing: true, heard: false }))
+        await pass(100)
+        await press(both, 'More')
+        expect(note(both)).toContain(unsure)
+      })
+
+      it('and names the call in every other promise too', () => {
+        for (const locked of ['rings', 'notifies', 'silent'] as const) {
+          for (const words of [LOCKED_WORDS[locked].more, LOCKED_WORDS[locked].sleepy]) expect(words).toContain('a phone call stops')
+        }
+      })
+
+      it('and takes it back in the dark once native sound stops', async () => {
+        prepare('on')
+        keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
+        const page = await openPage()
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true })
+        await press(page, 'More')
+        await press(page, 'Dim the screen for the night')
+        await pass(2_500)
+        expect(page.get('.dim').text()).toContain('The sound and its alerts go on, but a phone call stops them.')
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true, state: 'stopped' })
+        await pass(100)
+        expect(page.get('.dim').text()).toContain('not everything here is being heard')
+        expect(page.get('.dim').text()).not.toContain('go on')
+      })
+    })
+
     it('says what Background sound does for both, and when notifications are off', async () => {
       const page = await openBoth()
       expect(page.text()).toContain('Keeps playing, with its alarm, when you leave the app')
@@ -951,6 +1028,30 @@ describe('two rooms with real viewers', () => {
       expect(keepAwake.keepAwake).not.toHaveBeenCalled()
       expect(keepAwake.allowSleep).not.toHaveBeenCalled()
       expect(page.text()).not.toContain('turn its screen off')
+    })
+
+    it('is kept on in the iPhone app while it is dimmed, and never said to be where that failed', async () => {
+      platform.name = 'ios'
+      const page = await openPage()
+      const dim = async () => {
+        await page.get('button[aria-label="More"]').trigger('click')
+        await page.findAll('button').find(button => button.text().startsWith('Dim the screen'))!.trigger('click')
+        await pass(2_500)
+      }
+      await page.get('button[aria-label="More"]').trigger('click')
+      expect(page.text()).toContain('You can also lock the phone: the sound and its alerts go on, but a phone call stops them.')
+      await dim()
+      expect(keepAwake.keepAwake).toHaveBeenCalledTimes(1)
+      expect(page.get('.dim').text()).toContain('The screen is kept on.')
+      expect(page.get('.dim').text()).not.toContain('Don’t lock')
+      await page.get('.dim').trigger('click')
+      await pass(500)
+      expect(keepAwake.allowSleep).toHaveBeenCalledTimes(1)
+      keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
+      await dim()
+      const words = page.findAll('.dim').at(-1)!.text()
+      expect(words).toContain('This screen may turn off. The sound and its alerts go on, but a phone call stops them.')
+      expect(words).not.toContain('kept on')
     })
 
     it('is kept on natively in the Android app, also across to and from the night light', async () => {
