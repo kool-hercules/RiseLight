@@ -76,10 +76,11 @@ const tiles = ref<InstanceType<typeof RoomTile>[]>([])
 const enableAudio = (): void => { for (const tile of tiles.value) void tile.enableAudio() }
 /** A tap anywhere on the page. In the iPhone app one room can stop while the other plays, so there each has its own button. */
 const tapped = (): void => { if (!props.nativeAudio && (blocked.value || alarmBlocked.value)) enableAudio() }
-/** For the dim screen. */
+const loud = computed(() => props.rooms.filter(room => heard[room.id]?.loud).map(nameOf))
+/** For the dim screen. A loud room is said brightly there: the open app sends no notification. */
 const night = computed(() => ({
-  status: summary.value,
-  well: report.value.some(room => room.chosen) && report.value.every(room => !room.chosen || (room.playing && room.checked && !room.blocked)),
+  status: loud.value.length ? `Loud now: ${loud.value.join(' and ')}. ${summary.value}` : summary.value,
+  well: !loud.value.length && report.value.some(room => room.chosen) && report.value.every(room => !room.chosen || (room.playing && room.checked && !room.blocked)),
   gone: Object.values(heard).some(room => room.gone),
   locked: worstLocked(props.rooms.map(room => heard[room.id]?.locked ?? 'unsure'))
 }))

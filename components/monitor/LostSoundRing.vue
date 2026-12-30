@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useLoudAlerts } from '../../composables/useLoudAlerts'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { useSoundLosses } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { LOCAL_NETWORK_OFF, MonitorAudio, type NotificationsHere } from '../../utils/nativeMonitorAudio'
 import type { SoundLoss } from '../../utils/soundLosses'
+import DetectorTest from './DetectorTest.vue'
 import WatchSheet from './WatchSheet.vue'
 
 // Whether this device rings for a lost sound, always in sight as one line: off
 // unless someone turned it on here, and never on a nursery. The line opens the
 // switch, what it does and when sound was lost. In the iPhone app only for builds
-// that have the setting.
+// that have the setting. Builds that can tell of a loud room have that switch there too.
 const props = defineProps<{
   /** iPhone app: it can notify, and does the ringing itself. */
   inApp?: boolean
@@ -18,6 +20,8 @@ const props = defineProps<{
   notifications?: NotificationsHere
   /** iPhone app: iOS keeps it from the home Wi-Fi. */
   localNetworkOff?: boolean
+  /** iPhone app: it goes on when it is left. */
+  backgroundSound?: boolean
   /** The browser doesn't ring for these yet: their sound hasn't come. */
   noRingFor?: string
   /** The browser lets no ring sound before a tap. */
@@ -47,6 +51,15 @@ const nothing = computed(() => {
   if (!props.inApp || !alertsNobody(props.notifications)) return null
   if (props.notifications !== 'waiting') return 'would'
   return waitedLong.value ? 'may' : null
+})
+const { on: loud, set: setLoud } = useLoudAlerts()
+/** Why the notification about a loud room would not come. */
+const loudUnheard = computed(() => {
+  if (!loud.value) return null
+  if (props.notifications === 'off') return 'Notifications are off or hidden on this phone, so this can’t reach you.'
+  if (props.notifications === 'unanswered') return 'Notifications aren’t allowed on this phone yet, so this can’t reach you.'
+  if (!props.backgroundSound) return 'Background sound is off: RiseLight stops listening when you leave it, so this can’t reach you.'
+  return null
 })
 // iOS's question, or its settings once that was answered. The app reports the outcome.
 const allow = (): void => { void MonitorAudio.allowNotifications().catch(() => undefined) }
@@ -104,9 +117,22 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
       <button ref="ownLine" class="lost-ring__line" data-testid="ring-line" aria-haspopup="dialog" @click="open = true">
         <span>{{ line }}<span v-if="lostTimes" class="lost-ring__times">Sound was lost {{ lostTimes === 1 ? 'once' : `${lostTimes} times` }} in the last 24 hours</span></span><span aria-hidden="true">›</span>
       </button>
-      <WatchSheet v-if="open" title="If the sound is lost" :opener="ownLine" @close="open = false">
+      <WatchSheet v-if="open" :title="loud === null ? 'If the sound is lost' : 'Alerts on this phone'" :opener="ownLine" @close="open = false">
+        <template v-if="loud !== null">
+          <h3 class="lost-ring__heading">If a room gets loud</h3>
+          <button class="lost-ring__switch" role="switch" data-testid="loud-switch" :aria-checked="loud" @click="setLoud(!loud)">
+            <span>Tell me when a room gets loud</span> <strong>{{ loud ? 'On' : 'Off' }}</strong>
+          </button>
+          <div v-if="loudUnheard" class="lost-ring__nothing" role="alert" data-testid="loud-unheard">
+            <p>{{ loudUnheard }}</p>
+            <button v-if="notifications === 'off' || notifications === 'unanswered'" @click="allow">Allow notifications</button>
+          </div>
+          <p>You get a notification after about 10 seconds of crying, or a longer noise, also when the phone is locked or the room is muted. Sleep or another Focus can hide it.</p>
+          <DetectorTest><p class="text-white/75">This is a help, not a safety device. It can miss crying.</p></DetectorTest>
+          <h3 class="lost-ring__heading">If the sound is lost</h3>
+        </template>
         <p v-if="about">{{ about }}</p>
-        <button class="lost-ring__switch" role="switch" :aria-checked="rings" @click="setRing(!rings)">
+        <button class="lost-ring__switch" role="switch" data-testid="ring-switch" :aria-checked="rings" @click="setRing(!rings)">
           <span>Ring if the sound stays gone for 2 minutes</span> <strong>{{ rings ? 'On' : 'Off' }}</strong>
         </button>
         <p v-if="said" role="status" class="font-semibold">{{ said }}</p>

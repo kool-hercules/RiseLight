@@ -36,7 +36,7 @@ setInterval(async () => {
     if (method === 'failKeychain') keychainFails = options
     else if (method === 'ring') {
       document.querySelector('[data-testid=ring-line]')?.click()
-      setTimeout(() => { document.querySelector('[role=dialog] [role=switch]')?.click(); press('Done') }, 200)
+      setTimeout(() => { document.querySelector('[data-testid=ring-switch]')?.click(); press('Done') }, 200)
     }
     else if (method === 'forget') localStorage.removeItem('riselight-lost-sound-ring-v1')
     else if (method === 'open') goTo(options)

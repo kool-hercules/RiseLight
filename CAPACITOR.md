@@ -123,10 +123,18 @@ native apps are an additional target that reuses 100% of it.
   during a call, is never loud (`LoudWatch`), its warning takes the loud one down, and
   loud notifications have a queue and a stack of their own, so they can neither hold up
   nor cover the warning. It is a help and misses crying; no text may say more.
+  The switch is in the sheet "Alerts on this phone" (`LostSoundRing.vue`), which says when
+  nothing would come: notifications off or unanswered, or Background sound off. The app's
+  own answer (`loudAlerts`) decides what it shows; builds without it keep the old sheet.
+  The room's status line says "Loud now", and so does the dimmed screen, brightly.
   **Apple's sound classifier** tells crying better, but developers report that it fails
   on a locked phone. `AppleDetectorTest` finds that out on a real iPhone: it counts the
   classifier's answers while the app is open, in the background and locked, for up to
-  ten minutes, and decides nothing. If it works, it can take the place of
+  ten minutes, and decides nothing. To run it: play a room with crying from a file, open
+  "Alerts on this phone", hold "This is a help, not a safety device." for five seconds,
+  lock the phone (with a passcode) for a few minutes, then hold the words again for the
+  numbers. Answers while locked mean that it works there; seconds without answers, or
+  failures, mean that it doesn't. If it works, it can take the place of
   `PitchDetector` (`CryDetector`).
   **Switching nurseries** is `start` with another `nurseryId`: the old room is
   silenced and left at once, a token for any other room is refused, and the

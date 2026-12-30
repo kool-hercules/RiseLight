@@ -40,7 +40,7 @@ const { alertsNobody } = useLostSoundRing()
     <p v-if="inApp && !backgroundSound && !listensToNone" class="watch-notices__warning" role="status">Background sound is off: this phone watches only while RiseLight is open.</p>
     <!-- The ring's own line says it then, and more. -->
     <p v-if="notificationsOff && !(ringSetting && alertsNobody(notifications))" class="watch-notices__warning" data-testid="notifications-off" role="status">{{ NOTIFICATIONS_OFF }}</p>
-    <LostSoundRing v-if="ringSetting" :in-app="inApp" :notifications="notifications" :local-network-off="localNetworkOff" :no-ring-for="noRingFor" :tap-first="tapFirst" :listens-to-none="listensToNone" :rooms="rooms" />
+    <LostSoundRing v-if="ringSetting" :in-app="inApp" :notifications="notifications" :local-network-off="localNetworkOff" :background-sound="backgroundSound" :no-ring-for="noRingFor" :tap-first="tapFirst" :listens-to-none="listensToNone" :rooms="rooms" />
     <p v-else-if="inApp && backgroundSound && !notListeningTo" class="watch-notices__line">Keeps playing, with its alarm, when you leave the app or lock your phone.</p>
     <p v-if="localNetworkOff && !ringSetting" class="watch-notices__line">{{ LOCAL_NETWORK_OFF }}</p>
   </footer>

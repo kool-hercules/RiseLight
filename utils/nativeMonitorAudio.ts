@@ -67,6 +67,9 @@ export interface NativeMonitorAudioStatus {
   localNetworkBlocked?: boolean
 }
 
+/** What Apple's sound classifier made of a room, by how the phone was meanwhile. Empty before the first test. */
+export type DetectorTestResult = Partial<Record<'open' | 'background' | 'locked', { seconds: number; answers: number; cries: number; failures: number }>> & { lastFailure?: string }
+
 /** 'waiting': iOS hasn't told the app yet, which can take minutes after the device started. Undefined: an older build, or nothing is listening. */
 export type NotificationsHere = NonNullable<NativeMonitorAudioStatus['notifications']> | 'waiting'
 export const notificationsHere = (status: NativeMonitorAudioStatus | null | undefined): NotificationsHere | undefined =>
@@ -126,6 +129,9 @@ export interface MonitorAudioPlugin {
   setLoudAlerts(options: { enabled: boolean }): Promise<void>
   /** The alarm's beeps once, next to the room's sound. Nothing on a nursery, or while the ring is off. Not in older builds. */
   playRingSample(): Promise<{ played: boolean }>
+  /** Counts for ten minutes whether Apple's sound classifier goes on on a locked phone. It decides nothing. False if no room plays. */
+  startDetectorTest(): Promise<{ started: boolean }>
+  detectorTestResult(): Promise<DetectorTestResult>
   /** Asks iOS's question about notifications, or once it is answered opens RiseLight's page in Settings. Not in older builds. */
   allowNotifications(): Promise<void>
   /** Of the only room; rooms next to each other are reported by `statusChange`. */
