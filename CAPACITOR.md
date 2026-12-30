@@ -110,21 +110,30 @@ native apps are an additional target that reuses 100% of it.
   is remembered on the phone (`KnownRooms`), and later launches arm the alarm
   from the start: opening the monitor while that nursery is off alarms after
   30s, for families with one nursery too.
-  **A loud room** is one normal notification ("Blue room is loud"), a second one if it
-  is still loud five minutes later, and then none until it has been calm for five
-  minutes. Off until the parent turns it on for that device
-  (`MonitorAudio.setLoudAlerts({ enabled })`, kept by the app); never on a nursery,
-  without sound on an iPad, and never a ring. In the open app only the status says it
-  (`loud`). `BoostMeter` already gets each room's decoded sound before volume and mute,
-  on either path. `SoundMoments` makes ten moments a second of it (how loud without the
-  rumble, and whether it has the clear pitch of a cry), and `LoudRule` compares them
-  with the quietest fifth of the last six seconds: 6 seconds of crying within 20, or 30
-  of other noise within 45. Lost sound comes first: a room that is lost, or not heard
+  **A loud room** is one normal notification ("Blue room is loud"), and a second one if
+  it is still loud five minutes later. Then other noise says nothing until the room has
+  been calm for five minutes, and crying at most every half hour. Crying counts for
+  itself, so no other noise uses up its alerts (`LoudAlerts`). Off until the parent turns
+  it on for that device (`MonitorAudio.setLoudAlerts({ enabled })`, kept by the app);
+  never on a nursery, without sound on an iPad, and never a ring. In the open app only the
+  status says it (`loud`), and that uses up nothing: a room that is still loud when the
+  phone is locked, or when its sound is back after a loss, is told then.
+  `BoostMeter` already gets each room's decoded sound before volume and mute, on either
+  path. `SoundMoments` makes ten moments a second of it (how loud without the rumble, and
+  whether it has the clear pitch of a cry). `LoudRule` wants 6 seconds of crying within
+  20, or 30 of other noise within 45. Sound with pauses is compared with its own quietest
+  moments. Sound without any, such as a fan, is compared with the loudest steady level of
+  the last two hours: it is loud for the first minute, and then usual. What is steady when
+  listening starts is usual from the start, since there is nothing to compare it with.
+  After a loss or a call of over ten seconds the room's usual level still holds, and the
+  rest starts afresh, which takes ten seconds. A steady noise softer than one from the
+  last two hours isn't told. Lost sound comes first: a room that is lost, or not heard
   during a call, is never loud (`LoudWatch`), its warning takes the loud one down, and
   loud notifications have a queue and a stack of their own, so they can neither hold up
   nor cover the warning. It is a help and misses crying; no text may say more.
   The switch is in the sheet "Alerts on this phone" (`LostSoundRing.vue`), which says when
-  nothing would come: notifications off or unanswered, or Background sound off. The app's
+  nothing would come: notifications off or unanswered, or Background sound off. It also
+  says how often it tells, and on an iPad that it makes no sound. The app's
   own answer (`loudAlerts`) decides what it shows; builds without it keep the old sheet.
   The room's status line says "Loud now", and so does the dimmed screen, brightly.
   **Apple's sound classifier** tells crying better, but developers report that it fails
@@ -482,7 +491,8 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. With the ring off, the page says that nothing may alert anyone until iOS answers. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
-| `loud`, `direct-loud` | A loud room on either path: off by default, open, in the background, 3 s of crying, lost while loud (warning and ring on time, nothing about loud left), a nursery |
+| `loud`, `direct-loud` | A loud room on either path: off by default, open, in the background, 3 s of crying, lost while loud (warning and ring on time, nothing about loud left, told again once the sound is back), locked while loud, a nursery |
+| `loud-noise` | 400 s of noise use up its two alerts, crying after it is told all the same, and a fan is told once |
 | `two-rooms-loud`, `direct-two-rooms-loud` | One room is lost and rings while the other cries for over five minutes |
 | `loud-page` | The real page: the switch, off at first and kept, what it says without notifications, "Loud now" on the right room, the notification once the app is left, and the hidden test. Needs `WEB` |
 | `apple-detector` | That the test of Apple's sound classifier counts. Says nothing about a locked iPhone |

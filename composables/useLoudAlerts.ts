@@ -7,13 +7,17 @@ import { MonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMoni
 
 /** Null where it can't be chosen: in a browser, and in builds of the app without it. */
 const on = ref<boolean | null>(null)
+/** An iPad, whose notifications make no sound. */
+const silent = ref(false)
 let choice = 0
 let sending = false
 
 export const useLoudAlerts = () => ({
   on: readonly(on),
+  silent: readonly(silent),
   /** What the app reports about any room, or none: it is one choice for all. */
-  note: (status: Pick<NativeMonitorAudioStatus, 'loudAlerts'>): void => {
+  note: (status: Pick<NativeMonitorAudioStatus, 'loudAlerts' | 'silentNotifications'>): void => {
+    if (status.silentNotifications !== undefined) silent.value = status.silentNotifications
     // Not while a tap is on its way, which a report from before it must not undo.
     if (status.loudAlerts !== undefined && !sending) on.value = status.loudAlerts
   },

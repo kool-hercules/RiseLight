@@ -14,6 +14,14 @@ final class AppleDetectorTest: NSObject, SNResultsObserving, @unchecked Sendable
     static let lastsFor: TimeInterval = 600
     private static let sounds = ["baby_crying", "crying_sobbing"]
 
+    /// About a second of sound. A classifier that can't keep up must not fill the
+    /// memory of a phone that is monitoring.
+    private static let mostWaiting = 100
+    private let lock = NSLock()
+    // Both only with the lock.
+    private var waiting = 0
+    private var isFinished = false
+
     private let queue = DispatchQueue(label: "com.riselight.app.detector-test", qos: .utility)
     // All of these only on the queue.
     private var phone = Phone.open
@@ -41,20 +49,47 @@ final class AppleDetectorTest: NSObject, SNResultsObserving, @unchecked Sendable
 
     /// On the queue the sound is decoded on, which this must not hold up.
     func hear(_ buffer: AVAudioPCMBuffer) {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
+        lock.lock()
+        let isFull = waiting >= Self.mostWaiting
+        let takes = !isFinished && waiting < Self.mostWaiting
+        if takes { waiting += 1 }
+        lock.unlock()
+        guard takes else { return }
+        guard let copy = Self.copy(buffer) else { return analyzed() }
+        queue.async {
+            self.analyze(copy)
+            self.analyzed()
+        }
+    }
+
+    private func analyzed() {
+        lock.lock()
+        waiting -= 1
+        lock.unlock()
+    }
+
+    /// Lets go of the classifier. The numbers stay.
+    func finish() {
+        lock.lock()
+        isFinished = true
+        lock.unlock()
+        queue.async { (self.analyzer, self.format) = (nil, nil) }
+    }
+
+    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
         copy.frameLength = buffer.frameLength
         let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
         for (to, from) in zip(UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList), from) {
-            guard let source = from.mData, let target = to.mData else { return }
+            guard let source = from.mData, let target = to.mData else { return nil }
             memcpy(target, source, Int(min(to.mDataByteSize, from.mDataByteSize)))
         }
-        queue.async { self.analyze(copy) }
+        return copy
     }
 
     private func analyze(_ buffer: AVAudioPCMBuffer) {
         heard[phone, default: 0] += Double(buffer.frameLength) / buffer.format.sampleRate
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now >= brokenUntil else { return }
+        guard !isOver, ProcessInfo.processInfo.systemUptime >= brokenUntil else { return }
         if analyzer == nil || format != buffer.format {
             let next = SNAudioStreamAnalyzer(format: buffer.format)
             do {

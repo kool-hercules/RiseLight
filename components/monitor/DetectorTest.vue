@@ -14,6 +14,7 @@ const result = ref<DetectorTestResult | null>(null)
 const failed = ref(false)
 let hold: ReturnType<typeof setTimeout> | undefined
 let looking: ReturnType<typeof setInterval> | undefined
+let closed = false
 
 const look = async (): Promise<boolean> => {
   const now = await MonitorAudio.detectorTestResult().catch(() => null)
@@ -29,6 +30,8 @@ const reveal = async (): Promise<void> => {
   // One that ran while the phone was locked is shown, not started over.
   if (!await look()) await begin()
   clearInterval(looking)
+  // The sheet may have been closed while the app was asked.
+  if (closed) return
   looking = setInterval(() => void look(), LOOK_EVERY_MS)
 }
 const letGo = (): void => clearTimeout(hold)
@@ -36,7 +39,7 @@ const press = (): void => {
   letGo()
   hold = setTimeout(() => void reveal(), HOLD_MS)
 }
-onBeforeUnmount(() => { letGo(); clearInterval(looking) })
+onBeforeUnmount(() => { closed = true; letGo(); clearInterval(looking) })
 </script>
 
 <template>

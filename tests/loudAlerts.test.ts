@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // the choice, listens and notifies.
 
 const app = vi.hoisted(() => ({
-  told: [] as unknown[], refuses: false, asked: 0, started: 0, plays: true, result: {} as Record<string, unknown>
+  told: [] as unknown[], looked: 0, slow: 0, refuses: false, asked: 0, started: 0, plays: true, result: {} as Record<string, unknown>
 }))
 vi.mock('../utils/nativeMonitorAudio', async original => ({
   ...await original<typeof import('../utils/nativeMonitorAudio')>(),
@@ -22,7 +22,7 @@ vi.mock('../utils/nativeMonitorAudio', async original => ({
       if (app.plays) app.result = Object.fromEntries(['open', 'background', 'locked'].map(phone => [phone, { seconds: 7, answers: 4, cries: 1, failures: 0 }]))
       return { started: app.plays }
     },
-    detectorTestResult: async () => app.result
+    detectorTestResult: async () => { app.looked++; if (app.slow) await new Promise(resolve => setTimeout(resolve, app.slow)); return app.result }
   }
 }))
 
@@ -31,13 +31,13 @@ beforeEach(() => {
   vi.resetModules()
   localStorage.clear()
   localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
-  Object.assign(app, { told: [], refuses: false, asked: 0, started: 0, plays: true, result: {} })
+  Object.assign(app, { looked: 0, slow: 0, told: [], refuses: false, asked: 0, started: 0, plays: true, result: {} })
 })
 afterEach(() => { vi.useRealTimers() })
 
 const alerts = async () => (await import('../composables/useLoudAlerts')).useLoudAlerts()
-const open = async (loudAlerts: boolean | undefined, props = {}) => {
-  ;(await alerts()).note({ loudAlerts })
+const open = async (loudAlerts: boolean | undefined, props = {}, silentNotifications = false) => {
+  ;(await alerts()).note({ loudAlerts, silentNotifications })
   const view = mount((await import('../components/monitor/LostSoundRing.vue')).default, { props: { inApp: true, notifications: 'allowed', backgroundSound: true, ...props } })
   await view.get('[data-testid=ring-line]').trigger('click')
   return view
@@ -64,6 +64,15 @@ describe('the switch for a loud room', () => {
     expect(view.find('[data-testid=loud-unheard]').exists()).toBe(false)
   })
 
+  it('says its limits, and on an iPad that it makes no sound', async () => {
+    const phone = await open(true)
+    expect(phone.text()).toContain('crying is told at most every half hour, and other noise only once the room has been calm for 5 minutes')
+    expect(phone.text()).toContain('Sleep or another Focus can hide it.')
+    expect(phone.text()).not.toContain('iPad')
+    phone.unmount()
+    expect((await open(true, {}, true)).text()).toContain('On an iPad it makes no sound.')
+  })
+
   it('goes by the app, and goes back when the app refuses', async () => {
     const view = await open(true)
     expect(view.get(SWITCH).attributes('aria-checked')).toBe('true')
@@ -87,7 +96,9 @@ describe('the switch for a loud room', () => {
   it.each([
     ['off', true, 'Notifications are off', true],
     ['unanswered', true, 'aren’t allowed on this phone yet', true],
-    ['allowed', false, 'Background sound is off', false]
+    ['allowed', false, 'Background sound is off', false],
+    ['waiting', false, 'Background sound is off', false],
+    ['waiting', true, 'hasn’t said yet whether notifications are allowed, so this may not reach you', false]
   ])('says so when nothing would reach the parent (notifications %s, background sound %s)', async (notifications, backgroundSound, words, offers) => {
     const view = await open(true, { notifications, backgroundSound })
     const said = view.get('[data-testid=loud-unheard]')
@@ -129,6 +140,21 @@ describe('the hidden test of Apple’s detector', () => {
     expect(again.get(RESULT).text()).toContain('Locked: 7 s')
     await again.get(`${RESULT} button`).trigger('click')
     expect(app.started).toBe(2)
+  })
+
+  it('stops asking once the sheet is closed, also while an answer is on its way', async () => {
+    for (const slow of [0, 1_000]) {
+      app.slow = slow
+      const view = await open(false)
+      vi.useFakeTimers()
+      await held(view, 5_000)
+      view.unmount()
+      await vi.advanceTimersByTimeAsync(2_000)
+      const before = app.looked
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(app.looked).toBe(before)
+      vi.useRealTimers()
+    }
   })
 
   it('says when no room plays', async () => {

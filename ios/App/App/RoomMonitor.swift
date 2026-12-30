@@ -131,7 +131,9 @@ protocol RoomMonitorHost: AnyObject {
     func remember(_ nurseryId: String?)
     func alarmStarted(in room: RoomMonitor, cause: LossCause)
     func alarmCleared(in room: RoomMonitor)
-    /// Worth telling the parent, if the app isn't open.
+    /// The app is in front, so its page says which room is loud.
+    var isShown: Bool { get }
+    /// Worth telling the parent.
     func isLoud(_ room: RoomMonitor, _ alert: LoudAlerts.Alert)
     /// The server refused this phone.
     func accessRemoved()
@@ -611,8 +613,8 @@ final class RoomMonitor {
     /// Only of a room that is heard, muted here or not, and not counted as lost.
     private func lookForLoud() {
         guard loud != nil, let host else { return }
-        let isHeard = status.nurseryPresent && !status.alerting && !host.isInterrupted
-        let alert = loud?.look(meter.takeMoments(), isHeard: isHeard, now: ProcessInfo.processInfo.systemUptime)
+        let room = LoudWatch.Room(isPresent: status.nurseryPresent, isLost: status.alerting, isInCall: host.isInterrupted, isShown: host.isShown)
+        let alert = loud?.look(meter.takeMoments(), in: room, now: ProcessInfo.processInfo.systemUptime)
         status.loud = loud?.isLoud == true
         if let alert { host.isLoud(self, alert) }
     }

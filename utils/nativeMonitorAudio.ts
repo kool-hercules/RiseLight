@@ -27,6 +27,8 @@ export interface NativeMonitorAudioStatus {
   lostSoundRing?: boolean
   /** "Tell me when a room gets loud", as the app has it stored. Absent: a build that can't. */
   loudAlerts?: boolean
+  /** This device's notifications make no sound: an iPad. Sent together with `loudAlerts`. */
+  silentNotifications?: boolean
   /** The room is loud now. Only with `loudAlerts` on, and never while the room is lost. */
   loud?: boolean
   /**

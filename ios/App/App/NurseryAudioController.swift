@@ -126,6 +126,9 @@ final class NurseryAudioController: NSObject {
         }
     }
 
+    /// Its notifications make no sound.
+    private static let isPad = UIDevice.current.model.hasPrefix("iPad")
+
     // MARK: - Notifications
 
     /// The only way to the notification service, for the whole app: some of its
@@ -390,6 +393,7 @@ final class NurseryAudioController: NSObject {
         var values = status.dictionary
         values["lostSoundRing"] = ring.isEnabled
         values["loudAlerts"] = wantsLoudAlerts
+        values["silentNotifications"] = Self.isPad
         values["notifications"] = notifications?.rawValue
         return values
     }
@@ -520,7 +524,10 @@ final class NurseryAudioController: NSObject {
         rooms.forEach { $0.askAgainIfNurseryIsAbsent() }
         if let detectorTest {
             detectorTest.look()
-            if detectorTest.isOver { rooms.forEach { $0.setTest(nil) } }
+            if detectorTest.isOver {
+                rooms.forEach { $0.setTest(nil) }
+                detectorTest.finish()
+            }
         }
     }
 
@@ -528,6 +535,7 @@ final class NurseryAudioController: NSObject {
     func startDetectorTest() -> Bool {
         guard isRunning, let room = rooms.first else { return false }
         let test = AppleDetectorTest()
+        detectorTest?.finish()
         detectorTest = test
         rooms.forEach { $0.setTest(nil) }
         room.setTest(test)
@@ -641,9 +649,12 @@ final class NurseryAudioController: NSObject {
         takeDownLoud([room])
     }
 
+    /// Not merely behind iOS's own things, such as Control Center or a question: the page is still there then.
+    var isShown: Bool { UIApplication.shared.applicationState != .background }
+
     /// A room is loud. In the open app its status line says so, and that is enough.
     private func tellOfLoud(_ room: RoomMonitor, _ alert: LoudAlerts.Alert) {
-        guard tellsOfLoud, UIApplication.shared.applicationState != .active else { return }
+        guard tellsOfLoud, !isShown else { return }
         postAlert(
             id: notificationId(Self.loudNotificationId, for: room),
             text: .loud(room: room.name, alert),
@@ -779,8 +790,7 @@ final class NurseryAudioController: NSObject {
         content.title = text.title
         content.body = text.body
         // The model, because an app made for iPhone calls itself one on an iPad.
-        let isPad = UIDevice.current.model.hasPrefix("iPad")
-        content.sound = sound && ring.notificationsSound(isPad: isPad, isCapturing: isCapturing) ? .default : nil
+        content.sound = sound && ring.notificationsSound(isPad: Self.isPad, isCapturing: isCapturing) ? .default : nil
         content.interruptionLevel = level
         content.threadIdentifier = thread
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }

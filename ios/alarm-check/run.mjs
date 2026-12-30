@@ -445,8 +445,16 @@ const loudRoom = async nursery => {
   await rings('and the ring comes', at)
   expect('nothing is said about loud meanwhile, and nothing of it is left', toldLoud(from).length === 0 && !notifications()[loudId()])
   expect('the warning is still there', Boolean(notifications()['riselight-monitor-drop']))
+  from = events().length
   await nursery.call('setSending', true)
   await goesSilent('sound again')
+  await tellsLoud('still loud after the loss: told again', Date.now(), 10, 40, 'First room is loud')
+  await open()
+  await wait(8000)
+  from = events().length
+  await leave()
+  await wait(3000)
+  expect('locked while it is loud: told at once, though it was loud in the open app', toldLoud(from).length === 1 && toldLoud(from)[0].title === 'First room is loud', JSON.stringify(toldLoud(from)))
   await cry(false)
   await open()
   await clears('sound again', Date.now())
@@ -505,6 +513,37 @@ const CHECKS = {
     await hearing()
     await wait(8000)
     await loudRoom(nursery)
+  },
+  /** Other noise uses up its two alerts. Crying is told all the same, and a fan only once. */
+  async 'loud-noise'() {
+    command('setBackgroundAudio', { enabled: true })
+    const nursery = await openNursery(FIRST)
+    command('setLoudAlerts', { enabled: true })
+    start(FIRST, 'First room')
+    await hearing()
+    await wait(75_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(3000)
+    let from = events().length
+    let at = Date.now()
+    await nursery.call('setNoise', 'pulsing')
+    await tellsLoud('noise with pauses', at, 28, 40, 'First room is loud')
+    await wait(at + 400_000 - Date.now())
+    expect('400 s of it: told twice', toldLoud(from).length === 2 && toldLoud(from)[1].title === 'First room is still loud', JSON.stringify(toldLoud(from)))
+    await nursery.call('setNoise', null)
+    await wait(20_000)
+    at = Date.now()
+    await nursery.call('setCry', true)
+    await tellsLoud('then crying', at, 3, 15, 'First room is loud')
+    await nursery.call('setCry', false)
+    log('five calm minutes')
+    await wait(330_000)
+    from = events().length
+    at = Date.now()
+    await nursery.call('setNoise', 'steady')
+    await tellsLoud('a fan', at, 28, 40, 'First room is loud')
+    await wait(400_000)
+    expect('and only once', toldLoud(from).length === 1, JSON.stringify(toldLoud(from)))
   },
   async 'direct-loud'() {
     command('setBackgroundAudio', { enabled: true })

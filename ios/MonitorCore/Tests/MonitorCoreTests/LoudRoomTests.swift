@@ -93,10 +93,83 @@ final class LoudRoomTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(after, 30)
     }
 
-    func testAFanOrWhiteNoiseSwitchedOnBecomesTheBackground() {
+    /// Noise without pauses as `SoundMoments` gives it, for tests of many minutes.
+    private func steady(_ level: Double) -> [SoundMoment] {
+        (0 ..< 10).map { _ in SoundMoment(level: level + Double.random(in: -1.5 ... 1.5), isCryLike: false) }
+    }
+
+    /// At which seconds it became loud.
+    private func starts(_ seconds: Int, _ next: (inout Sound, Int) -> [SoundMoment]) -> [Int] {
+        var starts: [Int] = []
+        for second in 0 ..< seconds {
+            let before = rule.isLoud
+            rule.hear(next(&sound, second))
+            if rule.isLoud, !before { starts.append(second) }
+        }
+        return starts
+    }
+
+    func testAFanOrWhiteNoiseSwitchedOnIsLoudOnceAndThenTheBackground() throws {
+        for _ in 0 ..< 90 { rule.hear(steady(-65)) }
+        let after = try XCTUnwrap(loudAfter(60) { _ in self.steady(-30) })
+        XCTAssertGreaterThanOrEqual(after, 30)
+        XCTAssertLessThanOrEqual(after, 33)
+        XCTAssertEqual(rule.sound, .noise)
+        for _ in 0 ..< 60 { rule.hear(steady(-30)) }
+        XCTAssertNil(loudAfter(1800) { _ in self.steady(-30) })
+    }
+
+    func testAHeaterThatComesAndGoesIsLoudOnlyTheFirstTime() {
+        XCTAssertEqual(starts(5400) { self.steady($1 % 1200 >= 900 ? -30 : -65) }.count, 1)
+    }
+
+    func testAFanThatWasOnBeforeListeningIsUsual() {
+        XCTAssertNil(loudAfter(600) { _ in self.steady(-30) })
+    }
+
+    func testCryingAndNoiseWithPausesAreLoudFromTheStart() throws {
+        let crying = try XCTUnwrap(loudAfter(30) { $0.second(pitch: 450, on: self.breath) })
+        XCTAssertLessThanOrEqual(crying, 20)
+        rule = LoudRule()
+        XCTAssertLessThanOrEqual(try XCTUnwrap(loudAfter(60) { $0.second(on: self.breath) }), 45)
+    }
+
+    func testEvenCryingWithAShortBreathNowAndThenIsLoudForAsLongAsItLasts() throws {
         settle()
-        XCTAssertNil(loudAfter(300) { $0.second(noise: -25) })
-        XCTAssertNil(loudAfter(60) { $0.second() })
+        // 0.2 s in every four seconds.
+        let crying: (inout Sound, Int) -> [SoundMoment] = { sound, second in sound.second(pitch: 450, on: { second % 4 != 3 || $0 < 0.8 }) }
+        XCTAssertEqual(starts(150, crying).count, 1)
+        XCTAssertEqual(rule.sound, .crying)
+    }
+
+    func testCryingIsHeardOverAFanThatWasLoud() {
+        settle()
+        for _ in 0 ..< 70 { rule.hear(sound.second(noise: -38)) }
+        XCTAssertFalse(rule.isLoud)
+        XCTAssertNotNil(loudAfter(20) { $0.second(noise: -38, pitch: 450, level: -20, on: self.breath) })
+        XCTAssertEqual(rule.sound, .crying)
+    }
+
+    func testKnowsAfterABreakWhatIsUsualButNotWhatWasJustHeard() throws {
+        for _ in 0 ..< 200 { rule.hear(steady(-30)) }
+        rule.forgetRecent()
+        XCTAssertNil(loudAfter(300) { _ in self.steady(-30) })
+        rule = LoudRule()
+        for _ in 0 ..< 200 { rule.hear(steady(-65)) }
+        rule.forgetRecent()
+        // It was switched on meanwhile.
+        XCTAssertLessThanOrEqual(try XCTUnwrap(loudAfter(60) { _ in self.steady(-30) }), 42)
+    }
+
+    /// Only a pitch a baby cries at counts as crying, however clear another one is.
+    func testAClearPitchThatIsTooLowOrTooHighIsNoCry() {
+        for (pitch, cries) in [(100.0, false), (150, false), (200, false), (300, true), (450, true), (700, true), (950, false)] {
+            let tone = (0 ..< 800).map { index -> Float in Float(sin(2 * Double.pi * pitch * Double(index) / 8000)) * 0.3 }
+            XCTAssertEqual(PitchDetector().isCryLike(tone, rate: 8000), cries, "\(pitch) Hz")
+        }
+        var random = SystemRandomNumberGenerator()
+        let hiss = (0 ..< 800).map { _ in Float.random(in: -0.3 ... 0.3, using: &random) }
+        XCTAssertFalse(PitchDetector().isCryLike(hiss, rate: 8000))
     }
 
     func testQuietSoundIsNeverLoud() {
@@ -142,28 +215,51 @@ final class LoudRoomTests: XCTestCase {
 
 final class LoudAlertsTests: XCTestCase {
     /// When it told the parent, looking once a second.
-    private func told(until end: Int, loud: (Int) -> Bool) -> [Int: LoudAlerts.Alert] {
+    private func told(until end: Int, _ sound: (Int) -> LoudRule.Sound?) -> [Int: LoudAlerts.Alert] {
         var alerts = LoudAlerts()
         var told: [Int: LoudAlerts.Alert] = [:]
-        for now in 0 ..< end { told[now] = alerts.look(isLoud: loud(now), now: TimeInterval(now)) }
+        for now in 0 ..< end { told[now] = alerts.look(sound(now), now: TimeInterval(now)) }
         return told
     }
 
-    func testTellsOnceAndOnceMoreAfterFiveMinutesThenNoMore() {
-        XCTAssertEqual(told(until: 7200) { $0 >= 10 }, [10: .loud, 310: .stillLoud])
+    func testNoiseIsToldOnceAndOnceMoreAfterFiveMinutesThenNoMore() {
+        XCTAssertEqual(told(until: 7200) { $0 >= 10 ? .noise : nil }, [10: .loud, 310: .stillLoud])
+    }
+
+    func testCryingThatNeverStopsIsToldAgainEveryHalfHour() {
+        XCTAssertEqual(told(until: 4000) { $0 >= 10 ? .crying : nil }, [10: .loud, 310: .stillLoud, 2110: .stillLoud, 3910: .stillLoud])
     }
 
     func testDoesNotRemindOfWhatIsOver() {
-        XCTAssertEqual(told(until: 3600) { (10 ..< 100).contains($0) }, [10: .loud])
+        XCTAssertEqual(told(until: 3600) { (10 ..< 100).contains($0) ? .crying : nil }, [10: .loud])
     }
 
     func testOnOffCryingIsOneSpell() {
-        XCTAssertEqual(told(until: 3600) { $0 % 200 < 20 }, [0: .loud, 400: .stillLoud])
+        XCTAssertEqual(told(until: 1800) { $0 % 200 < 20 ? .crying : nil }, [0: .loud, 400: .stillLoud])
     }
 
     func testTellsAgainAfterFiveCalmMinutes() {
-        XCTAssertEqual(told(until: 1000) { $0 < 20 || $0 >= 319 }, [0: .loud, 319: .loud, 619: .stillLoud])
-        XCTAssertEqual(told(until: 330) { $0 < 20 || $0 >= 318 }, [0: .loud, 318: .stillLoud])
+        for sound in [LoudRule.Sound.crying, .noise] {
+            XCTAssertEqual(told(until: 1000) { $0 < 20 || $0 >= 319 ? sound : nil }, [0: .loud, 319: .loud, 619: .stillLoud])
+            XCTAssertEqual(told(until: 330) { $0 < 20 || $0 >= 318 ? sound : nil }, [0: .loud, 318: .stillLoud])
+        }
+    }
+
+    func testCryingIsToldWhateverNoiseWasToldBefore() {
+        // Seen in the simulator: 400 s of noise used up both alerts.
+        XCTAssertEqual(told(until: 600) { $0 < 400 ? .noise : $0 >= 420 ? .crying : nil }, [0: .loud, 300: .stillLoud, 420: .loud])
+        // Noise all night, and crying now and then.
+        let night = told(until: 28_800) { $0 % 3600 >= 3000 && $0 % 3600 < 3060 ? .crying : .noise }
+        for hour in 0 ..< 8 { XCTAssertEqual(night[hour * 3600 + 3000], .loud, "hour \(hour)") }
+        XCTAssertEqual(night.count, 10)
+    }
+
+    func testCryingRightAfterAnAlertWaitsAMinuteButIsNotLost() {
+        XCTAssertEqual(told(until: 300) { $0 < 10 ? .noise : .crying }, [0: .loud, 60: .loud])
+    }
+
+    func testCryingThatAlsoCountsAsNoiseIsNotToldTwice() {
+        XCTAssertEqual(told(until: 1700) { $0 % 2 == 0 ? .crying : .noise }, [0: .loud, 300: .stillLoud])
     }
 
     func testWording() {
@@ -177,46 +273,87 @@ final class LoudAlertsTests: XCTestCase {
 final class LoudWatchTests: XCTestCase {
     private let cry = (0 ..< 10).map { SoundMoment(level: $0 < 6 ? -20 : -65, isCryLike: $0 < 6) }
     private let calm = [SoundMoment](repeating: SoundMoment(level: -65, isCryLike: false), count: 10)
+    private let fan = [SoundMoment](repeating: SoundMoment(level: -30, isCryLike: false), count: 10)
     private var watch = LoudWatch()
+    private var now = 0
 
-    override func setUp() { watch = LoudWatch() }
-
-    private func look(_ moments: [SoundMoment], from: Int, to: Int, isHeard: Bool = true) -> [LoudAlerts.Alert] {
-        (from ..< to).compactMap { watch.look(moments, isHeard: isHeard, now: TimeInterval($0)) }
+    override func setUp() {
+        watch = LoudWatch()
+        now = 0
     }
 
-    func testALostRoomIsNeverLoud() {
-        XCTAssertEqual(look(calm, from: 0, to: 20), [])
-        // What WebRTC makes up when nothing arrives can sound like anything.
-        XCTAssertEqual(look(cry, from: 20, to: 600, isHeard: false), [])
-        XCTAssertFalse(watch.isLoud)
+    private static func room(present: Bool = true, lost: Bool = false, call: Bool = false, shown: Bool = false) -> LoudWatch.Room {
+        LoudWatch.Room(isPresent: present, isLost: lost, isInCall: call, isShown: shown)
     }
 
-    func testALoudRoomThatIsLostStopsBeingLoudAtOnce() {
-        XCTAssertEqual(look(calm, from: 0, to: 20) + look(cry, from: 20, to: 40), [.loud])
-        XCTAssertTrue(watch.isLoud)
-        XCTAssertEqual(look([], from: 40, to: 41, isHeard: false), [])
-        XCTAssertFalse(watch.isLoud)
-        // And doesn't remind while it is lost.
-        XCTAssertEqual(look(cry, from: 41, to: 400, isHeard: false), [])
+    /// The next `seconds`, and after how many of them it told what.
+    private func look(_ moments: [SoundMoment], _ seconds: Int, _ room: LoudWatch.Room = room()) -> [Int: LoudAlerts.Alert] {
+        var told: [Int: LoudAlerts.Alert] = [:]
+        for second in 0 ..< seconds {
+            told[second] = watch.look(moments, in: room, now: TimeInterval(now))
+            now += 1
+        }
+        return told
+    }
+
+    /// What WebRTC makes up when nothing arrives can sound like anything.
+    func testARoomThatIsLostOrGoneOrInACallIsNeverLoud() {
+        for room in [Self.room(present: false), Self.room(lost: true), Self.room(call: true)] {
+            setUp()
+            XCTAssertEqual(look(calm, 20), [:])
+            XCTAssertEqual(look(cry, 20).count, 1)
+            XCTAssertTrue(watch.isLoud)
+            XCTAssertEqual(look(cry, 1, room), [:])
+            XCTAssertFalse(watch.isLoud, "at once")
+            XCTAssertEqual(look(cry, 600, room), [:])
+            XCTAssertFalse(watch.isLoud)
+        }
     }
 
     func testGetsToKnowTheRoomAfreshAfterALoss() {
-        XCTAssertEqual(look(calm, from: 0, to: 20) + look(cry, from: 20, to: 25), [])
-        XCTAssertEqual(look([], from: 25, to: 60, isHeard: false), [])
+        XCTAssertEqual(look(calm, 20).count + look(cry, 5).count, 0)
+        XCTAssertEqual(look([], 35, Self.room(lost: true)), [:])
         // The crying from before the loss no longer counts.
-        XCTAssertEqual(look(cry, from: 60, to: 75), [])
-        XCTAssertEqual(look(cry, from: 75, to: 80), [.loud])
+        XCTAssertEqual(look(cry, 15), [:])
+        XCTAssertEqual(look(cry, 5).values.map { $0 }, [.loud])
     }
 
     func testAShortChangeOfConnectionForgetsNothing() {
-        XCTAssertEqual(look(calm, from: 0, to: 20) + look(cry, from: 20, to: 25), [])
-        XCTAssertEqual(look([], from: 25, to: 28, isHeard: false), [])
-        XCTAssertEqual(look(cry, from: 28, to: 30), [.loud])
+        XCTAssertEqual(look(calm, 20).count + look(cry, 5).count, 0)
+        XCTAssertEqual(look([], 3, Self.room(present: false)), [:])
+        XCTAssertEqual(look(cry, 2).count, 1)
+        // Nor what was told.
+        XCTAssertEqual(look([], 5, Self.room(present: false)).count + look(cry, 60).count, 0)
     }
 
-    func testALossDoesNotMakeTheSameSpellNew() {
-        XCTAssertEqual(look(calm, from: 0, to: 20) + look(cry, from: 20, to: 40), [.loud])
-        XCTAssertEqual(look([], from: 40, to: 80, isHeard: false) + look(cry, from: 80, to: 120), [])
+    func testIsToldAgainIfItIsStillLoudAfterALoss() {
+        XCTAssertEqual(look(calm, 20).count + look(cry, 20).count, 1)
+        XCTAssertEqual(look([], 40, Self.room(lost: true)), [:])
+        let told = look(cry, 40)
+        XCTAssertEqual(told.values.map { $0 }, [.loud])
+        XCTAssertLessThanOrEqual(told.keys.first ?? 99, 20)
+    }
+
+    func testAFanIsNotToldAgainAfterALossOrACall() {
+        XCTAssertEqual(look(calm, 90), [:])
+        XCTAssertEqual(look(fan, 200).count, 1)
+        for room in [Self.room(lost: true), Self.room(call: true)] {
+            XCTAssertEqual(look([], 60, room), [:])
+            XCTAssertEqual(look(fan, 300), [:])
+        }
+    }
+
+    func testTheOpenAppUsesUpNoAlert() {
+        XCTAssertEqual(look(calm, 20), [:])
+        XCTAssertEqual(look(cry, 900, Self.room(shown: true)), [:])
+        XCTAssertTrue(watch.isLoud)
+        // The phone is locked while the baby cries.
+        XCTAssertEqual(look(cry, 60), [0: .loud])
+        // The parent looks, which takes the notification down, and locks it again.
+        XCTAssertEqual(look(cry, 5, Self.room(shown: true)), [:])
+        XCTAssertEqual(look(cry, 60), [0: .loud])
+        // And once more, when it is over.
+        XCTAssertEqual(look(calm, 60, Self.room(shown: true)), [:])
+        XCTAssertEqual(look(calm, 60), [:])
     }
 }

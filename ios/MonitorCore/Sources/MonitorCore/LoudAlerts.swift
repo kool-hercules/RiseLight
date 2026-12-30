@@ -1,8 +1,9 @@
 import Foundation
 
-/// When a loud room is worth telling the parent about: once, once more if it is
-/// still loud five minutes later, and then not until it has been calm for five
-/// minutes. One for each room.
+/// When a loud room is worth telling the parent about: once, and once more if it
+/// is still loud five minutes later. Then other noise says nothing until the room has been
+/// calm for five minutes, and crying at most every half hour. Crying counts for
+/// itself: whatever other noise there was, it is told. One for each room.
 public struct LoudAlerts: Equatable {
     public enum Alert: Equatable {
         case loud, stillLoud
@@ -10,25 +11,50 @@ public struct LoudAlerts: Equatable {
 
     static let remindAfter: TimeInterval = 300
     static let calm: TimeInterval = 300
+    /// Crying that never stops, or noise taken for it, mustn't silence the rest of the night.
+    static let cryingAgainAfter: TimeInterval = 1800
+    /// Never two alerts closer than this. The second one waits.
+    static let apart: TimeInterval = 60
 
-    private var toldAt: TimeInterval?
-    private var hasReminded = false
-    private var lastLoud = -TimeInterval.infinity
+    private struct Spell: Equatable {
+        var toldAt: TimeInterval?
+        var times = 0
+        var last = -TimeInterval.infinity
+
+        mutating func goesOn(_ now: TimeInterval) {
+            if now - last >= LoudAlerts.calm { self = Spell() }
+            last = now
+        }
+
+        mutating func told(_ now: TimeInterval) {
+            toldAt = now
+            times += 1
+        }
+    }
+
+    /// Any sound, crying too.
+    private var any = Spell()
+    private var crying = Spell()
 
     public init() {}
 
-    /// Once a second or so. A room that is lost isn't loud: nothing is known of it.
-    public mutating func look(isLoud: Bool, now: TimeInterval) -> Alert? {
-        guard isLoud else { return nil }
-        if now - lastLoud >= Self.calm { self = LoudAlerts() }
-        lastLoud = now
-        guard let toldAt else {
-            self.toldAt = now
-            return .loud
+    /// Once a second or so, with what the room is loud with, if it is.
+    public mutating func look(_ sound: LoudRule.Sound?, now: TimeInterval) -> Alert? {
+        guard let sound else { return nil }
+        any.goesOn(now)
+        if sound == .crying { crying.goesOn(now) }
+        if let toldAt = any.toldAt, now - toldAt < Self.apart { return nil }
+        let spell = sound == .crying ? crying : any
+        if let toldAt = spell.toldAt {
+            switch spell.times {
+            case 1: guard now - toldAt >= Self.remindAfter else { return nil }
+            default: guard sound == .crying, now - toldAt >= Self.cryingAgainAfter else { return nil }
+            }
         }
-        guard !hasReminded, now - toldAt >= Self.remindAfter else { return nil }
-        hasReminded = true
-        return .stillLoud
+        any.told(now)
+        // Also when it is noise that is told now: the crying was told already.
+        if sound == .crying || (crying.toldAt != nil && now - crying.last < Self.calm) { crying.told(now) }
+        return spell.toldAt == nil ? .loud : .stillLoud
     }
 }
 
@@ -36,7 +62,23 @@ public struct LoudAlerts: Equatable {
 /// while the room is heard, so a loss, a reconnect or a call can neither make a
 /// room loud nor be hidden by it.
 public struct LoudWatch: Equatable {
-    /// Not heard for this long, the room has to be got to know afresh.
+    /// What is known of the room this second.
+    public struct Room: Equatable {
+        /// Its real sound arrives, muted here or not.
+        var isPresent: Bool
+        /// The parent was told that its sound is lost, or will be: that comes first.
+        var isLost: Bool
+        /// A call or Siri has the sound.
+        var isInCall: Bool
+        /// The parent has the app in front of them, which shows that the room is loud.
+        var isShown: Bool
+
+        public init(isPresent: Bool, isLost: Bool, isInCall: Bool, isShown: Bool) {
+            (self.isPresent, self.isLost, self.isInCall, self.isShown) = (isPresent, isLost, isInCall, isShown)
+        }
+    }
+
+    /// Not heard for this long, the room's last minute says nothing any more.
     static let forgetAfter: TimeInterval = 10
 
     private var rule = LoudRule()
@@ -47,18 +89,21 @@ public struct LoudWatch: Equatable {
 
     public init() {}
 
-    /// Once a second. `isHeard`: its real sound arrives and plays, muted or not,
-    /// and it isn't counted as lost.
-    public mutating func look(_ moments: [SoundMoment], isHeard: Bool, now: TimeInterval) -> LoudAlerts.Alert? {
-        if let lastHeard, now - lastHeard > Self.forgetAfter { rule = LoudRule() }
-        guard isHeard else {
-            if lastHeard == nil { rule = LoudRule() }
+    /// Once a second.
+    public mutating func look(_ moments: [SoundMoment], in room: Room, now: TimeInterval) -> LoudAlerts.Alert? {
+        if let lastHeard, now - lastHeard > Self.forgetAfter {
+            rule.forgetRecent()
+            self.lastHeard = nil
+        }
+        // Lost or open, what was told of it has been taken down. If it is loud after that, it is told again.
+        if room.isLost || room.isShown { alerts = LoudAlerts() }
+        guard room.isPresent, !room.isLost, !room.isInCall else {
             isLoud = false
             return nil
         }
         lastHeard = now
         rule.hear(moments)
         isLoud = rule.isLoud
-        return alerts.look(isLoud: isLoud, now: now)
+        return room.isShown ? nil : alerts.look(rule.sound, now: now)
     }
 }
