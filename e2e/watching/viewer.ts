@@ -23,7 +23,8 @@ export interface Facts {
 const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, capture: null, gone: false }
+  // As the test wants it from the first moment, also after a reload.
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 

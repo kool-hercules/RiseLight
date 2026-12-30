@@ -84,10 +84,10 @@ describe("a room's alarm on the page", () => {
   })
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
   const room = (place = 0, start = true) => {
-    const [on, lostSince, goneSince, ended] = [ref(start), ref<Date | null>(null), ref<number | null>(null), ref(false)]
+    const [on, lostSince, goneSince, everReal, ended] = [ref(start), ref<Date | null>(null), ref<number | null>(null), ref(true), ref(false)]
     let alarm!: ReturnType<typeof useRoomAlarm>
-    const wrapper = mount(defineComponent({ setup() { alarm = useRoomAlarm({ on, lostSince, goneSince, ended, place }); return () => null } }))
-    return { on, lostSince, goneSince, ended, alarm, wrapper }
+    const wrapper = mount(defineComponent({ setup() { alarm = useRoomAlarm({ on, lostSince, goneSince, everReal, ended, place }); return () => null } }))
+    return { on, lostSince, goneSince, everReal, ended, alarm, wrapper }
   }
   const context = () => web.Context.all.at(-1)!
 
@@ -131,8 +131,43 @@ describe("a room's alarm on the page", () => {
     expect(context()).toMatchObject({ ringing: 1, started: 2 })
   })
 
-  it('never counts from before it was on', async () => {
+  it('counts a loss from its first moment, also when a tap turns it on later', async () => {
     const { on, goneSince } = room(0, false)
+    goneSince.value = Date.now()
+    await vi.advanceTimersByTimeAsync(10_000)
+    on.value = true
+    await vi.advanceTimersByTimeAsync(RING_AFTER_MS - 12_000)
+    expect(context().started).toBe(0)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(context().ringing).toBe(1)
+  })
+
+  it('rings at once when the 2 minutes are already over, but not for a page that was asleep', async () => {
+    const { on, goneSince } = room(0, false)
+    goneSince.value = Date.now()
+    await vi.advanceTimersByTimeAsync(RING_AFTER_MS * 2)
+    on.value = true
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(context().ringing).toBe(1)
+
+    const other = room(1, false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    // The phone was locked for an hour, and is tapped as it wakes: the room gets a moment to be heard.
+    vi.setSystemTime(Date.now() + 3_600_000)
+    other.goneSince.value = Date.now() - 3_600_000
+    await vi.advanceTimersByTimeAsync(1_000)
+    const before = context().started
+    other.on.value = true
+    await vi.advanceTimersByTimeAsync(GRACE_MS - 3_000)
+    expect(other.alarm.ringing.value).toBe(false)
+    expect(context().started).toBe(before)
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(other.alarm.ringing.value).toBe(true)
+  })
+
+  it('never counts from before it was on for a room that was never heard', async () => {
+    const { on, goneSince, everReal } = room(0, false)
+    everReal.value = false
     goneSince.value = Date.now()
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     on.value = true
@@ -247,7 +282,7 @@ describe('where no alarm may ring', () => {
   const lose = async () => {
     const goneSince = ref<number | null>(null)
     let alarm!: ReturnType<typeof useRoomAlarm>
-    mount(defineComponent({ setup() { alarm = useRoomAlarm({ on: ref(true), lostSince: ref(null), goneSince, ended: ref(false), place: 0 }); return () => null } }))
+    mount(defineComponent({ setup() { alarm = useRoomAlarm({ on: ref(true), lostSince: ref(null), goneSince, everReal: ref(true), ended: ref(false), place: 0 }); return () => null } }))
     await vi.advanceTimersByTimeAsync(RING_AFTER_MS)
     goneSince.value = 0
     return { goneSince, alarm }

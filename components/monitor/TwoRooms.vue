@@ -134,6 +134,7 @@ useNurseriesRefresh(() => props.credential)
       :listens-to-none="notListening.length === rooms.length"
       :screen-may-sleep="screenMaySleep"
       :no-ring-for="nativeAudio ? undefined : report.filter((_, place) => alarms[place] === 'waiting').map(room => room.name).join(' or ') || undefined"
+      :tap-first="alarmBlocked"
       :unable="alarms.includes('unable')"
       :rooms="rooms.map(room => ({ id: room.id, name: nameOf(room) }))"
     />

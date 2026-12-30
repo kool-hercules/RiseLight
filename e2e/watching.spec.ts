@@ -171,6 +171,111 @@ for (const viewport of PHONES) {
   }
 }
 
+// A phone's browser that reloads the page at night plays nothing before a tap, and the connection may drop then.
+for (const both of [false, true]) {
+  test.describe(`a loss before the first tap, ${both ? 'both rooms' : 'one room'}`, () => {
+    const RED = /^(No sound|Nothing heard) from Blue room since 10:0[78] PM$/
+    const red = (page: Page) => page.getByText(RED)
+    const tapToListen = (page: Page) => page.getByTestId('tap-to-listen')
+    const stop = (page: Page) => page.getByRole('button', { name: /^Stop .*alarm$/ })
+    const losses = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem('riselight.monitor.soundLosses') ?? '[]') as { kind: string; from: number; until: number | null }[]).filter(({ kind }) => kind === 'lost'))
+    const now = (page: Page) => page.evaluate(() => Date.now())
+    const open = (page: Page) => openWatching(page, { both, ring: 'on', facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
+    /** The states a viewer goes through while it can't get back. */
+    const drop = async (page: Page, seconds: number): Promise<void> => {
+      for (let left = seconds; left > 0; left -= 5) {
+        for (const [state, ms] of [['reconnecting', 2_000], ['connecting', 1_000], ['offline', 2_000]] as const) {
+          await change(page, BLUE, { state, arriving: false })
+          await page.clock.runFor(ms)
+        }
+      }
+    }
+    const back = async (page: Page): Promise<void> => {
+      await change(page, BLUE, { state: 'connected', arriving: true })
+      await page.clock.runFor(3_000)
+    }
+
+    for (const viewport of [PHONES[0]!, PHONES[1]!, PHONES[4]!]) {
+      test(`never tapped: says it at 30 s next to Tap to listen, and promises no ring, ${viewport.width}x${viewport.height}`, async ({ page }) => {
+        await page.setViewportSize(viewport)
+        await open(page)
+        const lostAt = await now(page)
+        await drop(page, 25)
+        await expect(red(page)).toHaveCount(0)
+        await expect(page.getByText(/^No sound from Blue room/)).toHaveCount(0)
+        await drop(page, 10)
+        await seen(page, RED, /^Tap to listen/, /You hear nothing until you tap, and the alarm can’t ring/, 'No ring until you tap this page')
+        await expect(page.getByText(/^Rings after/)).toHaveCount(0)
+        await drop(page, 100)
+        await seen(page, RED, /^Tap to listen/, 'No ring until you tap this page')
+        await expect(stop(page)).toHaveCount(0)
+        expect(await loudness(page)).toBe(0)
+        await back(page)
+        await expect(red(page)).toHaveCount(0)
+        const [loss, ...more] = await losses(page)
+        expect(more).toEqual([])
+        expect(Math.abs(loss!.from - lostAt)).toBeLessThan(1_500)
+        expect(Math.abs(loss!.until! - lostAt - 135_000)).toBeLessThan(3_500)
+      })
+    }
+
+    for (const tapAt of [0, 10, 150]) {
+      test(`${tapAt ? `tapped ${tapAt} s into it` : 'tapped before it'}: rings 2 minutes after the loss`, async ({ page }) => {
+        await page.setViewportSize(PHONES[0]!)
+        await open(page)
+        const tap = async () => {
+          await tapToListen(page).click()
+          await expect(tapToListen(page)).toHaveCount(0)
+        }
+        if (!tapAt) await tap()
+        await page.clock.runFor(3_000)
+        if (tapAt) {
+          await drop(page, tapAt)
+          await tap()
+        }
+        await drop(page, Math.max(0, 35 - tapAt))
+        await seen(page, RED, 'Rings after 2 min, only while this page is open')
+        await drop(page, Math.max(0, 115 - Math.max(35, tapAt)))
+        if (tapAt < 115) await expect(stop(page)).toHaveCount(0)
+        await drop(page, 10)
+        await expect(stop(page)).toHaveCount(1)
+        await expect.poll(() => loudness(page)).toBeGreaterThan(.1)
+        await seen(page, RED)
+        await back(page)
+        await expect(stop(page)).toHaveCount(0)
+        await expect.poll(() => loudness(page)).toBe(0)
+        expect(await losses(page)).toHaveLength(1)
+      })
+    }
+
+    test('never tapped, still connected but the sound stops: the same message, and no ring', async ({ page }) => {
+      await page.setViewportSize(PHONES[0]!)
+      await open(page)
+      await change(page, BLUE, { arriving: false })
+      await page.clock.runFor(35_000)
+      await seen(page, RED, /^Tap to listen/, 'No ring until you tap this page')
+      await page.clock.runFor(100_000)
+      await seen(page, RED, /^Tap to listen/)
+      await expect(stop(page)).toHaveCount(0)
+      expect(await loudness(page)).toBe(0)
+      expect(await losses(page)).toHaveLength(1)
+    })
+
+    test('never received at all: says so after 30 s and after minutes, and promises no ring', async ({ page }) => {
+      await page.setViewportSize(PHONES[0]!)
+      await openWatching(page, { both, ring: 'on', facts: { [BLUE]: { state: 'connecting', arriving: false, picture: 'none' } } })
+      await page.getByTestId('room-name').first().click()
+      await drop(page, 35)
+      await seen(page, /^Nothing heard from Blue room since/, /^No ring for Blue room until its sound comes/)
+      await drop(page, 150)
+      await seen(page, /^Nothing heard from Blue room since/, /^No ring for Blue room until its sound comes/)
+      await expect(live(page)).toHaveCount(both ? 1 : 0)
+      await expect(stop(page)).toHaveCount(0)
+      expect(await losses(page)).toEqual([])
+    })
+  })
+}
+
 test('nothing lies over a picture, one room or two', async ({ page }) => {
   await page.setViewportSize(PHONES[0]!)
   for (const both of [false, true]) {

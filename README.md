@@ -239,6 +239,12 @@ A family can have several nurseries, each with its own device:
   beforehand. Nothing rings unless someone turned on **Ring if the sound stays
   gone for 2 minutes** on that device. It is off by default, and turning it on
   plays the beeps once, so they know that they can hear them.
+- **Before the first tap** a browser plays nothing, so it can't ring, and the page
+  says so. A room that was received is watched all the same, through every retry: its loss
+  shows at 30 seconds, next to **Tap to listen**, and is in the list. A tap during a loss
+  turns the ring on, counted from the moment of the loss. If the 2 minutes are already
+  over, it rings right after the tap. A room that can't be reached at all says
+  **Nothing heard** after 30 seconds.
 - **The ring in a browser** works on the home Wi-Fi and on LiveKit, muted or
   not. On LiveKit it needs the room's sound to have been there once, so a room
   that is off when the page opens doesn't ring. It can ring only while the page
