@@ -1,3 +1,4 @@
+import type { Request } from '@playwright/test'
 import { expect, test, type Page } from './fixtures'
 
 // The page around two rooms: opening, reloading and closing it. No media here,
@@ -47,3 +48,27 @@ test('changes nothing for a family with one nursery', async ({ page }) => {
   await expect(page.getByRole('group', { name: 'Nursery' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^See (both|two) rooms$/ })).toHaveCount(0)
 })
+
+for (const both of [false, true]) {
+  test(`asks again for a room whose request nobody answers, with ${both ? 'two rooms' : 'one room'}`, async ({ page }) => {
+    await watch(page, both ? [maya, leo] : [maya])
+    if (both) await page.getByRole('button', { name: 'See both rooms' }).click()
+    // Held for good, from a page of its own on.
+    const address = page.url()
+    await page.goto('about:blank')
+    const asked: Request[] = []
+    const ended: Request[] = []
+    page.on('requestfailed', request => { if (asked.includes(request)) ended.push(request) })
+    await page.route('**/media-token', route => { asked.push(route.request()) })
+    await page.clock.install()
+    await page.goto(address)
+    const status = both ? room(page, 'Maya').locator('.room-strip__status') : page.locator('.room-strip__status')
+    const rooms = both ? 2 : 1
+    await expect.poll(() => asked.length).toBe(rooms)
+    await expect(status).toHaveText('Connecting')
+    // Past the limit of 15 seconds, and the first wait of one.
+    await page.clock.runFor(17_000)
+    await expect.poll(() => asked.length).toBe(2 * rooms)
+    await expect.poll(() => ended.length).toBe(rooms)
+  })
+}

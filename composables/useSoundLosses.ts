@@ -9,6 +9,23 @@ export const recordSoundLoss = (entry: SoundLoss): void => {
   changes.value++
 }
 
+/** Opening a room takes a few seconds. Longer without its sound belongs in the list. */
+export const UNHEARD_AFTER_MS = 10_000
+
+/** Notes that this page watches a room from now on. Call the result once it is heard, or no longer watched: until then nothing was. */
+export const recordOpened = (room: string, from = Date.now()): (() => void) => {
+  recordSoundLoss({ room, kind: 'opened', from, until: from })
+  let waiting = true
+  const timer = setTimeout(() => recordSoundLoss({ room, kind: 'unheard', from, until: null }), from + UNHEARD_AFTER_MS - Date.now())
+  return () => {
+    if (!waiting) return
+    waiting = false
+    clearTimeout(timer)
+    const until = Date.now()
+    if (until - from >= UNHEARD_AFTER_MS) recordSoundLoss({ room, kind: 'unheard', from, until })
+  }
+}
+
 /** The last day of each of these rooms, newest first. */
 export const useSoundLosses = (rooms: () => readonly { id: string; name: string }[]) => computed(() => {
   void changes.value

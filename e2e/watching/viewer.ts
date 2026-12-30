@@ -65,7 +65,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   const muted = ref(false)
   const boost = ref<ListenBoost>(readListenBoost())
   const state = computed(() => on.value ? facts.value.state : 'disabled')
-  const seen = computed(() => state.value === 'connected' && facts.value.picture !== 'none')
+  const seen = computed(() => (state.value === 'connected' || (on.value && location.search.includes('keeps'))) && facts.value.picture !== 'none')
   // As the real one does for its first track: until a tap, the browser doesn't let it play.
   if (facts.value.blocked) holdListenContext({}, () => undefined)
   let bytes = 0

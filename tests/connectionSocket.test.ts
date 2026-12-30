@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANSWER_LIMIT_MS, CHECK_LIMIT_MS, CLOSE, createConnection, LONGEST_RETRY_MS, PING_MS, type Connection, type Ticket } from '../utils/connection/socket'
+import { createIdentity } from '../utils/direct/grant'
 import { openNurserySignal, openPhoneSignal } from '../utils/direct/signal'
 import { MonitorApiError } from '../utils/monitorApi'
 
@@ -184,6 +185,94 @@ describe('direct streaming over that line', () => {
     FakeSocket.last.hear({ type: 'answer', session: 'b', sdp: 'x', grant: 'y' })
     FakeSocket.last.hear({ type: 'presence', nursery: true })
     expect(heard).toHaveBeenCalledTimes(2)
+  })
+
+  describe('when our server does not answer', () => {
+    let answers: ((path: string, n: number) => number | 'never') = () => 0
+    let asked: string[] = []
+    const ticketsAsked = () => asked.filter(path => path === '/connection-ticket').length
+    beforeEach(async () => {
+      asked = []
+      const { forgetPatienceForTests, getConnectionTicket } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      forgetPatienceForTests()
+      api.ticket.mockImplementation(getConnectionTicket)
+      vi.stubGlobal('fetch', async (path: string) => {
+        asked.push(path)
+        const n = asked.filter(before => before === path).length
+        const seconds = answers(path, n)
+        if (seconds === 'never') return new Promise(() => undefined)
+        await new Promise(resolve => setTimeout(resolve, seconds * 1_000))
+        return { ok: true, status: 200, json: async () => ({ ...good, ticket: `ticket${n}` }) }
+      })
+    })
+
+    it('asks for another ticket after 15 seconds, and a late one opens nothing', async () => {
+      answers = (_path, n) => n === 1 ? 36 : 0
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      await pass(14_900)
+      expect(ticketsAsked()).toBe(1)
+      await pass(1_200)
+      expect(ticketsAsked()).toBe(2)
+      expect(FakeSocket.all.map(socket => socket.protocols[1])).toEqual(['ticket.ticket2'])
+      FakeSocket.last.welcome()
+      await answered(60_000)
+      expect(FakeSocket.all).toHaveLength(1)
+      expect(ticketsAsked()).toBe(2)
+    })
+
+    it.each([17, 25, 40])('gets its line although every answer takes %s seconds', async seconds => {
+      answers = () => seconds
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      await pass((seconds > 30 ? 15 + 1 + 30 + 2 : 15 + 1) * 1_000 + seconds * 1_000 + 100)
+      expect(FakeSocket.all).toHaveLength(1)
+      expect(ticketsAsked()).toBe(seconds > 30 ? 3 : 2)
+    })
+
+    it('gives a nursery 15 seconds every time, whatever its network does', async () => {
+      answers = () => 'never'
+      const { getConnectionTicket } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      for (let n = 1; n <= 4; n++) {
+        const ended = vi.fn()
+        getConnectionTicket({ deviceId: 'one', secret: 's', role: 'monitor' } as never).catch(ended)
+        await pass(5_000)
+        window.dispatchEvent(new Event('online'))
+        await pass(9_900)
+        expect(ended).not.toHaveBeenCalled()
+        await pass(200)
+        expect(ended).toHaveBeenCalledTimes(1)
+        expect(ticketsAsked()).toBe(n)
+      }
+    })
+
+    it('asks less and less often', async () => {
+      answers = () => 'never'
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      await pass(2 * 60 * 60_000)
+      expect(ticketsAsked()).toBeGreaterThan(8)
+      expect(ticketsAsked()).toBeLessThan(20)
+      expect(FakeSocket.all).toHaveLength(0)
+    })
+
+    it('does not hold up the grant that was to come with the ticket', async () => {
+      answers = () => 'never'
+      vi.stubGlobal('RTCPeerConnection', class {
+        static generateCertificate = async () => ({})
+        createDataChannel() {}
+        createOffer = async () => ({ sdp: `a=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}` })
+        close() {}
+      })
+      const now = Date.now()
+      const word = `${btoa(JSON.stringify({ at: now, exp: now + 3_600_000 }))}.x`
+      const ask = vi.fn(async () => ({ grant: word, publicKey: 'k' }))
+      const identity = createIdentity(ask)
+      open = openPhoneSignal(credential, 'maya', identity.with, () => undefined)
+      const first = identity.get().then(() => 'came', () => 'failed')
+      await pass(15_100)
+      expect(await first).toBe('failed')
+      // The next try for a direct connection asks for one by itself.
+      expect((await identity.get()).grant).toBe(word)
+      expect(ask).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('does not send an offer from before access changed', async () => {

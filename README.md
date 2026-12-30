@@ -149,7 +149,7 @@ The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`)
 | An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
 | Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup and settings are looked for again every few seconds, and nothing is saved over them until they are read |
 | A request to join that still waits, no link | The join screen, also if this device's monitor was left on |
-| Night light settings, no link | The light |
+| Night light settings, no link | The light. A phone whose monitor is off asks "What is this device for?", until somebody has chosen the light |
 | **Watch a room** chosen on a phone, no link yet | "Link this phone", where **Use as a night light instead** leads to the light for good |
 | Nothing | The question "What is this device for?" |
 
@@ -268,7 +268,26 @@ A family can have several nurseries, each with its own device:
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
-- **The watching page** has nothing over a picture. Above it stand the room, whether
+- **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
+  times. It stays in its own frame, never zooms the page, and ends when another room
+  is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for
+  as sharp a stream as one room does, but not while the screen is dimmed (`composables/usePictureZoom.ts`).
+- **Save a picture.** The camera button above a picture saves it to this phone, with
+  night view if that is on, and never uploads or records anything. It is always the whole picture: Photos
+  can cut it later, but what a zoom left out could not be had back. On an iPhone's browser
+  it opens the share sheet, for **Save Image**; other browsers download it. Neither tells the
+  page whether it was kept, so only the iPhone app, which may add to Photos and see nothing there,
+  says **Saved**. The Android app doesn't offer it yet (`utils/savePicture.ts`). It needs a live
+  connection and a picture that moves. Where the button would make the picture smaller, as with
+  larger letters, it stands under **•••** instead (`components/monitor/SnapshotButton.vue`).
+- **Dim the screen for the night**, under **•••**, makes the page almost black while it
+  stays open and the sound goes on. Any tap brings it back. A lost sound, **Tap to listen**, **Stop**
+  and a phone that won't keep its screen on stay as bright as ever, and it is never
+  dark while a room is gone. It isn't the same as locking the phone, which stops a web page and its
+  warnings. The iPhone app goes on when locked, and says what a lost sound would do then: ring, notify,
+  or nothing at all (`utils/lockedPhone.ts`), and that a phone call stops the sound. A page can't turn down the backlight, so screens that
+  aren't OLED still glow a little (`components/monitor/DimScreen.vue`).
+- **The watching page** has nothing over a picture but the sign of a zoom and, for a moment, whether a picture was saved. Above it stand the room, whether
   it is live and whether it is heard. Warnings of lost sound, and **Tap to listen**,
   have a place at the top that no sheet covers and nothing scrolls away. What to know
   before the night stays at the foot, a line each: whether this device rings, that a

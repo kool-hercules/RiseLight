@@ -1,4 +1,4 @@
-import { onBeforeUnmount, watch, type Ref } from 'vue'
+import { onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { KeepAwake } from '@capacitor-community/keep-awake'
 
@@ -15,16 +15,21 @@ export const useKeepAwake = (active: Readonly<Ref<boolean>>) => {
   const isNative = typeof window !== 'undefined' && Capacitor.isNativePlatform()
 
   const holder = {}
+  /** The phone has agreed. */
+  const held = ref(false)
 
   const apply = async (keepOn: boolean): Promise<void> => {
     if (!isNative) {
       return
     }
     if (keepOn) holders.add(holder)
-    else holders.delete(holder)
+    // Never asked for here, so not this one's to give back.
+    else if (!holders.delete(holder)) return
+    held.value = false
     try {
       if (keepOn) {
         await KeepAwake.keepAwake()
+        held.value = holders.has(holder)
       } else if (!holders.size) {
         await KeepAwake.allowSleep()
       }
@@ -38,5 +43,5 @@ export const useKeepAwake = (active: Readonly<Ref<boolean>>) => {
   // Always let the device sleep again when the app tears down.
   onBeforeUnmount(() => void apply(false))
 
-  return { supported: isNative }
+  return { supported: isNative, held: readonly(held) }
 }

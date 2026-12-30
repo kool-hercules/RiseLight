@@ -23,6 +23,8 @@ export interface StartFacts {
   linkedAs: 'nursery' | 'parent' | 'unknown' | null
   /** The monitor was switched on in this device's settings. */
   monitorOn: boolean
+  /** They could be read, and say that it is off. */
+  monitorOff: boolean
   /** What somebody chose here, or what linking it said. */
   opensOn: OpensOn | null
   /** A request to join a family waits for its approval. */
@@ -45,7 +47,9 @@ export const startPage = (facts: StartFacts): StartPage => {
   // Its link is gone, but it was a nursery.
   if (facts.monitorOn) return 'light'
   if (facts.opensOn === 'rooms' && facts.phone) return 'link'
-  return facts.opensOn === 'light' || facts.lightUsed ? 'light' : 'ask'
+  if (facts.opensOn === 'light') return 'light'
+  // A phone is rarely a child's light. One whose monitor may have been on stays one.
+  return facts.lightUsed && !(facts.phone && facts.monitorOff) ? 'light' : 'ask'
 }
 
 const OPENS_ON_KEY = 'riselight-opens-on-v1'
@@ -67,6 +71,15 @@ export const readLightUsed = (storage: StorageLike | null): boolean =>
 export const readMonitorOn = (storage: StorageLike | null): boolean => {
   try {
     return JSON.parse(safeGetItem(storage, SETTINGS_STORAGE_KEY) ?? 'null')?.settings?.monitorEnabled === true
+  } catch {
+    return false
+  }
+}
+
+/** Somebody switched it off here, as opposed to nothing readable being stored about it. */
+export const readMonitorOff = (storage: StorageLike | null): boolean => {
+  try {
+    return JSON.parse(safeGetItem(storage, SETTINGS_STORAGE_KEY) ?? 'null')?.settings?.monitorEnabled === false
   } catch {
     return false
   }

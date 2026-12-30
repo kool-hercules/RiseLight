@@ -8,6 +8,7 @@ import {
   RoomEvent,
   Track
 } from 'livekit-client'
+import { inLimit, ROOM_LIMIT_MS } from './inLimit'
 import { parseNurseryNews } from './nurseryNews'
 import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from './nurseryStatus'
 
@@ -128,7 +129,11 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       // leaves it open if it never does. Each retry would add one, until the
       // browser allows no more.
       const { engine } = room
-      await room.connect(options.wsUrl, options.token, { autoSubscribe: !pictureOnly }).catch(cause => {
+      await inLimit(room.connect(options.wsUrl, options.token, { autoSubscribe: !pictureOnly }), ROOM_LIMIT_MS, () => {
+        // It could still get in by itself, next to the room that replaces it.
+        left = true
+        void room.disconnect()
+      }).catch(cause => {
         void engine?.pcManager?.close().catch(() => undefined)
         throw cause
       })

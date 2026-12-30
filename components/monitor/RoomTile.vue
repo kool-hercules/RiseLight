@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { NurseryChoice } from '../../composables/useNurseries'
 import { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { useNativeRoomWatch } from '../../composables/useNativeRoomWatch'
@@ -8,14 +8,17 @@ import { useFamilyRooms } from '../../composables/useFamilyRooms'
 import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
 import { reconnectIPad } from '../../utils/joinInvite'
-import { recordSoundLoss } from '../../composables/useSoundLosses'
+import { recordOpened, recordSoundLoss } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
+import { lockedPhone } from '../../utils/lockedPhone'
+import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
+import SnapshotButton from './SnapshotButton.vue'
 
 // One of two rooms on screen together. It owns everything about its room: the
 // connection, the check that sound arrives and the warning, so nothing that
@@ -58,8 +61,9 @@ const browserWatch = viewer.nativeAudio ? null : useRoomWatch(viewer)
 const roomWatch = browserWatch ?? useNativeRoomWatch(viewer)
 if (browserWatch) {
   const room = props.nursery.id
-  const opened = Date.now()
-  recordSoundLoss({ room, kind: 'opened', from: opened, until: opened })
+  const heardOrClosed = recordOpened(room)
+  watch(browserWatch.everReceived, heardOrClosed, { flush: 'sync' })
+  onBeforeUnmount(heardOrClosed)
   watch(browserWatch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flush: 'sync' })
 }
 
@@ -129,9 +133,11 @@ const sound = computed(() => {
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
 const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
 const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
+const { quiet: ringQuiet } = useLostSoundRing()
+const locked = computed(() => !viewer.nativeAudio ? undefined : stopped.value || gone.value ? 'unsure' : lockedPhone(viewer.nativeStatus.value, ringQuiet.value === null))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, alarm.waitsForTap], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, ringsOnTap: alarm.waitsForTap.value
+watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
@@ -157,6 +163,7 @@ const tapSound = (): void => {
 }
 const { alerts } = useWatchPlaces()
 const { canAdd } = useFamilyRooms()
+const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 </script>
 
 <template>
@@ -173,6 +180,8 @@ const { canAdd } = useFamilyRooms()
       </div>
     </Teleport>
     <RoomStrip :name="name" :status="status.label" :tone="status.tone" :sound="sound" @sound="tapSound">
+      <!-- First, so that only the name gets wider when it leaves, and nothing else moves under a finger. -->
+      <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
       <label v-if="others.length" class="room-tile__pick">
         <span class="room-tile__pick-word" aria-hidden="true">Change</span>
         <svg class="room-tile__pick-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h13l-3.5-3.5M17 13H4l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -187,7 +196,7 @@ const { canAdd } = useFamilyRooms()
       <button class="room-tile__button" @click="emit('dismiss')">OK, show one room</button>
     </div>
     <template v-else>
-      <RoomPicture v-show="viewer.videoAvailable.value" class="room-tile__picture" :viewer="viewer" :name="name" :large="size === 'large'" :filter="pictureFilter" @resize="emit('resize')" />
+      <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="room-tile__picture" :viewer="viewer" :name="name" :large="size === 'large'" :filter="pictureFilter" @resize="emit('resize')" />
       <div v-if="!viewer.videoAvailable.value" class="room-tile__words" role="status">
         <template v-if="noPicture">
           <p class="room-tile__reason-title">{{ noPicture.title }}</p>
