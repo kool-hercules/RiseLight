@@ -124,7 +124,7 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
           <button class="lost-ring__switch" role="switch" data-testid="loud-switch" :aria-checked="loud" @click="setLoud(!loud)">
             <span>Tell me when a room gets loud</span> <strong>{{ loud ? 'On' : 'Off' }}</strong>
           </button>
-          <div v-if="loudUnheard" class="lost-ring__nothing" role="alert" data-testid="loud-unheard">
+          <div v-if="loudUnheard" class="lost-ring__nothing lost-ring__nothing--inside" role="alert" data-testid="loud-unheard">
             <p>{{ loudUnheard }}</p>
             <button v-if="notifications === 'off' || notifications === 'unanswered'" @click="allow">Allow notifications</button>
           </div>
@@ -156,6 +156,8 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
 .lost-ring__line--warning { @apply bg-amber-400 font-semibold text-gray-900; }
 .lost-ring__times { @apply block text-amber-300; }
 .lost-ring__nothing { @apply flex flex-col items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-center text-gray-900; flex: 1 1 15rem; }
+/* In the sheet, only as high as its words. */
+.lost-ring__nothing.lost-ring__nothing--inside { flex: none; }
 .lost-ring__nothing button { @apply min-h-[2.75rem] w-full rounded-full bg-gray-900 px-4 text-sm font-semibold text-white; touch-action: manipulation; }
 .lost-ring__switch { @apply flex min-h-[3rem] w-full shrink-0 items-center justify-between gap-3 rounded-2xl bg-white/15 px-4 py-1.5 text-left; touch-action: manipulation; }
 .lost-ring__switch[aria-checked='true'] { @apply bg-blue-600; }
