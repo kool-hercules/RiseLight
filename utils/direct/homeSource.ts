@@ -35,6 +35,8 @@ export const LONGEST_RETRY_MS = 30 * 60_000
 /** Each try asks our server for a token, which counts towards the site's monthly calls. */
 const LONGEST_LIVEKIT_RETRY_MS = 60_000
 const GOOD_LIVEKIT_MS = 30_000
+/** The waits between those tries start over this often at most, whatever happens to direct or the network. */
+const FRESH_LIVEKIT_WAITS_MS = 10 * 60_000
 /** The iPad says once a second that it sends no picture, so a pause shorter than this means nothing. */
 const PICTURE_STALE_MS = 3_000
 /** Not looked at for this long, the app was asleep: what it missed says nothing about the path. */
@@ -114,6 +116,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   let liveKitAttempt = 0
   let liveKitFailures = 0
   let liveKitAt = 0
+  let freshAt = -Infinity
+  let hastenedAt = -Infinity
   /** LiveKit ended for good and a new connection replaces it; this source goes on. */
   let rejoining = false
   let leaveOtherAt: number | null = null
@@ -210,7 +214,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (moving) return
     trust.failed()
     moving = true
-    liveKitAt = liveKitFailures = 0
+    hastenLiveKit()
     events.switching()
     // The phone may have left the Wi-Fi, and its line to the service with it.
     signal.check?.()
@@ -228,7 +232,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (left || at - hurriedAt < HURRY_EVERY_MS) return
     hurriedAt = at
     signal.check?.()
-    liveKitAt = liveKitFailures = 0
+    hastenLiveKit()
     if (arrival.fresh(at)) return
     // One just begun may be about to work. An older one belongs to the network before.
     if (link && at - linkSince > HURRY_EVERY_MS) closeLink()
@@ -277,6 +281,21 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   const unseen = (): boolean => pictureOnly && document.visibilityState === 'hidden'
 
   // --- LiveKit
+  /**
+   * There is reason to try at once: direct has stopped, or the network may be
+   * back. While tokens keep failing that may come every few seconds, so it cuts
+   * a wait short once a minute at most, and rarely starts the waits over.
+   */
+  const hastenLiveKit = (): void => {
+    if (!liveKitFailures) return
+    const at = now()
+    if (at - freshAt >= FRESH_LIVEKIT_WAITS_MS) {
+      freshAt = at
+      liveKitFailures = 0
+    } else if (at - hastenedAt < LONGEST_LIVEKIT_RETRY_MS) return
+    hastenedAt = at
+    liveKitAt = 0
+  }
   const needLiveKit = (): void => {
     if (left) return
     liveKitWanted = true
@@ -290,6 +309,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     void joinLiveKit()
   }
   const closeLiveKit = (): void => {
+    // Joining only to be lost again must not turn into a stream of new tokens.
+    if (liveKitJoined && now() - liveKitSince >= GOOD_LIVEKIT_MS) liveKitFailures = 0
     liveKitWanted = false
     liveKitAttempt = 0
     liveKitJoined = false
@@ -352,10 +373,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     }
   }
   const liveKitLost = (): void => {
-    // Joining only to be lost again must not turn into a stream of new tokens.
-    if (liveKitJoined && now() - liveKitSince >= GOOD_LIVEKIT_MS) liveKitFailures = 0
-    liveKitFailed()
     closeLiveKit()
+    liveKitFailed()
     if (playing !== 'livekit') {
       liveKitWanted = moving
       return

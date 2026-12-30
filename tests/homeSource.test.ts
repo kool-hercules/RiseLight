@@ -25,7 +25,7 @@ vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false, pictureOnly = false) => {
   const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
-  const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
+  const liveKit = { asked: 0, joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
   const grant = vi.fn()
@@ -38,6 +38,7 @@ const room = (liveKitNow = false, pictureOnly = false) => {
     nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check, open: () => line.open },
     identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, pictureOnly, liveKitNow, playing, closed, off,
     liveKit: async told => {
+      liveKit.asked++
       if (liveKit.fails) throw liveKit.fails
       liveKit.events = told
       return {
@@ -170,6 +171,87 @@ describe('a room that plays directly when it can', () => {
     await pass(700)
     expect(home.events.reconnected).toHaveBeenCalled()
     expect(heard(home.events)).toBe('direct')
+  })
+
+  describe('while no token can be had', () => {
+    const minute = 60_000
+    const down = () => { home.liveKit.fails = new TypeError('down') }
+    const patterns = [[1_500, 1_500], [3_000, 3_000], [6_000, 2_000], [20_000, 3_000], [30_000, 10_000], [90_000, 30_000]] as const
+
+    it.each(patterns)('asks no more often however direct comes and goes: there for %s ms, gone for %s ms', async (on, off) => {
+      home = room()
+      directSound()
+      await pass(2_000)
+      down()
+      await comeAndGo(home, on, off, 20 * minute)
+      // Two runs of growing waits, then once a minute, and once more a minute at worst.
+      expect(home.liveKit.asked).toBeLessThanOrEqual(55)
+      expect(home.events.lost).not.toHaveBeenCalled()
+    }, 60_000)
+
+    it('nor when something hints every few seconds that the network is back', async () => {
+      home = room()
+      const link = directSound()
+      await pass(2_000)
+      down()
+      link.sound = false
+      for (let at = 0; at < 20 * minute; at += 3_000) {
+        window.dispatchEvent(new Event('online'))
+        await pass(3_000)
+      }
+      expect(home.liveKit.asked).toBeLessThanOrEqual(55)
+    }, 60_000)
+
+    it('still asks at once when direct first stops, and soon again when the network returns after a long time', async () => {
+      home = room()
+      const link = directSound()
+      await pass(2_000)
+      down()
+      link.sound = false
+      await pass(700)
+      expect(home.liveKit.asked).toBe(1)
+      await pass(15 * minute)
+      const asked = home.liveKit.asked
+      await pass(5_000)
+      window.dispatchEvent(new Event('online'))
+      await pass(4_000)
+      // At once, and again after one and two seconds: a network often needs a moment.
+      expect(home.liveKit.asked - asked).toBeGreaterThanOrEqual(3)
+      home.liveKit.fails = null
+      await pass(5_000)
+      expect(heard(home.events)).toBe('livekit')
+    }, 60_000)
+
+    it('asks at once again when direct stops hours later, once LiveKit has worked in between', async () => {
+      home = room()
+      let link = directSound()
+      await pass(2_000)
+      down()
+      link.sound = false
+      await pass(3 * minute)
+      home.liveKit.fails = null
+      await pass(2 * minute)
+      expect(heard(home.events)).toBe('livekit')
+      const back = async () => {
+        window.dispatchEvent(new Event('online'))
+        await pass(100)
+        return directSound()
+      }
+      link = await back()
+      await pass(10 * minute)
+      expect(heard(home.events)).toBe('direct')
+      for (const _ of [1, 2]) {
+        const asked = home.liveKit.asked
+        link.sound = false
+        await pass(700)
+        expect(home.liveKit.asked).toBe(asked + 1)
+        await pass(3_000)
+        expect(heard(home.events)).toBe('livekit')
+        link = await back()
+        await pass(5 * minute)
+        expect(heard(home.events)).toBe('direct')
+      }
+    }, 60_000)
   })
 
   it('has LiveKit ready while direct has only just come back, and leaves it once steady', async () => {
