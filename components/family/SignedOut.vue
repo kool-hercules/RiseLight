@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import NoPhoneWorks from './NoPhoneWorks.vue'
 
 // The server refuses this phone: it was removed from its family. Nothing stored
 // here is given up until one of these is tapped.
@@ -18,13 +19,7 @@ const noPhone = ref(false)
       <button class="signed-out__main" @click="emit('leave', '/link/')">Link this phone again</button>
       <button class="signed-out__other" @click="noPhone = true">None of my phones work</button>
     </template>
-    <template v-else>
-      <p class="text-sm">Is another adult’s phone still working? They can tap <b>•••</b>, <b>People and invitations</b>, and invite you.</p>
-      <button class="signed-out__main" @click="emit('leave', '/join/')">I have an invitation</button>
-      <p class="text-sm">If nobody’s phone works, start again. Your old rooms can’t be moved over, so each of their iPads needs setting up again.</p>
-      <button class="signed-out__other" @click="emit('leave', '/link/#first')">Start again</button>
-      <button class="signed-out__other" @click="noPhone = false">Back</button>
-    </template>
+    <NoPhoneWorks v-else @go="next => emit('leave', next)" @back="noPhone = false" />
   </div>
 </template>
 

@@ -14,7 +14,7 @@ import NurseryAdd from './NurseryAdd.vue'
 const props = defineProps<{ credential: DeviceCredential | null }>()
 
 /** To look at a room that has just got its iPad. */
-const emit = defineEmits<{ see: [room: NurseryChoice] }>()
+const emit = defineEmits<{ see: [room: NurseryChoice]; leave: [next: string] }>()
 
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
@@ -174,7 +174,7 @@ useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pol
     </p>
     <p v-else-if="removed" class="text-white/70 text-sm mt-2" role="status">{{ removed.name }} was removed. To use its device again, open Settings &gt; Nurseries on it.</p>
     <p v-if="error" class="text-red-300 text-sm mt-2" role="alert">{{ error }}</p>
-    <NurseryAdd ref="adding" :credential="credential" @see="room => emit('see', room)" />
+    <NurseryAdd ref="adding" :credential="credential" @see="room => emit('see', room)" @leave="next => emit('leave', next)" />
   </section>
 </template>
 

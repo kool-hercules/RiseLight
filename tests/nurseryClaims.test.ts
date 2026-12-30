@@ -354,6 +354,25 @@ describe('a parent\'s phone adding a nursery', () => {
     await press(wrapper, 'Scan an iPad’s code')
     expect(title()).toBe('This phone was signed out')
     expect(wrapper.find('video').exists()).toBe(false)
+    // A single refusal may be a passing fault: nothing to give the family up for.
+    expect(wrapper.text()).toContain('Check again')
+    expect(wrapper.text()).not.toContain('Link this phone again')
+    await pass(6_000)
+    expect(wrapper.text()).not.toContain('Check again')
+    await press(wrapper, 'Link this phone again')
+    expect(wrapper.emitted('leave')).toEqual([['/link/']])
+  })
+
+  it('goes on after a refusal that was a passing fault', async () => {
+    api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'Device authorization failed'))
+    scanned.payload = link
+    wrapper = mount(NurseryAdd, { props: { credential: owner } })
+    await press(wrapper, 'Scan an iPad’s code')
+    api.getNurseries.mockResolvedValue(family(maya, blue))
+    await pass(6_000)
+    expect(wrapper.text()).not.toContain('Link this phone again')
+    await press(wrapper, 'Check again')
+    expect(wrapper.findAll('.add__room')).toHaveLength(3)
   })
 
   it('offers no new room while it does not know the family’s rooms', async () => {

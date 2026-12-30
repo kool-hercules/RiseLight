@@ -7,6 +7,7 @@ import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, M
 import { isMadeUpName } from '../../utils/nurseryNames'
 import { presenceLabel } from '../../utils/nurseryStatus'
 import { readCode } from '../../utils/riseLightCode'
+import SignedOut from '../family/SignedOut.vue'
 
 // An owner's or admin's phone scans the code an iPad shows, and says which room
 // it is in: one whose iPad was lost, swapped or lost its setup, or a new one.
@@ -21,7 +22,7 @@ const props = defineProps<{
   /** The room this was opened for, to list first. */
   room?: string | null
 }>()
-const emit = defineEmits<{ closed: []; see: [room: NurseryChoice] }>()
+const emit = defineEmits<{ closed: []; see: [room: NurseryChoice]; leave: [next: string] }>()
 
 const POLL_MS = 2000
 // How many polls the confirmation's own answer gets: longer than the server
@@ -74,6 +75,9 @@ const PROBLEMS = {
   signedOut: { title: 'This phone was signed out', detail: 'Its access to your family ended, so it can’t watch or add an iPad.', button: 'Check again' }
 } as const
 const problem = ref<keyof typeof PROBLEMS>('unknown')
+/** Refused twice, so not a passing fault: from here only linking it again helps. */
+const isOut = computed(() => step.value === 'problem' && problem.value === 'signedOut' &&
+  Boolean(props.credential) && nurseries.refusal.value?.deviceId === props.credential?.deviceId)
 const fail = (what: keyof typeof PROBLEMS): void => {
   stopScan()
   code.value = null
@@ -409,6 +413,8 @@ defineExpose({ open })
         <p v-else-if="checking" class="add__text" role="status">Opening the camera…</p>
         <button v-else class="add__main" @click="scan">Scan the iPad’s code</button>
       </template>
+
+      <SignedOut v-else-if="isOut" @leave="next => emit('leave', next)" />
 
       <template v-else-if="step === 'problem'">
         <h3 ref="heading" tabindex="-1" class="add__title">{{ PROBLEMS[problem].title }}</h3>

@@ -9,16 +9,18 @@ import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
-import { nurseryNameIn } from '../utils/nurseryNames'
+import { isMadeUpName, nurseryNameIn } from '../utils/nurseryNames'
 import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
 import { addNurseryWanted, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
+import type { DeviceCredential } from '../types/monitor'
 import { readCode } from '../utils/riseLightCode'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
+import NotLinked from '../components/family/NotLinked.vue'
 import SignedOut from '../components/family/SignedOut.vue'
 import { useStartPage } from '../composables/useStartPage'
 import { getBrowserStorage } from '../utils/safeStorage'
@@ -27,6 +29,7 @@ import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composabl
 import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import NameRoom from '../components/monitor/NameRoom.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
 import RoomAlarm from '../components/monitor/RoomAlarm.vue'
@@ -185,8 +188,28 @@ const cancelPairing = (): void => {
 // A link never starts adding an iPad: whoever sent it may not be in the room.
 /** This page was opened from the code an iPad shows, with the phone's own camera or from a message. */
 const openedClaim = ref(false)
-// Says nothing about any family.
-const NOT_LINKED = 'That code adds an iPad to a family, and this phone isn’t linked to one. Scan it with what you already watch on: the RiseLight app, another browser, or another phone.'
+/**
+ * The same code on a phone that is in no family here. One that could also start
+ * a family asks first: somebody who watches a room elsewhere would end up with two.
+ */
+const ipadCode = ref<'ask' | 'notLinked' | null>(null)
+const inApp = Capacitor.isNativePlatform()
+/** A first iPad that still has the name it gave itself. Nothing connects before this is answered, so no warning is behind it. */
+const naming = ref<NurseryChoice | null>(null)
+const NAME_CHECK_MS = 4_000
+const roomToName = async (credential: DeviceCredential): Promise<NurseryChoice | null> => {
+  if (credential.role !== 'owner') return null
+  await Promise.race([nurseries.refreshNow(credential).catch(() => undefined), new Promise(resolve => setTimeout(resolve, NAME_CHECK_MS))])
+  const known = nurseries.list.value
+  const [room, another] = known?.nurseries ?? []
+  return known?.canManage && room && !another && isMadeUpName(room.displayName) ? { id: room.id, displayName: room.displayName } : null
+}
+const enterFirst = async (): Promise<void> => {
+  naming.value = null
+  justLinked.value = true
+  linkedTimer = setTimeout(() => { justLinked.value = false }, LINKED_MS)
+  await viewer.connect()
+}
 
 const credentialRole = computed(() => viewer.credential.value?.role ?? null)
 
@@ -406,7 +429,7 @@ const stopScan = (): void => {
   scanning.value = false
 }
 
-const submitInvite = async (payload: string): Promise<void> => {
+const useCode = async (payload: string): Promise<void> => {
   // A double tap, or the scanner reporting the same QR twice before it stops,
   // must not redeem the invitation twice.
   if (pairing.value) return
@@ -418,20 +441,27 @@ const submitInvite = async (payload: string): Promise<void> => {
     await navigateTo('/join/')
     return
   }
-  const invite = code?.invite
-  if (!invite) {
-    pairingError.value = code ? NOT_LINKED : 'That’s not a RiseLight code.'
+  if (!code) {
+    pairingError.value = 'That’s not a RiseLight code.'
     return
   }
   stopScan()
+  pairingError.value = null
+  const { invite, claim } = code
+  // A bare secret doesn't say which it is, and has only ever been typed to link a phone.
+  ipadCode.value = !invite ? 'notLinked' : claim && claim !== invite ? 'ask' : null
   // It says which nursery it is from: ask before linking, by name.
-  const name = nurseryNameIn(payload)
-  if (name) {
-    invitedBy.value = name
+  if (!invite || code.name || ipadCode.value) {
+    invitedBy.value = code.name
     linkInvite.value = invite
-    pairingError.value = null
     return
   }
+  await pair(invite)
+}
+
+const pair = async (invite: string): Promise<void> => {
+  if (pairing.value) return
+  ipadCode.value = null
   cancelPairing()
   const attempt = pairingAttempt
   pairing.value = true
@@ -454,8 +484,10 @@ const submitInvite = async (payload: string): Promise<void> => {
       getStatus: () => getPairingStatus(response.requestId, secret),
       onApproved: async (credential, stillWanted) => {
         approving.value = true
+        let unnamed: NurseryChoice | null = null
         try {
           await viewer.saveCredential(credential)
+          if (stillWanted()) unnamed = await roomToName(credential)
         } finally {
           approving.value = false
         }
@@ -465,18 +497,17 @@ const submitInvite = async (payload: string): Promise<void> => {
         linkInvite.value = null
         pairing.value = false
         fingerprint.value = null
-        justLinked.value = true
-        linkedTimer = setTimeout(() => { justLinked.value = false }, LINKED_MS)
-        await viewer.connect()
+        if (unnamed) naming.value = unnamed
+        else await enterFirst()
       },
+      // Its code is used up either way.
       onRejected: () => {
-        pairing.value = false
-        pairingError.value = 'The family invitation was rejected.'
+        startOver()
+        pairingError.value = 'The iPad turned this down. To try again, get a new code on it and scan that.'
       },
       onTimeout: () => {
-        pairing.value = false
-        fingerprint.value = null
-        pairingError.value = 'The nursery did not answer in time. Ask for a new invitation and try again.'
+        startOver()
+        pairingError.value = 'Nobody tapped Approve in time. Get a new code on the iPad and scan that.'
       },
       onError: handlePairingError
     })
@@ -496,6 +527,13 @@ const startOver = (): void => {
   pairingError.value = null
   linkInvite.value = null
   invitedBy.value = null
+  ipadCode.value = null
+}
+
+/** From the card for a phone that isn't linked. The code in hand can start the new family. */
+const goOn = async (next: string): Promise<void> => {
+  if (next === '/link/#first' && linkInvite.value) await pair(linkInvite.value)
+  else await navigateTo(next)
 }
 
 const handlePairingError = (cause: unknown): void => {
@@ -517,7 +555,7 @@ const startScan = async (): Promise<void> => {
   try {
     const reader = new BrowserQRCodeReader(undefined, { delayBetweenScanAttempts: 250 })
     scannerControls = await reader.decodeFromVideoDevice(undefined, scanVideo.value, result => {
-      if (result) void submitInvite(result.getText())
+      if (result) void useCode(result.getText())
     })
   } catch (cause) {
     handlePairingError(cause)
@@ -525,6 +563,15 @@ const startScan = async (): Promise<void> => {
   }
 }
 
+/** From a sheet that lies over the page. What went wrong is said where it can be tried again. */
+const leaveFromSheet = async (next: string): Promise<void> => {
+  await leaveFamily(next)
+  if (leaveError.value) {
+    closeAdding()
+    showFamily.value = null
+    confirmingLeave.value = true
+  }
+}
 const leaveFamily = async (next = '/link/'): Promise<void> => {
   stopScan()
   cancelPairing()
@@ -604,9 +651,9 @@ onMounted(async () => {
     dismissLink()
     pairingError.value = null
     openedClaim.value = true
-  } else if (claimed && !invited) pairingError.value = NOT_LINKED
+  } else if (claimed && !pairingError.value) ipadCode.value = linkInvite.value ? 'ask' : 'notLinked'
   // Waiting to be approved into a family: back to that screen.
-  if (!viewer.credential.value && !invited && await usePendingJoin().load()) {
+  if (!viewer.credential.value && !invited && !claimed && await usePendingJoin().load()) {
     await navigateTo('/join/', { replace: true })
     return
   }
@@ -635,44 +682,65 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <template v-else-if="!viewer.credential.value">
-      <div class="monitor-card pairing-card">
-        <h1 class="text-2xl font-semibold mb-2 break-words">{{ linkInvite ? invitedBy ? `Link to ${invitedBy}?` : 'Watch the nursery' : 'Join family monitor' }}</h1>
-        <p class="text-sm text-white/65 mb-5">
-          {{ linkInvite
-            ? invitedBy
-              ? 'Check that this is the name on the nursery screen in front of you. Then approve this device there.'
-              : 'Name this device, then approve it on the nursery screen.'
-            : 'The nursery or family owner must create and approve a one-time invitation.' }}
-        </p>
+    <div v-else-if="naming && viewer.credential.value" class="join-page">
+      <NameRoom :room="naming" :credential="viewer.credential.value" @done="enterFirst" />
+    </div>
 
-        <label class="block text-sm mb-2" for="device-name">Name this device</label>
-        <input id="device-name" v-model="deviceName" maxlength="40" class="monitor-input mb-4" autocomplete="off">
-
-        <button v-if="linkInvite && !pairing" class="control-button w-full" :disabled="pairing" @click="submitInvite(linkInvite)">{{ invitedBy ? `Link to ${invitedBy}` : 'Join' }}</button>
-        <button v-if="linkInvite && invitedBy && !pairing" class="block mx-auto mt-3 min-h-[44px] text-sm text-blue-300" @click="startOver">Not this one</button>
-
-        <template v-if="!linkInvite">
-        <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
-        <button v-if="!scanning" class="control-button w-full" @click="startScan">Scan invitation QR</button>
-        <button v-else class="control-button w-full mt-3" @click="stopScan">Stop scanning</button>
-
-        <details class="mt-5 text-sm text-white/60">
-          <summary>Enter invitation manually</summary>
-          <textarea v-model="inviteText" class="monitor-input mt-3 h-20" aria-label="Invitation code" />
-          <button class="control-button w-full mt-2" :disabled="pairing" @click="submitInvite(inviteText)">Request access</button>
-        </details>
-        <NuxtLink to="/join/" class="block mt-5 text-sm text-blue-300">I have an invitation code</NuxtLink>
-        </template>
-
-        <div v-if="pairing" class="mt-5 rounded-xl bg-white/10 p-4 text-center" role="status">
-          <p class="text-sm text-white/70">{{ invitedBy ? `Approve on ${invitedBy} if it shows this same code:` : 'Confirm this fingerprint on the approving device:' }}</p>
-          <p class="font-mono text-3xl tracking-widest mt-2">{{ fingerprint }}</p>
-          <button v-if="!approving" class="monitor-round-button mt-4" @click="startOver">Cancel</button>
+    <div v-else-if="!viewer.credential.value || approving" class="join-page">
+      <div class="join-card">
+        <div v-if="pairing" class="text-center" role="status" data-testid="pairing">
+          <h1 class="join-title">{{ approving ? 'Approved' : 'Now look at the iPad' }}</h1>
+          <p v-if="approving" class="join-text">One moment…</p>
+          <template v-else>
+            <p v-if="fingerprint" class="join-code">{{ fingerprint }}</p>
+            <p class="join-text">{{ fingerprint ? 'If it shows this number, tap Approve there.' : 'Asking the iPad…' }}</p>
+            <button class="join-secondary" @click="startOver">Stop</button>
+          </template>
         </div>
-        <p v-if="pairingError" class="text-red-300 text-sm mt-4" role="alert">{{ pairingError }}</p>
+
+        <NotLinked v-else-if="ipadCode === 'notLinked'" @go="goOn" @back="linkInvite ? ipadCode = 'ask' : startOver()" />
+
+        <div v-else-if="ipadCode === 'ask' && linkInvite" data-testid="already-watching">
+          <h1 class="join-title">Do you already watch a room with RiseLight?</h1>
+          <p class="join-text">{{ inApp ? 'In a browser on this phone, or on another phone.' : 'In this phone’s RiseLight app, in another browser, or on another phone.' }}</p>
+          <button class="join-primary" @click="ipadCode = 'notLinked'">Yes, I already use it</button>
+          <button class="join-primary join-primary--other" @click="pair(linkInvite)">No, this is our first room</button>
+          <p class="join-text mt-3 mb-0">Choosing No starts a new family. Phones that watch your other rooms won’t see it.</p>
+        </div>
+
+        <template v-else>
+          <h1 class="join-title">{{ linkInvite ? invitedBy ? `Link to ${invitedBy}?` : 'Watch the nursery' : 'Join family monitor' }}</h1>
+          <p class="join-text">
+            {{ linkInvite
+              ? invitedBy
+                ? 'Check that this is the name on the nursery screen in front of you. Then approve this device there.'
+                : 'Name this device, then approve it on the nursery screen.'
+              : 'The nursery or family owner must create and approve a one-time invitation.' }}
+          </p>
+
+          <label class="join-label" for="device-name">Name this device</label>
+          <input id="device-name" v-model="deviceName" maxlength="40" class="join-input mb-4" autocomplete="off">
+
+          <template v-if="linkInvite">
+            <button class="control-button w-full" style="overflow-wrap: anywhere" @click="pair(linkInvite)">{{ invitedBy ? `Link to ${invitedBy}` : 'Join' }}</button>
+            <button v-if="invitedBy" class="join-secondary" @click="startOver">Not this one</button>
+          </template>
+          <template v-else>
+            <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
+            <button v-if="!scanning" class="control-button w-full" @click="startScan">Scan invitation QR</button>
+            <button v-else class="control-button w-full mt-3" @click="stopScan">Stop scanning</button>
+
+            <details class="mt-5 text-sm text-white/60">
+              <summary>Enter invitation manually</summary>
+              <textarea v-model="inviteText" class="monitor-input mt-3 h-20" aria-label="Invitation code" />
+              <button class="control-button w-full mt-2" @click="useCode(inviteText)">Request access</button>
+            </details>
+            <NuxtLink to="/join/" class="join-secondary">I have an invitation code</NuxtLink>
+          </template>
+          <p v-if="pairingError" class="join-error" role="alert">{{ pairingError }}</p>
+        </template>
       </div>
-    </template>
+    </div>
 
     <template v-else>
       <!-- Night view curves (see useNightView): drop the noise floor, then gamma. -->
@@ -826,7 +894,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">Add or reconnect an iPad</h2>
           <button class="min-h-[44px] px-2" @click="closeAdding">Done</button>
         </div>
-        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" />
+        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" @leave="leaveFromSheet" />
       </aside>
 
       <aside v-if="showFamily" class="family-sheet">
@@ -834,7 +902,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
           <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
-        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" />
+        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" />
         <template v-else>
           <FamilyInvites @changed="family.refresh" />
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>

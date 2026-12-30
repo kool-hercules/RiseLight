@@ -54,6 +54,18 @@ test('leaving names the rooms this phone will stop showing', async ({ page }) =>
   expect(await stored(page)).toBe('phone')
 })
 
+test('a phone that was signed out finds the way back where it wanted to scan', async ({ page }) => {
+  await stub(page)
+  await page.route('**/nurseries', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  await page.goto('/monitor/')
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('button', { name: /Scan an iPad’s code/ }).click()
+  const add = page.getByTestId('add-instead')
+  await add.getByRole('button', { name: 'Link this phone again' }).click({ timeout: 15_000 })
+  await expect(page.getByTestId('link-phone')).toBeVisible()
+  expect(await stored(page)).toBeNull()
+})
+
 test('leaving still warns when the names cannot be loaded', async ({ page }) => {
   await stub(page, { names: false })
   await page.goto('/monitor/')
@@ -272,16 +284,8 @@ for (const [kind, link] of [['its code', `/monitor/?claim=${CLAIM}`], ['its code
 test('a phone in no family learns nothing from an iPad’s code but where to scan it', async ({ page }) => {
   await stub(page, { credential: null })
   await page.goto(`/monitor/?claim=${CLAIM}`)
-  await expect(page.getByRole('alert')).toHaveText(/^That code adds an iPad to a family, and this phone isn’t linked to one\./)
+  await expect(page.getByTestId('not-linked')).toContainText('Scan the iPad’s code with what you already watch on')
   expect(page.url()).not.toContain(CLAIM)
-})
-
-test('a phone in no family can still link with a code that is also for iPads', async ({ page }) => {
-  const api = await stub(page, { credential: null })
-  await page.goto(`/monitor/?invite=${INVITE}&claim=${CLAIM}#nursery=Fox+nursery`)
-  await page.getByRole('button', { name: 'Link to Fox nursery' }).click()
-  await expect(page.getByText('482109')).toBeVisible()
-  expect(api.redeemed).toBe(1)
 })
 
 const IPAD = { ...PHONE, deviceId: 'ipad', role: 'monitor', monitorId: 'fox', householdId: 'own', displayName: 'Nursery device' }

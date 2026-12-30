@@ -232,7 +232,13 @@ A family can have several nurseries, each with its own device:
 - **Any code, on any phone.** `utils/riseLightCode.ts` reads every code there
   is, and the scanner says which kind it was shown and what to do. One link may
   carry both kinds of a nursery's code (`?invite=` links the phone, `?claim=`
-  adds the nursery): older phones read the part they know.
+  adds the nursery): older phones read the part they know. On a phone that is
+  in no family, a link with both first asks whether you already watch a room
+  somewhere else, and one that only adds a nursery says where to scan it
+  instead. Neither says anything about a family.
+- **The first room gets a name.** When the first phone is approved and the
+  nursery still has the name it gave itself, the phone asks what to call it
+  before it opens the picture. **Not now** skips that.
 - A nursery device that already has phones paired can't be added until those
   phones are removed on it (Settings > People & invites).
 - **Switch.** With more than one nursery, the monitor shows a tab for each,

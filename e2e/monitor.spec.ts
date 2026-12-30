@@ -44,7 +44,7 @@ test('a pending pairing request can be cancelled to use another invitation', asy
   await expect(page.getByText('AB12')).toBeVisible()
   await expect.poll(() => polls).toBeGreaterThan(0)
 
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Stop' }).click()
   await expect(page.getByText('AB12')).toHaveCount(0)
   const settled = polls
   await page.waitForTimeout(2500)
