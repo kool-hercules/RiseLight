@@ -29,6 +29,8 @@ setInterval(async () => {
     })),
     offersTwo: document.querySelector('.nursery-switcher__two')?.ariaPressed === 'false',
     ring: { Rings: 'true', Ring: 'false' }[text(document, '[data-testid=ring-line]')?.split(' ')[0]] ?? null,
+    alerts: text(document, '[role=dialog]'),
+    loudSwitch: document.querySelector('[data-testid=loud-switch]')?.ariaChecked ?? null,
     nobody: text(document, '[data-testid=alerts-nobody]'),
     text: document.body?.innerText.slice(0, 1200) ?? ''
   })
@@ -37,6 +39,13 @@ setInterval(async () => {
     else if (method === 'ring') {
       document.querySelector('[data-testid=ring-line]')?.click()
       setTimeout(() => { document.querySelector('[data-testid=ring-switch]')?.click(); press('Done') }, 200)
+    }
+    else if (method === 'openAlerts') document.querySelector('[data-testid=ring-line]')?.click()
+    else if (method === 'loudSwitch') document.querySelector('[data-testid=loud-switch]')?.click()
+    else if (method === 'holdWords') {
+      const touch = type => document.querySelector('.detector-test')?.dispatchEvent(new PointerEvent(type))
+      touch('pointerdown')
+      setTimeout(touch, 5500, 'pointerup')
     }
     else if (method === 'forget') localStorage.removeItem('riselight-lost-sound-ring-v1')
     else if (method === 'open') goTo(options)

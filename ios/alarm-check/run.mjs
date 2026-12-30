@@ -144,7 +144,7 @@ const prepareApp = () => {
   const copy = join(mkdtempSync(join(tmpdir(), 'alarm-check-')), 'App.app')
   cleanup.push(() => rmSync(join(copy, '..'), { recursive: true }))
   cpSync(app, copy, { recursive: true })
-  if (['direct-page', 'two-rooms-page', 'ring-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
+  if (['direct-page', 'two-rooms-page', 'ring-page', 'loud-page', 'sound-only', 'held-notifications', 'held-stop', 'held-website-check', 'frames'].includes(check)) {
     if (!process.env.WEB) throw new Error('WEB: a folder made by npm run generate, see CAPACITOR.md')
     rmSync(join(copy, 'public'), { recursive: true })
     cpSync(process.env.WEB, join(copy, 'public'), { recursive: true })
@@ -1387,6 +1387,51 @@ const CHECKS = {
     await ringWithout('refused', 'off')
   },
   // The real page: what it says while nothing would alert the parent, and its switch.
+  // The switch, "Loud now" and the hidden test of Apple's detector, as a parent meets them.
+  async 'loud-page'() {
+    const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
+    const calm = page => page.summary === 'Hearing First room and Second room' && page.rooms.every(room => room.status === 'Live')
+    await shows('both rooms live', calm)
+    command('openAlerts')
+    await shows('the switch is there, and off', page => page.loudSwitch === 'false' && page.alerts.startsWith('Alerts on this phone'), 10_000)
+    command('loudSwitch')
+    await shows('on, and it says that notifications are not allowed yet', page => page.loudSwitch === 'true' && page.alerts.includes('aren’t allowed on this phone yet'), 10_000)
+    screenshot('switch')
+    command('holdWords')
+    await shows('held for 5 s: the test counts answers', page => /App open: \d+ s of sound, [1-9]\d* answers/.test(page.alerts ?? ''), 60_000)
+    screenshot('detector')
+    command('tap', 'Done')
+    await wait(10_000)
+    await nursery[SECOND].call('setCry', true)
+    await shows('the loud room says so, the other stays Live', page => page.rooms[1]?.status === 'Loud now' && page.rooms[0].status === 'Live' && page.rooms.every(room => !room.alert), 20_000)
+    screenshot('loud')
+    expect('and in the open app nothing else does', toldLoud().length === 0)
+    await nursery[SECOND].call('setCry', false)
+    await shows('and it is over', calm, 30_000)
+
+    log('the app is closed and opened again')
+    simctl('terminate', device, BUNDLE)
+    await wait(3000)
+    pages.length = 0
+    launch()
+    await shows('both rooms again', calm)
+    command('openAlerts')
+    await shows('the switch is still on', page => page.loudSwitch === 'true', 10_000)
+    command('tap', 'Done')
+    await wait(15_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(3000)
+    const at = Date.now()
+    await nursery[SECOND].call('setCry', true)
+    await tellsLoud('in the background', at, 3, 15, 'Second room is loud')
+    simctl('launch', device, BUNDLE)
+    await shows('opened: the room says so', page => page.rooms[1]?.status === 'Loud now', 10_000)
+    await wait(1000)
+    expect('and the notification is gone', !notifications()[loudId(SECOND)])
+    command('tap', 'Second room')
+    await shows('and on its own', page => page.rooms.length === 0 && page.text.includes('Loud now'), 30_000)
+    screenshot('one')
+  },
   async 'ring-page'() {
     const nursery = { [FIRST]: await openNursery(FIRST, { video: true }), [SECOND]: await openNursery(SECOND, { video: true }) }
     const heard = page => page.summary === 'Hearing First room and Second room'

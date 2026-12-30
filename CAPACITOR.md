@@ -484,6 +484,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
 | `loud`, `direct-loud` | A loud room on either path: off by default, open, in the background, 3 s of crying, lost while loud (warning and ring on time, nothing about loud left), a nursery |
 | `two-rooms-loud`, `direct-two-rooms-loud` | One room is lost and rings while the other cries for over five minutes |
+| `loud-page` | The real page: the switch, off at first and kept, what it says without notifications, "Loud now" on the right room, the notification once the app is left, and the hidden test. Needs `WEB` |
 | `apple-detector` | That the test of Apple's sound classifier counts. Says nothing about a locked iPhone |
 | `direct` | One room straight from the iPad: LiveKit unused, away from home and back, dead microphone, nothing sent |
 | `direct-calls` | Opening the app five times: what it asks of our server and LiveKit |
@@ -500,7 +501,7 @@ The `direct` checks also run the real connection service, so they need `npm ci` 
 ios/alarm-check/run.mjs ...`. Its measure of LiveKit is who is in the room, asked
 every second.
 
-`two-rooms-page`, `ring-page`, `direct-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
+`two-rooms-page`, `ring-page`, `loud-page`, `direct-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate
