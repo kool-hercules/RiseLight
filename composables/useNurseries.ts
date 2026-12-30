@@ -67,6 +67,7 @@ const heardList = (next: NurseryList): void => {
   answeredAt = Date.now()
   failures = 0
   warned = false
+  refusal.value = null
   stopSlowLook()
   stale.value = false
   if (aging) clearTimeout(aging)
@@ -126,7 +127,7 @@ export const readRemovedNursery = (deviceId: string): { name: string | null } | 
 
 /** How long after a refusal to ask once more: a single one may be a passing fault. */
 export const CONFIRM_REFUSAL_MS = 5_000
-let confirming: ReturnType<typeof setTimeout> | null = null
+let confirming: { timer: ReturnType<typeof setTimeout>; done: Promise<void>; end: () => void } | null = null
 
 // Only the server's own refusal: no network, or a server in trouble, says nothing about access.
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
@@ -168,12 +169,16 @@ const check = async (credential: DeviceCredential, start: <T>(call: () => Promis
 }
 
 const confirmRefusal = (credential: DeviceCredential): void => {
-  confirming ??= setTimeout(() => {
+  if (confirming) return
+  let end = (): void => undefined
+  const done = new Promise<void>(resolve => { end = resolve })
+  const timer = setTimeout(() => {
     confirming = null
     check(credential, call => gate.enter(call), true).catch((cause: unknown) => {
       if (isRefusal(cause)) refusal.value = { deviceId: credential.deviceId }
-    })
+    }).finally(end)
   }, CONFIRM_REFUSAL_MS)
+  confirming = { timer, done, end }
 }
 
 // Everyone who asks while no look may start shares the next one, so each gets
@@ -197,6 +202,19 @@ const refresh = (credential: DeviceCredential | null): Promise<void> => {
 /** For somebody's own tap: waits only for a look already under way, which may be from before it. */
 const refreshNow = async (credential: DeviceCredential | null): Promise<void> => {
   if (credential) await check(credential, call => gate.enter(call, 'tap'))
+}
+
+/** Whether this phone is still let in. A first refusal is checked again before it counts. 'unknown': no answer. 'unsure': refused once, and then no answer. */
+const checkAccess = async (credential: DeviceCredential): Promise<'allowed' | 'refused' | 'unsure' | 'unknown'> => {
+  const isOut = (): boolean => refusal.value?.deviceId === credential.deviceId
+  try {
+    await refreshNow(credential)
+    return 'allowed'
+  } catch (cause) {
+    if (!isRefusal(cause)) return 'unknown'
+  }
+  if (!isOut()) await confirming?.done
+  return isOut() ? 'refused' : stale.value ? 'unsure' : 'allowed'
 }
 
 const rename = async (id: string, displayName: string, credential: DeviceCredential): Promise<void> => {
@@ -226,7 +244,10 @@ const forget = (moved = false): void => {
   stopSlowLook()
   if (aging) clearTimeout(aging)
   aging = null
-  if (confirming) clearTimeout(confirming)
+  if (confirming) {
+    clearTimeout(confirming.timer)
+    confirming.end()
+  }
   confirming = null
   if (moved) return
   try {
@@ -236,7 +257,7 @@ const forget = (moved = false): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, refreshNow, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, refreshNow, checkAccess, rename, remove, forget })
 
 // One timer for every component that shows the list, however many are on screen.
 interface Watcher {

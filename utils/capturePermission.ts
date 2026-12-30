@@ -256,6 +256,21 @@ export const captureHelp = (capture: CapturePermission): string | null => {
   return capture === 'blocked' ? 'If nothing is asked, allow the camera and microphone for this site in the browser, then reload.' : null
 }
 
+/** Where a phone that scans a code allows the camera, after it was refused. */
+const allowCameraWhere = (): string => {
+  if (Capacitor.isNativePlatform()) return 'In the phone’s Settings app, find RiseLight and turn on Camera.'
+  if (isOtherBrowserOnIOS()) return `In the phone’s Settings app, find ${/CriOS/.test(navigator.userAgent) ? 'Chrome' : 'this browser'} and turn on Camera. Then come back and reload this page.`
+  if (hasSafariSteps()) return 'Tap the page button beside the address, then Website Settings if you see it, and set Camera to Allow.'
+  if (isStandalone() && isAppleTouch()) return 'Close RiseLight completely, open it again, and tap Allow when it asks.'
+  if (isWebKit()) return `Open the Safari menu, choose the settings for ${location.hostname}, and set Camera to Allow.`
+  return 'Tap the icon beside the address, then Permissions if you see it, and allow the camera.'
+}
+/** Why the scanner's camera didn't open, and what to do about it. */
+export const scannerProblem = (cause: unknown): string =>
+  ['NotAllowedError', 'SecurityError'].includes(String((cause as { name?: unknown } | null | undefined)?.name))
+    ? `RiseLight isn’t allowed to use the camera. ${allowCameraWhere()} Then scan again.`
+    : 'Could not open the camera. Close other apps that may be using it, then try again.'
+
 /**
  * Why this browser can't be left alone overnight: it asks again whenever the
  * camera has been off for a while, and a parent sees nothing until somebody

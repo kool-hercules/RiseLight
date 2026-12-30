@@ -26,7 +26,7 @@ test('manual pairing rejects short reusable room codes before making a request',
   await page.getByText('Enter invitation manually').click()
   await page.getByLabel('Invitation code').fill('123456')
   await page.getByRole('button', { name: 'Request access' }).click()
-  await expect(page.getByRole('alert')).toContainText('not a RiseLight family invitation')
+  await expect(page.getByRole('alert')).toContainText('not a RiseLight code')
 })
 
 test('a pending pairing request can be cancelled to use another invitation', async ({ page }) => {
@@ -44,7 +44,7 @@ test('a pending pairing request can be cancelled to use another invitation', asy
   await expect(page.getByText('AB12')).toBeVisible()
   await expect.poll(() => polls).toBeGreaterThan(0)
 
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Stop' }).click()
   await expect(page.getByText('AB12')).toHaveCount(0)
   const settled = polls
   await page.waitForTimeout(2500)

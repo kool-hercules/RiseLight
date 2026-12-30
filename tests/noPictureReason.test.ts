@@ -30,7 +30,7 @@ const open = (nursery: Partial<Nursery>) => {
       return () => null
     }
   }))
-  return { wrapper, room, list, title: () => reason.value?.title ?? null }
+  return { wrapper, room, list, title: () => reason.value?.title ?? null, reconnects: () => reason.value?.reconnect ?? null }
 }
 
 it('says that a called iPad is not answering, looks where it is, and goes by that', async () => {
@@ -196,4 +196,15 @@ describe('calling the iPad again', () => {
     await pass(0)
     expect(calls()).toBe(6)
   })
+})
+
+it('offers to reconnect only an iPad that is known to be off', async () => {
+  const { reconnects, title, list } = open({ online: false, lastSeenAt: null })
+  expect(reconnects()).toBe('maya')
+  list.value = { nurseries: [{ id: 'maya', displayName: 'Maya', online: null as never, capture: null as never }] }
+  expect(reconnects()).toBeNull()
+  list.value = { nurseries: [{ id: 'maya', displayName: 'Maya', online: true, capture: 'ready' }] }
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(title()).toBe("Maya hasn't started its camera")
+  expect(reconnects()).toBeNull()
 })

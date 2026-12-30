@@ -12,7 +12,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 import {
-  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, hasSafariSteps, lookAtCheck, PERMISSION_LAPSES_MS, willAsk, type Moment
+  asksAgain, canOpenQuietly, captureClosed, captureHelp, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, forgetCaptureMemoryForTests, hasSafariSteps, lookAtCheck, PERMISSION_LAPSES_MS, scannerProblem, willAsk, type Moment
 } from '../utils/capturePermission'
 import { nurseryStatus } from '../utils/nurseryStatus'
 
@@ -378,5 +378,21 @@ describe('browsers that ask again', () => {
     expect(willAsk(Date.now() + 61_000)).toBe(true)
     browser(CHROME)
     expect(willAsk(Date.now() + 61_000)).toBe(false)
+  })
+
+  it('tells a phone where to allow the camera for the scanner', () => {
+    const refused = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })
+    homeScreen(false)
+    expect(scannerProblem(refused)).toContain('Tap the page button beside the address, then Website Settings if you see it, and set Camera to Allow.')
+    homeScreen(true)
+    expect(scannerProblem(refused)).toContain('Close RiseLight completely')
+    homeScreen(false)
+    browser(CHROME_IPAD)
+    expect(scannerProblem(refused)).toContain('In the phone’s Settings app, find Chrome and turn on Camera.')
+    browser(CHROME)
+    expect(scannerProblem(refused)).toContain('Tap the icon beside the address')
+    native.platform = 'ios'
+    expect(scannerProblem(refused)).toContain('In the phone’s Settings app, find RiseLight and turn on Camera.')
+    expect(scannerProblem(new Error('in use'))).toContain('Could not open the camera.')
   })
 })

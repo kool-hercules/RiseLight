@@ -4,8 +4,10 @@ import type { NurseryChoice } from '../../composables/useNurseries'
 import { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { useNativeRoomWatch } from '../../composables/useNativeRoomWatch'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
+import { useFamilyRooms } from '../../composables/useFamilyRooms'
 import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
+import { reconnectIPad } from '../../utils/joinInvite'
 import { recordOpened, recordSoundLoss } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { lockedPhone } from '../../utils/lockedPhone'
@@ -161,6 +163,7 @@ const tapSound = (): void => {
   if (!viewer.nativeAudio || stopped.value) void enableAudio()
 }
 const { alerts } = useWatchPlaces()
+const { canAdd } = useFamilyRooms()
 const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 </script>
 
@@ -199,6 +202,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
         <template v-if="noPicture">
           <p class="room-tile__reason-title">{{ noPicture.title }}</p>
           <p>{{ noPicture.detail }}</p>
+          <button v-if="noPicture.reconnect && canAdd" class="room-tile__button" :aria-label="`Reconnect the iPad of ${name}`" @click="reconnectIPad(noPicture.reconnect)">Reconnect its iPad</button>
         </template>
       </div>
     </template>

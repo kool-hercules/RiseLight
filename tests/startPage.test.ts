@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryStorage } from './helpers/memoryStorage'
 import { lockStorage } from './helpers/lockStorage'
-import { isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
+import { isPhoneDevice, readLightUsed, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
+import { readStoredSettings } from '../utils/settings'
 
 const nothing: StartFacts = { linkedAs: null, monitorOn: false, monitorOff: true, opensOn: null, joining: false, lightUsed: false, phone: true }
 const every = <K extends keyof StartFacts>(fixed: Pick<StartFacts, K>): StartFacts[] => {
@@ -78,12 +79,12 @@ describe('what is stored', () => {
 })
 
 it('tells a monitor that was switched off from settings that are lost, damaged or older', () => {
-  const stored = (value: string) => readMonitorOff(new MemoryStorage({ 'nightlight-settings': value }))
+  const stored = (value: string) => readStoredSettings(new MemoryStorage({ 'nightlight-settings': value })).monitorOff
   expect(stored(JSON.stringify({ version: 3, settings: { monitorEnabled: false } }))).toBe(true)
   expect(stored(JSON.stringify({ version: 3, settings: { monitorEnabled: true } }))).toBe(false)
   expect(stored('{')).toBe(false)
-  expect(readMonitorOff(new MemoryStorage())).toBe(false)
-  expect(readMonitorOff(null)).toBe(false)
+  expect(readStoredSettings(new MemoryStorage()).monitorOff).toBe(false)
+  expect(readStoredSettings(null).monitorOff).toBe(false)
 })
 
 describe('telling a phone from an iPad', () => {

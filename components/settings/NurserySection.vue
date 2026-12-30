@@ -4,6 +4,7 @@ import type { DeviceCredential, MonitorConnectionState } from '../../types/monit
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
+import { writeNurseryChoice, type NurseryChoice } from '../../composables/useNurseries'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
 import { asksAgain, shouldUseHomeScreen } from '../../utils/capturePermission'
@@ -176,7 +177,8 @@ const checkRemoved = async (): Promise<boolean | null> => {
   return answer
 }
 
-const setUpAgain = async (): Promise<void> => {
+/** `useThis`: and straight on to a code, which a phone still has to scan and confirm. */
+const setUpAgain = async (useThis = false): Promise<void> => {
   if (settingUpAgain.value) return
   settingUpAgain.value = true
   setUpError.value = null
@@ -188,6 +190,10 @@ const setUpAgain = async (): Promise<void> => {
     family.forget()
     removed.value = false
     emit('update-enabled', false)
+    if (useThis) {
+      await nextTick()
+      void reconnect()
+    }
   } catch (cause) {
     if (cause instanceof AlreadyInFamilyError) {
       family.forget()
@@ -201,6 +207,12 @@ const setUpAgain = async (): Promise<void> => {
   } finally {
     settingUpAgain.value = false
   }
+}
+
+// A parent's phone, in the light's settings: its rooms are on their own page.
+const see = (room: NurseryChoice): void => {
+  if (family.credential.value) writeNurseryChoice(family.credential.value.deviceId, room)
+  void navigateTo('/monitor/')
 }
 
 watch(() => props.publisherError, error => { if (error) void checkRemoved() })
@@ -271,11 +283,12 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-again">
-      <p class="text-sm">This device was removed from its family, or another one took its place. Nobody can watch it.</p>
-      <button class="control-button w-full text-sm mt-3" :disabled="settingUpAgain" @click="setUpAgain">
-        {{ settingUpAgain ? 'Checking…' : 'Set up this device again' }}
-      </button>
-      <p class="text-xs text-gray-400 mt-2">It starts as a new nursery with no phones. You can then add it to a family.</p>
+      <p class="font-medium break-words">This browser no longer sends {{ identity.name.value ?? 'its room' }}</p>
+      <p class="text-sm mt-1">Another browser or device took its place, or it was removed. Nobody can watch through this one.</p>
+      <p class="text-sm mt-1">If RiseLight is open in your other browser, close this one.</p>
+      <button class="set-up-primary mt-3" :disabled="settingUpAgain" @click="setUpAgain()">{{ settingUpAgain ? 'Checking…' : 'OK' }}</button>
+      <button class="control-button w-full text-sm mt-3" :disabled="settingUpAgain" @click="setUpAgain(true)">Use this one instead</button>
+      <p class="text-xs text-gray-400 mt-2">It shows a code for an owner’s or admin’s phone to scan.</p>
     </div>
     <p v-if="setUpError" class="text-sm text-red-300 mt-3" role="alert">{{ setUpError }}</p>
 
@@ -319,7 +332,7 @@ onBeforeUnmount(() => {
       <video v-if="previewing" ref="previewVideo" class="w-full aspect-video object-cover rounded-xl bg-black mt-3" autoplay muted playsinline />
     </template>
 
-    <NurseryManager v-if="family.credential.value?.role === 'owner'" :credential="family.credential.value as DeviceCredential" />
+    <NurseryManager v-if="family.credential.value?.role === 'owner'" :credential="family.credential.value as DeviceCredential" @see="see" @leave="navigateTo('/monitor/')" />
 
     <!-- Not on a parent's phone: it is already in a family as a viewer. -->
     <JoinFamily ref="joinFamily" v-if="!removed && (!family.credential.value || family.credential.value.role === 'monitor')" :prepare="prepareCode" />

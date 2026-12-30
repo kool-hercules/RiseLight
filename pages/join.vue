@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useJoinFamily, type JoinProblem } from '../composables/useJoinFamily'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
-import { addNurseryWanted, joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite } from '../utils/joinInvite'
+import { addNurseryWanted, ipadCodeUnused, joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite } from '../utils/joinInvite'
 
 // Where an invited adult lands: from the link in a message (web, or the iOS app
 // through a universal link), or by typing the short code. Nothing is sent, and
@@ -67,6 +67,7 @@ const onHashChange = async (hash: string): Promise<void> => {
 }
 watch(() => router.currentRoute.value.hash, hash => { void onHashChange(hash) })
 
+onBeforeUnmount(() => { ipadCodeUnused.value = false })
 watch(join.step, step => { if (step === 'member') void rooms.load() })
 const addNursery = (): void => {
   addNurseryWanted.value = true
@@ -146,6 +147,7 @@ watch(join.step, async () => {
         <p class="join-text">
           {{ join.request.value.forOwnPhone ? 'This screen moves on by itself.' : 'Let them know you’re waiting. You can close this and come back; it keeps your place.' }}
         </p>
+        <p v-if="ipadCodeUnused" class="join-text" role="status">The iPad’s code hasn’t been used. If you still want to add that iPad once you’re in, scan its code again from RiseLight.</p>
         <p v-if="join.error.value" class="join-text" role="status">{{ join.error.value }}</p>
         <button class="join-secondary" @click="join.giveUp">{{ join.hasAnotherInvite.value ? 'Use the invitation I just opened instead' : 'Stop waiting' }}</button>
       </template>
