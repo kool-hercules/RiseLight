@@ -2,6 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, ref } from 'vue'
+import { LOCKED_WORDS } from '../utils/lockedPhone'
 
 // The monitor page with its real viewers, one per room; only LiveKit, the
 // server and Web Audio are made up.
@@ -758,9 +759,8 @@ describe('two rooms with real viewers', () => {
         ['no answer from iOS', { ...setting, notifications: 'unanswered' }, 'off', silent],
         ['iOS not heard from yet', { ...setting, notifications: undefined }, 'off', silent],
         ['an older build, which always rings', {}, 'off', alerts],
-        ['native sound that stopped', { ...setting, lostSoundRing: true, state: 'stopped', heard: false }, 'on', unsure],
+        ['native sound that stopped', { ...setting, lostSoundRing: true, state: 'stopped' }, 'on', unsure],
         ['native sound that is still reconnecting', { ...setting, lostSoundRing: true, state: 'reconnecting' }, 'on', unsure],
-        ['a call, during which nothing is heard', { ...setting, lostSoundRing: true, heard: false }, 'on', unsure],
         ['a room that is lost', { ...setting, lostSoundRing: true, ...lost }, 'on', unsure]
       ]
       const prepare = (ring: 'on' | 'off') => localStorage.setItem('riselight-lost-sound-ring-v1', ring)
@@ -783,6 +783,29 @@ describe('two rooms with real viewers', () => {
         })
       }
 
+      it('but not through a phone call, which native tells only about two rooms', async () => {
+        prepare('on')
+        const one = await openPage()
+        // Exactly as before the call: one room never gets `heard`.
+        native.emit({ ...native.playing, ...setting, lostSoundRing: true })
+        expect(native.playing).not.toHaveProperty('heard')
+        await press(one, 'More')
+        expect(note(one)).toContain('but a phone call stops them')
+        one.unmount()
+        const both = await openBoth()
+        native.emit(about('maya', { ...setting, lostSoundRing: true }))
+        native.emit(about('leo', { ...setting, lostSoundRing: true, heard: false }))
+        await pass(100)
+        await press(both, 'More')
+        expect(note(both)).toContain(unsure)
+      })
+
+      it('and names the call in every other promise too', () => {
+        for (const locked of ['rings', 'notifies', 'silent'] as const) {
+          for (const words of [LOCKED_WORDS[locked].more, LOCKED_WORDS[locked].sleepy]) expect(words).toContain('a phone call stops')
+        }
+      })
+
       it('and takes it back in the dark once native sound stops', async () => {
         prepare('on')
         keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
@@ -791,7 +814,7 @@ describe('two rooms with real viewers', () => {
         await press(page, 'More')
         await press(page, 'Dim the screen for the night')
         await pass(2_500)
-        expect(page.get('.dim').text()).toContain('The sound and its alerts go on.')
+        expect(page.get('.dim').text()).toContain('The sound and its alerts go on, but a phone call stops them.')
         native.emit({ ...native.playing, ...setting, lostSoundRing: true, state: 'stopped' })
         await pass(100)
         expect(page.get('.dim').text()).toContain('not everything here is being heard')
@@ -951,7 +974,7 @@ describe('two rooms with real viewers', () => {
         await pass(2_500)
       }
       await page.get('button[aria-label="More"]').trigger('click')
-      expect(page.text()).toContain('You can also lock the phone: the sound and its alerts go on.')
+      expect(page.text()).toContain('You can also lock the phone: the sound and its alerts go on, but a phone call stops them.')
       await dim()
       expect(keepAwake.keepAwake).toHaveBeenCalledTimes(1)
       expect(page.get('.dim').text()).toContain('The screen is kept on.')
@@ -962,7 +985,7 @@ describe('two rooms with real viewers', () => {
       keepAwake.keepAwake.mockRejectedValueOnce(new Error('no'))
       await dim()
       const words = page.findAll('.dim').at(-1)!.text()
-      expect(words).toContain('This screen may turn off. The sound and its alerts go on.')
+      expect(words).toContain('This screen may turn off. The sound and its alerts go on, but a phone call stops them.')
       expect(words).not.toContain('kept on')
     })
 

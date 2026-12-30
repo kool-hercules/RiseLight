@@ -370,6 +370,92 @@ for (const [width, height] of [[320, 568], [375, 664], [390, 664], [568, 320], [
   }
 }
 
+for (const [why, away, back] of [
+  ['longer words need its place', { arriving: false }, { arriving: true }],
+  ['there is no picture', { picture: 'none' }, { picture: 'moving' }]
+] as const) {
+  test(`the camera button moves no other button as it leaves and returns, and hands on the keyboard: ${why}`, async ({ page }) => {
+    await page.setViewportSize(PHONES[0]!)
+    await openWatching(page, { both: true, names: ['Blue room', 'Green room', 'Guest room'] })
+    const save = page.getByRole('button', { name: 'Save a picture of Blue room' })
+    const pick = page.locator('.room-tile__pick').first()
+    await expect(save).toBeVisible()
+    // In its own strip: a warning at the top moves the whole page down.
+    const where = () => pick.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect(), strip = element.closest('.room-strip')!.getBoundingClientRect()
+      return { x: x - strip.x, y: y - strip.y, width, height }
+    })
+    const place = await where()
+    // The sound button's own words may be a fraction of a point wider.
+    const same = async () => {
+      const now = await where()
+      for (const side of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(now[side] - place[side]), side).toBeLessThan(1)
+    }
+    await save.focus()
+    await change(page, BLUE, away)
+    // Long enough to be said.
+    await page.clock.runFor(7_000)
+    await expect(save).toBeHidden()
+    await same()
+    // Where it can be found now, and where a key pressed just then does no harm.
+    await expect(page.getByRole('button', { name: 'More' })).toBeFocused()
+    await change(page, BLUE, back)
+    await page.clock.runFor(8_000)
+    await expect(save).toBeVisible()
+    await same()
+  })
+}
+
+test('the camera button hands on the keyboard when its room is removed', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await openWatching(page, { both: true })
+  await page.getByRole('button', { name: 'Save a picture of Blue room' }).focus()
+  await change(page, BLUE, removed)
+  await expect(page.getByText('This room was removed.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'More' })).toBeFocused()
+})
+
+test('the camera button keeps the keyboard while it is only measured again', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await openWatching(page, { both: true, names: ['Blue room', 'Green room', 'Guest room'] })
+  const save = page.getByRole('button', { name: 'Save a picture of Blue room' })
+  await save.focus()
+  await page.setViewportSize({ width: 430, height: 664 })
+  await page.waitForTimeout(300)
+  await expect(save).toBeFocused()
+})
+
+for (const letters of [1, 1.4]) {
+  test(`the rows of ••• stay where they are while it is open, ${letters > 1 ? 'as a camera button gets its place back' : 'as one loses it'}`, async ({ page }) => {
+    await page.setViewportSize(PHONES[0]!)
+    await openWatching(page, { both: true, letters, names: ['Blue room', 'Green room', 'Guest room'] })
+    await page.getByRole('button', { name: 'More' }).click()
+    const rows = page.getByRole('dialog').getByRole('button', { name: /^Save a picture of/ })
+    // Against the first: a warning at the top moves the whole sheet down.
+    const places = () => page.getByRole('dialog').locator('.more__row').evaluateAll(all => all.map(row => [row.textContent, row.getBoundingClientRect().top - all[0]!.getBoundingClientRect().top]))
+    const before = await places()
+    await expect(rows).toHaveCount(letters > 1 ? 2 : 0)
+    if (letters === 1) {
+      await change(page, BLUE, { arriving: false })
+      await page.clock.runFor(7_000)
+      await expect(page.locator('.snapshot').first()).toBeHidden()
+      expect(await places()).toEqual(before)
+      // From the next time on.
+      await page.getByRole('button', { name: 'Done' }).click()
+      await page.getByRole('button', { name: 'More' }).click()
+      await expect(rows).toHaveCount(1)
+      await expect(rows).toBeEnabled()
+      return
+    }
+    await change(page, BLUE, { picture: 'none' })
+    await expect(rows.first()).toBeDisabled()
+    expect(await places()).toEqual(before)
+    await change(page, BLUE, { picture: 'moving' })
+    await expect(rows.first()).toBeEnabled()
+    expect(await places()).toEqual(before)
+  })
+}
+
 test('a zoomed or enlarged picture asks for no more than usual in the dark', async ({ page }) => {
   await page.setViewportSize(PHONES[0]!)
   await start(page, { both: true })

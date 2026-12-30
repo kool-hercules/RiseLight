@@ -244,7 +244,7 @@ A family can have several nurseries, each with its own device:
   and a phone that won't keep its screen on stay as bright as ever, and it is never
   dark while a room is gone. It isn't the same as locking the phone, which stops a web page and its
   warnings. The iPhone app goes on when locked, and says what a lost sound would do then: ring, notify,
-  or nothing at all (`utils/lockedPhone.ts`). A page can't turn down the backlight, so screens that
+  or nothing at all (`utils/lockedPhone.ts`), and that a phone call stops the sound. A page can't turn down the backlight, so screens that
   aren't OLED still glow a little (`components/monitor/DimScreen.vue`).
 - **The watching page** has nothing over a picture but the sign of a zoom and, for a moment, whether a picture was saved. Above it stand the room, whether
   it is live and whether it is heard. Warnings of lost sound, and **Tap to listen**,

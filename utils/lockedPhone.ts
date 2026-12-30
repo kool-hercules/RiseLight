@@ -20,22 +20,26 @@ export const lockedPhone = (status: Readonly<NativeMonitorAudioStatus> | null | 
 /** Several rooms are only as safe as the worst of them. */
 export const worstLocked = (rooms: readonly LockedPhone[]): LockedPhone => ORDER[Math.max(-1, ...rooms.map(room => ORDER.indexOf(room)))] ?? 'unsure'
 
-/** Under the button in •••, on the dark screen, and there once the screen may turn off. */
+/**
+ * A call is always named: about one room, native doesn't say that one has the
+ * sound now (`heard` comes only with several), so the page can't take it back then.
+ * Under the button in •••, on the dark screen, and there once the screen may turn off.
+ */
 export const LOCKED_WORDS: Record<LockedPhone, { more: string; dark: string; sleepy: string }> = {
   rings: {
-    more: 'You can also lock the phone: the sound and its alerts go on.',
+    more: 'You can also lock the phone: the sound and its alerts go on, but a phone call stops them.',
     dark: 'The screen is kept on.',
-    sleepy: 'This screen may turn off. The sound and its alerts go on.'
+    sleepy: 'This screen may turn off. The sound and its alerts go on, but a phone call stops them.'
   },
   notifies: {
-    more: 'You can also lock the phone: the sound goes on. If it is lost you get a notification, which a Focus can hide.',
+    more: 'You can also lock the phone: the sound goes on, but a phone call stops it. If it is lost you get a notification, which a Focus can hide.',
     dark: 'The screen is kept on.',
-    sleepy: 'This screen may turn off. The sound goes on. If it is lost you get a notification, which a Focus can hide.'
+    sleepy: 'This screen may turn off. The sound goes on, but a phone call stops it. If it is lost you get a notification, which a Focus can hide.'
   },
   silent: {
-    more: 'With the phone locked the sound goes on, but nothing would alert you if it is lost.',
+    more: 'With the phone locked the sound goes on, but a phone call stops it, and nothing would alert you if it is lost.',
     dark: 'The screen is kept on. With the phone locked, nothing would alert you if the sound is lost.',
-    sleepy: 'This screen may turn off. The sound goes on, but nothing would alert you if it is lost.'
+    sleepy: 'This screen may turn off. The sound goes on, but a phone call stops it, and nothing would alert you if it is lost.'
   },
   unsure: {
     more: 'Don’t count on a locked phone now: not everything here is being heard.',

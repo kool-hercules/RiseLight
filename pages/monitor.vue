@@ -42,7 +42,7 @@ import { provideWatchPlaces } from '../composables/useWatchPlaces'
 import { useWakeLock } from '../composables/useWakeLock'
 import { useNotchSide } from '../composables/useNotchSide'
 
-const { alerts, sheets, lostSoundOpen, opener, dimmed, snapshots } = provideWatchPlaces()
+const { alerts, sheets, lostSoundOpen, opener, more, dimmed, snapshots } = provideWatchPlaces()
 const viewer = useMonitorViewer()
 const family = useMonitorFamily()
 // Remote invites: the badge on the family button, and the sheet's contents.
@@ -148,6 +148,14 @@ const fingerprint = ref<string | null>(null)
 const approving = ref(false)
 /** ••• and what it opens. */
 const showMore = ref(false)
+/** As it was when ••• was opened: a row that came or went under a finger would make it hit another. */
+const crowded = ref<{ id: symbol; name: string }[]>([])
+watch(showMore, open => { if (open) crowded.value = [...snapshots].filter(([, room]) => !room.fits).map(([id, { name }]) => ({ id, name })) })
+/** Null once the row's room can't be saved, or is another one. */
+const savable = ({ id, name }: { id: symbol; name: string }) => {
+  const room = snapshots.get(id)
+  return room?.fresh && room.name === name ? room : null
+}
 const showFamily = ref<'rooms' | 'people' | null>(null)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
@@ -709,7 +717,7 @@ onBeforeUnmount(() => {
             @switch="room => twoRooms.rooms.value ? seeOne(room) : viewer.switchNursery(room)"
             @two="seeTwo"
           />
-          <button class="watch__more" aria-label="More" aria-haspopup="dialog" @click="showMore = true">
+          <button ref="more" class="watch__more" aria-label="More" aria-haspopup="dialog" @click="showMore = true">
             •••
             <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
           </button>
@@ -769,7 +777,7 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">Picture and sound</h3>
         <button class="more__row" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))"><span>Volume</span> <span>{{ listenBoostLabel }}</span></button>
         <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
-        <button v-for="[id, room] in snapshots" :key="id" class="more__row" :disabled="!room.fresh" @click="room.save(); showMore = false"><span>Save a picture of {{ room.name }}</span></button>
+        <button v-for="(room, at) in crowded" :key="at" class="more__row" :disabled="!savable(room)" @click="savable(room)?.save(); showMore = false"><span>Save a picture of {{ room.name }}</span></button>
         <button class="more__row" :disabled="night.gone" @click="dim"><span>Dim the screen for the night</span></button>
         <p class="more__note">{{ night.gone ? 'Not now: a room here isn’t being monitored, and that has to stay in sight.' : `Almost black, with RiseLight open. ${LOCKED_WORDS[locked].more}` }}</p>
         <template v-if="viewer.nativeAudio">

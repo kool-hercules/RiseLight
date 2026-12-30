@@ -9,7 +9,7 @@ import { canSavePictures } from '../../utils/savePicture'
 // stands under ••• instead.
 const props = defineProps<{ viewer: ReturnType<typeof useMonitorViewer>; name: string }>()
 const emit = defineEmits<{ save: [] }>()
-const { snapshots } = useWatchPlaces()
+const { more, snapshots } = useWatchPlaces()
 const offered = canSavePictures()
 const shown = computed(() => offered && props.viewer.videoAvailable.value)
 /** Never an old picture as if it were of now. While the connection is lost the last one still stands there. */
@@ -59,12 +59,17 @@ watch(button, element => {
   sizes.observe(strip)
 }, { flush: 'post' })
 
+/** The keyboard goes on where the button went. Not to its neighbour, which would mute the room. */
+const passFocus = (): void => { if (button.value && document.activeElement === button.value) more.value?.focus({ preventScroll: true }) }
+watch(() => shown.value && fits.value, there => { if (!there) passFocus() })
+
 const id = Symbol('snapshot')
 watch([shown, fits, fresh, () => props.name], () => {
-  if (shown.value && !fits.value) snapshots.set(id, { name: props.name, fresh: fresh.value, save: () => emit('save') })
+  if (shown.value) snapshots.set(id, { name: props.name, fits: fits.value, fresh: fresh.value, save: () => emit('save') })
   else snapshots.delete(id)
 }, { immediate: true })
 onBeforeUnmount(() => {
+  passFocus()
   stop()
   snapshots.delete(id)
 })

@@ -173,6 +173,8 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
       </div>
     </Teleport>
     <RoomStrip :name="name" :status="status.label" :tone="status.tone" :sound="sound" @sound="tapSound">
+      <!-- First, so that only the name gets wider when it leaves, and nothing else moves under a finger. -->
+      <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
       <label v-if="others.length" class="room-tile__pick">
         <span aria-hidden="true">Change</span>
         <select :aria-label="`Show another room instead of ${name}`" @change="pick">
@@ -180,7 +182,6 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
           <option v-for="room in others" :key="room.id" :value="room.id">{{ room.displayName }}</option>
         </select>
       </label>
-      <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
     </RoomStrip>
     <div v-if="gone" class="room-tile__words" role="alert">
       <p>{{ viewer.error.value }}</p>
