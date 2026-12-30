@@ -25,7 +25,10 @@ const holdUp = async (page: Page, text?: string): Promise<void> => {
 interface Asked { claim: string; displayName?: string; replaceNurseryId?: string }
 const open = async (page: Page, scene: Scene, payload = code(`claim=${CLAIM}#nursery=Fox+nursery`)) => {
   const api = { asked: [] as Asked[], confirmed: 0, status: 'pending', redeem: null as { status: number; error: string } | null, on: false }
-  await page.addInitScript(() => {
+  // WebKit on Linux often never shows a canvas's stream, so there the scanner reads the canvas itself.
+  await page.addInitScript(drawn => {
+    // From before the test takes over the clock: a camera sends pictures all the time.
+    const every = window.setInterval.bind(window)
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => {
       const canvas = document.createElement('canvas')
       canvas.width = canvas.height = 480
@@ -44,10 +47,22 @@ const open = async (page: Page, scene: Scene, payload = code(`claim=${CLAIM}#nur
         draw.restore()
       }
       paint()
-      setInterval(paint, 100)
-      return canvas.captureStream()
+      every(paint, 100)
+      const stream = canvas.captureStream()
+      if (!drawn) return stream
+      const { drawImage } = CanvasRenderingContext2D.prototype
+      const ours = (video: HTMLVideoElement): boolean => video.srcObject === stream
+      CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, picture: CanvasImageSource, ...where: number[]) {
+        const from = picture instanceof HTMLVideoElement && ours(picture) ? canvas : picture
+        return (drawImage as (...all: unknown[]) => void).call(this, from, ...where)
+      } as typeof drawImage
+      for (const [name, value] of Object.entries({ videoWidth: 480, videoHeight: 480, readyState: 4, currentTime: 1, paused: false })) {
+        const own = [HTMLVideoElement.prototype, HTMLMediaElement.prototype].map(kind => Object.getOwnPropertyDescriptor(kind, name)).find(Boolean)!
+        Object.defineProperty(HTMLVideoElement.prototype, name, { ...own, get() { return ours(this as HTMLVideoElement) ? value : own.get!.call(this) as unknown } })
+      }
+      return stream
     } } })
-  })
+  }, test.info().project.name === 'webkit')
   await openWatching(page, scene)
   await page.route('**/nursery-claims**', async route => {
     const request = route.request()
@@ -73,7 +88,11 @@ const until = async (page: Page, text: string | RegExp): Promise<void> => {
   }).toPass({ timeout: 20_000 })
 }
 const panel = (page: Page) => page.locator(PANEL)
-const tap = (page: Page, name: string | RegExp) => panel(page).getByRole('button', { name }).click()
+/** A moment later: Vue ignores a tap in the very millisecond a button appeared, and this clock can stand still. */
+const tap = async (page: Page, name: string | RegExp): Promise<void> => {
+  await page.clock.runFor(20)
+  await panel(page).getByRole('button', { name }).click()
+}
 
 test('a room that is off gets its iPad back, and only the last tap changes anything', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 664 })
