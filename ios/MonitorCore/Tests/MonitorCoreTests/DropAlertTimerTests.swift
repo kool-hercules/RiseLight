@@ -194,6 +194,30 @@ final class ReconnectBackoffTests: XCTestCase {
     }
 }
 
+final class AnswerPatienceTests: XCTestCase {
+    func testWaitsLongerAfterEachThatRanOutAndStartsOverAfterAnAnswer() {
+        var patience = AnswerPatience()
+        XCTAssertEqual(patience.limit, 15)
+        // Two asked together count once.
+        patience.ranOut(after: 15)
+        patience.ranOut(after: 15)
+        XCTAssertEqual(patience.limit, 30)
+        for _ in 0 ..< 3 { patience.ranOut(after: patience.limit) }
+        XCTAssertEqual(patience.limit, 60)
+        patience.answered()
+        XCTAssertEqual(patience.limit, 15)
+    }
+
+    func testReachesAServerThatIsSlowEveryTime() {
+        for (seconds, tries) in [(17.0, 2), (25, 2), (40, 3)] {
+            var patience = AnswerPatience()
+            var asked = 1
+            while patience.limit < seconds { patience.ranOut(after: patience.limit); asked += 1 }
+            XCTAssertEqual(asked, tries)
+        }
+    }
+}
+
 final class MediaTokenResultTests: XCTestCase {
     func testReadsTheTokenAndServerURL() {
         let body = Data(#"{"token":"jwt","wsUrl":"wss://example.livekit.cloud","roomName":"r","role":"owner","purpose":"audio"}"#.utf8)

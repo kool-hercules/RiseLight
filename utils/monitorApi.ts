@@ -1,5 +1,5 @@
 import { directIsOff } from './direct/grant'
-import { inLimit, TOKEN_LIMIT_MS } from './inLimit'
+import { createPatience } from './inLimit'
 import type {
   CreatedFamilyInvite,
   CreateFamilyInvite,
@@ -75,10 +75,17 @@ const request = async <T>(
   return payload as T
 }
 
+// One for each thing asked, as a room is opened anew for every try.
+const patience = new Map<string, ReturnType<typeof createPatience>>()
+export const forgetPatienceForTests = (): void => patience.clear()
+
 /** For what a device needs before it can connect: without an answer in time it is ended, and fails. */
-const requestInTime = <T>(path: string, options: RequestInit, credential: DeviceCredential): Promise<T> => {
+const requestInTime = <T>(path: string, options: RequestInit, credential: DeviceCredential, nurseryId = ''): Promise<T> => {
+  const key = `${path} ${credential.deviceId} ${nurseryId}`
+  const inTime = patience.get(key) ?? createPatience()
+  patience.set(key, inTime)
   const asking = new AbortController()
-  return inLimit(request<T>(path, { ...options, signal: asking.signal }, credential), TOKEN_LIMIT_MS, () => asking.abort())
+  return inTime(request<T>(path, { ...options, signal: asking.signal }, credential), () => asking.abort())
 }
 
 export const bootstrapMonitor = (displayName: string): Promise<MonitorBootstrapResponse> => request('/monitor-bootstrap', {
@@ -184,7 +191,7 @@ export const getMediaToken = (
   signal?: AbortSignal
 ): Promise<MediaTokenResponse> => {
   const options = { method: 'POST', body: JSON.stringify({ purpose, nurseryId }) }
-  return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential)
+  return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential, nurseryId)
 }
 
 /**
@@ -202,7 +209,7 @@ export const getConnectionTicket = (
   credential: DeviceCredential, nurseryId?: string, fingerprint?: string
 ): Promise<ConnectionTicket> => requestInTime('/connection-ticket', {
   method: 'POST', body: JSON.stringify({ ...(nurseryId && { nurseryId, purpose: 'video' }), fingerprint })
-}, credential)
+}, credential, nurseryId)
 
 /** Has our server send this iPad word through the connection service, as it would to call it back. */
 export const checkConnection = (pass: string): Promise<{ reached: boolean }> =>
@@ -214,7 +221,7 @@ export const getDirectGrant = async (
 ): Promise<{ grant: string; publicKey: string }> => {
   const answer = await requestInTime<{ enabled: false } | { enabled: true; grant: string; publicKey: string }>('/direct-grant', {
     method: 'POST', body: JSON.stringify({ fingerprint, nurseryId })
-  }, credential)
+  }, credential, nurseryId)
   if (!answer.enabled) throw directIsOff()
   return answer
 }

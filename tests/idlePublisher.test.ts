@@ -62,7 +62,7 @@ vi.mock('../utils/direct/nursery', () => ({
 }))
 
 import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
-import { ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
+import { ANSWER_LIMITS_MS, ROOM_LIMIT_MS } from '../utils/inLimit'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
 import { nurseryStatus } from '../utils/nurseryStatus'
@@ -254,7 +254,7 @@ describe('an iPad nobody watches', () => {
     let answerLate!: (media: object) => void
     api.getMediaToken.mockImplementationOnce(() => new Promise(resolve => { answerLate = resolve }))
     Service.last.tell({ type: 'wake', wakeId: 'w' })
-    await pass(TOKEN_LIMIT_MS + 100)
+    await pass(ANSWER_LIMITS_MS[0] + 100)
     expect(light()).toBe('Reconnecting…')
     expect(api.getMediaToken.mock.calls.at(-1)![3].aborted).toBe(true)
     await pass(2_000)
@@ -269,6 +269,16 @@ describe('an iPad nobody watches', () => {
     expect(publisher.state.value).toBe('connected')
   })
 
+  it.each([17, 25, 40])('gets back although every answer takes %s seconds, into one room', async seconds => {
+    const { publisher } = await sleeping()
+    const rooms = liveKit.FakeRoom.all.length
+    api.getMediaToken.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, idle: true }), seconds * 1_000)))
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(((seconds > 30 ? 15 + 30 + 6 : 15 + 3) + seconds) * 1_000)
+    expect(publisher.state.value).toBe('connected')
+    expect(liveKit.FakeRoom.all).toHaveLength(rooms + 1)
+  })
+
   it('gets back although no request is answered for a while', async () => {
     const { publisher } = await sleeping()
     api.getMediaToken.mockImplementation(() => new Promise(() => undefined))
@@ -276,7 +286,7 @@ describe('an iPad nobody watches', () => {
     await pass(5 * 60_000)
     expect(publisher.state.value).not.toBe('connected')
     api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, idle: true })
-    await pass(TOKEN_LIMIT_MS + 31_000)
+    await pass(ANSWER_LIMITS_MS[2] + 31_000)
     expect(publisher.state.value).toBe('connected')
   })
 

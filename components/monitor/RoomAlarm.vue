@@ -30,8 +30,6 @@ const doing = computed(() => ({ switching: 'Switching to the other connection', 
 
 // The last day's gaps with their times: a night can be read in the morning.
 const room = props.viewer.nurseryId.value ?? ''
-const opened = Date.now()
-recordSoundLoss({ room, kind: 'opened', from: opened, until: opened })
 whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flush: 'sync' })
 </script>
 

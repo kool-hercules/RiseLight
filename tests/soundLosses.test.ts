@@ -25,3 +25,14 @@ it('starts over from a list it can\'t read, and never grows without end', () => 
   for (let i = 0; i < 300; i++) noteSoundLoss({ room: 'a', kind: 'lost', from: now + i, until: now + i }, now)
   expect(soundLosses('a', now)).toHaveLength(200)
 })
+
+it('never pushes out a loss for the lines of a page that was opened', () => {
+  noteSoundLoss({ room: 'a', kind: 'lost', from: now, until: now + 1 }, now)
+  for (let i = 1; i <= 500; i++) noteSoundLoss({ room: 'b', kind: 'opened', from: now + i, until: now + i }, now)
+  expect(soundLosses('a', now)).toHaveLength(1)
+  expect(soundLosses('b', now)).toHaveLength(199)
+  expect(soundLosses('b', now).at(-1)!.from).toBe(now + 500)
+  for (let i = 1; i < 200; i++) noteSoundLoss({ room: 'a', kind: 'lost', from: now + i, until: now + i }, now)
+  noteSoundLoss({ room: 'b', kind: 'opened', from: now + 600, until: now + 600 }, now)
+  expect(soundLosses('a', now)).toHaveLength(200)
+})

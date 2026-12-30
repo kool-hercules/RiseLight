@@ -174,7 +174,8 @@ describe('a room that plays directly when it can', () => {
   })
 
   it('asks for LiveKit again when its token does not come, stays Switching, and joins once', async () => {
-    const { getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+    const { forgetPatienceForTests, getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+    forgetPatienceForTests()
     let asked = 0
     vi.stubGlobal('fetch', async () => {
       const seconds = [Infinity, 36][asked++] ?? 0
@@ -193,7 +194,7 @@ describe('a room that plays directly when it can', () => {
     expect(asked).toBe(2)
     expect(home.events.switching).toHaveBeenCalledTimes(1)
     expect(home.events.reconnected).not.toHaveBeenCalled()
-    await pass(19_000)
+    await pass(33_000)
     expect(asked).toBe(3)
     expect(heard(home.events)).toBe('livekit')
     expect(home.events.lost).not.toHaveBeenCalled()

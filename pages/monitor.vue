@@ -32,6 +32,7 @@ import TwoRooms from '../components/monitor/TwoRooms.vue'
 import WatchNotices from '../components/monitor/WatchNotices.vue'
 import WatchSheet from '../components/monitor/WatchSheet.vue'
 import { useNurseries, type NurseryChoice } from '../composables/useNurseries'
+import { recordSoundLoss } from '../composables/useSoundLosses'
 import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import type { Heard } from '../composables/useRoomWatch'
 import { useKeepAwake } from '../composables/useKeepAwake'
@@ -100,6 +101,17 @@ watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBl
   if (state === 'disabled') { alarmOn.value = heardBefore.value = false; lastHeard.value = 'none' }
   else if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!blocked || muted)))) alarmOn.value = true
 })
+// For the list of lost sounds: from when this page has watched this room. Once,
+// however often it connects again. Two rooms note their own (RoomTile).
+let noted: string | null = null
+watch([viewer.nurseryId, viewer.state], ([room, state]) => {
+  if (viewer.nativeAudio) return
+  if (state === 'disabled' || state === 'error') { noted = null; return }
+  if (!room || room === noted) return
+  noted = room
+  const now = Date.now()
+  recordSoundLoss({ room, kind: 'opened', from: now, until: now })
+}, { immediate: true })
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
 // watches one room, has none.
 const nurseries = useNurseries()

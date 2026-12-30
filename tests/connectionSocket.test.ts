@@ -193,7 +193,8 @@ describe('direct streaming over that line', () => {
     const ticketsAsked = () => asked.filter(path => path === '/connection-ticket').length
     beforeEach(async () => {
       asked = []
-      const { getConnectionTicket } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      const { forgetPatienceForTests, getConnectionTicket } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      forgetPatienceForTests()
       api.ticket.mockImplementation(getConnectionTicket)
       vi.stubGlobal('fetch', async (path: string) => {
         asked.push(path)
@@ -217,6 +218,14 @@ describe('direct streaming over that line', () => {
       await answered(60_000)
       expect(FakeSocket.all).toHaveLength(1)
       expect(ticketsAsked()).toBe(2)
+    })
+
+    it.each([17, 25, 40])('gets its line although every answer takes %s seconds', async seconds => {
+      answers = () => seconds
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      await pass((seconds > 30 ? 15 + 1 + 30 + 2 : 15 + 1) * 1_000 + seconds * 1_000 + 100)
+      expect(FakeSocket.all).toHaveLength(1)
+      expect(ticketsAsked()).toBe(seconds > 30 ? 3 : 2)
     })
 
     it('asks less and less often', async () => {

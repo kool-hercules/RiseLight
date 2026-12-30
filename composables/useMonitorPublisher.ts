@@ -3,7 +3,7 @@ import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createIdleRest } from '../utils/connection/idleRest'
-import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
+import { createPatience, inLimit, ROOM_LIMIT_MS } from '../utils/inLimit'
 import { checkConnection, getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
@@ -801,6 +801,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     await stopPublishing()
   }
 
+  const tokenInTime = createPatience()
   const connect = async (): Promise<void> => {
     const attempt = ++connectAttempt
     // Re-checked after every await: the monitor can be switched off, or the
@@ -839,7 +840,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const { DisconnectReason, Room, RoomEvent } = await liveKit()
       if (!current()) return abandon()
       const asking = new AbortController()
-      const media = await inLimit(getMediaToken(credential, 'video', undefined, asking.signal), TOKEN_LIMIT_MS, () => asking.abort())
+      const media = await tokenInTime(getMediaToken(credential, 'video', undefined, asking.signal), () => asking.abort())
       if (!current()) return abandon()
       direct = media.direct === true
       const idle = media.idle === true

@@ -119,6 +119,7 @@ import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
 import { NURSERY_CHOICE_STORAGE_KEY, useNurseries } from '../composables/useNurseries'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { MonitorApiError } from '../utils/monitorApi'
+import { noteSoundLoss, soundLosses } from '../utils/soundLosses'
 import { formatClockTime } from '../utils/time'
 import { CAPTURE_TOPIC, encodeCapture, type CaptureReport } from '../utils/nurseryStatus'
 
@@ -976,11 +977,12 @@ describe('two rooms with real viewers', () => {
     interface Ask { room: string; at: number; ended: number | null }
     let asks: Ask[] = []
     /** When the nth request for a room is answered: seconds from then, 'never', or a refusal at once. */
-    let answers: (room: string, n: number) => number | 'never' | 'refused' = () => 0
+    let answers: (room: string, n: number) => number | 'never' | 'refused' | 'failing' = () => 0
     const answer = (body: object, status = 200) => ({ ok: status < 400, status, json: async () => body })
     beforeEach(async () => {
       asks = []
-      const { getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      const { forgetPatienceForTests, getMediaToken } = await vi.importActual<typeof import('../utils/monitorApi')>('../utils/monitorApi')
+      forgetPatienceForTests()
       api.token.mockImplementation(getMediaToken)
       // Ending a request doesn't keep its answer from coming here, which is the worst case.
       vi.stubGlobal('fetch', async (_path: string, options: RequestInit) => {
@@ -991,6 +993,7 @@ describe('two rooms with real viewers', () => {
         const n = of(nurseryId).length
         const when = answers(nurseryId, n)
         if (when === 'never') return new Promise(() => undefined)
+        if (when === 'failing') return answer({ error: 'down' }, 503)
         if (when === 'refused') return answer({ error: 'no' }, 401)
         if (when) await new Promise(resolve => setTimeout(resolve, when * SECOND))
         return answer({ token: nurseryId, wsUrl: 'wss://test', nursery: nurseryId === 'leo' ? leo : maya, nurseryCount: 2 })
@@ -1045,6 +1048,41 @@ describe('two rooms with real viewers', () => {
       expect(says(page, 'Maya', both)).not.toMatch(/connecting/i)
     })
 
+    it.each([17, 25, 40].flatMap(seconds => views.map(([view, both]) => ({ seconds, view, both }))))(
+      'gets in although every answer takes $seconds seconds, with $view, and starts from 15 again after that', async ({ seconds, both }) => {
+        const wanted = both ? ['maya', 'leo'] : ['maya']
+        const tries = seconds > 30 ? 3 : 2
+        answers = () => seconds
+        const page = await start(both)
+        await pass((tries === 3 ? 15 + 1 + 30 + 2 + seconds : 15 + 1 + seconds) * SECOND + 500)
+        expect(rooms().map(room => room.token).sort()).toEqual([...wanted].sort())
+        for (const room of wanted) expect(of(room)).toHaveLength(tries)
+        expect(says(page, 'Maya', both)).not.toMatch(/connecting/i)
+        await pass(120 * SECOND)
+        expect(liveKit.FakeRoom.all).toHaveLength(wanted.length)
+        answers = () => 'never'
+        roomOf('maya').emit('disconnected', 5)
+        await pass(20 * SECOND)
+        const next = of('maya')[tries]!
+        expect(Math.round((next.ended! - next.at) / SECOND)).toBe(15)
+      })
+
+    it.each(views.flatMap(([view, both]) => [{ view, both, how: 'unanswered' }, { view, both, how: 'failing' }]))(
+      'adds one line to the list of lost sounds for the opened page, however long requests stay $how, with $view', async ({ both, how }) => {
+        noteSoundLoss({ room: 'maya', kind: 'lost', from: Date.now() - 60_000, until: Date.now() - 50_000 })
+        answers = () => how === 'failing' ? 'failing' : 'never'
+        const before = soundLosses('maya').length
+        const page = await start(both)
+        await pass(3 * 3_600 * SECOND)
+        const opened = soundLosses('maya').filter(({ kind }) => kind === 'opened')
+        // Two rooms: once more for the page that chose them, in each way it showed the room.
+        expect(opened).toHaveLength(both ? 3 : 1)
+        expect(soundLosses('maya').filter(({ kind }) => kind === 'lost')).toHaveLength(before)
+        page.unmount()
+        await start(false)
+        expect(soundLosses('maya').filter(({ kind }) => kind === 'opened')).toHaveLength(opened.length + 1)
+      })
+
     it('leaves the other room alone', async () => {
       answers = room => room === 'leo' ? 'never' : 0
       const page = await start(true)
@@ -1060,21 +1098,23 @@ describe('two rooms with real viewers', () => {
       expect(of('maya')).toHaveLength(1)
     })
 
-    it.each(views)('is asked less and less often, one at a time, for as long as it takes, with %s', async (_, both) => {
+    it.each(views)('is asked again one at a time, with waits of up to 30 seconds, for as long as it takes, with %s', async (_, both) => {
       const wanted = both ? ['maya', 'leo'] : ['maya']
       answers = () => 'never'
       const page = await start(both)
       await pass(3_600 * SECOND)
       for (const room of wanted) {
-        const [mine, gaps] = [of(room), of(room).slice(1).map((ask, index) => Math.round((ask.at - of(room)[index]!.ended!) / SECOND))]
+        const mine = of(room)
+        const gaps = mine.slice(1).map((ask, index) => Math.round((ask.at - mine[index]!.ended!) / SECOND))
         // Never two at once, and the usual waits between them.
         expect(gaps.slice(0, 7)).toEqual([1, 2, 4, 8, 16, 30, 30])
-        expect(mine.length).toBeLessThanOrEqual(85)
-        expect(mine.length).toBeGreaterThanOrEqual(75)
+        expect(mine.slice(0, 5).map(ask => Math.round((ask.ended! - ask.at) / SECOND))).toEqual([15, 30, 60, 60, 60])
+        expect(mine.length).toBeLessThanOrEqual(45)
+        expect(mine.length).toBeGreaterThanOrEqual(40)
       }
       expect(liveKit.FakeRoom.all).toHaveLength(0)
       answers = () => 0
-      await pass(46 * SECOND)
+      await pass(91 * SECOND)
       expect(rooms().map(room => room.token).sort()).toEqual([...wanted].sort())
       expect(says(page, 'Maya', both)).not.toMatch(/connecting/i)
     })

@@ -72,9 +72,15 @@ struct MonitorAccount: Equatable {
     let deviceId: String
     let secret: String
 
-    /// A POST to our server, as this phone.
-    private func answer(to path: String, body: Data) async throws -> (body: Data, status: Int) {
-        var request = URLRequest(url: apiBase.appendingPathComponent(path), timeoutInterval: 15)
+    /// For each thing asked, by phone and nursery. Kept here, as each try to connect starts over.
+    @MainActor private static var patience: [String: AnswerPatience] = [:]
+
+    /// A POST to our server, as this phone. `about`: the nursery it is for.
+    @MainActor
+    private func answer(to path: String, about nurseryId: String?, body: Data) async throws -> (body: Data, status: Int) {
+        let question = "\(path) \(deviceId) \(nurseryId ?? "")"
+        let limit = Self.patience[question, default: AnswerPatience()].limit
+        var request = URLRequest(url: apiBase.appendingPathComponent(path), timeoutInterval: limit)
         request.httpMethod = "POST"
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -83,18 +89,26 @@ struct MonitorAccount: Equatable {
         // this device as a legacy client.
         request.setValue("riselight-ios; api=2", forHTTPHeaderField: "x-riselight-client")
         request.httpBody = body
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200 ..< 300).contains(status) { Self.patience[question, default: AnswerPatience()].answered() }
+            return (data, status)
+        } catch let error as URLError where error.code == .timedOut {
+            Self.patience[question, default: AnswerPatience()].ranOut(after: limit)
+            throw error
+        }
     }
 
     func mediaToken(for nurseryId: String?) async -> MediaTokenResult {
-        guard let answer = try? await answer(to: "media-token", body: mediaTokenRequestBody(nurseryId: nurseryId)) else { return .retry }
+        guard let answer = try? await answer(to: "media-token", about: nurseryId, body: mediaTokenRequestBody(nurseryId: nurseryId)) else { return .retry }
         return MediaTokenResult(status: answer.status, body: answer.body, expecting: nurseryId)
     }
 
     /// `path`: connection-ticket or direct-grant.
     func directAnswer(_ path: String, _ body: [String: String]) async -> DirectAnswer {
-        guard let body = try? JSONSerialization.data(withJSONObject: body), let answer = try? await answer(to: path, body: body) else { return .failed }
+        let nurseryId = body["nurseryId"]
+        guard let data = try? JSONSerialization.data(withJSONObject: body), let answer = try? await answer(to: path, about: nurseryId, body: data) else { return .failed }
         return DirectAnswer(status: answer.status, body: answer.body)
     }
 }

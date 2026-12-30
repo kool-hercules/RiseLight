@@ -30,9 +30,15 @@ const all = (now: number): SoundLoss[] => {
 
 export const soundLosses = (room: string, now = Date.now()): SoundLoss[] => all(now).filter(entry => entry.room === room)
 
+/** The newest that fit. An opened page never pushes out a loss: its own lines go first, the oldest before the others. */
+const fitting = (entries: SoundLoss[]): SoundLoss[] => {
+  let over = entries.length - KEPT
+  return entries.filter(({ kind }) => kind !== 'opened' || over-- <= 0).slice(-KEPT)
+}
+
 /** Adds an entry, or replaces the one that began at the same moment. */
 export const noteSoundLoss = (entry: SoundLoss, now = Date.now()): SoundLoss[] => {
   const others = all(now).filter(kept => kept.room !== entry.room || kept.kind !== entry.kind || kept.from !== entry.from)
-  safeSetItem(getBrowserStorage(), KEY, JSON.stringify([...others, entry].slice(-KEPT)))
+  safeSetItem(getBrowserStorage(), KEY, JSON.stringify(fitting([...others, entry])))
   return soundLosses(entry.room, now)
 }
