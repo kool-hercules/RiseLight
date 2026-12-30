@@ -88,16 +88,16 @@ const status = computed(() => roomStatus({
   speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? 'blocked' : 'playing',
   heardBefore: roomWatch.everReceived.value
 }))
-// Over the home Wi-Fi at once, on LiveKit once its sound is here and may play:
-// the alarm watches too, heard or not, through every retry. Never in the iPhone
-// app, whose sound is LiveKit's and whose alarm is native.
+// Over the home Wi-Fi at once, on LiveKit once its sound is or was here and may play,
+// also when the tap comes during a loss: the alarm watches too, heard or not, through
+// every retry. Never in the iPhone app, whose sound is LiveKit's and whose alarm is native.
 const alarmOn = ref(false)
-watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen], ([home, state, sound, held, chosen]) => {
-  if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!held || !chosen)))) alarmOn.value = true
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen, roomWatch.everReceived], ([home, state, sound, held, chosen, received]) => {
+  if (!viewer.nativeAudio && (home || ((received || (state === 'connected' && sound)) && (!held || !chosen)))) alarmOn.value = true
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
-const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, ended, place: props.place })
-const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
+const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, everReal: roomWatch.everReal, ended, place: props.place })
+const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? viewer.audioBlocked.value && props.chosen ? 'blocked' : 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
 const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
@@ -130,8 +130,8 @@ const notificationsOff = computed(() => viewer.nativeStatus.value?.notifications
 const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
 const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value
+watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, alarm.waitsForTap], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, ringsOnTap: alarm.waitsForTap.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })

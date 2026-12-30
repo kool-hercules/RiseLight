@@ -48,7 +48,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
   } }))
   await page.route('**/family-invites', route => route.fulfill({ status: 503, json: { error: 'down' } }))
   await page.addInitScript(({ family, scene }) => {
-    Object.assign(window, { family })
+    Object.assign(window, { family, facts: scene.facts })
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => {
       if (scene.sleepy === 'until-tap' ? !navigator.userActivation.isActive : scene.sleepy) throw new Error('no')
       return Object.assign(new EventTarget(), { released: false, release: async () => undefined })
@@ -62,7 +62,6 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
   }, { family, scene })
   await page.clock.install({ time: new Date('2027-01-11T22:07:00') })
   await page.goto(`/watching-test/${scene.upright ? '?upright' : ''}`)
-  for (const [id, facts] of Object.entries(scene.facts ?? {})) await change(page, id, facts)
   await page.clock.runFor(3_000)
 }
 
