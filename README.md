@@ -149,7 +149,7 @@ The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`)
 | An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
 | Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup and settings are looked for again every few seconds, and nothing is saved over them until they are read |
 | A request to join that still waits, no link | The join screen, also if this device's monitor was left on |
-| Night light settings, no link | The light |
+| Night light settings, no link | The light. A phone whose monitor is off asks "What is this device for?", until somebody has chosen the light |
 | **Watch a room** chosen on a phone, no link yet | "Link this phone", where **Use as a night light instead** leads to the light for good |
 | Nothing | The question "What is this device for?" |
 

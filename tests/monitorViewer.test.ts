@@ -106,6 +106,7 @@ vi.mock('../utils/monitorApi', async original => ({
 
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { useNurseries } from '../composables/useNurseries'
+import { ROOM_LIMIT_MS } from '../utils/inLimit'
 import { MonitorApiError } from '../utils/monitorApi'
 import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
 import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
@@ -565,6 +566,33 @@ describe('parent viewer on the web', () => {
     })
     await viewer.connect()
     await vi.waitFor(() => expect(liveKit.FakeRoom.last!.engine.pcManager.close).toHaveBeenCalledTimes(1))
+  })
+
+  it('gives up a room that LiveKit never opens, and opens only one more', async () => {
+    vi.useFakeTimers()
+    const on = vi.spyOn(liveKit.FakeRoom.prototype, 'on')
+    onTestFinished(() => { on.mockRestore(); vi.useRealTimers() })
+    let open!: () => void
+    on.mockImplementationOnce(function (this: InstanceType<typeof liveKit.FakeRoom>) {
+      this.connect.mockReturnValue(new Promise(resolve => { open = () => resolve(undefined) }))
+      return this
+    })
+    const { viewer } = mountViewer()
+    void viewer.connect()
+    await vi.advanceTimersByTimeAsync(ROOM_LIMIT_MS - 100)
+    const first = liveKit.FakeRoom.last!
+    expect(first.disconnect).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(first.disconnect).toHaveBeenCalled()
+    expect(viewer.state.value).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(1_000)
+    const second = liveKit.FakeRoom.last!
+    expect(second).not.toBe(first)
+    open()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(liveKit.FakeRoom.last).toBe(second)
+    expect(second.disconnect).not.toHaveBeenCalled()
+    expect(viewer.state.value).toBe('connected')
   })
 
   it('leave disconnects the room and clears the credential without touching the native plugin', async () => {

@@ -61,7 +61,8 @@ vi.mock('../utils/direct/nursery', () => ({
   }
 }))
 
-import { ROOM_LIMIT_MS, SLOW_RETURN_MS, TOKEN_LIMIT_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
 import { nurseryStatus } from '../utils/nurseryStatus'

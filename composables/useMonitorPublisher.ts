@@ -3,6 +3,7 @@ import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createIdleRest } from '../utils/connection/idleRest'
+import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
 import { checkConnection, getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
@@ -42,22 +43,6 @@ const RECHECK_SETTING_MS = 10_000
 const OPEN_LIMIT_MS = 10_000
 /** An iPad called back to LiveKit is there well within this. */
 export const SLOW_RETURN_MS = 10_000
-/** An answer that takes longer won't come. Without a limit one lost answer would keep a called iPad away for good. */
-export const TOKEN_LIMIT_MS = 15_000
-/**
- * Only a backstop, for a request of LiveKit's own that is never answered. One
- * connect() tries several regions, each with its own limits and pauses, and a
- * new room starts again at the first: cut off too soon, it would never get in.
- */
-export const ROOM_LIMIT_MS = 3 * 60_000
-/** Rejects after `limit`, having called `giveUp`. Whatever `work` comes to later changes nothing. */
-const inLimit = <T>(work: Promise<T>, limit: number, giveUp: () => void): Promise<T> => new Promise((resolve, reject) => {
-  const timer = setTimeout(() => {
-    reject(new Error('No answer. Trying again.'))
-    giveUp()
-  }, limit)
-  work.then(resolve, reject).finally(() => clearTimeout(timer))
-})
 const WAITING_FOR_PERMISSION = 'The camera or microphone is waiting for permission'
 /** Why a request ends that somebody here has replaced: Monitor switched off, or Allow tapped. */
 const FORGOTTEN = new Error(WAITING_FOR_PERMISSION)

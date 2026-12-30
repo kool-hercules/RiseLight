@@ -93,6 +93,7 @@ const exactly = (at: number): string => new Date(at).toLocaleTimeString([], { ho
 const tell = ({ kind, from, until }: SoundLoss): string => {
   if (kind === 'opened') return `${exactly(from)}: page opened`
   const time = `${exactly(from)} to ${until === null ? '?' : exactly(until)}`
+  if (kind === 'unheard') return `${time}: nothing heard since the page was opened`
   if (kind === 'unchecked') return `${time}: not checked, the phone had stopped this page`
   return until === null ? `${time}: no sound` : `${time}: no sound for ${Math.round((until - from) / 1_000)} s`
 }

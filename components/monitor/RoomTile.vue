@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { NurseryChoice } from '../../composables/useNurseries'
 import { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { useNativeRoomWatch } from '../../composables/useNativeRoomWatch'
 import { useRoomAlarm } from '../../composables/useRoomAlarm'
 import { useNoPictureReason } from '../../composables/useNoPictureReason'
 import { useRoomWatch } from '../../composables/useRoomWatch'
-import { recordSoundLoss } from '../../composables/useSoundLosses'
+import { recordOpened, recordSoundLoss } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { lockedPhone } from '../../utils/lockedPhone'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
@@ -59,8 +59,9 @@ const browserWatch = viewer.nativeAudio ? null : useRoomWatch(viewer)
 const roomWatch = browserWatch ?? useNativeRoomWatch(viewer)
 if (browserWatch) {
   const room = props.nursery.id
-  const opened = Date.now()
-  recordSoundLoss({ room, kind: 'opened', from: opened, until: opened })
+  const heardOrClosed = recordOpened(room)
+  watch(browserWatch.everReceived, heardOrClosed, { flush: 'sync' })
+  onBeforeUnmount(heardOrClosed)
   watch(browserWatch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flush: 'sync' })
 }
 

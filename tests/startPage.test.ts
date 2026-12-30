@@ -4,12 +4,12 @@ import { MemoryStorage } from './helpers/memoryStorage'
 import { lockStorage } from './helpers/lockStorage'
 import { isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
 
-const nothing: StartFacts = { linkedAs: null, monitorOn: false, opensOn: null, joining: false, lightUsed: false, phone: true }
+const nothing: StartFacts = { linkedAs: null, monitorOn: false, monitorOff: true, opensOn: null, joining: false, lightUsed: false, phone: true }
 const every = <K extends keyof StartFacts>(fixed: Pick<StartFacts, K>): StartFacts[] => {
   const all: StartFacts[] = []
   for (const monitorOn of [true, false]) for (const opensOn of [null, 'light', 'rooms'] as const)
     for (const joining of [true, false]) for (const lightUsed of [true, false]) for (const phone of [true, false])
-      all.push({ linkedAs: null, monitorOn, opensOn, joining, lightUsed, phone, ...fixed })
+      all.push({ linkedAs: null, monitorOn, opensOn, joining, lightUsed, phone, monitorOff: !monitorOn, ...fixed })
   return all
 }
 
@@ -39,9 +39,14 @@ describe('which page a device opens on', () => {
     expect(startPage({ ...both, opensOn: 'rooms' })).toBe('rooms')
   })
 
-  it('without a link asks only a device that has nothing stored', () => {
+  it('without a link asks a device that has nothing stored, and a phone whose monitor is off', () => {
     expect(startPage(nothing)).toBe('ask')
-    expect(startPage({ ...nothing, lightUsed: true })).toBe('light')
+    expect(startPage({ ...nothing, lightUsed: true })).toBe('ask')
+    expect(startPage({ ...nothing, lightUsed: true, opensOn: 'light' })).toBe('light')
+    // An iPad, a phone whose settings are lost or damaged, and one whose monitor was on.
+    expect(startPage({ ...nothing, lightUsed: true, phone: false })).toBe('light')
+    expect(startPage({ ...nothing, lightUsed: true, monitorOff: false })).toBe('light')
+    expect(startPage({ ...nothing, lightUsed: true, monitorOff: false, monitorOn: true })).toBe('light')
     expect(startPage({ ...nothing, opensOn: 'light' })).toBe('light')
     expect(startPage({ ...nothing, joining: true, lightUsed: true })).toBe('join')
   })
@@ -264,6 +269,44 @@ describe('opening RiseLight', () => {
     secure.get.mockImplementation(async (key: string) => key.includes('pending') ? request(new Date(Date.now() - 60_000).toISOString()) : null)
     localStorage.setItem('riselight-onboarded', '1')
     expect(await (await open('/')).first).toBeNull()
+  })
+
+  describe('a phone that used the light, never chose, and isn’t linked', () => {
+    const settings = (value: string) => localStorage.setItem('nightlight-settings', value)
+    const used = () => { settings(JSON.stringify({ version: 3, settings: { monitorEnabled: false } })); localStorage.setItem('riselight-onboarded', '1') }
+
+    it.each([false, true])('is asked, in the app too (app: %s), and opens on its rooms once linked', async app => {
+      native.on = app
+      used()
+      const { first, credentials } = await open('/')
+      expect(await first).toBe('/start/')
+      expect(await (await open('/monitor/')).first).toBe('/link/')
+      await credentials.save(PARENT as never)
+      linked(PARENT)
+      expect(await (await open('/')).first).toBe('/monitor/')
+    })
+
+    it('stays on the light it went to when left alone, also through a reload, and is asked on the next visit', async () => {
+      used()
+      const { first, go } = await open('/')
+      await first
+      expect(await go('/')).toBeNull()
+      expect(await (await open('/')).first).toBeNull()
+      sessionStorage.clear()
+      expect(await (await open('/')).first).toBe('/start/')
+    })
+
+    it.each(['{', '{}', JSON.stringify({ version: 3, settings: { monitorEnabled: true } })])('stays on the light when its settings read %s', async value => {
+      used()
+      settings(value)
+      expect(await (await open('/')).first).toBeNull()
+    })
+
+    it('is an iPad: nothing changes', async () => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X)', configurable: true })
+      used()
+      expect(await (await open('/')).first).toBeNull()
+    })
   })
 
   it('linking says what the device opens on from then on', async () => {

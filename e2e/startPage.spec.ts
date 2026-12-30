@@ -277,6 +277,26 @@ for (const icon of [false, true]) {
       await expect(page.getByRole('heading', { name: heading })).toBeVisible()
     })
 
+    test('that used the light but never chose it is asked, and gets back to that light, for good or when left alone', async ({ page }) => {
+      await page.clock.install()
+      await seed(page, { 'nightlight-settings': settings(false), 'riselight-onboarded': '1', 'riselight-lock-default-v2': '1' })
+      await page.goto('/')
+      await expect(page.getByTestId('start-question')).toBeVisible()
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 5_000))
+      await letTimePass(page, 120_000)
+      await onLight(page)
+      await page.reload()
+      await onLight(page)
+      // A new visit, as from its icon.
+      await page.evaluate(() => sessionStorage.removeItem('riselight-light-visit'))
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Put it in a child’s room' }).click()
+      await onLight(page)
+      await page.evaluate(() => sessionStorage.removeItem('riselight-light-visit'))
+      await page.goto('/')
+      await onLight(page)
+    })
+
     for (const how of ['leaves its family', 'was signed out']) {
       test(`that ${how} gets back to its own schedule`, async ({ page }) => {
         const own = JSON.stringify({ version: 3, settings: { monitorEnabled: false, schedule: Array.from({ length: 7 }, () => ({ okayTime: '06:15', bedtime: '20:05' })) } })

@@ -217,15 +217,18 @@ for (const both of [false, true]) {
         await expect(page.getByText(/alarm can’t ring/)).toHaveCount(0)
         await expect(stop(page)).toHaveCount(0)
         expect(await loudness(page)).toBe(0)
-        // The page's clock also runs while the test looks, so by now it is more than 135 s.
+        // The page's clock also runs with the real one, so by how much depends on the machine.
         const backAt = await now(page)
         await back(page)
+        const heardBy = await now(page)
         await expect(page.getByText(/alarm will then sound/)).toHaveCount(0)
         await expect(red(page)).toHaveCount(0)
         const [loss, ...more] = await losses(page)
         expect(more).toEqual([])
         expect(Math.abs(loss!.from - lostAt)).toBeLessThan(1_500)
-        expect(Math.abs(loss!.until! - backAt)).toBeLessThan(3_500)
+        expect(backAt - lostAt).toBeGreaterThanOrEqual(135_000)
+        expect(loss!.until!).toBeGreaterThan(backAt - 1_500)
+        expect(loss!.until!).toBeLessThanOrEqual(heardBy)
       })
     }
 
