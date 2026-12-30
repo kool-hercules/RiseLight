@@ -236,6 +236,73 @@ test('a second tab opened in the middle can’t leave the finished nursery off',
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings')!).settings.monitorEnabled)).toBe(true)
 })
 
+test.describe('a tab from before another one finished setting this iPad up', () => {
+  /** The old tab, still with its light, and the one that is a nursery by now. */
+  const both = async (page: Page) => {
+    const old = await open(page, { justOpened: true })
+    const other = await page.context().newPage()
+    await other.addInitScript(() => sessionStorage.setItem('seeded', '1'))
+    const { api, ask } = await open(other, { fresh: true, justOpened: true })
+    await start(other)
+    await until(other, 'Scan this with the phone you watch on')
+    ask()
+    await until(other, 'Use this iPad for Blue room?')
+    await tap(other, 'Approve')
+    api.moved = old.api.moved = true
+    await until(other, 'Blue room is connected')
+    await page.bringToFront()
+    await reveal(page)
+    await expect(page.getByTestId('monitor-line')).toContainText('Not set up in this browser')
+    return other
+  }
+  const staysOn = async (page: Page, other: Page) => {
+    await page.clock.runFor(1_000)
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings')!).settings.monitorEnabled)).toBe(true)
+    await other.bringToFront()
+    await other.reload()
+    await other.clock.runFor(5_000)
+    await expect(other.getByTestId('nameplate')).toContainText('Blue room')
+  }
+
+  for (const [how, leave] of Object.entries({
+    Cancel: (page: Page) => tap(page, 'Cancel'),
+    '15 minutes': (page: Page) => page.clock.runFor(16 * 60_000)
+  })) {
+    test(`leaves the nursery on after a set-up of its own: ${how}`, async ({ page }) => {
+      const other = await both(page)
+      await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+      await until(page, 'Scan this with the phone you watch on')
+      await leave(page)
+      await expect(panel(page)).toHaveCount(0)
+      await staysOn(page, other)
+    })
+  }
+
+  test('leaves the nursery on when a setting is changed there', async ({ page }) => {
+    const other = await both(page)
+    await page.getByRole('button', { name: 'Open settings' }).click()
+    await page.locator('button[data-section="sound"]').click()
+    const chime = page.getByRole('switch', { name: 'Play a chime when it becomes okay to get up' })
+    const was = await chime.isChecked()
+    await chime.click()
+    await expect(chime).toBeChecked({ checked: !was })
+    await page.clock.runFor(1_000)
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings')!).settings.chimeEnabled)).toBe(!was)
+    await staysOn(page, other)
+  })
+})
+
+test('an older Safari, without locks or random IDs, gets to the code too', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: undefined })
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+  })
+  await open(page, { justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await expect(panel(page).getByAltText('One-time code that sets up this device')).toBeVisible()
+})
+
 test('a set-up whose tab was closed for good leaves no warning in the next one', async ({ page, context }) => {
   await open(page, { justOpened: true })
   await start(page)

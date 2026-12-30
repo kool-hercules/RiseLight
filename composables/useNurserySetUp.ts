@@ -141,6 +141,12 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
   let release: (() => void) | null = null
   /** Only with a note of it stored, or a page loaded in the middle would leave it on. False without. */
   const turnOn = (): boolean => {
+    // Another tab has finished setting this device up, or somebody switched it
+    // on there: this page only hasn't heard, and has nothing to undo.
+    if (!readSetUp() && readMonitorOn(getBrowserStorage())) {
+      setEnabled(true)
+      return true
+    }
     if (!markSetUp(true)) return false
     release ??= holdSetUp()
     stopFollowing()

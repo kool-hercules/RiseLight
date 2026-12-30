@@ -25,10 +25,10 @@ const sessionStore = (): Storage | null => {
   }
 }
 let page: string | null = null
-/** Survives a reload, and ends with the tab. */
+/** Survives a reload, and ends with the tab. Safari before 15.4 has no crypto.randomUUID. */
 const tab = (): string => {
   const store = sessionStore()
-  page ??= safeGetItem(store, KEY) ?? crypto.randomUUID()
+  page ??= safeGetItem(store, KEY) ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   safeSetItem(store, KEY, page)
   return page
 }

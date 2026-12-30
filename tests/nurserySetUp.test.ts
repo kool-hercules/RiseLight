@@ -397,6 +397,35 @@ describe('another tab that is setting this device up', () => {
   })
 })
 
+describe('a page from before another tab finished setting this device up', () => {
+  it.each([['Cancel', () => press('Cancel')], ['15 minutes', () => pass(SET_UP_IDLE_MS)]])('leaves the monitor on: %s', async (_what, leave) => {
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true } }))
+    credential.value = nursery
+    expect(enabled.value).toBe(false)
+    await open()
+    await leave()
+    await pass(10_000)
+    expect(text()).toBe('light')
+    expect(enabled.value).toBe(true)
+    expect(saved).not.toContain(false)
+    expect(localStorage.getItem('riselight-set-up-v1')).toBeNull()
+  })
+})
+
+it('needs no crypto.randomUUID, which Safari before 15.4 lacks', async () => {
+  vi.stubGlobal('crypto', {})
+  vi.resetModules()
+  const marker = await import('../utils/setUpMarker')
+  expect(marker.markSetUp(true)).toBe(true)
+  expect(marker.isOwnSetUp(marker.readSetUp())).toBe(true)
+  // Another tab is another one.
+  const first = marker.readSetUp()
+  sessionStorage.clear()
+  vi.resetModules()
+  expect((await import('../utils/setUpMarker')).isOwnSetUp(first)).toBe(false)
+  vi.unstubAllGlobals()
+})
+
 describe('a browser that refuses to note that a set-up is under way', () => {
   beforeEach(() => {
     const real = window.localStorage
