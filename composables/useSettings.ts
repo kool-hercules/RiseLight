@@ -21,7 +21,7 @@ import {
   serializeSettings,
   SETTINGS_STORAGE_KEY
 } from '../utils/settings'
-import { canRead, getBrowserStorage } from '../utils/safeStorage'
+import { canRead, getBrowserStorage, type StorageLike } from '../utils/safeStorage'
 
 // RiseLight is client-only, so a module singleton is the smallest shared store.
 // Every consumer receives this same ref and mutations stay behind this API.
@@ -46,6 +46,8 @@ let unreadBefore: Settings | null = null
 /** Somebody switched the monitor off here, as opposed to nothing readable being stored about it. */
 const monitorSwitchedOff = ref(false)
 let hasInitialized = false
+/** What storage held when this page last read or wrote it, and what that says. */
+let lastStored: { raw: string | null; settings: Settings } | null = null
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 const SAVE_DEBOUNCE_MS = 150
@@ -64,7 +66,10 @@ const saveSettings = (): boolean => {
     return false
   }
 
+  // It couldn't be saved for a while, in which another tab may have saved.
+  if (storage && saveFailed.value && !takeInOthers(storage)) return false
   const ok = storage !== null && saveSettingsToStorage(storage, settingsState.value)
+  if (ok) noteStored(storage, settingsState.value)
   saveFailed.value = !ok
   // Storage may come back, and nobody may be here to change anything again.
   if (!ok) scheduleSave(SAVE_AGAIN_MS)
@@ -130,6 +135,37 @@ const keepChosen = (part: Partial<Settings>): void => {
   if (settingsUnread.value) for (const [path] of valuesIn(part)) changedUnread.add(path)
 }
 
+const rawIn = (storage: StorageLike): string | null | undefined => {
+  try {
+    return storage.getItem(SETTINGS_STORAGE_KEY)
+  } catch {
+    return undefined
+  }
+}
+const noteStored = (storage: StorageLike | null, settings: Settings): void => {
+  const raw = storage ? rawIn(storage) : undefined
+  lastStored = raw === undefined ? null : { raw, settings: copyOf(settings) }
+}
+/** Puts what was changed here on top of what another tab has saved since. False if that is a newer version's, which stays. */
+const takeInOthers = (storage: StorageLike): boolean => {
+  const raw = rawIn(storage)
+  if (!raw || !lastStored || raw === lastStored.raw) return true
+  const { settings: found, status, monitorOff } = readStoredSettings(storage)
+  if (status === 'newer') {
+    newerSettingsStored.value = true
+    saveFailed.value = false
+    return false
+  }
+  if (status !== 'stored') return true
+  const before = new Map(valuesIn(lastStored.settings))
+  const changed = valuesIn(settingsState.value).filter(([path, value]) => value !== before.get(path))
+  if (!changed.some(([path]) => path === 'monitorEnabled')) monitorSwitchedOff.value = monitorOff
+  settingsState.value = changed.reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
+  // The write may fail again, and theirs must not count as changed here then.
+  lastStored = { raw, settings: copyOf(found) }
+  return true
+}
+
 const readAgain = (): void => {
   setTimeout(() => {
     if (!settingsUnread.value) return
@@ -162,6 +198,7 @@ const loadSettings = (): void => {
     changedUnread.clear()
     settingsState.value = merged
     settingsUnread.value = false
+    noteStored(storage, found)
   }
   hasInitialized = true
   attachLifecycleListeners()
@@ -287,6 +324,8 @@ const toggleSettings = (): void => {
 // may also replace settings a newer version stored.
 const replaceSettings = (settings: Settings): void => {
   newerSettingsStored.value = false
+  // All of it, whatever is stored by now.
+  lastStored = null
   settingsState.value = settings
   keepChosen(settings)
 }

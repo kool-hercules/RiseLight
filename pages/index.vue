@@ -200,7 +200,7 @@ const { credential, ready: credentialReady } = useMonitorCredential()
 // they can't be read, it may have been switched off on purpose.
 const stopLooking = watch([credential, settingsUnread], ([found, unread]) => {
   if (!found || unread) return
-  if (found.role === 'monitor' && !monitorSwitchedOff.value && !isSettingsOpen.value) updateToggle('monitorEnabled', true)
+  if (found.role === 'monitor' && !identity.unfinished.value && !monitorSwitchedOff.value && !isSettingsOpen.value) updateToggle('monitorEnabled', true)
   void nextTick(() => stopLooking())
 }, { immediate: true })
 const setUp = computed(() => credential.value?.role === 'monitor' && !identity.unfinished.value)
@@ -409,6 +409,7 @@ const {
 
 // Setting this device up as a nursery, on a screen of its own.
 const nurserySetUp = useNurserySetUp({
+  ready: computed(() => credentialReady.value && !settingsUnread.value),
   enabled: computed(() => settings.value.monitorEnabled),
   setEnabled: enabled => updateToggle('monitorEnabled', enabled),
   publisher: monitorPublisher

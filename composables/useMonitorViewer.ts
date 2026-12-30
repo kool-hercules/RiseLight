@@ -695,7 +695,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         track: attachTrack,
         trackGone: detachTrack,
         reconnecting: () => { state.value = 'reconnecting' },
-        reconnected: () => { state.value = 'connected'; attempt = 0; if (!atHome) recheckRoom() },
+        reconnected: () => { state.value = 'connected'; attempt = 0; refusedOnce = null; if (!atHome) recheckRoom() },
         lost: () => { videoAvailable.value = false; soundAvailable.value = false; scheduleRetry() },
         nurserySays: heardCapture,
         // It may be the nursery that left, and what it said with it. One still
@@ -740,6 +740,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         return
       }
       attempt = 0
+      // At home that may never ask for a token, and this is a normal answer too.
+      refusedOnce = null
       state.value = 'connected'
       recheckRoom()
     } catch (cause) {

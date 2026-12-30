@@ -8,8 +8,10 @@ import {
 import { isMadeUpName, withNurseryName } from '../utils/nurseryNames'
 import { isInPersonRequest } from '../utils/pairingSlot'
 import { combineCodes } from '../utils/riseLightCode'
+import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorFamily } from './useMonitorFamily'
+import { CONFIRM_REFUSAL_MS } from './useNurseries'
 import { useNurseryIdentity } from './useNurseryIdentity'
 
 // Sets this device up as a nursery, from its own screen (NurserySetUp.vue). One
@@ -27,8 +29,11 @@ const FAMILY_EVERY = 2
 const CODE_MARGIN_MS = 5000
 /** How long the camera gets to appear in its room before this says it hasn't. */
 const CAMERA_TIMEOUT_MS = 30_000
+/** Set while the monitor is only on for a set-up, so that a page loaded in the middle of it knows. */
+const TURNED_ON_KEY = 'riselight-set-up-turned-on-v1'
 const CHECKING = 'No answer from the server. Checking whether the approval went through…'
 const NOT_THROUGH = 'The approval did not go through. Check the connection and approve again.'
+const CHECKING_ACCESS = 'Checking this device’s access…'
 const ACCESS_ENDED = 'This device’s access has ended. Close this, then open Settings > Nurseries.'
 
 export type SetUpStep =
@@ -50,6 +55,8 @@ export type SetUpStep =
   | 'connected'
 
 export interface SetUpOptions {
+  /** The settings and this device's identity have been read. */
+  ready: Readonly<Ref<boolean>>
   enabled: Readonly<Ref<boolean>>
   setEnabled: (enabled: boolean) => void
   publisher: {
@@ -60,7 +67,7 @@ export interface SetUpOptions {
   }
 }
 
-export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions) => {
+export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUpOptions) => {
   const credentials = useMonitorCredential()
   const identity = useNurseryIdentity()
   const family = useMonitorFamily()
@@ -89,6 +96,8 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
   let visit = 0
   /** The monitor was off, and goes off again if nothing comes of this. */
   let turnedOn = false
+  /** Loaded in the middle of a set-up, and not known yet whether an approval is still open. */
+  let resuming = false
   let looks = 0
   let decisions = 0
   /** Starting a family was approved here, and the answer isn't in: the phone may be linked already. */
@@ -122,9 +131,15 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
     idle = isOpen.value ? setTimeout(() => close(), SET_UP_IDLE_MS) : null
   }
 
+  const setTurnedOn = (value: boolean): void => {
+    turnedOn = value
+    if (value) safeSetItem(getBrowserStorage(), TURNED_ON_KEY, '1')
+    else safeRemoveItem(getBrowserStorage(), TURNED_ON_KEY)
+  }
+
   // Off the screen, an approved request is still watched until it is over, so
   // the camera moves to its new room the moment the phone confirms.
-  const watched = (): boolean => ['code', 'join', 'first', 'confirm'].includes(step.value) || (step.value === 'closed' && (claim.value?.approvedHere === true || maybeLinked))
+  const watched = (): boolean => ['code', 'join', 'first', 'confirm'].includes(step.value) || (step.value === 'closed' && (claim.value?.approvedHere === true || maybeLinked || resuming))
 
   const close = (): void => {
     visit++
@@ -145,10 +160,11 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
   }
   const leave = (): void => {
     stopPolling()
-    maybeLinked = false
+    maybeLinked = resuming = false
     identity.setJoinOnScreen(false)
-    if (turnedOn && (!current() || identity.unfinished.value)) setEnabled(false)
-    turnedOn = false
+    // On, a device that isn't set up would warn of it all night.
+    if (turnedOn || !current() || identity.unfinished.value) setEnabled(false)
+    setTurnedOn(false)
   }
 
   /** Linked, or moved: says whether parents can really reach the camera. */
@@ -180,7 +196,7 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
     error.value = note.value = null
     offline.value = maybeLinked = false
     identity.setUnfinished(false)
-    turnedOn = false
+    setTurnedOn(false)
     if (!enabled.value) setEnabled(true)
     if (!shown) return leave()
     step.value = 'connected'
@@ -223,25 +239,35 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
       return 'moved'
     }
     if (before !== decisions || (mine !== visit && step.value !== 'closed')) return 'stale'
+    // A question on screen never turns into another one under somebody's finger:
+    // it stays, or the screen with the code comes between.
+    const asked = step.value === 'first' ? first.value : null
+    if (['join', 'confirm'].includes(step.value) && state.pending?.id !== claim.value?.id) {
+      claim.value = null
+      return 'nobody'
+    }
     claim.value = state.pending
-    if (state.pending && step.value !== 'closed') {
-      first.value = null
+    if (state.pending && step.value !== 'closed' && !asked) {
       show(state.pending.approvedHere ? 'confirm' : 'join')
       return 'asked'
     }
     if (step.value === 'closed' ? !maybeLinked : !withFamily && step.value !== 'first') return state.pending ? 'asked' : 'nobody'
+    // Once a phone is linked, the list ends "unfinished" by itself.
+    const wasUnfinished = identity.unfinished.value
     const loaded = await family.refresh()
     if (disposed || mine !== visit || before !== decisions) return 'stale'
     if (!loaded) {
       if (maybeLinked || step.value === 'first') throw new Error('The family’s list did not load')
       return 'nobody'
     }
-    if (hasPhone() && (maybeLinked || step.value === 'first')) {
+    if (hasPhone() && (maybeLinked || asked || wasUnfinished)) {
       connected()
       return 'moved'
     }
     maybeLinked = false
-    if (step.value === 'closed') return 'nobody'
+    // It has a family, and another phone for that is approved in Settings.
+    if (step.value === 'closed' || hasPhone()) return 'nobody'
+    if (asked) return family.pending.value.some(request => request.id === asked.id) ? 'asked' : 'nobody'
     first.value = family.pending.value.find(isInPersonRequest) as PairingRequest | undefined ?? null
     if (!first.value) return 'nobody'
     show('first')
@@ -258,7 +284,7 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
     touch()
   }
 
-  const look = (): void => {
+  const look = (after = POLL_MS): void => {
     stopPolling()
     poll = setTimeout(async () => {
       poll = null
@@ -268,7 +294,7 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
         try {
           const found = await sync(looks++ % FAMILY_EVERY === 0)
           if (disposed) return
-          offline.value = false
+          offline.value = resuming = false
           refusals = 0
           if (found === 'moved') return
           if (mine === visit && found === 'nobody' && step.value === before && ['join', 'first', 'confirm'].includes(before)) {
@@ -282,13 +308,19 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
           else if (++refusals > 1) {
             if (step.value !== 'closed') return fail(ACCESS_ENDED)
             claim.value = null
+            maybeLinked = resuming = false
+          }
+          // Nobody knows for how long: it goes on again if it turns out to be linked.
+          if (resuming && turnedOn) {
+            turnedOn = false
+            setEnabled(false)
           }
           offline.value = mine === visit && step.value !== 'closed'
         }
       }
       if (watched()) look()
       else if (step.value === 'closed') leave()
-    }, POLL_MS)
+    }, after)
   }
 
   const fail = (message: string): void => {
@@ -303,10 +335,12 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
   }
 
   /** This device needs an identity to show a code. That alone makes no nursery anybody meant to have. */
+  let identifying: Promise<unknown> | null = null
   const identify = async (): Promise<void> => {
     if (current()) return
-    if (await family.initialize()) identity.setUnfinished(true)
-    else identity.recheckUnfinished()
+    // Cancelled and opened again while the first is still being made.
+    identifying ??= family.initialize().then(made => { if (!made) identity.recheckUnfinished() }).finally(() => { identifying = null })
+    await identifying
   }
 
   /**
@@ -327,7 +361,10 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
       if (left()) return
       const found = await sync()
       if (left() || found === 'moved') return
-      if (found === 'asked') return look()
+      if (found === 'asked') {
+        refusals = 0
+        return look()
+      }
       const credential = current()
       if (!credential) throw new Error('This is not a nursery device')
       const forFamily = await createNurseryClaim(credential)
@@ -343,11 +380,17 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
       codeEnds = receivedAt + forFamily.expiresInSeconds * 1000
       qr.value = image
       step.value = 'code'
+      refusals = 0
       ticker = setInterval(tick, 1000)
       looks = 0
       look()
     } catch (cause) {
       if (left()) return
+      if (refusal(cause)?.status !== 401) refusals = 0
+      else if (++refusals < 2) {
+        await wait(CONFIRM_REFUSAL_MS)
+        return left() ? undefined : newCode(say)
+      }
       fail(cause instanceof AlreadyInFamilyError
         ? 'This browser was linked as a parent’s phone in another tab. Reload this page.'
         : refusal(cause)?.status === 401 ? ACCESS_ENDED : refusal(cause)?.message ?? 'Could not make a code. Check the connection and try again.')
@@ -369,7 +412,7 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
     step.value = 'camera'
     touch()
     if (!enabled.value) {
-      turnedOn = true
+      setTurnedOn(true)
       setEnabled(true)
     }
     await publisher.allowCapture()
@@ -392,6 +435,8 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
     const role = credentials.credential.value?.role
     if (role && role !== 'monitor') return
     visit++
+    resumed = true
+    resuming = false
     cancelledLate.value = false
     camera.value = 'checking'
     identity.setJoinOnScreen(true)
@@ -402,19 +447,51 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
     } else await askForCamera()
   }
 
+  // The page may have been closed or reloaded in the middle of a set-up. Then
+  // the monitor goes off again, unless a phone may still finish it.
+  let resumed = false
+  const resume = (): void => {
+    if (resumed || !ready.value) return
+    const wasTurnedOn = safeGetItem(getBrowserStorage(), TURNED_ON_KEY) !== null
+    if (!current()) {
+      if (wasTurnedOn) leave()
+      return
+    }
+    resumed = true
+    if (!wasTurnedOn && !identity.unfinished.value) return
+    identity.setJoinOnScreen(true)
+    turnedOn = enabled.value
+    resuming = true
+    maybeLinked = identity.unfinished.value
+    look(0)
+  }
+  watch([ready, () => current()?.deviceId], resume, { immediate: true })
+
   /** Asks until the server says what became of an approval, and never guesses. */
   const settle = async (refused?: string): Promise<void> => {
     const mine = visit
+    if (refusals) {
+      error.value = CHECKING_ACCESS
+      await wait(CONFIRM_REFUSAL_MS)
+    }
     while (!disposed && mine === visit) {
       try {
-        const found = await sync()
+        const found = await sync(false)
+        refusals = 0
         if (found === 'moved' || mine !== visit) return
         if (found === 'nobody') return void newCode(refused ?? 'That phone is no longer asking. Nothing has changed.')
         if (step.value !== 'confirm') error.value = NOT_THROUGH
         return look()
-      } catch {
-        error.value = CHECKING
-        await wait(POLL_MS)
+      } catch (cause) {
+        if (mine !== visit) return
+        const denied = refusal(cause)?.status === 401
+        refusals = denied ? refusals + 1 : 0
+        if (refusals > 1) {
+          claim.value = null
+          return fail(ACCESS_ENDED)
+        }
+        error.value = denied ? CHECKING_ACCESS : CHECKING
+        await wait(denied ? CONFIRM_REFUSAL_MS : POLL_MS)
       }
     }
   }
@@ -453,10 +530,11 @@ export const useNurserySetUp = ({ enabled, setEnabled, publisher }: SetUpOptions
         if (found === 'nobody') return void newCode('Turned down. Nothing has changed.')
         error.value = 'Could not turn it down. Check the connection and try again.'
         look()
-      } else if (!refused || refused.status === 404) {
+      } else if (!refused || refused.status === 404 || refused.status === 401) {
         // The answer got lost, or an earlier one did and the phone has confirmed
         // since: "no longer waiting" can mean it worked.
-        await settle(refused?.message)
+        refusals = refused?.status === 401 ? refusals + 1 : 0
+        await settle(refused?.status === 404 ? refused.message : undefined)
       } else {
         claim.value = null
         fail(refused.message)

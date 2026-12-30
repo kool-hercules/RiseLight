@@ -74,7 +74,7 @@ export const openNursery = async (page: Page, scene: {
     sessionStorage.setItem('seeded', '1')
     localStorage.setItem('riselight-onboarded', '1')
     localStorage.setItem('riselight-lock-default-v2', '1')
-    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: !scene.fresh, childLock: false } }))
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { ...(scene.fresh ? {} : { monitorEnabled: true }), childLock: false } }))
     if (scene.fresh) return
     localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' }))
     // It has worked here before.

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
-import { computed, defineComponent, h, ref } from 'vue'
+import { computed, defineComponent, h, ref, watch } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceCredential } from '../types/monitor'
 import type { CapturePermission } from '../utils/nurseryStatus'
@@ -36,6 +36,7 @@ const wantsFamily = { id: 'p1', displayName: 'Parent iPhone', fingerprint: '730 
 const lost = new TypeError('Failed to fetch')
 
 const enabled = ref(false)
+const ready = ref(true)
 const publisher = { capture: ref<CapturePermission>('ask'), asking: ref(false), failed: ref(false), allowCapture: vi.fn(async () => undefined) }
 let wrapper: ReturnType<typeof mount>
 let setUp: ReturnType<typeof useNurserySetUp>
@@ -71,13 +72,24 @@ beforeEach(() => {
   api.getNurseries.mockResolvedValue(online(true))
   useMonitorFamily().forget()
   useNurseryIdentity().setUnfinished(false)
+  ready.value = true
+  start()
+})
+const start = () => {
   wrapper = mount(defineComponent({
     setup: () => {
-      setUp = useNurserySetUp({ enabled: computed(() => enabled.value), setEnabled: value => { enabled.value = value }, publisher })
+      setUp = useNurserySetUp({ ready, enabled: computed(() => enabled.value), setEnabled: value => { enabled.value = value }, publisher })
       return () => setUp.isOpen.value ? h(NurserySetUp, { setUp, asking: publisher.asking.value, failed: publisher.failed.value }) : h('p', 'light')
     }
   }))
-})
+}
+/** The page is loaded again: only what is stored, on the server or here, is still known. */
+const reload = async () => {
+  wrapper.unmount()
+  useMonitorFamily().forget()
+  start()
+  await pass(10)
+}
 afterEach(() => {
   wrapper.unmount()
   vi.useRealTimers()
@@ -143,11 +155,28 @@ describe('the code', () => {
     expect(api.createNurseryClaim).not.toHaveBeenCalled()
   })
 
-  it('leaves the monitor on, and warning, where it was on before', async () => {
+  it('takes the light’s warning away with Cancel, also where the monitor was on before', async () => {
     enabled.value = true
     await open()
     await press('Cancel')
-    expect(enabled.value).toBe(true)
+    expect(enabled.value).toBe(false)
+  })
+
+  it('is no nursery when its identity arrives after Cancel', async () => {
+    let arrive!: () => void
+    api.bootstrapMonitor.mockReturnValue(new Promise(resolve => { arrive = () => resolve({ credential: nursery, monitor: { id: 'temp', displayName: 'Fox nursery' } }) }))
+    // What anybody sees the moment it is stored (pages/index.vue).
+    const seen: boolean[] = []
+    save.mockImplementation(async value => { credential.value = value; seen.push(useNurseryIdentity().unfinished.value) })
+    await open()
+    expect(text()).toContain('Making a new code')
+    await press('Cancel')
+    expect(enabled.value).toBe(false)
+    arrive()
+    await pass(10)
+    expect(credential.value).not.toBeNull()
+    expect(seen).toEqual([true])
+    expect(enabled.value).toBe(false)
   })
 
   it.each([
@@ -169,6 +198,171 @@ describe('the code', () => {
     api.getNurseryClaimState.mockRejectedValue(new MonitorApiError(401, 'no'))
     await pass(4_500)
     expect(text()).toContain('This device’s access has ended')
+  })
+})
+
+describe('a page loaded in the middle of it', () => {
+  it.each([
+    ['with a code on screen', async () => { await open() }],
+    ['before there was an identity', async () => {
+      publisher.allowCapture.mockReturnValue(new Promise(() => undefined))
+      await open()
+    }],
+    ['with nobody answering', async () => { await open(); api.getNurseryClaimState.mockRejectedValue(lost) }]
+  ])('leaves no warning on the light: %s', async (_what, until) => {
+    await until()
+    expect(enabled.value).toBe(true)
+    await reload()
+    expect(enabled.value).toBe(false)
+  })
+
+  it('looks only once the settings have been read', async () => {
+    await open()
+    ready.value = false
+    await reload()
+    expect(enabled.value).toBe(true)
+    ready.value = true
+    await pass(10)
+    expect(enabled.value).toBe(false)
+  })
+
+  it('still moves when the phone confirms an approval that was open', async () => {
+    await open()
+    asks({ ...pending, approvedHere: true })
+    await reload()
+    await pass(10_000)
+    expect(enabled.value).toBe(true)
+    api.getNurseryClaimState.mockResolvedValue(after)
+    await pass(2_100)
+    expect(credential.value?.householdId).toBe('theirs')
+    expect(useNurseryIdentity().unfinished.value).toBe(false)
+    expect(enabled.value).toBe(true)
+  })
+
+  it.each([
+    ['turned down', () => { asks(null) }],
+    ['this device refused', () => { api.getNurseryClaimState.mockRejectedValue(new MonitorApiError(401, 'no')) }]
+  ])('goes off once that approval is over: %s', async (_what, end) => {
+    await open()
+    asks({ ...pending, approvedHere: true })
+    await reload()
+    end()
+    await pass(6_100)
+    expect(enabled.value).toBe(false)
+    const asked = api.getNurseryClaimState.mock.calls.length
+    await pass(60_000)
+    expect(api.getNurseryClaimState.mock.calls).toHaveLength(asked)
+  })
+
+  it('stays on, or goes on again, when a phone turns out to be linked', async () => {
+    await open()
+    api.getFamilyDevices.mockRejectedValueOnce(lost).mockResolvedValue({ devices: [ipad, phone], pending: [] })
+    await reload()
+    expect(enabled.value).toBe(false)
+    await pass(2_100)
+    expect(enabled.value).toBe(true)
+    expect(useNurseryIdentity().unfinished.value).toBe(false)
+  })
+
+  it('leaves a nursery that works alone', async () => {
+    credential.value = nursery
+    enabled.value = true
+    await reload()
+    await pass(10_000)
+    expect(enabled.value).toBe(true)
+    expect(api.getNurseryClaimState).not.toHaveBeenCalled()
+  })
+})
+
+describe('an iPad whose family has a phone already', () => {
+  beforeEach(() => {
+    credential.value = nursery
+    api.createNurseryClaim.mockRejectedValue(new MonitorApiError(409, 'Remove them here first'))
+    api.getFamilyDevices.mockResolvedValue({ devices: [ipad, phone], pending: [wantsFamily] })
+  })
+
+  it.each([
+    ['Close', false, async () => { await press('Close') }],
+    ['Close', true, async () => { await press('Close') }],
+    ['a reload', false, reload]
+  ])('has its monitor as it was before, after %s (on: %s)', async (_what, was, leave) => {
+    enabled.value = was
+    await open()
+    expect(enabled.value).toBe(true)
+    await leave()
+    expect(enabled.value).toBe(was)
+  })
+
+  it('offers no new family, and doesn’t say it is connected', async () => {
+    await open()
+    await pass(4_100)
+    expect(text()).toContain('Remove them here first')
+    expect(text()).not.toContain('Start a new family')
+    expect(text()).not.toContain('connected')
+  })
+})
+
+describe('the question on screen', () => {
+  const second = { ...wantsFamily, id: 'p2', displayName: 'Another phone', fingerprint: '111 222' }
+  const list = (...requests: object[]) => api.getFamilyDevices.mockResolvedValue({ devices: [ipad], pending: requests })
+  it.each([
+    ['another phone without a family', () => { list(second, wantsFamily) }],
+    ['a phone with a family', () => { asks(pending) }]
+  ])('stays until it is answered, when it is asked by %s too', async (_what, also) => {
+    await open()
+    list(wantsFamily)
+    await pass(4_100)
+    also()
+    await pass(8_100)
+    expect(text()).toContain('Start a new family with Parent iPhone?')
+    expect(text()).toContain('730 455')
+    api.decidePairing.mockResolvedValue({ status: 'approved' })
+    await press('Approve')
+    expect(api.decidePairing.mock.calls[0].slice(0, 2)).toEqual(['p1', 'approve'])
+  })
+
+  it('goes by way of the code when it is over and there is another', async () => {
+    await open()
+    list(wantsFamily)
+    await pass(4_100)
+    list(second)
+    const steps: string[] = []
+    const stop = watch(setUp.step, step => { steps.push(step) }, { flush: 'sync' })
+    await pass(4_100)
+    stop()
+    expect(steps.slice(0, 2)).toEqual(['making', 'first'])
+    expect(text()).toContain('Another phone')
+  })
+})
+
+describe('a single refusal', () => {
+  const no = new MonitorApiError(401, 'Device authorization failed')
+  it('is looked at again before a code is given up on', async () => {
+    api.createNurseryClaim.mockRejectedValueOnce(no)
+    await open()
+    expect(text()).toContain('Making a new code')
+    await pass(5_100)
+    expect(wrapper.find('img').exists()).toBe(true)
+  })
+  it('is final the second time', async () => {
+    api.createNurseryClaim.mockRejectedValue(no)
+    await open()
+    await pass(5_100)
+    expect(text()).toContain('This device’s access has ended')
+  })
+  it.each([[true, 'Now confirm on Parent iPhone'], [false, 'This device’s access has ended']])('of an approval is checked in plain words (let in after all: %s)', async (passing, then) => {
+    await open()
+    asks(pending)
+    await pass(2_100)
+    api.decideNurseryClaim.mockRejectedValue(no)
+    if (passing) asks({ ...pending, approvedHere: true })
+    else api.getNurseryClaimState.mockRejectedValue(no)
+    await press('Approve')
+    expect(text()).toContain('Checking this device’s access…')
+    expect(text()).not.toContain('authorization')
+    await pass(5_100)
+    expect(text()).toContain(then)
+    expect(text()).not.toContain('authorization')
   })
 })
 

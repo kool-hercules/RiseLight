@@ -315,6 +315,45 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(api.decideNurseryClaim.mock.calls).toEqual(Array(times).fill(['r1', 'reject', owner]))
   })
 
+  it('says nothing of a request from before when a new room’s name has two spaces', async () => {
+    await show()
+    api.redeemNurseryClaim.mockResolvedValue(asked)
+    await nameNew("Leo's  room")
+    expect(title()).toBe('Now look at the iPad')
+    expect(wrapper.text()).not.toContain('already asked')
+  })
+
+  it('does not end a new try with the same code by what was stopped before', async () => {
+    await show()
+    api.redeemNurseryClaim.mockResolvedValue(asked)
+    api.getNurseryClaimStatus.mockResolvedValue({ status: 'pending' })
+    await press(wrapper, 'Blue roomOff')
+    api.decideNurseryClaim.mockRejectedValue(lost)
+    await press(wrapper, 'Stop')
+    expect(api.decideNurseryClaim).toHaveBeenCalledTimes(1)
+    await press(wrapper, 'Scan an iPad’s code')
+    await press(wrapper, 'Blue roomOff')
+    expect(title()).toBe('Now look at the iPad')
+    await pass(20_000)
+    expect(title()).toBe('Now look at the iPad')
+    expect(api.decideNurseryClaim).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the last "stop" arrive before it asks again', async () => {
+    await show()
+    api.redeemNurseryClaim.mockResolvedValue(asked)
+    await press(wrapper, 'Blue roomOff')
+    let stopped!: () => void
+    api.decideNurseryClaim.mockReturnValue(new Promise(resolve => { stopped = () => resolve({ status: 'rejected' }) }))
+    await press(wrapper, 'Stop')
+    await press(wrapper, 'Scan an iPad’s code')
+    await press(wrapper, 'Blue roomOff')
+    expect(api.redeemNurseryClaim).toHaveBeenCalledTimes(1)
+    stopped()
+    await pass(10)
+    expect(api.redeemNurseryClaim).toHaveBeenCalledTimes(2)
+  })
+
   it.each([401, 403, 404])('goes on waiting for the iPad after a single %s', async status => {
     await show()
     api.redeemNurseryClaim.mockResolvedValue(asked)

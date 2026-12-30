@@ -164,6 +164,53 @@ describe('storage that stops taking changes', () => {
   })
 })
 
+describe('another tab that saves while this one can’t', () => {
+  const failing = async () => {
+    const store = await freshStore()
+    store.updateBrightness('night', 10)
+    await settle()
+    const real = window.localStorage
+    const full = vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => real.getItem(key), setItem: () => { throw new Error('full') }, removeItem: () => undefined
+    } as never)
+    store.updateToggle('monitorEnabled', true)
+    await settle()
+    expect(store.saveFailed.value).toBe(true)
+    return { store, full, real }
+  }
+
+  it('keeps what that tab saved, with what was changed here on top', async () => {
+    const { store, full, real } = await failing()
+    const theirs = stored()
+    theirs.settings.brightness.night = 55
+    theirs.settings.schedule[3].okayTime = '06:15'
+    // It saves twice, and this one still can't in between.
+    real.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ ...theirs, settings: { ...theirs.settings, brightness: { ...theirs.settings.brightness, night: 33 } } }))
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.settings.value.brightness.night).toBe(33)
+    real.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(theirs))
+    full.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.saveFailed.value).toBe(false)
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 55 } })
+    expect(stored().settings.schedule[3].okayTime).toBe('06:15')
+    expect(store.settings.value.brightness.night).toBe(55)
+  })
+
+  it('never writes over a newer version’s, unless somebody resets on purpose', async () => {
+    const { store, full, real } = await failing()
+    const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { other: true } })
+    real.setItem(SETTINGS_STORAGE_KEY, newer)
+    full.mockRestore()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(real.getItem(SETTINGS_STORAGE_KEY)).toBe(newer)
+    expect(store.newerSettingsStored.value).toBe(true)
+    store.resetSettings()
+    await settle()
+    expect(stored().version).toBe(SETTINGS_SCHEMA_VERSION)
+  })
+})
+
 describe('storage that gives no answer at first', () => {
   const custom = () => ({ ...createDefaultSettings(), childLock: true, monitorEnabled: true, schedule: createDefaultSettings().schedule.map(() => ({ okayTime: '06:15', bedtime: '20:05' })) })
   let locked: ReturnType<typeof lockStorage>

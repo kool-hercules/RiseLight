@@ -149,14 +149,24 @@ const unfinished = computed(() => {
   const credential = own()
   return credential !== null && credential.deviceId === unfinishedDevice.value
 })
+/**
+ * Said before that identity is saved: from the moment it is, a page that is
+ * closed or reloaded must not take it for a nursery. Returns how to take it back.
+ */
+const beginUnfinished = (deviceId: string): (() => void) => {
+  const before = safeGetItem(getBrowserStorage(), UNFINISHED_KEY)
+  markUnfinished(deviceId)
+  return () => markUnfinished(before)
+}
 /** Another tab may have finished it, or started it, since this one looked. */
 const recheckUnfinished = (): void => {
   unfinishedRead = true
   unfinishedDevice.value = safeGetItem(getBrowserStorage(), UNFINISHED_KEY)
 }
-const setUnfinished = (value: boolean): void => {
+const setUnfinished = (value: boolean): void => markUnfinished(value ? own()?.deviceId ?? null : null)
+const markUnfinished = (deviceId: string | null): void => {
   unfinishedRead = true
-  unfinishedDevice.value = value ? own()?.deviceId ?? null : null
+  unfinishedDevice.value = deviceId
   if (unfinishedDevice.value) safeSetItem(getBrowserStorage(), UNFINISHED_KEY, unfinishedDevice.value)
   else safeRemoveItem(getBrowserStorage(), UNFINISHED_KEY)
 }
@@ -169,4 +179,4 @@ const refresh = async (): Promise<void> => {
   if (nursery) heard(nursery)
 }
 
-export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, recheckUnfinished, setJoinOnScreen, catchUp })
+export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, beginUnfinished, recheckUnfinished, setJoinOnScreen, catchUp })

@@ -8,6 +8,7 @@ import { scannerProblem } from '../../utils/capturePermission'
 import { isMadeUpName } from '../../utils/nurseryNames'
 import { presenceLabel } from '../../utils/nurseryStatus'
 import { readCode } from '../../utils/riseLightCode'
+import { isTakenBack, takeBack, wantAgain } from '../../utils/takeBack'
 import SignedOut from '../family/SignedOut.vue'
 
 // An owner's or admin's phone scans the code an iPad shows, and says which room
@@ -66,21 +67,6 @@ let requestId: string | null = null
 let poll: ReturnType<typeof setTimeout> | null = null
 // Bumped when the attempt is left, so a late answer or camera is dropped.
 let attempt = 0
-
-// The iPad must not go on asking about something this phone no longer wants.
-const TAKE_BACK_TRIES = 3
-const takeBack = async (id: string, credential: DeviceCredential): Promise<void> => {
-  for (let tried = 0; tried < TAKE_BACK_TRIES; tried++) {
-    try {
-      await decideNurseryClaim(id, 'reject', credential)
-      return
-    } catch (cause) {
-      // Over already, or not this phone's to end.
-      if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) return
-      await new Promise(resolve => setTimeout(resolve, CONFIRM_REFUSAL_MS))
-    }
-  }
-}
 
 const HOW = 'On the iPad, tap Set up baby monitor if it offers that. Otherwise open Settings > Nurseries there and tap Add to an existing family.'
 const PROBLEMS = {
@@ -347,7 +333,7 @@ const giveUp = async (): Promise<void> => {
   const credential = props.credential as DeviceCredential
   if (step.value !== 'confirm') {
     // Nothing gets in without this phone's confirmation, so there is nothing to check.
-    void takeBack(id, credential)
+    void takeBack(id, code.value, credential)
     return close()
   }
   if (busy.value) return
@@ -396,6 +382,8 @@ const submit = async (): Promise<void> => {
   const redeem = () => redeemNurseryClaim(claim, wanted.id ? { replaceNurseryId: wanted.id } : { displayName: wanted.name }, credential)
   const isLost = (cause: unknown): boolean => !(cause instanceof MonitorApiError) || cause.status === 0 || cause.status >= 500
   try {
+    await wantAgain(claim)
+    if (mine !== attempt) return
     // The answer may have got lost, with the iPad asking already. The same code
     // then finds that same request, and never one from another iPad.
     const request = await redeem().catch((cause: unknown) => {
@@ -403,10 +391,11 @@ const submit = async (): Promise<void> => {
       throw cause
     })
     // Left while the iPad was being asked: it is asking by now.
-    if (mine !== attempt) return void takeBack(request.requestId, credential)
+    if (mine !== attempt) return void takeBack(request.requestId, claim, credential)
     const nurseryName = request.nurseryName ?? wanted.name
     const replaces = request.replaces ?? Boolean(wanted.id)
-    askedOther.value = replaces !== Boolean(wanted.id) || nurseryName !== wanted.name.replace(/\s+/g, ' ')
+    // Only a request from before comes with its name.
+    askedOther.value = request.nurseryName !== undefined && (replaces !== Boolean(wanted.id) || nurseryName !== wanted.name.replace(/\s+/g, ' '))
     carryOn({ id: request.requestId, nurseryName, fingerprint: request.fingerprint, replaces, status: 'pending' }, mine)
   } catch (cause) {
     if (mine !== attempt) return
@@ -438,7 +427,7 @@ onMounted(async () => {
   }
   if (!props.credential) return
   const resumed = getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch(() => ({ request: null })).then(({ request }) => {
-    if (!request || mine !== attempt || code.value) return
+    if (!request || mine !== attempt || code.value || isTakenBack(request.id)) return
     carryOn(request, mine)
   })
   if (!props.startOpen) return

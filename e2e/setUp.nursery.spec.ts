@@ -135,6 +135,39 @@ test('Cancel, and Escape, bring the light back', async ({ page }) => {
   }
 })
 
+/** Nobody has set this up: the light says nothing of a monitor. */
+const isLight = async (page: Page) => {
+  await page.clock.runFor(10_000)
+  await expect(page.locator('.night-light')).toBeVisible()
+  await expect(panel(page)).toHaveCount(0)
+  await expect(page.getByText('Nobody can watch.')).toHaveCount(0)
+  await expect(page.getByTestId('nameplate')).toHaveCount(0)
+}
+
+test('a reload in the middle leaves no warning on the child’s light', async ({ page }) => {
+  await open(page, { justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await page.reload()
+  await isLight(page)
+})
+
+test('neither does Cancel while the iPad’s identity is still on its way', async ({ page }) => {
+  await open(page, { justOpened: true })
+  let arrive!: () => void
+  const held = new Promise<void>(resolve => { arrive = resolve })
+  let answered = false
+  await page.route('**/monitor-bootstrap', async route => { await held; await route.fallback(); answered = true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await expect(panel(page)).toContainText('Making a new code…')
+  await tap(page, 'Cancel')
+  arrive()
+  await expect.poll(() => answered).toBe(true)
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('riselight_riselight-monitor-credential-v1'))).not.toBeNull()
+  await isLight(page)
+})
+
 test('another iPad browser says that it is not for overnight use, before and after', async ({ page }) => {
   const { api, ask } = await open(page, { agent: 'Chrome', justOpened: true })
   await start(page)

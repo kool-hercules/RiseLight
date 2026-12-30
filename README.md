@@ -137,7 +137,9 @@ code. A phone that already watches a room puts the device in one of its rooms.
 A phone that watches none starts a new family with it, and becomes its owner.
 Either way somebody at the nursery approves, if both screens show the same
 number. The code renews itself every five minutes; untouched for 15 minutes, the
-light comes back. More phones are invited in Settings > People & invites.
+light comes back. Unless a phone finished it, the monitor is then as it was
+before, and off on a device that isn't set up, also after a reload in between.
+More phones are invited in Settings > People & invites.
 
 ### What a device opens on
 
