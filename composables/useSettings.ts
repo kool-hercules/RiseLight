@@ -18,9 +18,11 @@ import {
   parseSettingsJson,
   readStoredSettings,
   saveSettingsToStorage,
-  serializeSettings
+  serializeSettings,
+  SETTINGS_STORAGE_KEY
 } from '../utils/settings'
-import { getBrowserStorage } from '../utils/safeStorage'
+import { canRead, getBrowserStorage } from '../utils/safeStorage'
+import { readMonitorOff } from '../utils/startPage'
 
 // RiseLight is client-only, so a module singleton is the smallest shared store.
 // Every consumer receives this same ref and mutations stay behind this API.
@@ -35,10 +37,19 @@ const saveFailed = ref(false)
 // write, so the newer data is still there when the newer bundle loads again,
 // until the parent deliberately resets or imports, which replaces it.
 const newerSettingsStored = ref(false)
+// True while storage gives no answer. What is stored is unknown then, not
+// missing: this session runs on defaults, saves nothing, and keeps asking. The
+// answer replaces the defaults, but nothing that was changed here meanwhile.
+const settingsUnread = ref(false)
+const changedUnread = new Set<keyof Settings>()
+let unreadBefore: Settings | null = null
+/** Somebody switched the monitor off here, as opposed to nothing readable being stored about it. */
+const monitorSwitchedOff = ref(false)
 let hasInitialized = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 const SAVE_DEBOUNCE_MS = 150
+const READ_AGAIN_MS = 1_000
 
 const saveSettings = (): boolean => {
   if (newerSettingsStored.value) {
@@ -47,6 +58,10 @@ const saveSettings = (): boolean => {
 
   const storage = getBrowserStorage()
   if (!storage) {
+    return false
+  }
+  if (settingsUnread.value) {
+    saveFailed.value = true
     return false
   }
 
@@ -97,18 +112,51 @@ const attachLifecycleListeners = (): void => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
 }
 
+const copyOf = (settings: Settings): Settings => JSON.parse(JSON.stringify(settings)) as Settings
+const keysOf = (settings: Settings) => Object.keys(settings) as (keyof Settings)[]
+
+const readAgain = (): void => {
+  setTimeout(() => {
+    if (!settingsUnread.value) return
+    if (canRead(getBrowserStorage(), SETTINGS_STORAGE_KEY)) loadSettings()
+    else readAgain()
+  }, READ_AGAIN_MS)
+}
+
 const loadSettings = (): void => {
-  const { settings, status } = readStoredSettings(getBrowserStorage())
-  newerSettingsStored.value = status === 'newer'
-  if (newerSettingsStored.value) {
-    console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
+  const storage = getBrowserStorage()
+  // Before anything is saved over it.
+  let switchedOff = readMonitorOff(storage)
+  const { settings: found, status } = readStoredSettings(storage)
+  if (status === 'unavailable') {
+    settingsState.value = found
+    unreadBefore = copyOf(found)
+    settingsUnread.value = true
+    readAgain()
+  } else {
+    newerSettingsStored.value = status === 'newer'
+    if (newerSettingsStored.value) {
+      console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
+    }
+    const here = settingsState.value
+    const kept = Object.fromEntries([...changedUnread].map(key => [key, here[key]])) as Partial<Settings>
+    if (kept.monitorEnabled !== undefined) switchedOff = !kept.monitorEnabled
+    unreadBefore = null
+    changedUnread.clear()
+    monitorSwitchedOff.value = switchedOff
+    settingsState.value = { ...found, ...kept }
+    settingsUnread.value = false
   }
-  settingsState.value = settings
   hasInitialized = true
   attachLifecycleListeners()
 }
 
 watch(settingsState, scheduleSave, { deep: true })
+watch(settingsState, now => {
+  if (!unreadBefore) return
+  for (const key of keysOf(now)) if (JSON.stringify(now[key]) !== JSON.stringify(unreadBefore[key])) changedUnread.add(key)
+  unreadBefore = copyOf(now)
+}, { deep: true, flush: 'sync' })
 
 // Edit one day's okay-to-get-up time or bedtime. Out-of-range values are ignored so the
 // routine engine's "every night crosses midnight once" invariant always holds.
@@ -218,10 +266,13 @@ const toggleSettings = (): void => {
 
 // Reset and import are the parent replacing the settings on purpose, so they
 // may also replace settings a newer version stored.
-const resetSettings = (): void => {
+const replaceSettings = (settings: Settings): void => {
   newerSettingsStored.value = false
-  settingsState.value = createDefaultSettings()
+  settingsState.value = settings
+  if (settingsUnread.value) for (const key of keysOf(settings)) changedUnread.add(key)
 }
+
+const resetSettings = (): void => replaceSettings(createDefaultSettings())
 
 const exportSettings = (): string => {
   return serializeSettings(settingsState.value, 2)
@@ -234,8 +285,7 @@ const importSettings = (settingsJson: string): boolean => {
     return false
   }
 
-  newerSettingsStored.value = false
-  settingsState.value = parsed
+  replaceSettings(parsed)
   return true
 }
 
@@ -244,6 +294,8 @@ const settingsApi = {
   isSettingsOpen,
   saveFailed: readonly(saveFailed),
   newerSettingsStored: readonly(newerSettingsStored),
+  settingsUnread: readonly(settingsUnread),
+  monitorSwitchedOff: readonly(monitorSwitchedOff),
   loadSettings,
   saveSettings,
   flushPendingSave,
