@@ -155,11 +155,44 @@ describe('the code', () => {
     expect(api.createNurseryClaim).not.toHaveBeenCalled()
   })
 
-  it('takes the light’s warning away with Cancel, also where the monitor was on before', async () => {
+  it.each([
+    ['Cancel', () => press('Cancel')],
+    ['Close', async () => {
+      api.createNurseryClaim.mockRejectedValue(lost)
+      await press('Cancel')
+      await open()
+      await press('Close')
+    }],
+    ['15 minutes', () => pass(SET_UP_IDLE_MS)],
+    ['a reload', () => reload()],
+    ['a reload with nobody answering', async () => { api.getNurseryClaimState.mockRejectedValue(lost); await reload() }],
+    ['a reload before its identity was made', async () => {
+      await press('Cancel')
+      credential.value = null
+      publisher.capture.value = 'ask'
+      publisher.allowCapture.mockReturnValue(new Promise(() => undefined))
+      await open()
+      await reload()
+    }],
+    ['two reloads, and Cancel in between', async () => { await reload(); await open(); await press('Cancel'); await reload() }]
+  ])('keeps the warning of a nursery that lost its setup, and was on before: %s', async (_what, leave) => {
     enabled.value = true
     await open()
-    await press('Cancel')
-    expect(enabled.value).toBe(false)
+    await leave()
+    await pass(10_000)
+    expect(enabled.value).toBe(true)
+  })
+
+  it('has nothing to switch off once somebody has switched it off, and on again', async () => {
+    await open()
+    asks({ ...pending, approvedHere: true })
+    await reload()
+    enabled.value = false
+    enabled.value = true
+    await reload()
+    asks(null)
+    await pass(10_000)
+    expect(enabled.value).toBe(true)
   })
 
   it('is no nursery when its identity arrives after Cancel', async () => {

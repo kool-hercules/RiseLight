@@ -133,8 +133,9 @@ const setUpAgain = async (useThis = false): Promise<void> => {
     await credentials.clear()
     family.forget()
     removed.value = false
-    emit('update-enabled', false)
+    // On its way to a code it stays on: until that comes to something, nobody can watch.
     if (useThis) emit('set-up')
+    else emit('update-enabled', false)
   } catch (cause) {
     if (cause instanceof AlreadyInFamilyError) {
       family.forget()
@@ -189,7 +190,7 @@ onBeforeUnmount(() => {
         role="switch"
         class="chime-toggle shrink-0"
         aria-label="Baby monitor"
-        :checked="enabled && isSetUp"
+        :checked="enabled"
         :disabled="family.busy.value"
         @change="toggle"
       >
@@ -199,6 +200,7 @@ onBeforeUnmount(() => {
       <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
       <p class="text-sm text-gray-300 mt-1">Nobody can watch through it. Each browser, and the app, needs its own setup. Your rooms and phones stay.</p>
       <button class="set-up-primary mt-3" :disabled="family.busy.value" @click="emit('set-up')">Set up baby monitor</button>
+      <p v-if="enabled" class="text-sm text-gray-300 mt-3">Only need the light? Turn Monitor off above.</p>
     </div>
 
     <p v-if="overnight && enabled && isSetUp && !removed" class="rounded-2xl border border-amber-700/50 bg-amber-900/30 p-4 mt-4 text-sm text-amber-200" data-testid="asks-again">{{ overnight }}</p>

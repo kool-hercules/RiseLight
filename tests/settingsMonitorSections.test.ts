@@ -127,6 +127,24 @@ describe('NurserySection', () => {
       expect(family.initialize).not.toHaveBeenCalled()
       wrapper.unmount()
     })
+    it.each([false, true])('can be switched off where the monitor is on without a setup (identity only for a code: %s)', async unfinished => {
+      if (unfinished) {
+        family.credential.value = nursery
+        useNurseryIdentity().setUnfinished(true)
+      } else family.credential.value = null
+      const wrapper = mount(NurserySection, { props: { enabled: true, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs } })
+      const toggle = wrapper.get<HTMLInputElement>('input[aria-label="Baby monitor"]')
+      expect(toggle.element.checked).toBe(true)
+      expect(wrapper.get('[data-testid="not-set-up"]').text()).toContain('Only need the light? Turn Monitor off above.')
+      await toggle.setValue(false)
+      expect(wrapper.emitted('update-enabled')).toEqual([[false]])
+      expect(wrapper.emitted('set-up')).toBeUndefined()
+      await wrapper.setProps({ enabled: false })
+      expect(toggle.element.checked).toBe(false)
+      expect(wrapper.text()).not.toContain('Only need the light?')
+      useNurseryIdentity().setUnfinished(false)
+      wrapper.unmount()
+    })
     it('says the same of an identity made only to show a code', () => {
       useNurseryIdentity().setUnfinished(true)
       const wrapper = mount(NurserySection, { props: { enabled: true, state: 'connected', viewerCount: 0, cameraFacing: 'user' }, global: { stubs } })
@@ -184,6 +202,8 @@ describe('NurserySection', () => {
       await flushPromises()
       expect(credentials.clear).toHaveBeenCalledTimes(1)
       expect(wrapper.emitted('set-up')).toHaveLength(1)
+      // Left on: going back from there must not take the light's warning away.
+      expect(wrapper.emitted('update-enabled')).toBeUndefined()
       family.credential.value = before
       wrapper.unmount()
     })

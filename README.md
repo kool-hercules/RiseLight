@@ -138,7 +138,8 @@ A phone that watches none starts a new family with it, and becomes its owner.
 Either way somebody at the nursery approves, if both screens show the same
 number. The code renews itself every five minutes; untouched for 15 minutes, the
 light comes back. Unless a phone finished it, the monitor is then as it was
-before, and off on a device that isn't set up, also after a reload in between.
+before, also after a reload in between: one that was on, on a device that lost its
+setup, goes on warning that nobody can watch until it is set up or switched off.
 More phones are invited in Settings > People & invites.
 
 ### What a device opens on

@@ -168,6 +168,45 @@ test('neither does Cancel while the iPad’s identity is still on its way', asyn
   await isLight(page)
 })
 
+test('a nursery that lost its setup goes on warning until somebody switches it off', async ({ page }) => {
+  await open(page, { justOpened: true })
+  await page.evaluate(() => {
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, childLock: false } }))
+  })
+  await page.reload()
+  const warns = async () => {
+    await page.clock.runFor(10_000)
+    await expect(panel(page)).toHaveCount(0)
+    await expect(page.getByTestId('nameplate')).toContainText('Not set up')
+    await expect(page.getByTestId('nameplate')).toContainText('Nobody can watch.')
+  }
+  await warns()
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await tap(page, 'Cancel')
+  await warns()
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await page.reload()
+  await warns()
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await page.clock.runFor(16 * 60_000)
+  await warns()
+
+  await reveal(page)
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await page.locator('[data-section="nurseries"]').click()
+  const monitor = page.getByRole('switch', { name: 'Baby monitor' })
+  await expect(monitor).toBeChecked()
+  await monitor.click()
+  await expect(monitor).not.toBeChecked()
+  await expect(panel(page)).toHaveCount(0)
+  await page.clock.runFor(1_000)
+  await page.reload()
+  await isLight(page)
+})
+
 test('another iPad browser says that it is not for overnight use, before and after', async ({ page }) => {
   const { api, ask } = await open(page, { agent: 'Chrome', justOpened: true })
   await start(page)

@@ -29,7 +29,10 @@ const FAMILY_EVERY = 2
 const CODE_MARGIN_MS = 5000
 /** How long the camera gets to appear in its room before this says it hasn't. */
 const CAMERA_TIMEOUT_MS = 30_000
-/** Set while the monitor is only on for a set-up, so that a page loaded in the middle of it knows. */
+/**
+ * A set-up is under way, for a page loaded in the middle of it. 'on': it switched
+ * the monitor on itself. Without that, the monitor was somebody's choice.
+ */
 const TURNED_ON_KEY = 'riselight-set-up-turned-on-v1'
 const CHECKING = 'No answer from the server. Checking whether the approval went through…'
 const NOT_THROUGH = 'The approval did not go through. Check the connection and approve again.'
@@ -94,7 +97,10 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
   let disposed = false
   /** Bumped when the screen is left, so that late answers are dropped. */
   let visit = 0
-  /** The monitor was off, and goes off again if nothing comes of this. */
+  /**
+   * The monitor was off, and goes off again if nothing comes of this. One that
+   * was on before is a nursery that lost its setup: its warning is true, and stays.
+   */
   let turnedOn = false
   /** Loaded in the middle of a set-up, and not known yet whether an approval is still open. */
   let resuming = false
@@ -133,9 +139,16 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
 
   const setTurnedOn = (value: boolean): void => {
     turnedOn = value
-    if (value) safeSetItem(getBrowserStorage(), TURNED_ON_KEY, '1')
+    if (value) safeSetItem(getBrowserStorage(), TURNED_ON_KEY, 'on')
     else safeRemoveItem(getBrowserStorage(), TURNED_ON_KEY)
   }
+
+  // Off again, by whoever: from here on it is only on if somebody wants it to be.
+  watch(enabled, on => {
+    if (on || !turnedOn) return
+    turnedOn = false
+    safeSetItem(getBrowserStorage(), TURNED_ON_KEY, 'off')
+  }, { flush: 'sync' })
 
   // Off the screen, an approved request is still watched until it is over, so
   // the camera moves to its new room the moment the phone confirms.
@@ -162,8 +175,7 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     stopPolling()
     maybeLinked = resuming = false
     identity.setJoinOnScreen(false)
-    // On, a device that isn't set up would warn of it all night.
-    if (turnedOn || !current() || identity.unfinished.value) setEnabled(false)
+    if (turnedOn) setEnabled(false)
     setTurnedOn(false)
   }
 
@@ -311,10 +323,7 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
             maybeLinked = resuming = false
           }
           // Nobody knows for how long: it goes on again if it turns out to be linked.
-          if (resuming && turnedOn) {
-            turnedOn = false
-            setEnabled(false)
-          }
+          if (resuming && turnedOn) setEnabled(false)
           offline.value = mine === visit && step.value !== 'closed'
         }
       }
@@ -447,20 +456,20 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     } else await askForCamera()
   }
 
-  // The page may have been closed or reloaded in the middle of a set-up. Then
-  // the monitor goes off again, unless a phone may still finish it.
+  // The page may have been closed or reloaded in the middle of a set-up. Then a
+  // monitor that it switched on goes off again, unless a phone may still finish it.
   let resumed = false
   const resume = (): void => {
     if (resumed || !ready.value) return
-    const wasTurnedOn = safeGetItem(getBrowserStorage(), TURNED_ON_KEY) !== null
+    const underWay = safeGetItem(getBrowserStorage(), TURNED_ON_KEY)
+    turnedOn = underWay === 'on' && enabled.value
     if (!current()) {
-      if (wasTurnedOn) leave()
+      if (underWay) leave()
       return
     }
     resumed = true
-    if (!wasTurnedOn && !identity.unfinished.value) return
+    if (!underWay && !identity.unfinished.value) return
     identity.setJoinOnScreen(true)
-    turnedOn = enabled.value
     resuming = true
     maybeLinked = identity.unfinished.value
     look(0)
