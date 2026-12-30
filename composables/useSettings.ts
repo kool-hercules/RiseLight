@@ -50,6 +50,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 const SAVE_DEBOUNCE_MS = 150
 const READ_AGAIN_MS = 1_000
+const SAVE_AGAIN_MS = 5_000
 
 const saveSettings = (): boolean => {
   if (newerSettingsStored.value) {
@@ -57,22 +58,22 @@ const saveSettings = (): boolean => {
   }
 
   const storage = getBrowserStorage()
-  if (!storage) {
-    return false
-  }
+  // Not read yet: loadSettings() saves what was changed here once it is.
   if (settingsUnread.value) {
     saveFailed.value = true
     return false
   }
 
-  const ok = saveSettingsToStorage(storage, settingsState.value)
+  const ok = storage !== null && saveSettingsToStorage(storage, settingsState.value)
   saveFailed.value = !ok
+  // Storage may come back, and nobody may be here to change anything again.
+  if (!ok) scheduleSave(SAVE_AGAIN_MS)
   return ok
 }
 
 // Slider drags emit a burst of mutations; debounce so we serialize and hit
 // localStorage once the value settles instead of on every intermediate step.
-const scheduleSave = (): void => {
+const scheduleSave = (after = SAVE_DEBOUNCE_MS): void => {
   if (saveTimer) {
     clearTimeout(saveTimer)
   }
@@ -80,7 +81,7 @@ const scheduleSave = (): void => {
   saveTimer = setTimeout(() => {
     saveTimer = null
     saveSettings()
-  }, SAVE_DEBOUNCE_MS)
+  }, after)
 }
 
 // Write a pending debounced save now. Called when the page is hidden or torn
@@ -166,7 +167,7 @@ const loadSettings = (): void => {
   attachLifecycleListeners()
 }
 
-watch(settingsState, scheduleSave, { deep: true })
+watch(settingsState, () => scheduleSave(), { deep: true })
 watch(settingsState, now => {
   if (!unreadBefore) return
   const before = new Map(valuesIn(unreadBefore))

@@ -11,7 +11,7 @@
       :needs-audio-unlock="needsAudioUnlock"
       :screen-may-sleep="screenMaySleep"
       :nursery-status="nurseryState"
-      :nursery-name="identity.name.value"
+      :nursery-name="identity.unfinished.value ? null : identity.name.value"
       :identifying="identity.identifying.value"
       @reveal="openParent"
       @lock="updateToggle('childLock', true)"
@@ -53,6 +53,8 @@
       :capture-failed="monitorPublisher.failed.value"
       :capture-check="captureCheck"
       :capture-help="captureHelp"
+      :monitor="monitorLine"
+      @set-up="openSetUp"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
@@ -86,6 +88,7 @@
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @capture-steps="open => { settingsShowSteps = open }"
+      @set-up-nursery="openSetUp"
       @close="closeSettings"
       @update-schedule="updateSchedule"
       @update-day="updateDaySchedule"
@@ -108,6 +111,17 @@
       @stop-preview="stopPreview"
       @reset-settings="resetSettings"
       @show-help="handleShowHelp"
+    />
+
+    <NurserySetUp
+      v-if="nurserySetUp.isOpen.value"
+      :set-up="nurserySetUp"
+      :camera-only="setUpCameraOnly"
+      :failed="monitorPublisher.failed.value"
+      :asking="monitorPublisher.asking.value"
+      :capture-help="captureHelp"
+      :capture-check="captureCheck"
+      @check-capture="monitorPublisher.checkCapture"
     />
 
     <HelpPopover
@@ -140,9 +154,11 @@ import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { useMonitorDevices } from '../composables/useMonitorDevices'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseryIdentity } from '../composables/useNurseryIdentity'
+import { useNurserySetUp } from '../composables/useNurserySetUp'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
+import NurserySetUp from '../components/NurserySetUp.vue'
 import KidScene from '../components/KidScene.vue'
 import KidSceneLines from '../components/KidSceneLines.vue'
 
@@ -209,6 +225,14 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&
   (monitorPublisher.failed.value || monitorPublisher.asking.value || (!monitorPublisher.publishing.value && monitorPublisher.capture.value !== 'ready')))
 const captureCheck = computed(() => monitorPublisher.failed.value || monitorPublisher.asking.value ? null : monitorPublisher.captureCheck.value)
+const setUpCameraOnly = computed(() => monitorPublisher.failed.value ? monitorPublisher.cameraOnly.value : monitorPublisher.cameraRefused.value)
+/** The baby monitor's own line in the parent controls. Null on a parent's phone, and while nothing is known. */
+const monitorLine = computed(() => {
+  const role = credential.value?.role
+  if (!credentialReady.value || settingsUnread.value || (role && role !== 'monitor')) return null
+  if (!setUp.value) return { name: null, title: null }
+  return { name: identity.name.value, title: nurseryState.value?.title ?? 'Off. Nobody can watch' }
+})
 /** Settings shows how to change something in Safari's own sheet. */
 const settingsShowSteps = ref(false)
 const captureHelp = computed(() => helpFor(monitorPublisher.capture.value))
@@ -382,6 +406,18 @@ const {
   firstRun: { pinned: showFirstRunPin, dismiss: dismissFirstRunHint },
   toggleLight: handleToggleNightLight
 })
+
+// Setting this device up as a nursery, on a screen of its own.
+const nurserySetUp = useNurserySetUp({
+  enabled: computed(() => settings.value.monitorEnabled),
+  setEnabled: enabled => updateToggle('monitorEnabled', enabled),
+  publisher: monitorPublisher
+})
+const openSetUp = (): void => {
+  closeSettings()
+  closeParent()
+  void nurserySetUp.open()
+}
 
 // Prevent context menu on long press (for mobile)
 const handleContextMenu = (event: Event) => {

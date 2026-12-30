@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import type { LightMode } from '../types'
 import { NAP_OPTIONS } from '../types'
 import type { ModeIconName } from '../utils/modes'
@@ -8,6 +9,7 @@ import { useSoundLevels } from '../composables/useSoundLevels'
 import ModeIcon from './ModeIcon.vue'
 import SoundIcon from './SoundIcon.vue'
 import CaptureNotice from './CaptureNotice.vue'
+import { useStartPage } from '../composables/useStartPage'
 import type { CaptureCheck } from '../utils/nurseryStatus'
 import { parentIdleMs } from '../utils/parentLayer'
 
@@ -49,6 +51,8 @@ const props = defineProps<{
   captureCheck?: CaptureCheck | null
   /** What to do when the browser refuses without asking again. */
   captureHelp?: string | null
+  /** The baby monitor on this device; without a title it isn't set up. Null where it has none to speak of. */
+  monitor?: { name: string | null; title: string | null } | null
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -57,6 +61,7 @@ const emit = defineEmits<{
   'start-nap': [minutes: number]
   'toggle-sound': []
   'open-settings': []
+  'set-up': []
   'allow-capture': []
   'check-capture': []
   'open-help': []
@@ -68,6 +73,10 @@ const emit = defineEmits<{
 
 // The volume row's glyph moves with the sound that's playing.
 const soundLevels = useSoundLevels(computed(() => props.isSoundPlaying && Boolean(props.soundIcon)))
+
+// Each browser, and the app, keeps its own setup.
+const inApp = Capacitor.isNativePlatform()
+const device = useStartPage().isPhoneHere() ? 'phone' : 'iPad'
 
 const sliderValue = (event: Event): number => Number((event.target as HTMLInputElement).value)
 
@@ -127,6 +136,7 @@ onBeforeUnmount(() => {
   <div class="parent-layer" @click.self="!pinned && emit('close')">
     <div ref="panelRef" class="parent-center legible outline-none" role="region" aria-label="Parent controls" tabindex="-1">
       <ModeIcon :name="icon" class="w-12 h-12 mx-auto mb-3 text-white/90" />
+      <p v-if="monitor" class="eyebrow">Night light</p>
       <div class="text-3xl font-semibold mb-1">{{ headline }}</div>
       <div class="text-sm text-white/80 mb-6 min-h-[1.25rem]">{{ detail }}</div>
 
@@ -137,6 +147,16 @@ onBeforeUnmount(() => {
       <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureCheck }" :role="captureCheck ? undefined : 'alert'" data-testid="allow-capture">
         <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => { showingSteps = open }" />
       </div>
+
+      <section v-if="monitor" class="monitor-line mb-6" aria-label="Baby monitor" data-testid="monitor-line">
+        <p class="eyebrow">Baby monitor</p>
+        <p v-if="monitor.title" class="font-medium break-words">{{ monitor.name ? `${monitor.name}: ` : '' }}{{ monitor.title }}</p>
+        <template v-else>
+          <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
+          <p class="mt-1 text-sm text-white/80">Nobody can watch through it. {{ inApp ? `Used a browser on this ${device} before? The app` : `Used another browser on this ${device} before? Each one` }} needs its own setup. Your rooms and phones stay.</p>
+          <button class="monitor-line__button" @click="emit('set-up')">Set up baby monitor</button>
+        </template>
+      </section>
 
       <template v-if="!napSheetOpen">
         <div class="flex flex-wrap justify-center gap-3">
@@ -297,6 +317,10 @@ onBeforeUnmount(() => {
   /* In the middle, but never above the top, where nothing could scroll to it. */
   margin-block: auto;
 }
+
+.eyebrow { @apply text-xs uppercase tracking-wide text-white/70 mb-1; }
+.monitor-line { @apply rounded-xl bg-black/40 px-4 py-3; }
+.monitor-line__button { @apply w-full rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors mt-3; min-height: 48px; }
 
 .legible {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.5);

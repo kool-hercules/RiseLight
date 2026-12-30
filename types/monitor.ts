@@ -218,6 +218,16 @@ export interface NurseryClaimState {
   } | null
 }
 
+/** The nursery device is asking for approval now. */
+export interface NurseryClaimAsked {
+  requestId: string
+  fingerprint: string
+  status: 'pending'
+  /** Only when this phone had asked with the same code before: what for, then. */
+  nurseryName?: string
+  replaces?: boolean
+}
+
 /** What the phone that scanned a code gets back, to carry on where it left off. */
 export interface NurseryClaimResume {
   request: {

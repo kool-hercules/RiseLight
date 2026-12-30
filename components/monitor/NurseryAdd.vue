@@ -46,8 +46,6 @@ const chosen = ref<{ id: string | null; name: string } | null>(null)
 /** The working room somebody said may be replaced. */
 const accepted = ref<string | null>(null)
 const first = ref<string | null>(null)
-/** Every room this code was asked for. The answer may have been lost, though the iPad is asking already. */
-let asked: { id: string | null; name: string }[] = []
 /** The iPad was asked about another room than the one just chosen. */
 const askedOther = ref(false)
 const fingerprint = ref('')
@@ -69,9 +67,24 @@ let poll: ReturnType<typeof setTimeout> | null = null
 // Bumped when the attempt is left, so a late answer or camera is dropped.
 let attempt = 0
 
+// The iPad must not go on asking about something this phone no longer wants.
+const TAKE_BACK_TRIES = 3
+const takeBack = async (id: string, credential: DeviceCredential): Promise<void> => {
+  for (let tried = 0; tried < TAKE_BACK_TRIES; tried++) {
+    try {
+      await decideNurseryClaim(id, 'reject', credential)
+      return
+    } catch (cause) {
+      // Over already, or not this phone's to end.
+      if (cause instanceof MonitorApiError && cause.status > 0 && cause.status < 500) return
+      await new Promise(resolve => setTimeout(resolve, CONFIRM_REFUSAL_MS))
+    }
+  }
+}
+
 const HOW = 'On the iPad, tap Set up baby monitor if it offers that. Otherwise open Settings > Nurseries there and tap Add to an existing family.'
 const PROBLEMS = {
-  ranOut: { title: 'That code ran out', detail: 'The iPad may be showing a new one already. If not, tap New code there, or open its code again.', button: 'Scan the new code' },
+  ranOut: { title: 'That code ran out', detail: 'The iPad is showing a new one. If its screen went back to the light, tap Set up baby monitor again.', button: 'Scan the new code' },
   unanswered: { title: 'Nobody tapped Approve in time', detail: 'Nothing has changed. Get a new code on the iPad and scan it.', button: 'Scan the new code' },
   turnedDown: { title: 'The iPad turned this down', detail: 'Nothing has changed. To try again, get a new code on the iPad and scan it.', button: 'Scan again' },
   forPhones: { title: 'That code is for adding a phone', detail: `To add an iPad, scan the code for that. ${HOW}`, button: 'Scan again' },
@@ -185,7 +198,6 @@ const useScanned = (payload: string): void => {
   const found = readCode(payload)
   if (!found?.claim) return fail(found ? 'forPhones' : 'unknown')
   stopScan()
-  if (code.value !== found.claim) asked = []
   code.value = found.claim
   scanned.value = found.name
   if (chosen.value) return void go()
@@ -335,7 +347,7 @@ const giveUp = async (): Promise<void> => {
   const credential = props.credential as DeviceCredential
   if (step.value !== 'confirm') {
     // Nothing gets in without this phone's confirmation, so there is nothing to check.
-    void decideNurseryClaim(id, 'reject', credential).catch(() => undefined)
+    void takeBack(id, credential)
     return close()
   }
   if (busy.value) return
@@ -375,41 +387,37 @@ const carryOn = (request: NonNullable<NurseryClaimResume['request']>, mine: numb
 
 const submit = async (): Promise<void> => {
   const wanted = chosen.value
-  if (!props.credential || !code.value || !wanted || busy.value) return
+  const claim = code.value
+  if (!props.credential || !claim || !wanted || busy.value) return
+  const credential = props.credential as DeviceCredential
   const mine = attempt
   busy.value = true
-  asked.push(wanted)
+  askedOther.value = false
+  const redeem = () => redeemNurseryClaim(claim, wanted.id ? { replaceNurseryId: wanted.id } : { displayName: wanted.name }, credential)
+  const isLost = (cause: unknown): boolean => !(cause instanceof MonitorApiError) || cause.status === 0 || cause.status >= 500
   try {
-    const request = await redeemNurseryClaim(
-      code.value, wanted.id ? { replaceNurseryId: wanted.id } : { displayName: wanted.name }, props.credential as DeviceCredential)
-    if (mine !== attempt) return
-    carryOn({ id: request.requestId, nurseryName: wanted.name, fingerprint: request.fingerprint, replaces: Boolean(wanted.id), status: 'pending' }, mine)
+    // The answer may have got lost, with the iPad asking already. The same code
+    // then finds that same request, and never one from another iPad.
+    const request = await redeem().catch((cause: unknown) => {
+      if (isLost(cause)) return redeem()
+      throw cause
+    })
+    // Left while the iPad was being asked: it is asking by now.
+    if (mine !== attempt) return void takeBack(request.requestId, credential)
+    const nurseryName = request.nurseryName ?? wanted.name
+    const replaces = request.replaces ?? Boolean(wanted.id)
+    askedOther.value = replaces !== Boolean(wanted.id) || nurseryName !== wanted.name.replace(/\s+/g, ' ')
+    carryOn({ id: request.requestId, nurseryName, fingerprint: request.fingerprint, replaces, status: 'pending' }, mine)
   } catch (cause) {
     if (mine !== attempt) return
     const status = cause instanceof MonitorApiError ? cause.status : 0
-    let refused = refusedBy(cause)
-    if (!refused && (status === 410 || status === 0 || status >= 500)) {
-      // Expired, or used up by this very phone, whose answer got lost: then the iPad is asking already.
-      const found = await getUnfinishedNurseryClaim(props.credential as DeviceCredential).catch((again: unknown) => {
-        refused = refusedBy(again)
-        return null
-      })
-      if (mine !== attempt) return
-      const request = found?.request
-      const isFor = (room: { id: string | null; name: string }): boolean =>
-        request?.replaces === Boolean(room.id) && request.nurseryName === room.name.replace(/\s+/g, ' ')
-      // Not one left over from another iPad.
-      if (request && asked.some(isFor)) {
-        askedOther.value = !isFor(wanted)
-        return carryOn(request, mine)
-      }
-      if (found && status === 410) return fail('ranOut')
-    }
+    const refused = refusedBy(cause)
     if (refused) return fail(refused)
+    if (status === 410) return fail('ranOut')
     // Only the name, or the room, was refused: the code still works.
     step.value = wanted.id ? 'choose' : 'name'
     error.value = status === 404 ? `${wanted.name} isn’t in your family any more. Choose another room.`
-      : status > 0 && status < 500 && status !== 410 ? (cause as Error).message : 'Could not ask the iPad. Check the connection and try again.'
+      : status > 0 && status < 500 ? (cause as Error).message : 'Could not ask the iPad. Check the connection and try again.'
     chosen.value = accepted.value = null
     if (status === 404) void checkAccess(mine)
   } finally {

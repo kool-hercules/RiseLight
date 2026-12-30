@@ -147,13 +147,14 @@ export const useMonitorFamily = () => {
     }
   }
 
-  const refresh = async (): Promise<void> => {
+  /** True if the list is the server's from just now. */
+  const refresh = async (): Promise<boolean> => {
     const credential = credentials.credential.value
-    if (!credential || !canManage.value) return
+    if (!credential || !canManage.value) return false
     const generation = familyGeneration
     try {
       const response = await getFamilyDevices(credential)
-      if (generation !== familyGeneration) return
+      if (generation !== familyGeneration) return false
       devices.value = response.devices
       loaded.value = true
       pending.value = response.pending
@@ -163,9 +164,11 @@ export const useMonitorFamily = () => {
       if (createdAt !== null && response.pending.some(request => isInPersonRequest(request) && Date.parse(request.createdAt) >= createdAt)) {
         clearInvite()
       }
+      return true
     } catch (cause) {
-      if (generation !== familyGeneration) return
+      if (generation !== familyGeneration) return false
       error.value = cause instanceof Error ? cause.message : 'Could not load family access'
+      return false
     }
   }
 

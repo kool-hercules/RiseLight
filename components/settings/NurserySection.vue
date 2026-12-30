@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import type { DeviceCredential, MonitorConnectionState } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
@@ -7,13 +8,12 @@ import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { writeNurseryChoice, type NurseryChoice } from '../../composables/useNurseries'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
-import { asksAgain, shouldUseHomeScreen } from '../../utils/capturePermission'
+import { asksAgain } from '../../utils/capturePermission'
 import { getNurseryClaimState, MonitorApiError } from '../../utils/monitorApi'
 import type { CaptureCheck, NurseryStatus } from '../../utils/nurseryStatus'
 import CaptureNotice from '../CaptureNotice.vue'
 import NurseryNameForm from '../monitor/NurseryNameForm.vue'
 import NurseryManager from '../monitor/NurseryManager.vue'
-import JoinFamily from './JoinFamily.vue'
 
 // This nursery's camera and microphone, and joining it to a family that
 // already has another one.
@@ -38,6 +38,8 @@ const emit = defineEmits<{
   'flip-camera': []
   'allow-capture': []
   'check-capture': []
+  /** On to the screen that sets this device up. */
+  'set-up': []
   /** The steps in Safari are on screen, or gone. */
   'capture-steps': [open: boolean]
   'preview-camera': [element: HTMLVideoElement]
@@ -76,73 +78,15 @@ const togglePreview = async (): Promise<void> => {
   if (previewVideo.value) emit('preview-camera', previewVideo.value)
 }
 
-// Sets this device up as a nursery the first time. False if that failed.
-let madeHere = false
-const setUp = async (): Promise<boolean> => {
-  madeHere = false
-  if (family.credential.value) return true
-  try {
-    madeHere = await family.initialize()
-    return true
-  } catch {
-    return false
-  }
-}
-
-// Permission is asked for now, while somebody is here to tap Allow.
-const turnOn = async (): Promise<boolean> => {
-  const isNew = !family.credential.value
-  if (!await setUp()) return false
-  if (isNew || !props.enabled || props.needsCapture) emit('allow-capture')
-  if (!props.enabled) emit('update-enabled', true)
-  return true
-}
-
-// With nothing saved here, this may be a new nursery or one whose setup the
-// browser lost. Starting a new one unasked would leave the family's phones
-// watching a room this device is no longer in, so somebody has to say which.
-const choosing = ref(false)
-const homeScreenFirst = shouldUseHomeScreen()
+const inApp = Capacitor.isNativePlatform()
 const overnight = asksAgain()
-const joinFamily = ref<InstanceType<typeof JoinFamily> | null>(null)
-const startNew = async (): Promise<void> => {
-  if (!await turnOn()) return
-  // One left over from a code that was never used will do.
-  identity.setUnfinished(false)
-  choosing.value = false
-  confirmingNew.value = false
-  await family.refresh()
-}
-const reconnect = async (): Promise<void> => {
-  confirmingNew.value = false
-  await joinFamily.value?.start()
-}
-// The code needs an identity to show it. That alone makes no nursery anybody
-// meant to have, so the question stays until this device has joined. One that
-// another tab set up is as finished as it was there.
-const prepareCode = async (): Promise<boolean> => {
-  if (!await turnOn()) return false
-  if (madeHere) identity.setUnfinished(true)
-  else identity.recheckUnfinished()
-  return true
-}
-const undecided = computed(() => !isSetUp.value && (choosing.value || props.enabled) && !joinFamily.value?.busy)
-// A family with another room can answer "No" to that and end up with two
-// families without noticing, so a new one is asked about once more.
-const confirmingNew = ref(false)
-const separateHeading = ref<HTMLElement | null>(null)
-const askAboutNew = async (): Promise<void> => {
-  confirmingNew.value = true
-  await nextTick()
-  separateHeading.value?.focus()
-}
-const asksWhich = computed(() => undecided.value && !confirmingNew.value)
+const mayBeNursery = computed(() => !family.credential.value || family.credential.value.role === 'monitor')
 
 const toggle = async (event: Event): Promise<void> => {
   const enabled = (event.target as HTMLInputElement).checked
   if (enabled && !isSetUp.value) {
     ;(event.target as HTMLInputElement).checked = false
-    choosing.value = true
+    if (mayBeNursery.value) emit('set-up')
     return
   }
   emit('update-enabled', enabled)
@@ -190,10 +134,7 @@ const setUpAgain = async (useThis = false): Promise<void> => {
     family.forget()
     removed.value = false
     emit('update-enabled', false)
-    if (useThis) {
-      await nextTick()
-      void reconnect()
-    }
+    if (useThis) emit('set-up')
   } catch (cause) {
     if (cause instanceof AlreadyInFamilyError) {
       family.forget()
@@ -220,6 +161,7 @@ onMounted(() => {
   void devices.refresh()
   void identity.refresh()
   void checkRemoved()
+  void identity.catchUp()
 })
 onBeforeUnmount(() => {
   emit('stop-camera-preview')
@@ -253,26 +195,10 @@ onBeforeUnmount(() => {
       >
     </label>
 
-    <div v-if="undecided && confirmingNew && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" role="group" aria-labelledby="separate-family-heading" data-testid="separate-family">
-      <p id="separate-family-heading" ref="separateHeading" tabindex="-1" class="font-medium outline-none">Do your phones already watch another room?</p>
-      <p class="text-sm text-gray-300 mt-2">Then add this one to your family. Setting it up as new starts a separate family, and phones that watch your other rooms won't see it.</p>
-      <button class="set-up-primary mt-3" :disabled="family.busy.value" @click="reconnect">Add to my family</button>
-      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="startNew">No, this is our first nursery</button>
-      <button class="block mx-auto mt-1 px-4 min-h-[44px] text-sm text-blue-300" :disabled="family.busy.value" @click="confirmingNew = false">Back</button>
-    </div>
-
-    <div v-if="asksWhich && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="set-up-choice">
-      <p class="font-medium">Has this nursery been set up before?</p>
-      <p v-if="overnight" class="text-sm text-amber-200 mt-2">{{ overnight }}</p>
-      <div v-else-if="homeScreenFirst" class="text-sm text-amber-200 mt-2 space-y-2">
-        <p>The RiseLight iPad app is the most reliable: it keeps this setup and asks for the camera only once. If you have it, set up there instead.</p>
-        <p>Without it, stay in Safari. After setting up, RiseLight shows how to set Camera and Microphone to Allow. Otherwise Safari asks again when a parent starts watching, and so does the Home Screen version.</p>
-        <p>Safari can erase this setup after 7 days without a tap here.</p>
-      </div>
-      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="reconnect">Yes, reconnect it</button>
-      <p class="text-xs text-gray-400 mt-1">You'll scan a code with an owner's or admin's phone, and choose which nursery this is.</p>
-      <button class="control-button w-full text-sm mt-3" :disabled="family.busy.value" @click="askAboutNew">No, set up a new nursery</button>
-      <p class="text-xs text-gray-400 mt-1">It starts with no phones. You link one next.</p>
+    <div v-if="!isSetUp && mayBeNursery && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="not-set-up">
+      <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
+      <p class="text-sm text-gray-300 mt-1">Nobody can watch through it. Each browser, and the app, needs its own setup. Your rooms and phones stay.</p>
+      <button class="set-up-primary mt-3" :disabled="family.busy.value" @click="emit('set-up')">Set up baby monitor</button>
     </div>
 
     <p v-if="overnight && enabled && isSetUp && !removed" class="rounded-2xl border border-amber-700/50 bg-amber-900/30 p-4 mt-4 text-sm text-amber-200" data-testid="asks-again">{{ overnight }}</p>
@@ -334,8 +260,11 @@ onBeforeUnmount(() => {
 
     <NurseryManager v-if="family.credential.value?.role === 'owner'" :credential="family.credential.value as DeviceCredential" @see="see" @leave="navigateTo('/monitor/')" />
 
-    <!-- Not on a parent's phone: it is already in a family as a viewer. -->
-    <JoinFamily ref="joinFamily" v-if="!removed && (!family.credential.value || family.credential.value.role === 'monitor')" :prepare="prepareCode" />
+    <template v-if="isSetUp && !removed && family.credential.value?.role === 'monitor'">
+      <h3 class="settings-section__heading mt-8">Join your family's other rooms</h3>
+      <p class="text-xs text-gray-400 leading-relaxed">Already watch another room? This shows a code. Scan it with the phone you watch on. The same phones can then watch this one.</p>
+      <button class="control-button w-full text-sm mt-3" @click="emit('set-up')">Add to an existing family</button>
+    </template>
   </div>
 </template>
 

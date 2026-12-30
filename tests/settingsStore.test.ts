@@ -140,6 +140,30 @@ describe('settings store persistence', () => {
   })
 })
 
+describe('storage that stops taking changes', () => {
+  it.each([
+    ['is gone', () => vi.spyOn(window, 'localStorage', 'get').mockReturnValue(null as never)],
+    ['refuses to write', () => vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: () => null, setItem: () => { throw new Error('full') }, removeItem: () => undefined
+    } as never)]
+  ])('warns, and saves once it can again, when it %s', async (_what, block) => {
+    const store = await freshStore()
+    store.updateToggle('monitorEnabled', false)
+    await settle()
+    const blocked = block()
+    store.updateToggle('monitorEnabled', true)
+    await settle()
+    expect(store.saveFailed.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(store.saveFailed.value).toBe(true)
+    blocked.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.saveFailed.value).toBe(false)
+    expect(stored().settings.monitorEnabled).toBe(true)
+    expect((await freshStore()).settings.value.monitorEnabled).toBe(true)
+  })
+})
+
 describe('storage that gives no answer at first', () => {
   const custom = () => ({ ...createDefaultSettings(), childLock: true, monitorEnabled: true, schedule: createDefaultSettings().schedule.map(() => ({ okayTime: '06:15', bedtime: '20:05' })) })
   let locked: ReturnType<typeof lockStorage>

@@ -152,6 +152,8 @@ const check = async (credential: DeviceCredential, start: <T>(call: () => Promis
       schedule()
       await ask(credential, current)
     })
+    // Let in after all: the next refusal is a first one again.
+    if (family === generation && current === latestRefresh) dropConfirm()
     schedule()
   } catch (cause) {
     if (family === generation) {
@@ -166,6 +168,13 @@ const check = async (credential: DeviceCredential, start: <T>(call: () => Promis
     }
     throw cause
   }
+}
+
+const dropConfirm = (): void => {
+  if (!confirming) return
+  clearTimeout(confirming.timer)
+  confirming.end()
+  confirming = null
 }
 
 const confirmRefusal = (credential: DeviceCredential): void => {
