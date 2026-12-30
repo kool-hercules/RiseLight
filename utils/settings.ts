@@ -392,6 +392,16 @@ export type StoredSettingsStatus = 'empty' | 'stored' | 'invalid' | 'newer' | 'u
 export type LoadedSettings = {
   settings: Settings
   status: StoredSettingsStatus
+  /** Somebody switched the monitor off, as opposed to nothing readable being stored about it. */
+  monitorOff: boolean
+}
+
+const saysMonitorOff = (raw: string): boolean => {
+  try {
+    return JSON.parse(raw)?.settings?.monitorEnabled === false
+  } catch {
+    return false
+  }
 }
 
 const isNewerSchema = (raw: string): boolean => {
@@ -410,7 +420,7 @@ const isNewerSchema = (raw: string): boolean => {
 
 export const readStoredSettings = (storage: StorageLike | null): LoadedSettings => {
   if (!storage) {
-    return { settings: createDefaultSettings(), status: 'unavailable' }
+    return { settings: createDefaultSettings(), status: 'unavailable', monitorOff: false }
   }
 
   let stored: string | null
@@ -418,22 +428,24 @@ export const readStoredSettings = (storage: StorageLike | null): LoadedSettings 
     stored = storage.getItem(SETTINGS_STORAGE_KEY)
   } catch (error) {
     console.warn('RiseLight: unable to read stored settings; using defaults.', error)
-    return { settings: createDefaultSettings(), status: 'unavailable' }
+    return { settings: createDefaultSettings(), status: 'unavailable', monitorOff: false }
   }
 
   if (stored === null) {
-    return { settings: applyLockDefaultOnce(storage, createDefaultSettings()), status: 'empty' }
+    return { settings: applyLockDefaultOnce(storage, createDefaultSettings()), status: 'empty', monitorOff: false }
   }
+
+  const monitorOff = saysMonitorOff(stored)
 
   if (isNewerSchema(stored)) {
     // No lock reset either: that would save over the newer payload.
-    return { settings: createDefaultSettings(), status: 'newer' }
+    return { settings: createDefaultSettings(), status: 'newer', monitorOff }
   }
 
   const parsed = parseSettingsJson(stored)
   return parsed
-    ? { settings: applyLockDefaultOnce(storage, parsed), status: 'stored' }
-    : { settings: applyLockDefaultOnce(storage, createDefaultSettings()), status: 'invalid' }
+    ? { settings: applyLockDefaultOnce(storage, parsed), status: 'stored', monitorOff }
+    : { settings: applyLockDefaultOnce(storage, createDefaultSettings()), status: 'invalid', monitorOff }
 }
 
 export const loadSettingsFromStorage = (storage: StorageLike | null): Settings =>

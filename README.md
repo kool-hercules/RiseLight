@@ -206,7 +206,8 @@ A family can have several nurseries, each with its own device:
 
 - **Add one.** On the new nursery device, Settings > Nurseries > **Add to an
   existing family** shows a five-minute code. On an owner's or admin's phone,
-  open the monitor, tap **•••** > **Add a nursery**, scan it and name the room.
+  open the monitor, tap **•••** > **Scan an iPad's code**, scan it, choose
+  **A new room** and name it.
   Approve on the nursery device if both show the same number, then confirm on
   the phone. Only that confirmation lets the device in, because a nursery
   device can add and remove people. It then moves to the family by itself and
@@ -218,12 +219,26 @@ A family can have several nurseries, each with its own device:
   a family is left unused, says the same, and offers an owner or admin to add
   that iPad to the family instead. Each browser, and the app, keeps its own
   setup, so none of them can tell what another one is linked to.
-- **Replace a lost or swapped device.** The same steps, choosing "The new
-  device for ..." instead of a new name. The room keeps its name and viewers,
-  and the old device is signed out. To use the old one again, open its
-  Settings > Nurseries and tap **Set up this device again**. If the phone warns
+- **Reconnect a room, or replace its device.** The same steps, choosing that
+  room instead of a new one. While a room is off, the monitor also offers
+  **Reconnect its iPad** in the picture's place. No room is chosen beforehand,
+  those that are off come first, and one that works, or can't be checked, is
+  replaced only after one more question. The room keeps its name and viewers,
+  and the old device is signed out: its Settings > Nurseries says that it no
+  longer sends the room, and **Use this one instead** there shows a code, which
+  a phone has to scan and confirm like any other. If the phone warns
   that the old device could not be disconnected yet, turn its monitor off and
   reopen RiseLight on each phone; the server keeps trying for you.
+- **Any code, on any phone.** `utils/riseLightCode.ts` reads every code there
+  is, and the scanner says which kind it was shown and what to do. One link may
+  carry both kinds of a nursery's code (`?invite=` links the phone, `?claim=`
+  adds the nursery): older phones read the part they know. On a phone that is
+  in no family, a link with both first asks whether you already watch a room
+  somewhere else, and one that only adds a nursery says where to scan it
+  instead. Neither says anything about a family.
+- **The first room gets a name.** When the first phone is approved and the
+  nursery still has the name it gave itself, the phone asks what to call it
+  before it opens the picture. **Not now** skips that.
 - A nursery device that already has phones paired can't be added until those
   phones are removed on it (Settings > People & invites).
 - **Switch.** With more than one nursery, the monitor shows a tab for each,

@@ -97,7 +97,7 @@ describe('a link that adds a nursery', () => {
     const wrapper = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
     await flushPromises()
     expect(window.location.search).toBe('')
-    expect(wrapper.find('.monitor-claim-notice').text()).toContain('If someone sent you the link, ignore it')
+    expect(wrapper.find('[data-testid="claim-opened"]').text()).toContain('Did someone send you this link? Ignore it.')
     expect(wrapper.find('.family-sheet').exists()).toBe(false)
     expect(wrapper.find('#nursery-name').exists()).toBe(false)
     wrapper.unmount()
@@ -135,7 +135,7 @@ describe('family sheet', () => {
     for (const [role, shown] of [['owner', true], ['viewer', false]] as const) {
       family.role = role
       const wrapper = await openMore()
-      expect(wrapper.findAll('button').some(row => /^(Rooms|Add a nursery)/.test(row.text()))).toBe(shown)
+      expect(wrapper.findAll('button').some(row => /^(Rooms|Scan an iPad’s code)/.test(row.text()))).toBe(shown)
       if (shown) {
         await pressIn(wrapper, 'Rooms')
         expect(wrapper.find('.family-sheet #nurseries-heading').exists()).toBe(true)

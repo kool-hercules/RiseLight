@@ -64,7 +64,7 @@ export const useNoPictureReason = (room: {
   const soundLost = computed(() => sound.lost.value || noSound.value)
   onBeforeUnmount(() => { for (const pending of [timer, soundTimer]) if (pending) clearTimeout(pending) })
 
-  return computed<{ title: string; detail: string } | null>(() => {
+  return computed<{ title: string; detail: string; /** The iPad may have lost its setup: this room, to give it back. */ reconnect?: string } | null>(() => {
     if (!waiting.value) return null
     const name = room.nurseryName.value ?? 'The nursery'
     if (room.nurseryCapture.value === 'ask') {
@@ -84,7 +84,7 @@ export const useNoPictureReason = (room: {
     }
     const nursery = listed.value
     if (nursery?.online === false) {
-      return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on that device.` }
+      return { title: `${name} is off`, detail: `${nursery.lastSeenAt ? `Last seen ${timeAgo(nursery.lastSeenAt)}. ` : ''}Open RiseLight on its iPad, in the browser you set up. If it isn’t set up there any more, reconnect it.`, reconnect: nursery.id }
     }
     if (slow.value && called.value) {
       return { title: `${name} isn't answering`, detail: 'It was called and should have started by now. Check that RiseLight is open on that device and that it has internet.' }

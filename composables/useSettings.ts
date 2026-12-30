@@ -22,7 +22,6 @@ import {
   SETTINGS_STORAGE_KEY
 } from '../utils/settings'
 import { canRead, getBrowserStorage } from '../utils/safeStorage'
-import { readMonitorOff } from '../utils/startPage'
 
 // RiseLight is client-only, so a module singleton is the smallest shared store.
 // Every consumer receives this same ref and mutations stay behind this API.
@@ -41,7 +40,8 @@ const newerSettingsStored = ref(false)
 // missing: this session runs on defaults, saves nothing, and keeps asking. The
 // answer replaces the defaults, but nothing that was changed here meanwhile.
 const settingsUnread = ref(false)
-const changedUnread = new Set<keyof Settings>()
+/** Each single value, as `brightness.night` or `schedule.3.bedtime`. */
+const changedUnread = new Set<string>()
 let unreadBefore: Settings | null = null
 /** Somebody switched the monitor off here, as opposed to nothing readable being stored about it. */
 const monitorSwitchedOff = ref(false)
@@ -113,7 +113,21 @@ const attachLifecycleListeners = (): void => {
 }
 
 const copyOf = (settings: Settings): Settings => JSON.parse(JSON.stringify(settings)) as Settings
-const keysOf = (settings: Settings) => Object.keys(settings) as (keyof Settings)[]
+type Branch = Record<string, unknown>
+const isBranch = (value: unknown): value is Branch => typeof value === 'object' && value !== null
+const valuesIn = (value: unknown, path = ''): [string, unknown][] => isBranch(value)
+  ? Object.entries(value).flatMap(([key, inner]) => valuesIn(inner, path ? `${path}.${key}` : key))
+  : [[path, value]]
+const withValue = (value: unknown, [key, ...rest]: string[], next: unknown): unknown => {
+  if (key === undefined) return next
+  const copy = (Array.isArray(value) ? [...value] : { ...(value as Branch) }) as Branch
+  copy[key] = withValue(copy[key], rest, next)
+  return copy
+}
+/** Chosen here, also where that is what the defaults say already. */
+const keepChosen = (part: Partial<Settings>): void => {
+  if (settingsUnread.value) for (const [path] of valuesIn(part)) changedUnread.add(path)
+}
 
 const readAgain = (): void => {
   setTimeout(() => {
@@ -125,26 +139,27 @@ const readAgain = (): void => {
 
 const loadSettings = (): void => {
   const storage = getBrowserStorage()
-  // Before anything is saved over it.
-  let switchedOff = readMonitorOff(storage)
-  const { settings: found, status } = readStoredSettings(storage)
+  const { settings: found, status, monitorOff } = readStoredSettings(storage)
   if (status === 'unavailable') {
-    settingsState.value = found
-    unreadBefore = copyOf(found)
-    settingsUnread.value = true
-    readAgain()
+    // Only the first time: what is here since then may have been changed by somebody.
+    if (!hasInitialized) {
+      settingsState.value = found
+      unreadBefore = copyOf(found)
+      settingsUnread.value = true
+    }
+    if (settingsUnread.value) readAgain()
   } else {
     newerSettingsStored.value = status === 'newer'
     if (newerSettingsStored.value) {
       console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
     }
     const here = settingsState.value
-    const kept = Object.fromEntries([...changedUnread].map(key => [key, here[key]])) as Partial<Settings>
-    if (kept.monitorEnabled !== undefined) switchedOff = !kept.monitorEnabled
+    const merged = valuesIn(here).filter(([path]) => changedUnread.has(path))
+      .reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
+    monitorSwitchedOff.value = changedUnread.has('monitorEnabled') ? !here.monitorEnabled : monitorOff
     unreadBefore = null
     changedUnread.clear()
-    monitorSwitchedOff.value = switchedOff
-    settingsState.value = { ...found, ...kept }
+    settingsState.value = merged
     settingsUnread.value = false
   }
   hasInitialized = true
@@ -154,7 +169,8 @@ const loadSettings = (): void => {
 watch(settingsState, scheduleSave, { deep: true })
 watch(settingsState, now => {
   if (!unreadBefore) return
-  for (const key of keysOf(now)) if (JSON.stringify(now[key]) !== JSON.stringify(unreadBefore[key])) changedUnread.add(key)
+  const before = new Map(valuesIn(unreadBefore))
+  for (const [path, value] of valuesIn(now)) if (value !== before.get(path)) changedUnread.add(path)
   unreadBefore = copyOf(now)
 }, { deep: true, flush: 'sync' })
 
@@ -182,6 +198,7 @@ const updateSchedule = (schedule: readonly DaySchedule[]): void => {
     okayTime: normalizeWakeTime(day.okayTime),
     bedtime: normalizeWakeTime(day.bedtime)
   }))
+  keepChosen({ schedule: settingsState.value.schedule })
 }
 
 const updateWindDownMinutes = (minutes: number): void => {
@@ -217,6 +234,7 @@ const updatePicture = (choice: PictureChoice): void => {
   } else if (isValidSceneStyle(choice)) {
     settingsState.value.sceneStyle = choice
     settingsState.value.sceneEnabled = true
+    keepChosen({ sceneStyle: choice, sceneEnabled: true })
   }
 }
 
@@ -269,7 +287,7 @@ const toggleSettings = (): void => {
 const replaceSettings = (settings: Settings): void => {
   newerSettingsStored.value = false
   settingsState.value = settings
-  if (settingsUnread.value) for (const key of keysOf(settings)) changedUnread.add(key)
+  keepChosen(settings)
 }
 
 const resetSettings = (): void => replaceSettings(createDefaultSettings())

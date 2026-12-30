@@ -194,14 +194,91 @@ describe('storage that gives no answer at first', () => {
     expect(store.saveFailed.value).toBe(false)
   })
 
-  it('lets an explicit reset replace them', async () => {
-    put(custom())
+  // Nothing in it is what the defaults say.
+  const unlikeDefaults = () => ({
+    ...custom(), sceneEnabled: false,
+    brightness: { bedtime: 11, night: 12, wake: 13, awake: 14 },
+    colors: { bedtime: '#111111', night: '#222222', wake: '#333333', awake: '#444444' },
+    schedule: custom().schedule.map((_day, i) => ({ okayTime: `05:1${i}`, bedtime: `21:1${i}` }))
+  })
+  const meanwhile = async (change: (store: Awaited<ReturnType<typeof freshStore>>) => void) => {
+    put(unlikeDefaults())
     lock()
     const store = await freshStore()
-    store.resetSettings()
+    change(store)
     locked.open()
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(stored().settings).toEqual(createDefaultSettings())
+    expect(store.settings.value).toEqual(stored().settings)
+    return stored().settings
+  }
+
+  it('keeps one changed value without its neighbours', async () => {
+    const own = unlikeDefaults()
+    expect(await meanwhile(store => {
+      store.updateBrightness('night', 3)
+      store.updateColor('wake', '#abcdef')
+      store.updateDaySchedule(3, { okayTime: '08:20' })
+    })).toEqual({
+      ...own,
+      brightness: { ...own.brightness, night: 3 },
+      colors: { ...own.colors, wake: '#abcdef' },
+      schedule: own.schedule.map((day, i) => i === 3 ? { ...day, okayTime: '08:20' } : day)
+    })
+  })
+
+  it('takes a whole week or picture that was chosen, also where the defaults say the same', async () => {
+    const { schedule, sceneStyle } = createDefaultSettings()
+    expect(await meanwhile(store => { store.updateSchedule(schedule); store.updatePicture(sceneStyle) }))
+      .toEqual({ ...unlikeDefaults(), schedule, sceneStyle, sceneEnabled: true })
+  })
+
+  it.each([false, true])('takes "switched off" and the settings from one read (monitor on: %s)', async on => {
+    put({ ...custom(), monitorEnabled: on })
+    const real = window.localStorage
+    let reads = 0
+    // Only the first read of the settings fails.
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => {
+        if (key === SETTINGS_STORAGE_KEY && ++reads === 1) throw new Error('locked')
+        return real.getItem(key)
+      },
+      setItem: (key: string, value: string) => real.setItem(key, value),
+      removeItem: (key: string) => real.removeItem(key)
+    } as never)
+    const store = await freshStore()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.settings.value.monitorEnabled).toBe(on)
+    expect(store.monitorSwitchedOff.value).toBe(!on)
+  })
+
+  it('keeps a monitor that somebody turned on when a later look fails too', async () => {
+    put({ ...custom(), monitorEnabled: false })
+    const real = window.localStorage
+    // Fails, answers whether it can be read, fails for the settings, and then works.
+    const answers = [false, true, false]
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => {
+        if (key === SETTINGS_STORAGE_KEY && answers.length && !answers.shift()) throw new Error('locked')
+        return real.getItem(key)
+      },
+      setItem: (key: string, value: string) => real.setItem(key, value),
+      removeItem: (key: string) => real.removeItem(key)
+    } as never)
+    const store = await freshStore()
+    store.updateToggle('monitorEnabled', true)
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(answers).toEqual([])
+    expect(store.settingsUnread.value).toBe(true)
+    expect(store.settings.value.monitorEnabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.settingsUnread.value).toBe(false)
+    expect(store.settings.value).toEqual({ ...custom(), monitorEnabled: true })
+    expect(store.monitorSwitchedOff.value).toBe(false)
+    expect(stored().settings.monitorEnabled).toBe(true)
+  })
+
+  it('lets an explicit reset replace them', async () => {
+    expect(await meanwhile(store => store.resetSettings())).toEqual(createDefaultSettings())
   })
 
   it('is a first run if nothing was stored after all', async () => {

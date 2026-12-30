@@ -254,10 +254,10 @@ describe('NurserySection', () => {
 
     it('offers to set it up again, and clears nothing until asked', async () => {
       const wrapper = await show(refused)
-      expect(wrapper.text()).toContain('This device was removed from its family, or another one took its place')
+      expect(wrapper.text()).toContain('Another browser or device took its place, or it was removed. Nobody can watch through this one.')
       expect(buttonNamed(wrapper, 'Add to an existing family')).toBeUndefined()
       expect(credentials.clear).not.toHaveBeenCalled()
-      await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')
+      await buttonNamed(wrapper, 'OK')!.trigger('click')
       await flushPromises()
       expect(credentials.clear).toHaveBeenCalledTimes(1)
       expect(family.forget).toHaveBeenCalledTimes(1)
@@ -266,13 +266,29 @@ describe('NurserySection', () => {
       wrapper.unmount()
     })
 
+    it('can be used instead of the other one, which only gets it a code to scan', async () => {
+      const before = family.credential.value
+      const wrapper = await show(refused)
+      credentials.clear.mockImplementationOnce(async () => { family.credential.value = null })
+      family.initialize.mockImplementationOnce(async () => { family.credential.value = before; return true })
+      await buttonNamed(wrapper, 'Use this one instead')!.trigger('click')
+      await flushPromises()
+      expect(credentials.clear).toHaveBeenCalledTimes(1)
+      expect(family.initialize).toHaveBeenCalledTimes(1)
+      expect(api.createNurseryClaim).toHaveBeenCalledTimes(1)
+      // Not set up until a phone has confirmed.
+      expect(useNurseryIdentity().unfinished.value).toBe(true)
+      useNurseryIdentity().setUnfinished(false)
+      wrapper.unmount()
+    })
+
     it('keeps a newer setup from another tab, and says so', async () => {
       const wrapper = await show(refused)
       credentials.clear.mockRejectedValueOnce(new AlreadyInFamilyError())
-      await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')
+      await buttonNamed(wrapper, 'OK')!.trigger('click')
       await flushPromises()
       expect(wrapper.text()).toContain('already set up again in another tab, so nothing was cleared')
-      expect(buttonNamed(wrapper, 'Set up this device again')).toBeUndefined()
+      expect(buttonNamed(wrapper, 'OK')).toBeUndefined()
       expect(wrapper.emitted('update-enabled')).toBeUndefined()
       wrapper.unmount()
     })
@@ -283,7 +299,7 @@ describe('NurserySection', () => {
       ['a refusal of something else', new MonitorApiError(403, 'No')]
     ])('never offers it for %s', async (_what, cause) => {
       const wrapper = await show(cause)
-      expect(buttonNamed(wrapper, 'Set up this device again')).toBeUndefined()
+      expect(buttonNamed(wrapper, 'OK')).toBeUndefined()
       expect(credentials.clear).not.toHaveBeenCalled()
       wrapper.unmount()
     })
@@ -293,14 +309,14 @@ describe('NurserySection', () => {
       api.getNurseryClaimState.mockRejectedValue(refused)
       await wrapper.setProps({ publisherError: 'This device no longer has access to the monitor' })
       await flushPromises()
-      expect(buttonNamed(wrapper, 'Set up this device again')).toBeTruthy()
+      expect(buttonNamed(wrapper, 'OK')).toBeTruthy()
       wrapper.unmount()
     })
 
     it('asks the server again on the tap, and keeps everything without a fresh refusal', async () => {
       const wrapper = await show(refused)
       api.getNurseryClaimState.mockRejectedValue(new TypeError('Failed to fetch'))
-      await buttonNamed(wrapper, 'Set up this device again')!.trigger('click')
+      await buttonNamed(wrapper, 'OK')!.trigger('click')
       await flushPromises()
       expect(wrapper.text()).toContain('Could not check with the server')
       expect(credentials.clear).not.toHaveBeenCalled()

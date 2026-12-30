@@ -71,6 +71,19 @@ test('the token leaves the address bar, history, storage and every request URL',
   expect(page.url()).not.toContain(TOKEN)
 })
 
+for (const [what, query] of [['an iPad’s code', ''], ['a code for iPads and phones', `invite=${'i'.repeat(43)}&`]]) {
+  test(`a phone that waits for approval stays on that screen when it opens ${what}`, async ({ page }) => {
+    const api = await stubJoin(page)
+    await askToJoin(page)
+    await page.goto(`/monitor/?${query}claim=${'c'.repeat(43)}`)
+    await expect(page.getByRole('heading', { name: 'Waiting for Evan to approve' })).toBeVisible()
+    await expect(page.getByText('482109')).toBeVisible()
+    await expect(page.getByText('The iPad’s code hasn’t been used.')).toBeVisible()
+    expect(page.url()).not.toMatch(/claim|invite/)
+    expect(api.redeemed).toHaveLength(1)
+  })
+}
+
 for (const [reason, title] of [
   ['expired', 'This invitation has expired'],
   ['used', 'This invitation was already used'],

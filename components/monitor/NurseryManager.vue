@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { LAST_NURSERY, NURSERY_NOT_FOUND, type DeviceCredential, type Nursery } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
-import { useNurseries, useNurseriesRefresh } from '../../composables/useNurseries'
+import { useNurseries, useNurseriesRefresh, type NurseryChoice } from '../../composables/useNurseries'
 import { groupByPerson } from '../../utils/familyPeople'
 import { identifyNursery, MonitorApiError } from '../../utils/monitorApi'
 import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
@@ -12,6 +12,9 @@ import NurseryAdd from './NurseryAdd.vue'
 // The owner's and admins' list of nurseries, in the family sheet and in settings.
 
 const props = defineProps<{ credential: DeviceCredential | null }>()
+
+/** To look at a room that has just got its iPad. */
+const emit = defineEmits<{ see: [room: NurseryChoice]; leave: [next: string] }>()
 
 const nurseries = useNurseries()
 const rooms = computed(() => nurseries.list.value?.nurseries ?? [])
@@ -148,9 +151,9 @@ useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pol
         <p v-if="shown?.id === room.id" class="text-sm text-white/70" role="status">{{ shown.text }}</p>
         <div v-if="confirming?.id === room.id" class="nursery-confirm" role="group" :aria-label="`Remove ${confirming.displayName}?`" data-testid="nursery-remove">
           <template v-if="isLast">
-            <p>{{ confirming.displayName }} is your family’s only nursery, so it can’t be removed. If you want another device in that room, replace it instead.</p>
+            <p>{{ confirming.displayName }} is your family’s only nursery, so it can’t be removed. If you want another device in that room, replace its iPad instead.</p>
             <div class="flex gap-2 mt-2">
-              <button class="nursery-action text-blue-300 font-medium" @click="replaceInstead">Replace its device</button>
+              <button class="nursery-action text-blue-300 font-medium" @click="replaceInstead">Replace its iPad</button>
               <button class="nursery-action" @click="confirming = null">Cancel</button>
             </div>
           </template>
@@ -171,7 +174,7 @@ useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pol
     </p>
     <p v-else-if="removed" class="text-white/70 text-sm mt-2" role="status">{{ removed.name }} was removed. To use its device again, open Settings &gt; Nurseries on it.</p>
     <p v-if="error" class="text-red-300 text-sm mt-2" role="alert">{{ error }}</p>
-    <NurseryAdd ref="adding" :credential="credential" />
+    <NurseryAdd ref="adding" :credential="credential" @see="room => emit('see', room)" @leave="next => emit('leave', next)" />
   </section>
 </template>
 

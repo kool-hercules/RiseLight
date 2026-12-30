@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
       <div v-else-if="view === 'code'" class="join__card join__card--code">
         <img :src="qr ?? ''" alt="One-time code for adding this nursery" class="join__qr">
         <p v-if="identity.name.value" class="font-semibold text-lg break-words max-w-full">This is {{ identity.name.value }}</p>
-        <p class="text-sm">On an owner's or admin's phone, open the baby monitor, tap <strong>•••</strong>, then <strong>Add a nursery</strong>, and scan this.</p>
+        <p class="text-sm">On an owner's or admin's phone, open the baby monitor, tap <strong>•••</strong>, then <strong>Scan an iPad’s code</strong> (in an older version, <strong>Add a nursery</strong>), and scan this.</p>
         <p class="text-sm font-medium tabular-nums" role="timer">Expires in {{ countdown }}</p>
         <button class="join__link" @click="cancel">Cancel</button>
       </div>
@@ -285,18 +285,18 @@ onBeforeUnmount(() => {
       <div v-else-if="view === 'request' && pending?.approvedHere" class="join__card" data-testid="join-confirm">
         <p class="join__name">Now confirm on {{ pending.requestedBy }}</p>
         <p class="font-mono text-3xl tracking-widest tabular-nums">{{ pending.fingerprint }}</p>
-        <p class="join__hint">Approved here. This device joins “{{ pending.familyName }}” once the phone that scanned the code confirms.</p>
+        <p class="join__hint">Nothing has changed yet. This iPad joins “{{ pending.familyName }}” once that phone confirms.</p>
         <button class="join__link" :disabled="deciding" @click="decide('reject')">Cancel</button>
       </div>
 
       <div v-else-if="view === 'request' && pending" class="join__card">
-        <p class="join__name">Join “{{ pending.familyName }}”?</p>
+        <p class="join__name">Use this iPad for {{ pending.nurseryName }}?</p>
         <p class="text-sm text-gray-300 break-words max-w-full">
-          {{ pending.requestedBy }} wants this device to
-          {{ pending.replaces ? `take over “${pending.nurseryName}” from the device there now` : `be “${pending.nurseryName}”` }}.
+          Asked by {{ pending.requestedBy }}, in “{{ pending.familyName }}”.
+          {{ pending.replaces ? 'It takes the place of the device there now.' : '' }}
         </p>
         <p class="font-mono text-3xl tracking-widest tabular-nums">{{ pending.fingerprint }}</p>
-        <p class="join__hint">Approve only if this number matches the one on their phone. Everyone who can watch all of that family's nurseries will be able to watch this one.</p>
+        <p class="join__hint">Approve only if the phone shows the same number. Everyone who watches that family’s rooms can then watch this one.</p>
         <div class="flex gap-2 w-full">
           <button class="join__approve" :disabled="deciding" @click="decide('approve')">Approve</button>
           <button class="join__reject" :disabled="deciding" @click="decide('reject')">Reject</button>

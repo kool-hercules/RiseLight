@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './fixtures'
 import { seedReturningParent } from './helpers'
+import { outOfReach } from './watching/sight'
 
 // Nobody ends up in a second family, or loses a room, without being told. The
 // monitor API is stubbed; no media here.
@@ -53,6 +54,47 @@ test('leaving names the rooms this phone will stop showing', async ({ page }) =>
   expect(await stored(page)).toBe('phone')
 })
 
+test('a phone that was signed out finds the way back where it wanted to scan', async ({ page }) => {
+  await stub(page)
+  await page.route('**/nurseries', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  await page.goto('/monitor/')
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('button', { name: /Scan an iPad’s code/ }).click()
+  const add = page.getByTestId('add-instead')
+  await add.getByRole('button', { name: 'Link this phone again' }).click({ timeout: 15_000 })
+  await expect(page.getByTestId('link-phone')).toBeVisible()
+  expect(await stored(page)).toBeNull()
+})
+
+const CLAIM_LINK = `/monitor/?claim=${'c'.repeat(43)}`
+test('a signed-out phone that opens an iPad’s code hears that first, and is never sent to scan', async ({ page }) => {
+  await stub(page)
+  await page.route('**/nurseries', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  const said: string[] = []
+  await page.exposeFunction('said', (text: string) => { said.push(text) })
+  await page.addInitScript(() => {
+    new MutationObserver(() => { (window as unknown as { said: (text: string) => void }).said(document.body?.innerText ?? '') })
+      .observe(document, { subtree: true, childList: true, characterData: true })
+  })
+  await page.goto(CLAIM_LINK)
+  await expect(page.getByTestId('claim-checking')).toContainText('Checking this phone’s access…')
+  await expect(page.getByTestId('signed-out')).toContainText('This phone was signed out', { timeout: 15_000 })
+  await expect(page.getByTestId('claim-checking')).toHaveCount(0)
+  expect(said.length).toBeGreaterThan(0)
+  expect(said.filter(text => text.includes('Scan the iPad again'))).toEqual([])
+  await page.getByRole('button', { name: 'Link this phone again' }).click()
+  await expect(page.getByTestId('link-phone')).toBeVisible()
+})
+
+test('a phone refused once by a passing fault is still told to scan the iPad’s code', async ({ page }) => {
+  await stub(page)
+  let looks = 0
+  await page.route('**/nurseries', route => ++looks < 3 ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }) : route.fallback())
+  await page.goto(CLAIM_LINK)
+  await expect(page.getByTestId('claim-checking')).toBeVisible()
+  await expect(page.getByTestId('claim-opened')).toContainText('Scan the iPad again from here', { timeout: 15_000 })
+})
+
 test('leaving still warns when the names cannot be loaded', async ({ page }) => {
   await stub(page, { names: false })
   await page.goto('/monitor/')
@@ -69,7 +111,7 @@ test('a nursery’s link opened in a family is not used, says what it would cost
   await expect(refused(page)).toHaveCount(0)
   const add = page.getByTestId('add-instead')
   await expect(add).toContainText('Add to an existing family')
-  await expect(add.getByRole('button', { name: 'Scan the nursery\'s code' })).toBeVisible()
+  await expect(add.getByRole('heading', { name: 'Scan the iPad’s code' })).toBeVisible()
   await add.getByRole('button', { name: 'Cancel' }).click()
   await expect(add).toHaveCount(0)
   expect(api.redeemed).toBe(0)
@@ -239,5 +281,100 @@ for (const [device, viewport] of [['iPad', { width: 820, height: 1180 }], ['phon
     await expect(ask).toHaveCount(0)
     expect(made).toBe(1)
     expect(await stored(page)).toBe('ipad')
+  })
+}
+
+const CLAIM = 'q7Zt3LwXb0KcVnR5uYhE1sGdJfA9mPoT-2iWkUe8xNa'
+for (const [kind, link] of [['its code', `/monitor/?claim=${CLAIM}`], ['its code for phones and iPads', `/monitor/?invite=${INVITE}&claim=${CLAIM}#nursery=Fox+nursery`]] as const) {
+  test(`an iPad’s link opened in a family adds nothing, and leads to the scanner: ${kind}`, async ({ page }) => {
+    const api = await stub(page)
+    await page.goto(link)
+    const card = page.getByRole('group', { name: 'Scan the iPad again from here' })
+    await expect(card).toContainText('Did someone send you this link? Ignore it.')
+    await expect(refused(page)).toHaveCount(0)
+    expect(page.url()).not.toContain(CLAIM)
+    expect(page.url()).not.toContain(INVITE)
+    await card.getByRole('button', { name: 'Scan the iPad’s code' }).click()
+    await expect(page.getByTestId('add-instead').getByRole('heading', { name: 'Scan the iPad’s code' })).toBeVisible()
+    expect(api.redeemed).toBe(0)
+  })
+
+  test(`someone who may not add an iPad is told who can: ${kind}`, async ({ page }) => {
+    await stub(page, { credential: { ...PHONE, role: 'viewer' } })
+    await page.goto(link)
+    const card = page.getByRole('group', { name: 'This phone can’t add an iPad' })
+    await expect(card).toContainText('Ask the person who set up RiseLight, or another admin')
+    await card.getByRole('button', { name: 'Back to my rooms' }).click()
+    await expect(card).toHaveCount(0)
+    await expect(refused(page)).toHaveCount(0)
+  })
+}
+
+test('a phone in no family learns nothing from an iPad’s code but where to scan it', async ({ page }) => {
+  await stub(page, { credential: null })
+  await page.goto(`/monitor/?claim=${CLAIM}`)
+  await expect(page.getByTestId('not-linked')).toContainText('Scan the iPad’s code with what you already watch on')
+  expect(page.url()).not.toContain(CLAIM)
+})
+
+const IPAD = { ...PHONE, deviceId: 'ipad', role: 'monitor', monitorId: 'fox', householdId: 'own', displayName: 'Nursery device' }
+const LONG = 'Maximiliana-Alexandrina Montgomeryshire'
+for (const [device, viewport] of [['iPad', { width: 820, height: 1180 }], ['iPad on its side', { width: 1180, height: 820 }], ['small phone', { width: 320, height: 568 }]] as const) {
+  const openNurseries = async (page: Page, answer?: () => Promise<unknown>) => {
+    await page.setViewportSize(viewport)
+    await seedReturningParent(page)
+    await stub(page, { credential: IPAD })
+    await answer?.()
+    await page.goto('/')
+    await expect(page.locator('[aria-label^="Hold for 2 seconds"]')).toBeAttached()
+    await page.mouse.click(viewport.width / 2, viewport.height / 2)
+    await page.getByRole('button', { name: 'Settings' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Settings' })
+    await dialog.locator('[data-section="nurseries"]').click()
+    return dialog
+  }
+
+  test(`the nursery says who asks for which room, and that nothing has changed yet: ${device}`, async ({ page }) => {
+    const pending = { id: 'r1', nurseryName: LONG, fingerprint: '482 109', replaces: true, familyName: 'Our family', requestedBy: 'Parent iPhone', approvedHere: false }
+    const dialog = await openNurseries(page)
+    await page.route('**/nursery-claims**', route => {
+      if (route.request().method() === 'POST' && route.request().url().endsWith('/r1')) {
+        pending.approvedHere = true
+        return route.fulfill({ json: { status: 'confirm' } })
+      }
+      return route.request().method() === 'POST'
+        ? route.fulfill({ status: 201, json: { claim: 'c', qrPayload: 'https://riselight.example/monitor/?claim=c', expiresAt: '', expiresInSeconds: 300 } })
+        : route.fulfill({ json: { householdId: 'own', familyName: '', nursery: { id: 'fox', displayName: 'Fox nursery' }, pending } })
+    })
+    await dialog.getByRole('button', { name: 'Add to an existing family' }).click()
+    const join = dialog.getByTestId('join-family')
+    await expect(join).toContainText(`Use this iPad for ${LONG}?`)
+    await expect(join).toContainText('Asked by Parent iPhone, in “Our family”.')
+    await expect(join).toContainText('It takes the place of the device there now.')
+    expect(await outOfReach(page, '[data-testid=join-family]')).toEqual([])
+    await join.getByRole('button', { name: 'Approve' }).click()
+    await expect(join).toContainText('Now confirm on Parent iPhone')
+    await expect(join).toContainText('Nothing has changed yet.')
+    expect(await outOfReach(page, '[data-testid=join-family]')).toEqual([])
+    expect(await stored(page)).toBe('ipad')
+  })
+
+  test(`a browser that was replaced says so, and takes nothing back by itself: ${device}`, async ({ page }) => {
+    await page.route('**/monitor-bootstrap', route => route.fulfill({ status: 201, json: { credential: { ...IPAD, deviceId: 'ipad-again' }, monitor: { id: 'new', displayName: 'Nursery' } } }))
+    let codes = 0
+    const dialog = await openNurseries(page, () => page.route('**/nursery-claims**', route => {
+      if (route.request().headers().authorization?.includes('ipad-again') === false) return route.fulfill({ status: 401, json: { error: 'Device authorization failed' } })
+      if (route.request().method() !== 'POST') return route.fulfill({ json: { householdId: 'own', familyName: '', nursery: { id: 'fox', displayName: 'Nursery' }, pending: null } })
+      codes++
+      return route.fulfill({ status: 201, json: { claim: 'c', qrPayload: 'https://riselight.example/monitor/?claim=c', expiresAt: '', expiresInSeconds: 300 } })
+    }))
+    const gone = dialog.getByTestId('set-up-again')
+    await expect(gone).toContainText('This browser no longer sends')
+    expect(await outOfReach(page, '[data-testid=set-up-again]')).toEqual([])
+    expect(await stored(page)).toBe('ipad')
+    await gone.getByRole('button', { name: 'Use this one instead' }).click()
+    await expect(dialog.getByAltText('One-time code for adding this nursery')).toBeVisible()
+    expect(codes).toBe(1)
+    await expect(gone).toHaveCount(0)
   })
 }
