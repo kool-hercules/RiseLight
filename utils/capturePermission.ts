@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { MonitorAudio, usesNativeMonitorAudio } from './nativeMonitorAudio'
 import type { CaptureCheck, CapturePermission } from './nurseryStatus'
-import { getBrowserStorage, safeGetItem, safeSetItem } from './safeStorage'
+import { canRead, getBrowserStorage, safeGetItem, safeSetItem } from './safeStorage'
 
 // Whether the camera and microphone would open with nobody here to tap Allow.
 //
@@ -51,6 +51,8 @@ const remember = (change: Partial<Memory>): void => {
 const recall = (): Memory => {
   if (memory) return memory
   const stored = read()
+  // No answer yet: asked again the next time.
+  if (!canRead(getBrowserStorage(), STORAGE_KEY)) return stored
   memory = stored.open ? { ...stored, open: false, closedAt: Date.now() } : stored
   return memory
 }

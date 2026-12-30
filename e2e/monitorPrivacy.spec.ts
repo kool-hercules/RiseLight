@@ -85,7 +85,7 @@ test.describe('leaving the family', () => {
   test.use({ serviceWorkers: 'block' })
 
   test('removes the stored secret and any cached API response, and nothing else', async ({ page, context }) => {
-    // The nursery has removed this phone, which offers "Join a different family".
+    // The nursery has removed this phone, which offers "Link this phone again".
     await context.route('**/media-token', route => route.fulfill({
       status: 403,
       contentType: 'application/json',
@@ -102,8 +102,8 @@ test.describe('leaving the family', () => {
     }, { key: CREDENTIAL_KEY, value: credential })
 
     await page.goto('/monitor/')
-    await page.getByRole('button', { name: 'Join a different family' }).click()
-    await expect(page.getByRole('heading', { name: 'Join family monitor' })).toBeVisible()
+    await page.getByRole('button', { name: 'Link this phone again' }).click()
+    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
 
     expect(await page.evaluate(key => localStorage.getItem(key), CREDENTIAL_KEY)).toBeNull()
     await expect.poll(() => cachedPaths(page)).toEqual(['riselight-v4 /icon.svg'])

@@ -135,8 +135,34 @@ The nursery device enables **Baby monitor** in Settings > Nurseries, says
 whether it is a new nursery or one the family already has, allows the camera and
 microphone, then invites and approves parents in Settings > People & invites. The first approved
 parent becomes the family owner and can approve or revoke other devices. A
-parent device opens `/monitor/`, scans the five-minute QR invitation, and waits
-for the displayed fingerprint to be approved.
+parent device chooses **Watch a room**, scans the five-minute QR invitation, and
+waits for the displayed fingerprint to be approved.
+
+### What a device opens on
+
+The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`):
+
+| Stored on the device | Opens on |
+| --- | --- |
+| Set up as a nursery, or its monitor switched on | Always the light, also from `/monitor/` |
+| A phone linked as a parent's | Its rooms |
+| An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
+| Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup and settings are looked for again every few seconds, and nothing is saved over them until they are read |
+| A request to join that still waits, no link | The join screen, also if this device's monitor was left on |
+| Night light settings, no link | The light |
+| **Watch a room** chosen on a phone, no link yet | "Link this phone", where **Use as a night light instead** leads to the light for good |
+| Nothing | The question "What is this device for?" |
+
+Nobody may be there to answer that question (an iPad can lose its storage at
+night), so two minutes without a touch bring the light on. Once somebody has begun
+to link it, that takes 20 minutes, as the code is on another phone. A light that is on
+never changes to the rooms by itself, also not through a reload.
+
+The app plans its "okay to get up" notifications a week ahead each time it opens,
+also when it opens on the rooms, if the light was used on that phone.
+
+An iPhone's or iPad's Home Screen icon has storage of its own, apart from
+Safari's, so it is linked once like another phone.
 
 A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
 name and state on the light: ready, streaming, or what needs attention. The
@@ -390,7 +416,8 @@ QA tips:
 
 ## Testing
 
-Three layers, all run in CI (`.github/workflows/ci.yml`):
+Three layers, all run in CI (`.github/workflows/ci.yml`; the browser tests are
+shared out over three machines, which together run each of them once):
 
 - **Engine tests** (`tests/*.test.ts`, node): the routine, settings, audio
   engines, service worker and the e2e static server, with `TZ` pinned to
@@ -400,7 +427,8 @@ Three layers, all run in CI (`.github/workflows/ci.yml`):
   hold, the parent controls, and the page wiring extracted into
   `composables/useRoutineAudio.ts` and `composables/useParentLayer.ts`, which
   take their players as arguments so tests can pass fakes.
-- **Browser tests** (`e2e/`, Playwright, Chromium only): the child lock, the
+- **Browser tests** (`e2e/`, Playwright, Chromium, and WebKit for the
+  watching page and the nursery's own): the child lock, the
   first-run hand-off, offline launch from the service worker, the monitor's
   privacy rules (the worker never caches API responses; leaving a family
   removes the device secret and any cached API response), and the mobile

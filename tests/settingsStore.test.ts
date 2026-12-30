@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
+import { lockStorage } from './helpers/lockStorage'
 import {
   LOCK_DEFAULT_MIGRATION_KEY,
   SETTINGS_SCHEMA_VERSION,
@@ -136,5 +137,80 @@ describe('settings store persistence', () => {
     const setItem = vi.spyOn(window.localStorage, 'setItem')
     window.dispatchEvent(new Event('pagehide'))
     expect(setItem).not.toHaveBeenCalled()
+  })
+})
+
+describe('storage that gives no answer at first', () => {
+  const custom = () => ({ ...createDefaultSettings(), childLock: true, monitorEnabled: true, schedule: createDefaultSettings().schedule.map(() => ({ okayTime: '06:15', bedtime: '20:05' })) })
+  let locked: ReturnType<typeof lockStorage>
+  const lock = () => { locked = lockStorage() }
+  const put = (settings: unknown) => {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, settings }))
+    window.localStorage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
+  }
+
+  it('never saves defaults over what is stored, and takes it up once it can be read', async () => {
+    put(custom())
+    lock()
+    const store = await freshStore()
+    expect(store.settingsUnread.value).toBe(true)
+    expect(store.settings.value.monitorEnabled).toBe(false)
+    store.flushPendingSave()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(locked.setItem).not.toHaveBeenCalled()
+    locked.open()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.settingsUnread.value).toBe(false)
+    expect(store.settings.value).toEqual(custom())
+    expect(stored().settings).toEqual(custom())
+    expect(store.monitorSwitchedOff.value).toBe(false)
+  })
+
+  it('knows afterwards that the monitor had been switched off', async () => {
+    put({ ...custom(), monitorEnabled: false })
+    lock()
+    const store = await freshStore()
+    expect(store.monitorSwitchedOff.value).toBe(false)
+    locked.open()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.monitorSwitchedOff.value).toBe(true)
+    expect(store.settings.value.monitorEnabled).toBe(false)
+  })
+
+  it('keeps what somebody changed meanwhile, also back to where it was, and nothing else', async () => {
+    put(custom())
+    lock()
+    const store = await freshStore()
+    store.updateBrightness('night', 3)
+    store.updateToggle('monitorEnabled', true)
+    store.updateToggle('monitorEnabled', false)
+    await settle()
+    expect(store.saveFailed.value).toBe(true)
+    locked.open()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.settings.value).toEqual({ ...custom(), monitorEnabled: false, brightness: { ...custom().brightness, night: 3 } })
+    expect(store.monitorSwitchedOff.value).toBe(true)
+    expect(stored().settings.monitorEnabled).toBe(false)
+    expect(store.saveFailed.value).toBe(false)
+  })
+
+  it('lets an explicit reset replace them', async () => {
+    put(custom())
+    lock()
+    const store = await freshStore()
+    store.resetSettings()
+    locked.open()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(stored().settings).toEqual(createDefaultSettings())
+  })
+
+  it('is a first run if nothing was stored after all', async () => {
+    lock()
+    const store = await freshStore()
+    locked.open()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(store.settingsUnread.value).toBe(false)
+    expect(store.monitorSwitchedOff.value).toBe(false)
+    expect(stored().settings).toEqual(createDefaultSettings())
   })
 })

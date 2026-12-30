@@ -30,8 +30,9 @@ const does = computed(() => props.sound === 'on' || props.sound === 'unchecked' 
 </template>
 
 <style scoped>
-.room-strip { @apply flex shrink-0 items-center justify-between gap-2 px-3 py-1; }
-.room-strip__title { @apply min-w-0 flex-1; }
+/* Where the buttons leave the name no room, they go on a line of their own. */
+.room-strip { @apply flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 px-3 py-1; container: room-strip / inline-size; }
+.room-strip__title { @apply min-w-0; flex: 1 1 6.5rem; }
 .room-strip__name { @apply truncate font-semibold leading-tight; }
 .room-strip__status { @apply text-xs leading-tight text-white/85; overflow-wrap: anywhere; }
 .room-strip__dot { @apply mr-1.5 inline-block h-2 w-2 rounded-full; }
@@ -43,7 +44,7 @@ const does = computed(() => props.sound === 'on' || props.sound === 'unchecked' 
 .room-strip__sound svg { @apply h-5 w-5; }
 /* On its side the height belongs to the picture: one slim line. */
 @media (orientation: landscape) and (max-height: 500px) {
-  .room-strip { @apply gap-1.5 px-2 py-0.5; }
+  .room-strip { @apply gap-x-1.5 px-2 py-0.5; }
   .room-strip__title { @apply flex flex-wrap items-baseline gap-x-2; }
   .room-strip__name { @apply max-w-full text-sm; }
   /* Seen small, and still easy to hit. */
