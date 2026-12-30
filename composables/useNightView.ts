@@ -33,6 +33,10 @@ export const NIGHT_VIEW_CURVES: Record<Exclude<NightViewLevel, 'off'>, NightView
 
 export const nightViewFilterId = (level: Exclude<NightViewLevel, 'off'>): string => `riselight-night-view-${level}`
 
+/** The curve behind a picture's filter. */
+export const nightViewCurveOf = (filter?: string): NightViewCurve | undefined =>
+  (['on', 'strong'] as const).filter(level => filter === `url(#${nightViewFilterId(level)})`).map(level => NIGHT_VIEW_CURVES[level])[0]
+
 /** What a source level (0-1, sRGB) is shown as: the SVG filter's maths. */
 export const applyNightViewCurve = (curve: NightViewCurve, value: number): number => {
   const linear = Math.min(1, Math.max(0, curve.slope * value + curve.intercept))
