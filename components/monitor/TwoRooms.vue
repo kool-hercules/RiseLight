@@ -96,7 +96,7 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :both="bothBlocked" :sleepy="screenMaySleep" @tap="enableAudio" />
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :sleepy="screenMaySleep" @tap="enableAudio" />
       <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
     </Teleport>
     <p class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -134,6 +134,7 @@ useNurseriesRefresh(() => props.credential)
       :listens-to-none="notListening.length === rooms.length"
       :screen-may-sleep="screenMaySleep"
       :no-ring-for="nativeAudio ? undefined : report.filter((_, place) => alarms[place] === 'waiting').map(room => room.name).join(' or ') || undefined"
+      :tap-first="alarmBlocked"
       :unable="alarms.includes('unable')"
       :rooms="rooms.map(room => ({ id: room.id, name: nameOf(room) }))"
     />

@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import type { useMonitorViewer as RealViewer, MonitorViewerOptions } from '../../composables/useMonitorViewer'
 import { readListenBoost, type ListenBoost } from '../../utils/listenBoost'
+import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
@@ -23,7 +24,8 @@ export interface Facts {
 const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, capture: null, gone: false }
+  // As the test wants it from the first moment, also after a reload.
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -64,6 +66,8 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   const boost = ref<ListenBoost>(readListenBoost())
   const state = computed(() => on.value ? facts.value.state : 'disabled')
   const seen = computed(() => state.value === 'connected' && facts.value.picture !== 'none')
+  // As the real one does for its first track: until a tap, the browser doesn't let it play.
+  if (facts.value.blocked) holdListenContext({}, () => undefined)
   let bytes = 0
   const viewer = {
     credential: credentials.credential, credentialReady: credentials.ready, loadCredential: credentials.load, saveCredential: credentials.save,

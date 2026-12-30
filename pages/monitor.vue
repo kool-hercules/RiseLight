@@ -60,7 +60,7 @@ const pairing = ref(false)
 const pairingError = ref<string | null>(null)
 const inviteText = ref('')
 // A room's alarm (utils/roomAlarm.ts) starts at once over the home Wi-Fi, and on
-// LiveKit as soon as its sound is here and may play, or is muted: then nothing
+// LiveKit as soon as its sound is or was here and may play, or is muted: then nothing
 // else would ask for the tap it needs. It stays through every
 // retry, until the parent stops watching. The iPhone app has its own.
 const alarmOn = ref(false)
@@ -72,7 +72,15 @@ const heard = computed<Heard>(() => viewer.state.value === 'connected' && viewer
 const alarmBlocked = ref(false)
 const roomAlarm = ref<InstanceType<typeof RoomAlarm> | null>(null)
 watch(alarmOn, on => { if (!on) alarmBlocked.value = false })
-const watchesSound = computed(() => !viewer.nativeAudio && ['connected', 'switching', 'reconnecting'].includes(viewer.state.value))
+// From the moment the room is opened, through every retry, tapped or not.
+const watchesSound = computed(() => !viewer.nativeAudio && !['disabled', 'error'].includes(viewer.state.value))
+/** Counts the rooms opened. Learning which one the first is doesn't start its watch over. */
+const visit = ref(0)
+let known = false
+watch(viewer.nurseryId, id => {
+  if (known) visit.value++
+  known ||= id !== null
+}, { immediate: true })
 /** Only a room really playing from this phone's speaker is Live. The iPhone app plays its sound natively, and says how that goes. */
 const sounding = computed<Heard | 'muted' | 'blocked'>(() => {
   const native = viewer.nativeStatus.value
@@ -84,7 +92,7 @@ const sounding = computed<Heard | 'muted' | 'blocked'>(() => {
   if (arrives === 'live' && ['ask', 'blocked', 'failed'].includes(viewer.nurseryCapture.value ?? '')) return 'unknown'
   return viewer.muted.value ? 'muted' : arrives
 })
-/** This room was heard since it was opened: what is missing now is lost, not still to come. */
+/** This room's sound was here since it was opened, played or not: what is missing now is lost, not still to come. */
 const heardBefore = ref(false)
 watch([() => viewer.nurseryId.value, () => (viewer.nativeAudio ? sounding.value : heard.value)], ([id, now], [before]) => {
   // What is heard at that moment is still the last room.
@@ -92,6 +100,9 @@ watch([() => viewer.nurseryId.value, () => (viewer.nativeAudio ? sounding.value 
   if (now === 'live' || now === 'muted') heardBefore.value = true
 }, { flush: 'sync' })
 const soundBlocked = computed(() => viewer.audioBlocked.value && !viewer.muted.value)
+const { ring: ringOn, quiet: noRing } = useLostSoundRing()
+/** The ring is turned on here, and could not sound before a tap. */
+const tapToRing = computed(() => alarmBlocked.value || (!viewer.nativeAudio && soundBlocked.value && noRing.value === null))
 const mustTap = computed(() => !viewer.nativeAudio && viewer.state.value !== 'error' && viewer.state.value !== 'disabled' && (soundBlocked.value || alarmBlocked.value))
 // Straight from the tap, while the browser still counts it as one.
 const tapToListen = (): void => {
@@ -100,10 +111,10 @@ const tapToListen = (): void => {
 }
 // Another room, perhaps one that is off: its alarm waits for its own sound.
 watch(viewer.nurseryId, () => { lastHeard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
-watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted], ([home, state, sound, blocked, muted]) => {
+watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted, heardBefore], ([home, state, sound, blocked, muted, before]) => {
   // Let go of, as for two rooms at once: nothing said before it counts when it is opened again.
   if (state === 'disabled') { alarmOn.value = heardBefore.value = false; lastHeard.value = 'none' }
-  else if (!viewer.nativeAudio && (home || (state === 'connected' && sound && (!blocked || muted)))) alarmOn.value = true
+  else if (!viewer.nativeAudio && (home || ((before || (state === 'connected' && sound)) && (!blocked || muted)))) alarmOn.value = true
 })
 // Two rooms at once. Each then has a connection of its own, and `viewer`, which
 // watches one room, has none.
@@ -250,7 +261,6 @@ const tapPage = (event: Event): void => {
 }
 const enlarged = ref(false)
 watch(viewer.nurseryId, () => { enlarged.value = false })
-const { ring: ringOn } = useLostSoundRing()
 const openLostSound = (): void => {
   showMore.value = false
   lostSoundOpen.value = true
@@ -671,9 +681,9 @@ onBeforeUnmount(() => {
       <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
       <div ref="alerts" class="watch__alerts">
         <template v-if="!twoRooms.rooms.value">
-          <RoomAlarm v-if="alarmOn || watchesSound" :key="viewer.nurseryId.value ?? ''" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @blocked="value => { alarmBlocked = value }" />
+          <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
-          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="alarmBlocked" :sleepy="screenMaySleep" @tap="tapToListen" />
+          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :rings="roomAlarm?.waitsForTap" :sleepy="screenMaySleep" @tap="tapToListen" />
           <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
         </template>
       </div>
@@ -735,6 +745,7 @@ onBeforeUnmount(() => {
             :not-listening-to="notListening ? viewer.nurseryName.value ?? 'the nursery' : undefined"
             :listens-to-none="notListening"
             :screen-may-sleep="screenMaySleep"
+            :tap-first="tapToRing"
             :no-ring-for="alarmOn || viewer.nativeAudio ? undefined : viewer.nurseryName.value ?? 'the nursery'"
             :rooms="viewer.nurseryId.value ? [{ id: viewer.nurseryId.value, name: viewer.nurseryName.value ?? 'the nursery' }] : []"
           />
