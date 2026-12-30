@@ -45,7 +45,7 @@ const onVolumeInput = (event: Event) => {
 <template>
   <div class="settings-section">
     <h3 class="settings-section__heading">Sounds</h3>
-    <p class="text-xs text-gray-500 mb-3">
+    <p class="text-xs text-gray-400 mb-3">
       Ambient sound to play while the light is on. Tap to start, tap again to stop.
     </p>
 
@@ -113,14 +113,14 @@ const onVolumeInput = (event: Event) => {
         {{ minutes === 0 ? 'Off' : `${minutes}m` }}
       </button>
     </div>
-    <p class="text-xs text-gray-500 mt-2">
+    <p class="text-xs text-gray-400 mt-2">
       Fades the sound out after this long. The light keeps running.
     </p>
 
     <label class="flex items-center justify-between gap-4 cursor-pointer mt-6">
       <span>
         <span class="block text-sm font-medium">Start sound at bedtime</span>
-        <span class="block text-xs text-gray-500 mt-1">
+        <span class="block text-xs text-gray-400 mt-1">
           Plays the chosen sound when story time begins; stops at “okay to get up”.
         </span>
       </span>
@@ -137,7 +137,7 @@ const onVolumeInput = (event: Event) => {
     <label class="flex items-center justify-between gap-4 cursor-pointer mt-6">
       <span>
         <span class="block text-sm font-medium">Okay-to-get-up chime</span>
-        <span class="block text-xs text-gray-500 mt-1">
+        <span class="block text-xs text-gray-400 mt-1">
           A gentle sound when it becomes okay to get up. Off by default.
         </span>
       </span>
@@ -154,6 +154,31 @@ const onVolumeInput = (event: Event) => {
 </template>
 
 <style scoped>
+.timer-chip {
+  min-height: 44px;
+}
+
+.slider {
+  height: 44px;
+  background: transparent;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
+.slider::-webkit-slider-thumb {
+  margin-top: -8px;
+}
+
+.slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: #374151;
+}
+
 /* Sound picker: a responsive grid of tap targets, each ≥ 44px tall. */
 .sound-grid {
   display: grid;
