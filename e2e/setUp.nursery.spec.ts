@@ -1,0 +1,180 @@
+import { expect, test, type Page } from './fixtures'
+import { openNursery } from './nursery/open'
+import { outOfReach } from './watching/sight'
+
+// An iPad on which nothing is set up, from its light to a room parents can
+// watch, in the page of e2e/nursery (a stand-in camera and LiveKit). The
+// monitor API is stubbed here.
+
+const PANEL = '[data-testid=nursery-set-up]'
+const LONG = 'Maximiliana-Alexandrina Montgomeryshire'
+const IPAD = { deviceId: 'ipad', secret: 's'.repeat(43), role: 'monitor', monitorId: 'temp', householdId: 'own', displayName: 'Nursery device' }
+const SCREENS = { 'iPad': [820, 1180], 'iPad on its side': [1180, 820], 'phone': [390, 664], 'small phone': [320, 568], 'small phone on its side': [568, 320] } as const
+
+test.describe.configure({ timeout: 90_000 })
+
+const open = async (page: Page, { room = 'Blue room', ...scene }: Parameters<typeof openNursery>[1] & { room?: string } = {}) => {
+  await openNursery(page, { fresh: true, ...scene })
+  const api = { made: 0, codes: 0, claim: null as object | null, first: [] as object[], moved: false, linked: false, down: false }
+  const claim = { id: 'r1', nurseryName: room, fingerprint: '482 109', replaces: true, familyName: '', requestedBy: 'Parent iPhone', approvedHere: false }
+  await page.route(/\/(monitor-bootstrap|nursery-claims|pairing-invites|pairing-requests|family-devices|nurseries)\b/, route => {
+    if (route.request().resourceType() !== 'fetch') return route.fallback()
+    const url = new URL(route.request().url())
+    const post = route.request().method() === 'POST'
+    if (api.down) return route.fulfill({ status: 503, json: { error: 'down' } })
+    if (url.pathname.endsWith('/monitor-bootstrap')) {
+      api.made++
+      return route.fulfill({ status: 201, json: { credential: IPAD, monitor: { id: 'temp', displayName: 'Fox nursery' } } })
+    }
+    if (url.pathname.endsWith('/r1')) {
+      api.claim = { ...claim, approvedHere: true }
+      return route.fulfill({ json: { status: 'confirm' } })
+    }
+    if (url.pathname.endsWith('/p1')) {
+      api.first = []
+      api.linked = true
+      return route.fulfill({ json: { status: 'approved', deviceId: 'phone', role: 'owner' } })
+    }
+    if (url.pathname.endsWith('/nursery-claims')) {
+      if (post) return route.fulfill({ status: 201, json: { claim: `${'c'.repeat(42)}${++api.codes}`, qrPayload: '', expiresAt: '', expiresInSeconds: 300 } })
+      return route.fulfill({ json: api.moved
+        ? { householdId: 'home', familyName: '', nursery: { id: 'blue', displayName: room }, pending: null }
+        : { householdId: 'own', familyName: '', nursery: { id: 'temp', displayName: 'Fox nursery' }, pending: api.claim } })
+    }
+    if (url.pathname.endsWith('/pairing-invites')) return route.fulfill({ status: 201, json: { invite: 'i', qrPayload: `https://riselight.test/monitor/?invite=${'i'.repeat(43)}`, expiresAt: '', expiresInSeconds: 300 } })
+    if (url.pathname.endsWith('/family-devices')) {
+      const phones = api.moved || api.linked ? [{ id: 'phone', displayName: 'Parent iPhone', role: 'owner', revokedAt: null }] : []
+      return route.fulfill({ json: { devices: phones, pending: api.first } })
+    }
+    const id = api.moved ? 'blue' : 'temp'
+    return route.fulfill({ json: { familyName: '', homeNurseryId: id, canManage: false, nurseries: [{ id, displayName: api.moved ? room : 'Fox nursery', online: true }] } })
+  })
+  return { ...api, api, ask: () => { api.claim = claim }, askFirst: () => { api.first = [{ id: 'p1', displayName: 'Parent iPhone', fingerprint: '730 455', status: 'pending', purpose: 'nursery_pairing', createdAt: '2027-01-11T22:00:00Z' }] } }
+}
+const panel = (page: Page) => page.locator(PANEL)
+const reveal = async (page: Page) => {
+  await page.locator('.night-light').click({ position: { x: 150, y: 250 } })
+  await expect(page.getByTestId('monitor-line')).toBeVisible()
+}
+const start = async (page: Page) => {
+  await reveal(page)
+  await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+}
+/** The page's clock runs until this title is on screen. */
+const until = async (page: Page, title: string | RegExp) => {
+  await expect(async () => {
+    await page.clock.runFor(1_000)
+    await expect(panel(page).getByRole('heading', { name: title })).toBeVisible({ timeout: 300 })
+  }).toPass({ timeout: 30_000 })
+}
+const tap = (page: Page, name: string) => panel(page).getByRole('button', { name, exact: true }).click()
+
+test('an iPad gets its room back: a code, the number, the phone’s confirmation, and Safari’s last step', async ({ page }) => {
+  const { api, ask } = await open(page, { justOpened: true })
+  await reveal(page)
+  await expect(page.getByTestId('monitor-line')).toContainText('Not set up in this browser')
+  await expect(page.getByTestId('monitor-line')).toContainText('Nobody can watch through it.')
+  await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+  await until(page, 'Scan this with the phone you watch on')
+  await expect(panel(page).getByAltText('One-time code that sets up this device')).toBeVisible()
+  expect(api.made).toBe(1)
+  ask()
+  await until(page, 'Use this iPad for Blue room?')
+  await expect(panel(page)).toContainText('Asked by Parent iPhone')
+  await expect(panel(page)).toContainText('482 109')
+  await expect(panel(page)).toContainText('It takes the place of the device there now.')
+  await tap(page, 'Approve')
+  await until(page, 'Now confirm on Parent iPhone')
+  await expect(panel(page)).toContainText('Nothing has changed yet.')
+  api.moved = true
+  await until(page, 'Blue room is connected')
+  await expect(panel(page)).toContainText('One last step.')
+  await tap(page, 'I set both to Allow')
+  await expect(panel(page)).toHaveCount(0)
+  const plate = page.getByTestId('nameplate')
+  await expect(plate).toContainText('Blue room')
+  await expect(plate).toContainText('Checking the camera permission')
+  await expect(plate).not.toContainText('Fox')
+})
+
+test('the very first iPad starts a family, with an approval here', async ({ page }) => {
+  const { askFirst } = await open(page, { justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  askFirst()
+  await until(page, 'Start a new family with Parent iPhone?')
+  await expect(panel(page)).toContainText('730 455')
+  await expect(panel(page)).toContainText('Phones that watch your other rooms won’t see this one.')
+  await tap(page, 'Approve')
+  await until(page, 'This room is connected')
+})
+
+test('the code renews itself, the screen goes after 15 minutes, and the light is as it was', async ({ page }) => {
+  const { api } = await open(page, { justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await expect.poll(() => api.codes).toBe(1)
+  await page.clock.runFor(8 * 60_000)
+  await expect.poll(() => api.codes).toBe(2)
+  await expect(panel(page)).toBeVisible()
+  await page.clock.runFor(8 * 60_000)
+  await expect(panel(page)).toHaveCount(0)
+  await expect(page.getByTestId('nameplate')).toHaveCount(0)
+  await reveal(page)
+  await expect(page.getByTestId('monitor-line')).toContainText('Not set up in this browser')
+})
+
+test('Cancel, and Escape, bring the light back', async ({ page }) => {
+  await open(page, { justOpened: true })
+  for (const leave of [() => tap(page, 'Cancel'), () => page.keyboard.press('Escape')]) {
+    await start(page)
+    await until(page, 'Scan this with the phone you watch on')
+    await leave()
+    await expect(panel(page)).toHaveCount(0)
+    await expect(page.getByTestId('nameplate')).toHaveCount(0)
+  }
+})
+
+test('another iPad browser says that it is not for overnight use, before and after', async ({ page }) => {
+  const { api, ask } = await open(page, { agent: 'Chrome', justOpened: true })
+  await start(page)
+  await until(page, 'Scan this with the phone you watch on')
+  await expect(panel(page)).toContainText('Not for overnight use')
+  ask()
+  await until(page, 'Use this iPad for Blue room?')
+  await tap(page, 'Approve')
+  api.moved = true
+  await until(page, 'Blue room is connected')
+  await expect(panel(page).getByRole('alert')).toContainText('Not for overnight use')
+  await expect(panel(page).getByTestId('safari-steps')).toHaveCount(0)
+})
+
+for (const [device, [width, height]] of Object.entries(SCREENS)) {
+  for (const letters of [1, 1.35]) {
+    test(`everything is in reach: ${device}, letters x${letters}`, async ({ page }) => {
+      await page.setViewportSize({ width, height })
+      const { api, ask } = await open(page, { room: LONG })
+      await page.evaluate(size => { document.documentElement.style.fontSize = `${size * 100}%` }, letters)
+      const inReach = async () => { expect(await outOfReach(page, PANEL)).toEqual([]) }
+      await reveal(page)
+      expect(await outOfReach(page, '[data-testid=monitor-line]')).toEqual([])
+      await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+      await until(page, /^(Allow the camera|Scan this)/)
+      await inReach()
+      const without = panel(page).getByRole('button', { name: 'Finish setup without it' })
+      if (await without.count()) await without.click()
+      await until(page, 'Scan this with the phone you watch on')
+      await expect(panel(page).getByRole('img')).toBeVisible()
+      await inReach()
+      ask()
+      await until(page, `Use this iPad for ${LONG}?`)
+      await inReach()
+      await tap(page, 'Approve')
+      await until(page, 'Now confirm on Parent iPhone')
+      await inReach()
+      api.moved = true
+      await until(page, `${LONG} is connected`)
+      await inReach()
+    })
+  }
+}

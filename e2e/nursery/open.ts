@@ -21,6 +21,8 @@ export const openNursery = async (page: Page, scene: {
   justOpened?: boolean
   /** A browser that can't report permissions. */
   mute?: boolean
+  /** Nothing is set up here yet. */
+  fresh?: boolean
 } = {}): Promise<void> => {
   await page.route('**/nursery-test/*', route => {
     const name = new URL(route.request().url()).pathname.split('/').at(-1)
@@ -72,13 +74,14 @@ export const openNursery = async (page: Page, scene: {
     sessionStorage.setItem('seeded', '1')
     localStorage.setItem('riselight-onboarded', '1')
     localStorage.setItem('riselight-lock-default-v2', '1')
-    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, childLock: false } }))
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: !scene.fresh, childLock: false } }))
+    if (scene.fresh) return
     localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' }))
     // It has worked here before.
     localStorage.setItem('riselight-capture-v1', JSON.stringify({ allowed: true, closedAt: scene.justOpened ? Date.now() : Date.now() - 3_600_000 }))
   }, { scene, agent: AGENTS[scene.agent ?? 'Safari'] })
   await page.goto('/nursery-test/')
-  await expect(page.getByTestId('nameplate')).toBeVisible()
+  await expect(scene.fresh ? page.locator('.night-light') : page.getByTestId('nameplate')).toBeVisible()
   // Only the test moves it from here on, however slow the computer is.
   await page.clock.pauseAt(new Date('2027-01-11T22:07:30'))
 }

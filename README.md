@@ -131,12 +131,13 @@ everyone else reconnects within a few seconds and the revoked device cannot
 rejoin. If the room can't be closed at that moment, the app says so and
 `expire-sitters` closes it within 15 minutes.
 
-The nursery device enables **Baby monitor** in Settings > Nurseries, says
-whether it is a new nursery or one the family already has, allows the camera and
-microphone, then invites and approves parents in Settings > People & invites. The first approved
-parent becomes the family owner and can approve or revoke other devices. A
-parent device chooses **Watch a room**, scans the five-minute QR invitation, and
-waits for the displayed fingerprint to be approved.
+On the nursery device, tap the light, then **Set up baby monitor** (also in
+Settings > Nurseries). It asks for the camera and microphone, then shows one
+code. A phone that already watches a room puts the device in one of its rooms.
+A phone that watches none starts a new family with it, and becomes its owner.
+Either way somebody at the nursery approves, if both screens show the same
+number. The code renews itself every five minutes; untouched for 15 minutes, the
+light comes back. More phones are invited in Settings > People & invites.
 
 ### What a device opens on
 
@@ -193,8 +194,8 @@ iPad, best first:
   nobody makes. The phone then says "... needs someone to tap Allow". (From
   WebKit's and Chrome's source, December 2026; not tested on every version.)
 
-Each browser on an iPad keeps its own setup. When moving to another one, choose
-**Yes, reconnect it** there; a new nursery starts a separate family.
+Each browser on an iPad keeps its own setup. When moving to another one, set it
+up there and choose the same room on the phone. The old one then stops.
 
 A microphone the system has silenced (a call, for example) is opened again by
 itself only where the browser is sure not to ask. Otherwise it is left as it is,
@@ -204,17 +205,19 @@ A browser that can't report its permissions never says Ready.
 
 A family can have several nurseries, each with its own device:
 
-- **Add one.** On the new nursery device, Settings > Nurseries > **Add to an
-  existing family** shows a five-minute code. On an owner's or admin's phone,
-  open the monitor, tap **•••** > **Scan an iPad's code**, scan it, choose
-  **A new room** and name it.
+- **Add one.** On the new device, **Set up baby monitor** shows its code. On an
+  owner's or admin's phone, open the monitor, tap **•••** > **Scan an iPad's
+  code**, scan it, choose **A new room** and name it.
   Approve on the nursery device if both show the same number, then confirm on
   the phone. Only that confirmation lets the device in, because a nursery
   device can add and remove people. It then moves to the family by itself and
   says whether its camera connected. Codes work only by scanning, not as links.
-- **Not a second family by accident.** Setting up a new nursery asks once more
-  whether your phones already watch another room, because a new one starts a
-  separate family that those phones can't see. A phone is in one family at a
+  Until a phone has confirmed, or started a family, the device counts as not set
+  up. If the phone's answer to a scan gets lost, the same code gives that phone
+  its own request back.
+- **Not a second family by accident.** The code itself starts nothing: the
+  phone that scans it is asked whether it already watches a room somewhere else,
+  and the nursery device asks before it starts a new family. A phone is in one family at a
   time. Leaving names the rooms it will stop showing, and a link opened while in
   a family is left unused, says the same, and offers an owner or admin to add
   that iPad to the family instead. Each browser, and the app, keeps its own
@@ -320,8 +323,8 @@ A family can have several nurseries, each with its own device:
   refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
   **•••** > **Rooms** or in Settings > Nurseries on their phone, and confirms. Its device
-  loses access, its camera and microphone stop, and it offers **Set up this
-  device again**. The room disappears for everyone, and its name can be used
+  loses access, its camera and microphone stop, and its Settings > Nurseries
+  says so and can set it up again. The room disappears for everyone, and its name can be used
   again. Anyone watching or listening is told it was removed and picks another
   room themselves; the app never picks one for them. Someone who could only
   see that room has no nursery until they are invited again, and unused

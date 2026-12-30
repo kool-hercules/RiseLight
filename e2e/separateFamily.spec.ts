@@ -176,8 +176,8 @@ for (const way of ['Leave', 'Link this phone again']) {
         : route.fulfill({ status: 503, json: { error: 'No media in this test' } }))
     }
     await page.goto('/monitor/')
-    // The page has read the first family by now.
-    await expect(page.getByRole('button', { name: removed ? way : 'More' })).toBeVisible()
+    // The page has read the first family by now. One refusal isn't enough: it asks again after 5 s.
+    await expect(page.getByRole('button', { name: removed ? way : 'More' })).toBeVisible({ timeout: 15_000 })
     await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, JSON.stringify(OTHER)])
     if (!removed) await askToLeave(page)
     await page.getByRole('button', { name: way, exact: true }).click()
@@ -251,39 +251,6 @@ test('an invitation from a person says the same, and leads to adding the iPad', 
   expect(api.redeemed).toBe(0)
 })
 
-for (const [device, viewport] of [['iPad', { width: 820, height: 1180 }], ['phone', { width: 390, height: 844 }]] as const) {
-  test(`a new nursery is asked about once more: ${device} size`, async ({ page }) => {
-    await page.setViewportSize(viewport)
-    await seedReturningParent(page)
-    await stub(page, { credential: null })
-    let made = 0
-    await page.route('**/monitor-bootstrap', route => {
-      made++
-      return route.fulfill({ status: 201, json: {
-        credential: { ...PHONE, deviceId: 'ipad', role: 'monitor', monitorId: 'fox' }, monitor: { id: 'fox', displayName: 'Fox nursery' }
-      } })
-    })
-    await page.goto('/')
-    await expect(page.locator('[aria-label^="Hold for 2 seconds"]')).toBeAttached()
-    await page.mouse.click(viewport.width / 2, viewport.height / 2)
-    await page.getByRole('button', { name: 'Settings' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Settings' })
-    await dialog.locator('[data-section="nurseries"]').click()
-    await dialog.getByRole('switch', { name: 'Baby monitor' }).click()
-    await dialog.getByRole('button', { name: 'No, set up a new nursery' }).click()
-
-    const ask = dialog.getByTestId('separate-family')
-    await expect(ask).toContainText('starts a separate family')
-    await expect(ask.getByRole('button', { name: 'Add to my family' })).toBeInViewport({ ratio: 1 })
-    await expect(ask.getByRole('button', { name: 'No, this is our first nursery' })).toBeInViewport({ ratio: 1 })
-    expect(made).toBe(0)
-    await ask.getByRole('button', { name: 'No, this is our first nursery' }).click()
-    await expect(ask).toHaveCount(0)
-    expect(made).toBe(1)
-    expect(await stored(page)).toBe('ipad')
-  })
-}
-
 const CLAIM = 'q7Zt3LwXb0KcVnR5uYhE1sGdJfA9mPoT-2iWkUe8xNa'
 for (const [kind, link] of [['its code', `/monitor/?claim=${CLAIM}`], ['its code for phones and iPads', `/monitor/?invite=${INVITE}&claim=${CLAIM}#nursery=Fox+nursery`]] as const) {
   test(`an iPad’s link opened in a family adds nothing, and leads to the scanner: ${kind}`, async ({ page }) => {
@@ -347,21 +314,23 @@ for (const [device, viewport] of [['iPad', { width: 820, height: 1180 }], ['iPad
         : route.fulfill({ json: { householdId: 'own', familyName: '', nursery: { id: 'fox', displayName: 'Fox nursery' }, pending } })
     })
     await dialog.getByRole('button', { name: 'Add to an existing family' }).click()
-    const join = dialog.getByTestId('join-family')
+    const join = page.getByTestId('nursery-set-up')
+    await join.getByRole('button', { name: 'Finish setup without it' }).click()
     await expect(join).toContainText(`Use this iPad for ${LONG}?`)
-    await expect(join).toContainText('Asked by Parent iPhone, in “Our family”.')
+    await expect(join).toContainText('Asked by Parent iPhone, in “Our family”')
     await expect(join).toContainText('It takes the place of the device there now.')
-    expect(await outOfReach(page, '[data-testid=join-family]')).toEqual([])
+    expect(await outOfReach(page, '[data-testid=nursery-set-up]')).toEqual([])
     await join.getByRole('button', { name: 'Approve' }).click()
     await expect(join).toContainText('Now confirm on Parent iPhone')
     await expect(join).toContainText('Nothing has changed yet.')
-    expect(await outOfReach(page, '[data-testid=join-family]')).toEqual([])
+    expect(await outOfReach(page, '[data-testid=nursery-set-up]')).toEqual([])
     expect(await stored(page)).toBe('ipad')
   })
 
   test(`a browser that was replaced says so, and takes nothing back by itself: ${device}`, async ({ page }) => {
     await page.route('**/monitor-bootstrap', route => route.fulfill({ status: 201, json: { credential: { ...IPAD, deviceId: 'ipad-again' }, monitor: { id: 'new', displayName: 'Nursery' } } }))
     let codes = 0
+    await page.route('**/pairing-invites', route => route.fulfill({ status: 201, json: { invite: 'i', qrPayload: 'https://riselight.example/monitor/?invite=i', expiresAt: '', expiresInSeconds: 300 } }))
     const dialog = await openNurseries(page, () => page.route('**/nursery-claims**', route => {
       if (route.request().headers().authorization?.includes('ipad-again') === false) return route.fulfill({ status: 401, json: { error: 'Device authorization failed' } })
       if (route.request().method() !== 'POST') return route.fulfill({ json: { householdId: 'own', familyName: '', nursery: { id: 'fox', displayName: 'Nursery' }, pending: null } })
@@ -373,7 +342,8 @@ for (const [device, viewport] of [['iPad', { width: 820, height: 1180 }], ['iPad
     expect(await outOfReach(page, '[data-testid=set-up-again]')).toEqual([])
     expect(await stored(page)).toBe('ipad')
     await gone.getByRole('button', { name: 'Use this one instead' }).click()
-    await expect(dialog.getByAltText('One-time code for adding this nursery')).toBeVisible()
+    await page.getByTestId('nursery-set-up').getByRole('button', { name: 'Finish setup without it' }).click()
+    await expect(page.getByAltText('One-time code that sets up this device')).toBeVisible()
     expect(codes).toBe(1)
     await expect(gone).toHaveCount(0)
   })

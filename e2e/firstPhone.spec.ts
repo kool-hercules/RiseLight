@@ -14,7 +14,7 @@ const BOTH = `/monitor/?invite=${INVITE}&claim=${CLAIM}#nursery=Fox+nursery`
 const LONG = 'Maximiliana-Alexandrina Montgomeryshire'
 
 const stub = async (page: Page, { role = 'owner', names = ['Fox nursery'], down = false } = {}) => {
-  const api = { redeemed: [] as string[], status: 'pending', renamed: [] as string[], renameFails: false, watched: 0, names }
+  const api = { redeemed: [] as string[], status: 'pending', ranOut: false, lost: false, secrets: [] as string[], renamed: [] as string[], renameFails: false, watched: 0, names }
   await page.route('**/media-token', route => { api.watched++; return route.fulfill({ status: 503, json: { error: 'No media in this test' } }) })
   for (const path of ['connection-ticket', 'connection-check', 'family-invites', 'family-devices']) {
     await page.route(`**/${path}`, route => route.fulfill({ status: 503, json: { error: 'down' } }))
@@ -30,7 +30,11 @@ const stub = async (page: Page, { role = 'owner', names = ['Fox nursery'], down 
     return route.fulfill({ json: { nursery: { id: 'room-0', displayName } } })
   })
   await page.route('**/pairing-invites/redeem', route => {
-    api.redeemed.push((route.request().postDataJSON() as { invite: string }).invite)
+    const { invite, deviceSecret } = route.request().postDataJSON() as { invite: string; deviceSecret: string }
+    api.redeemed.push(invite)
+    api.secrets.push(deviceSecret)
+    if (api.lost) return route.abort()
+    if (api.ranOut) return route.fulfill({ status: 410, json: { error: 'This invitation has expired. Ask for a new one.', reason: 'expired' } })
     return route.fulfill({ status: 202, json: { requestId: 'r1', fingerprint: '482 109', status: 'pending' } })
   })
   await page.route('**/pairing-requests/*', route => route.fulfill({ json: api.status === 'approved'
@@ -96,6 +100,32 @@ for (const [why, scene] of [
     await expect(heading(page, 'What do you call this room?')).toHaveCount(0)
   })
 }
+
+test('a first room whose code has run out leads to the new code', async ({ page }) => {
+  const api = await stub(page)
+  api.ranOut = true
+  await page.goto(BOTH)
+  await tap(page, 'No, this is our first room')
+  await expect(heading(page, 'That code ran out')).toBeVisible()
+  await expect(page.getByTestId('code-ran-out')).toContainText('tap Set up baby monitor again')
+  await expect(page.getByRole('button', { name: 'Scan the new code' })).toBeVisible()
+  expect(await outOfReach(page, 'main')).toEqual([])
+  expect(await stored(page)).toBeNull()
+})
+
+test('a first room whose request got no answer is asked for once more, as the same phone', async ({ page }) => {
+  const api = await stub(page)
+  api.lost = true
+  await page.goto(BOTH)
+  await tap(page, 'No, this is our first room')
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(heading(page, 'Do you already watch a room with RiseLight?')).toBeVisible()
+  api.lost = false
+  await tap(page, 'No, this is our first room')
+  await expect(heading(page, 'Now look at the iPad')).toBeVisible()
+  // The server hands a request back only to the one who made it.
+  expect(api.secrets[1]).toBe(api.secrets[0])
+})
 
 test('Yes uses nothing up, and leads to linking this phone', async ({ page }) => {
   const api = await stub(page)
