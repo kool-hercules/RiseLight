@@ -139,7 +139,8 @@ native apps are an additional target that reuses 100% of it.
   listening starts is usual from the start, since there is nothing to compare it with.
   After a loss or a call of over ten seconds the room's usual level still holds, and the
   rest starts afresh, which takes ten seconds. A steady noise softer than one from the
-  last two hours isn't told. Lost sound comes first: a room that is lost, or not heard
+  last two hours isn't told. `utils/roomNotice/loudRule.ts` is the same rule for a nursery iPad
+  that listens by itself, not in use yet: change both together. Lost sound comes first: a room that is lost, or not heard
   during a call, is never loud (`LoudWatch`), its warning takes the loud one down, and
   loud notifications have a queue and a stack of their own, so they can neither hold up
   nor cover the warning. It is a help and misses crying; no text may say more.
