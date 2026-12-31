@@ -280,13 +280,15 @@ public struct HomePath {
     // MARK: - Four times a second
 
     private mutating func play(_ path: Path, _ now: TimeInterval) {
-        let isFirst = playing == nil
-        if playing != path { actions.append(.play(path)) }
+        // Also of a path that LiveKit was still trying to get back by itself, which
+        // the room was told and this wasn't.
+        let isOther = playing != path
+        if isOther { actions.append(.play(path)) }
         playing = path
         isRejoining = false
         leaveOtherAt = now + Self.overlap
         if path == .direct { trust.started(now: now) }
-        guard isMoving || isFirst else { return }
+        guard isMoving || isOther else { return }
         isMoving = false
         actions.append(.settled)
     }

@@ -66,18 +66,21 @@ const urlOf = room => `ws://${host}:${portOf[room]}`
 
 // The phone's way to anything over TCP, for the checks about reception: what goes over
 // UDP is lost in the shim. iOS isn't told, as when a phone shows a network that carries nothing.
-const WEAK = ['quick-reconnect', 'direct-reception', 'direct-reception-background'].includes(check)
+const WEAK = ['quick-reconnect', 'direct-reception', 'direct-reception-background', 'direct-reception-home'].includes(check)
 const wires = new Set()
 /** Since when the phone has had no reception; null while it has. */
 let goneSince = null
-const wayTo = async target => {
+/** LiveKit's signalling can't be reached: a connection to it fails at once. */
+let isLiveKitRefused = false
+const wayTo = async (target, isLiveKit = false) => {
   const relay = createRelay(phone => {
     phone.on('error', () => {})
+    if (isLiveKit && isLiveKitRefused) return phone.destroy()
     // Begun without reception: never answered, not even once there is some again.
     if (goneSince !== null) return
     const far = connect(target, '127.0.0.1').on('error', () => phone.destroy())
     phone.pipe(far).pipe(phone)
-    const wire = { phone, far }
+    const wire = { phone, far, isLiveKit }
     wires.add(wire)
     phone.on('close', () => { wires.delete(wire); far.destroy() })
     far.on('close', () => phone.destroy())
@@ -98,8 +101,8 @@ const reception = there => {
   cutNetwork(!there)
 }
 /** Ends the phone's connections to LiveKit's signalling and nothing else, which it answers with a quick reconnect. */
-const hangUp = () => { for (const { phone } of wires) phone.destroy() }
-const phoneUrlOf = WEAK ? Object.fromEntries(await Promise.all(Object.entries(portOf).map(async ([room, port]) => [room, `ws://${host}:${await wayTo(port)}`]))) : null
+const hangUp = () => { for (const { phone, isLiveKit } of wires) if (isLiveKit) phone.destroy() }
+const phoneUrlOf = WEAK ? Object.fromEntries(await Promise.all(Object.entries(portOf).map(async ([room, port]) => [room, `ws://${host}:${await wayTo(port, true)}`]))) : null
 const tokenFor = (room, identity, role) => {
   const token = new AccessToken('check', secret, { identity, metadata: JSON.stringify({ role }) })
   token.addGrant({ roomJoin: true, room, canPublish: role === 'monitor', canSubscribe: role !== 'monitor' })
@@ -1949,6 +1952,26 @@ const CHECKS = {
     await onDirect('back at home')
     log(`after ${seconds(Date.now() - from)}`)
     await quiet('back at home', 30_000)
+  },
+  // Home again while LiveKit still tries to get its connection back by itself, in vain.
+  async 'direct-reception-home'() {
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(3000)
+    isLiveKitRefused = true
+    cutRoom(FIRST, true)
+    hangUp()
+    expect('LiveKit reconnects by itself', await until(status => status.state === 'reconnecting', 15_000) !== null, JSON.stringify(latest()))
+    const joined = joins
+    leaveHome(false)
+    const at = await until(status => status.direct === true, 40_000)
+    expect('back at home: direct, while LiveKit still tries', at !== null && joins === joined, `${joins - joined} new tokens`)
+    await wait(2000)
+    expect('and the app says that it plays', latest().state === 'connected' && latest().nurseryPresent, JSON.stringify(latest()))
+    await quiet('back at home', 40_000)
   },
   // The nearest thing to a locked phone here: another app is open. Its page is frozen, so
   // only the notifications tell.

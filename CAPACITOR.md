@@ -535,6 +535,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `direct-shared` | The audio engine stops, and a call |
 | `direct-ring`, `direct-ring-calls` | The notification and the ring while streaming directly: off, on, on a nursery, moments of sound, a dead microphone, and calls |
 | `direct-reception` | Away from home without any reception for 10 s, 1 and 10 minutes, reception that comes and goes, and home again during a retry; iOS says nothing of it. How soon the sound is back, and how many tokens that takes. About 20 minutes |
+| `direct-reception-home` | Home again while LiveKit still tries to reconnect by itself: direct sound, and no warning |
 | `direct-reception-background` | The same for 10 s and 1 minute with another app open: the notification comes after about 30 s and goes once the sound is back |
 | `direct-two-rooms`, `direct-background` | One of two loses its direct stream or its iPad; both in the background, away from home and back |
 | `direct-page` | The real page with two rooms, both pictures direct too: background, reopening, and on to LiveKit. Needs `WEB` |

@@ -141,6 +141,23 @@ final class HomePathTests: XCTestCase {
         XCTAssertEqual(home.times(.moving), 0)
     }
 
+    /// LiveKit may be reconnecting by itself just then, which the room shows until it hears otherwise.
+    func testSaysThatItPlaysAfterEveryMove() {
+        var home = Home()
+        home.directUp = false
+        home.start(liveKitNow: true)
+        home.run(60)
+        XCTAssertEqual(home.path.playing, .liveKit)
+        home.forget()
+        home.liveKitUp = false
+        home.directUp = true
+        home.take(home.path.networkChanged(now: home.now))
+        home.run(2)
+        XCTAssertEqual(home.path.playing, .direct)
+        XCTAssertEqual(home.times(.moving), 0)
+        XCTAssertEqual(home.times(.settled), 1)
+    }
+
     func testAnEngineThatPlaysNothingMovesTheSoundToo() {
         var home = Home()
         home.start()
