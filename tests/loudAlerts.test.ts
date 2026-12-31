@@ -70,7 +70,11 @@ describe('the switch for a loud room', () => {
     expect(phone.text()).toContain('Sleep or another Focus can hide it.')
     expect(phone.text()).not.toContain('iPad')
     phone.unmount()
-    expect((await open(true, {}, true)).text()).toContain('On an iPad it makes no sound, and Sleep or another Focus can hide it.')
+    const iPad = await open(true, { notifications: 'off' }, true)
+    expect(iPad.text()).toContain('On an iPad it makes no sound, and Sleep or another Focus can hide it.')
+    expect(iPad.get('h2').text()).toBe('Alerts on this iPad')
+    expect(iPad.text()).toContain('hidden on this iPad')
+    expect(iPad.text()).not.toContain('this phone')
   })
 
   it('goes by the app, and goes back when the app refuses', async () => {

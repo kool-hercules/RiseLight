@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { h, nextTick } from 'vue'
 import ListeningLine from '../components/monitor/ListeningLine.vue'
 
 // It says Listening and moves only for sound that is really there.
@@ -50,4 +51,47 @@ it('needs a level in the iPhone app, or one that can’t be read says nothing', 
   heard.peak = 0.05
   await pass(1_000)
   expect(line.find('[data-testid=listening]').exists()).toBe(true)
+})
+
+it('rests while the page is hidden, and says nothing in the iPhone app until there is a level again', async () => {
+  let page = 'visible'
+  const seen = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => page as DocumentVisibilityState)
+  const show = async (state: string) => { page = state; document.dispatchEvent(new Event('visibilitychange')); await nextTick() }
+  heard.peak = 0.05
+  const level = vi.fn(() => heard.peak)
+  const line = open({ needsLevel: true, level })
+  await pass(1_000)
+  await show('hidden')
+  expect(vi.getTimerCount()).toBe(0)
+  level.mockClear()
+  await pass(60_000)
+  expect(level).not.toHaveBeenCalled()
+  heard.peak = null
+  await show('visible')
+  await pass(1_000)
+  expect(level).toHaveBeenCalled()
+  expect(line.find('[data-testid=listening]').exists()).toBe(false)
+  heard.peak = 0.05
+  await pass(1_000)
+  expect(line.find('[data-testid=listening]').exists()).toBe(true)
+  // Gone from the page, it doesn't begin again.
+  line.unmount()
+  await show('hidden')
+  await show('visible')
+  expect(vi.getTimerCount()).toBe(0)
+  seen.mockRestore()
+})
+
+it('draws nothing while the level stays the same', async () => {
+  heard.peak = 0.05
+  let drawn = 0
+  mount({ render: () => h(ListeningLine, { words: 'Listening', muted: false, level: () => heard.peak, onVnodeUpdated: () => { drawn++ } }) })
+  await pass(1_000)
+  expect(drawn).toBeGreaterThan(0)
+  drawn = 0
+  await pass(60_000)
+  expect(drawn).toBe(0)
+  heard.peak = 0.2
+  await pass(1_000)
+  expect(drawn).toBeGreaterThan(0)
 })

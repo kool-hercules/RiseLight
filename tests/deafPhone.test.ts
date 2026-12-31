@@ -415,6 +415,43 @@ describe('counts as lost what arrives and can’t be played here', () => {
       expect(rang).toBeLessThanOrEqual(140)
       expect(ringing / (600 - rang)).toBeGreaterThan(0.6)
     })
+
+    it('single seconds of sound do not start the count over', async () => {
+      const { watch, pass } = await begin()
+      let at = 0
+      for (; at < 60 && !watch.silentHere.value; at++) await second(pass, true, at % 7 === 6)
+      expect(at).toBeLessThan(20)
+    })
+
+    it('a cry that was played ends it: a word from the iPad that comes late does not bring it back', async () => {
+      const { watch, pass } = await begin()
+      for (let at = 0; at < 60; at++) await second(pass, true)
+      expect(watch.lostSince.value).not.toBeNull()
+      await second(pass, true, true)
+      for (let at = 0; at < 5; at++) await second(pass, false)
+      // The repair works: this cry is heard.
+      for (let at = 0; at < 3; at++) await second(pass, true, true)
+      for (let at = 0; at < 200; at++) await second(pass, false)
+      for (let at = 0; at < 4; at++) {
+        await second(pass, true)
+        expect(watch.silentHere.value || toldOrRings(watch)).toBe(false)
+      }
+    })
+
+    it('silent again within a minute, it is told without a new wait for the repairs', async () => {
+      const { watch, pass } = await begin()
+      for (let at = 0; at < 20; at++) await second(pass, true)
+      expect(watch.silentHere.value).toBe(true)
+      await second(pass, true, true)
+      await second(pass, false)
+      await second(pass, true, true)
+      for (let at = 0; at < 25; at++) await second(pass, false)
+      expect(watch.silentHere.value).toBe(false)
+      for (let at = 0; at < 20 && !watch.silentHere.value; at++) await second(pass, true)
+      expect(watch.silentHere.value).toBe(true)
+      await second(pass, true)
+      expect(watch.lostSince.value).not.toBeNull()
+    })
   })
 
   describe.each([

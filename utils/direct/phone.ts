@@ -1,3 +1,4 @@
+import { newUuid } from '../uuid'
 import { captureReport, type CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
@@ -50,7 +51,7 @@ export interface DirectLink {
 
 export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   const { nurseryId, signal } = options
-  const session = crypto.randomUUID()
+  const session = newUuid()
   let peer: RTCPeerConnection | null = null
   let link: RTCDataChannel | null = null
   let sound: RTCRtpReceiver | null = null
