@@ -186,14 +186,13 @@ final class RoomMonitor {
     private var lastHeard = Date()
     private let log = Logger(subsystem: "com.riselight.app", category: "monitor")
 
-    init(account: MonitorAccount, nurseryId: String?, name: String?, isAlongside: Bool, status: RoomStatus, boost: Double, host: RoomMonitorHost) {
+    init(account: MonitorAccount, nurseryId: String?, name: String?, isAlongside: Bool, status: RoomStatus, host: RoomMonitorHost) {
         self.account = account
         self.nurseryId = nurseryId
         self.name = name
         self.isAlongside = isAlongside
         self.status = status
         self.host = host
-        meter.setBoost(boost)
         // At most one apply is queued at a time (each sets the track volume,
         // which blocks on WebRTC's signaling thread); it applies the latest gain.
         meter.onChange = { [weak self] in
@@ -219,8 +218,9 @@ final class RoomMonitor {
         applyVolume()
     }
 
-    func setBoost(_ gain: Double) {
-        meter.setBoost(gain)
+    /// Only what is heard: the meter looks at the sound before it. `ceiling`: see `BoostGuard`.
+    func setBoost(_ gain: Double, ceiling: Double) {
+        guard meter.setBoost(gain, ceiling: ceiling) else { return }
         applyVolume()
     }
 

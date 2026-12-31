@@ -140,8 +140,10 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("gain is required")
             return
         }
+        // Without it (a page from before each room had its own): every room.
+        let nurseryId = call.getString("nurseryId")
         onMain { [self] in
-            sharedController().setBoost(gain)
+            sharedController().setBoost(gain, for: nurseryId)
             call.resolve()
         }
     }

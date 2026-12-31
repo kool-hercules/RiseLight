@@ -17,7 +17,8 @@ import {
   createListenGraph,
   nativeBoostGain,
   readListenBoost,
-  writeListenBoost,
+  roomBoost,
+  setRoomBoost,
   type ListenBoost,
   type ListenGraph
 } from '../utils/listenBoost'
@@ -93,7 +94,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const backgroundSound = ref(readBackgroundSound())
   // How much louder than the nursery sends. Web: Web Audio gain + leveller +
   // limiter. iOS: native track gain with a clip guard.
-  const listenBoost = ref<ListenBoost>(readListenBoost())
+  // Each room's own, or the device's until it has one.
+  const listenBoost = computed<ListenBoost>(() => roomBoost(nurseryId.value))
   // The room this viewer is for: `target` is what the parent chose (null: the
   // device's home nursery) and `live` is the room the server says the current
   // connection opened. Labels go by `live`, so they can't name a room that
@@ -433,9 +435,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   // Never lets a boost failure (or a plugin without the method) stop audio.
-  const sendNativeBoost = (boost: ListenBoost): Promise<void> => {
+  // `room`: only that one, which an older app doesn't know: there it goes for every room.
+  const sendNativeBoost = (boost: ListenBoost, room?: string | null): Promise<void> => {
     try {
-      return MonitorAudio.setBoost({ gain: nativeBoostGain(boost) }).catch(() => undefined)
+      return MonitorAudio.setBoost({ gain: nativeBoostGain(boost), ...(room ? { nurseryId: room } : {}) }).catch(() => undefined)
     } catch {
       return Promise.resolve()
     }
@@ -456,7 +459,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     // the first background transition and the first sound.
     await Promise.all([
       MonitorAudio.setBackgroundAudio({ enabled: backgroundSound.value }).catch(() => undefined),
-      sendNativeBoost(listenBoost.value),
+      // First for a room that turns out to be another one than this page thinks.
+      sendNativeBoost(readListenBoost()),
+      ...(nurseryId.value ? [sendNativeBoost(listenBoost.value, nurseryId.value)] : []),
       useLostSoundRing().tellApp()
     ])
     // Stopped, left, unmounted, refused or re-paired while that was in flight:
@@ -895,15 +900,15 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     }
   }
 
+  /** This room's volume, from now on. Only what is heard: every check looks at the sound before it. */
   const setListenBoost = (boost: ListenBoost): void => {
-    listenBoost.value = boost
-    writeListenBoost(boost)
-    if (nativeAudio) {
-      void sendNativeBoost(boost)
-      return
-    }
-    listenGraph?.setBoost(boost)
+    if (nurseryId.value) setRoomBoost(nurseryId.value, boost)
   }
+  // Also when the server says that this is another room than the page thought.
+  watch([nurseryId, listenBoost], ([room, boost]) => {
+    if (!nativeAudio) listenGraph?.setBoost(boost)
+    else if (nativeStarted && room) void sendNativeBoost(boost, room)
+  }, { flush: 'sync' })
 
   const setBackgroundSound = (enabled: boolean): void => {
     backgroundSound.value = enabled

@@ -53,11 +53,16 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         lock.unlock()
     }
 
-    func setBoost(_ value: Double) {
+    /// False if that is what it was already.
+    func setBoost(_ value: Double, ceiling: Double) -> Bool {
         lock.lock()
-        boost = min(10, max(1, value.isFinite ? value : 1))
+        defer { lock.unlock() }
+        let next = min(10, max(1, value.isFinite ? value : 1))
+        guard next != boost || ceiling != guardrail.ceiling else { return false }
+        boost = next
+        guardrail.ceiling = ceiling
         applied = guardrail.gain(boost: boost)
-        lock.unlock()
+        return true
     }
 
     func render(pcmBuffer: AVAudioPCMBuffer) {

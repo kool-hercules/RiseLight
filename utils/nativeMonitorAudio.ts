@@ -111,8 +111,11 @@ export interface MonitorAudioPlugin {
   /**
    * Listening boost: linear gain on the nursery's audio, 1 (as sent) to 10
    * (+20 dB). Native backs it off whenever a loud sound would clip.
+   * `nurseryId`: only that room's, kept for whenever it plays. Without it: every
+   * room that has none of its own. An app from before `nurseryId` ignores it and
+   * applies the gain to every room.
    */
-  setBoost(options: { gain: number }): Promise<void>
+  setBoost(options: { gain: number; nurseryId?: string }): Promise<void>
   /**
    * "Ring if the sound stays gone for 2 minutes" on this device. The app keeps
    * both; never sent means off. A `nursery` never makes a sound, whatever

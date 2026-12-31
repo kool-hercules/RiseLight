@@ -14,13 +14,16 @@ import Foundation
 /// onset of a sudden loud sound can still clip briefly; everything after it
 /// is held under the ceiling.
 public struct BoostGuard: Equatable {
-    /// Highest output level allowed, linear full scale (0.9 is about -1 dBFS).
-    public let ceiling: Double
+    /// About -1 dBFS.
+    public static let fullCeiling = 0.9
+    /// Highest output level allowed, linear full scale. Less while another room
+    /// plays through another audio engine (`RoomBoosts.ceiling`).
+    public var ceiling: Double
     /// Seconds for a held peak to fall to about a third (e^-1).
     public let release: Double
     public private(set) var heldPeak: Double = 0
 
-    public init(ceiling: Double = 0.9, release: Double = 2) {
+    public init(ceiling: Double = BoostGuard.fullCeiling, release: Double = 2) {
         self.ceiling = ceiling
         self.release = release
     }

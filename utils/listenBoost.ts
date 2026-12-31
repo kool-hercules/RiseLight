@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { getBrowserStorage } from './safeStorage'
 
 // Listening boost for the parent. The nursery's microphone arrives very quiet
@@ -60,7 +61,10 @@ export const nextListenBoost = (boost: ListenBoost): ListenBoost =>
 const isListenBoost = (value: unknown): value is ListenBoost =>
   typeof value === 'string' && (LISTEN_BOOSTS as readonly string[]).includes(value)
 
-// Per device. Storage can throw (private mode): then the choice lasts until reload.
+/**
+ * This device's loudness from when there was one for all rooms. Nothing writes
+ * it any more: it is what a room without a volume of its own plays at.
+ */
 export const readListenBoost = (): ListenBoost => {
   try {
     const stored = getBrowserStorage()?.getItem(LISTEN_BOOST_STORAGE_KEY)
@@ -70,12 +74,40 @@ export const readListenBoost = (): ListenBoost => {
   }
 }
 
-export const writeListenBoost = (boost: ListenBoost): void => {
+/** Each room's own volume on this device, by the room's ID. */
+export const ROOM_BOOSTS_STORAGE_KEY = 'riselight-monitor-room-boosts'
+
+/** Choices that storage didn't take (private mode, a full quota): they last until reload. */
+const unsaved = new Map<string, ListenBoost>()
+/** Lets what was computed from storage know that it changed. */
+const written = ref(0)
+
+const readRoomBoosts = (): Map<string, ListenBoost> => {
   try {
-    getBrowserStorage()?.setItem(LISTEN_BOOST_STORAGE_KEY, boost)
+    const stored: unknown = JSON.parse(getBrowserStorage()?.getItem(ROOM_BOOSTS_STORAGE_KEY) ?? '{}')
+    return new Map(Object.entries(stored ?? {}).filter((entry): entry is [string, ListenBoost] => isListenBoost(entry[1])))
   } catch {
-    // Private mode or a full quota.
+    return new Map()
   }
+}
+
+/** The room's own volume, or else the device's. Null: which room it is isn't known yet. */
+export const roomBoost = (room: string | null): ListenBoost => {
+  void written.value
+  return (room === null ? undefined : unsaved.get(room) ?? readRoomBoosts().get(room)) ?? readListenBoost()
+}
+
+export const setRoomBoost = (room: string, boost: ListenBoost): void => {
+  try {
+    const storage = getBrowserStorage()
+    if (!storage) throw new Error('No storage')
+    // Read again: another tab may have set another room.
+    storage.setItem(ROOM_BOOSTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(readRoomBoosts().set(room, boost))))
+    unsaved.delete(room)
+  } catch {
+    unsaved.set(room, boost)
+  }
+  written.value++
 }
 
 // Leveller: above -20 dBFS, 3:1. Boosted quiet sound passes untouched; a cry
@@ -91,11 +123,11 @@ export const LIMITER = { threshold: -2, knee: 0, ratio: 20, attack: 0.001, relea
 export const SOFT_CLIP_KNEE = 0.8
 
 /** The soft clip's transfer: identity up to the knee, then a tanh shoulder that never reaches 1. */
-export const softClip = (x: number): number => {
+export const softClip = (x: number, knee = SOFT_CLIP_KNEE): number => {
   const magnitude = Math.abs(x)
-  if (magnitude <= SOFT_CLIP_KNEE) return x
-  const headroom = 1 - SOFT_CLIP_KNEE
-  return Math.sign(x) * (SOFT_CLIP_KNEE + headroom * Math.tanh((Math.min(magnitude, 1) - SOFT_CLIP_KNEE) / headroom))
+  if (magnitude <= knee) return x
+  const headroom = 1 - knee
+  return Math.sign(x) * (knee + headroom * Math.tanh((Math.min(magnitude, 1) - knee) / headroom))
 }
 
 /**
@@ -103,11 +135,19 @@ export const softClip = (x: number): number => {
  * lets through, so a transient rounds off instead of hard clipping. Input
  * beyond full scale maps to the curve's ends (about 0.95).
  */
-export const softClipCurve = (samples = 2049): Float32Array => {
+export const softClipCurve = (samples = 2049, knee = SOFT_CLIP_KNEE): Float32Array => {
   const curve = new Float32Array(samples)
-  for (let index = 0; index < samples; index++) curve[index] = softClip((index / (samples - 1)) * 2 - 1)
+  for (let index = 0; index < samples; index++) curve[index] = softClip((index / (samples - 1)) * 2 - 1, knee)
   return curve
 }
+
+// Rooms heard together: each stays under full scale, but two loud ones add up
+// to nearly twice that. What they share holds the sum. One room alone never
+// reaches its threshold (its soft clip ends at 0.955), so it plays unchanged.
+export const MIX_LIMITER = { threshold: -0.4, knee: 0, ratio: 20, attack: 0.001, release: 0.1 } as const
+export const MIX_CLIP_KNEE = 0.955
+/** Web Audio's compressor makes everything louder to make up for its curve: the gain that undoes it. */
+export const MIX_MAKEUP_UNDONE = dbToGain(0.6 * MIX_LIMITER.threshold * (1 - 1 / MIX_LIMITER.ratio))
 
 type ChainContext = Pick<BaseAudioContext, 'createGain' | 'createDynamicsCompressor' | 'createWaveShaper' | 'currentTime'>
 type GraphContext = ChainContext & Pick<AudioContext, 'createMediaStreamSource' | 'createAnalyser' | 'destination'>
@@ -145,6 +185,14 @@ const buildAll = <T>(build: (track: <N extends AudioNode>(node: N) => N) => T): 
   }
 }
 
+const setCompressor = (node: DynamicsCompressorNode, settings: typeof LEVELLER | typeof LIMITER | typeof MIX_LIMITER): void => {
+  node.threshold.value = settings.threshold
+  node.knee.value = settings.knee
+  node.ratio.value = settings.ratio
+  node.attack.value = settings.attack
+  node.release.value = settings.release
+}
+
 /** boost -> leveller -> limiter -> soft clip -> mute, connected in order. */
 export const createBoostChain = (context: ChainContext, boost: ListenBoost, muted: boolean): BoostChain => buildAll(track => {
   const gain = track(context.createGain())
@@ -154,13 +202,8 @@ export const createBoostChain = (context: ChainContext, boost: ListenBoost, mute
   const output = track(context.createGain())
 
   gain.gain.value = dbToGain(LISTEN_BOOST_DB[boost])
-  for (const [node, settings] of [[leveller, LEVELLER], [limiter, LIMITER]] as const) {
-    node.threshold.value = settings.threshold
-    node.knee.value = settings.knee
-    node.ratio.value = settings.ratio
-    node.attack.value = settings.attack
-    node.release.value = settings.release
-  }
+  setCompressor(leveller, LEVELLER)
+  setCompressor(limiter, LIMITER)
   clip.curve = softClipCurve()
   clip.oversample = '2x'
   output.gain.value = muted ? 0 : 1
@@ -172,8 +215,30 @@ export const createBoostChain = (context: ChainContext, boost: ListenBoost, mute
   return { input: gain, output, nodes: [gain, leveller, limiter, clip, output] }
 })
 
+/** Every room of a context -> limiter -> soft clip -> speakers. */
+export const createMix = (context: ChainContext & Pick<BaseAudioContext, 'destination'>): AudioNode => buildAll(track => {
+  const limiter = track(context.createDynamicsCompressor())
+  const level = track(context.createGain())
+  const clip = track(context.createWaveShaper())
+  setCompressor(limiter, MIX_LIMITER)
+  level.gain.value = MIX_MAKEUP_UNDONE
+  clip.curve = softClipCurve(4097, MIX_CLIP_KNEE)
+  limiter.connect(level)
+  level.connect(clip)
+  clip.connect(context.destination)
+  return limiter
+})
+
+const mixes = new WeakMap<object, AudioNode>()
+/** One for each context, kept as long as it: a room that comes or goes never touches what another plays through. */
+const mixOf = (context: GraphContext): AudioNode => {
+  const mix = mixes.get(context) ?? createMix(context)
+  mixes.set(context, mix)
+  return mix
+}
+
 /**
- * The nursery's stream -> boost chain -> speakers. The caller keeps the
+ * The nursery's stream -> boost chain -> the mix of every room -> speakers. The caller keeps the
  * stream attached to a muted media element as well: Chrome only feeds a
  * remote WebRTC stream into Web Audio while an element consumes it.
  */
@@ -188,7 +253,7 @@ export const createListenGraph = (
     const chain = createBoostChain(context, boost, muted)
     for (const node of chain.nodes) track(node)
     source.connect(chain.input)
-    chain.output.connect(context.destination)
+    chain.output.connect(mixOf(context))
     return { source, chain }
   })
   let analyser: AnalyserNode | null = null

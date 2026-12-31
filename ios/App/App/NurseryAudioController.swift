@@ -60,7 +60,7 @@ final class NurseryAudioController: NSObject {
     private var refusedDeviceIds: Set<String> = []
     /// Watches the real AVAudioEngine that plays every room.
     private let playout = PlayoutProbe()
-    private var boost: Double = 1
+    private var boosts = RoomBoosts()
     /// Bumped whenever the audio session is taken or given back, so a stale
     /// release cannot win.
     private var generation = 0
@@ -164,9 +164,10 @@ final class NurseryAudioController: NSObject {
         let room = RoomMonitor(
             account: account, nurseryId: nurseryId, name: nurseryName, isAlongside: false,
             status: RoomStatus(state: .connecting, muted: muted ?? previous.muted, notificationsAllowed: previous.notificationsAllowed),
-            boost: boost, host: self
+            host: self
         )
         rooms = [room]
+        applyBoosts()
         report(room.status)
         let startAction = begin(account)
         // The parent chose this room (whether or not anything was playing: after
@@ -204,9 +205,10 @@ final class NurseryAudioController: NSObject {
                 state: policy.isSuspended ? .paused : .connecting, muted: muted, notificationsAllowed: allowed,
                 nurseryId: nurseryId, nurseryName: nurseryName, sound: .init()
             ),
-            boost: boost, host: self
+            host: self
         )
         rooms.append(room)
+        applyBoosts()
         // Its warnings from an earlier run no longer apply.
         removeNotifications([Self.dropNotificationId, Self.nurseryRemovedNotificationId].map { notificationId($0, for: room) })
         var startAction: BackgroundPolicy.Action?
@@ -289,6 +291,7 @@ final class NurseryAudioController: NSObject {
         }
         rooms.removeAll { $0 === room }
         room.end()?.leave()
+        applyBoosts()
         stopAlarm(for: room)
         renameWatchdog()
         if reports { reportStopped(room) }
@@ -328,9 +331,17 @@ final class NurseryAudioController: NSObject {
 
     /// Listening boost, a linear gain from 1 (as sent) to 10 (+20 dB),
     /// backed off automatically in each room while a loud sound would clip.
-    func setBoost(_ gain: Double) {
-        boost = gain
-        rooms.forEach { $0.setBoost(gain) }
+    /// Nil ID: every room without one of its own.
+    func setBoost(_ gain: Double, for nurseryId: String?) {
+        boosts.set(gain, for: nurseryId)
+        applyBoosts()
+    }
+
+    /// Also when a room turns out to be another one, or moves to another engine.
+    /// A room for which nothing changes isn't touched.
+    private func applyBoosts() {
+        let ceiling = RoomBoosts.ceiling(engines: Set(rooms.map(\.status.isDirect)).count)
+        for room in rooms { room.setBoost(boosts.gain(for: room.status.nurseryId ?? room.nurseryId), ceiling: ceiling) }
     }
 
     /// The parent's choice on this device. Kept, so it needs no web view.
@@ -975,6 +986,7 @@ extension NurseryAudioController: RoomMonitorHost {
 
     func statusChanged(of room: RoomMonitor) {
         guard rooms.contains(where: { $0 === room }) else { return }
+        applyBoosts()
         if room.isAlongside { onStatus?(room.status) } else { report(room.status) }
     }
 

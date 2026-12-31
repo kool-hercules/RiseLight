@@ -63,3 +63,59 @@ test('the boost lifts quiet sound by level and never clips a full-scale cry', as
     expect(Math.abs(level.quietAfter - level.quiet), boost).toBeLessThan(1)
   }
 })
+
+test('two loud rooms together never clip, and one room alone sounds as it does without the other', async ({ page }) => {
+  await page.setContent('<!doctype html><title>mix</title>')
+  await page.addScriptTag({ content: bundle })
+  const measured = await page.evaluate(async () => {
+    const lib = (window as unknown as { ListenBoost: typeof import('../utils/listenBoost') }).ListenBoost
+    type Boost = (typeof lib.LISTEN_BOOSTS)[number]
+    const rate = 48_000
+    /** Each room: quiet for a second, then at `cry` for one, then quiet again. The loudest of each part. */
+    const play = async (rooms: { boost: Boost; quiet: number; cry: number }[], mixed: boolean) => {
+      const context = new OfflineAudioContext(1, rate * 4, rate)
+      const out = mixed ? lib.createMix(context) : context.destination
+      for (const room of rooms) {
+        const buffer = context.createBuffer(1, rate * 4, rate)
+        const samples = buffer.getChannelData(0)
+        for (let index = 0; index < samples.length; index++) {
+          const amplitude = index >= rate && index < rate * 2 ? room.cry : room.quiet
+          samples[index] = amplitude * Math.sin(2 * Math.PI * 440 * index / rate)
+        }
+        const source = context.createBufferSource()
+        source.buffer = buffer
+        const chain = lib.createBoostChain(context, room.boost, false)
+        source.connect(chain.input)
+        chain.output.connect(out)
+        source.start()
+      }
+      const output = (await context.startRendering()).getChannelData(0)
+      const peak = (from: number, to: number): number => output.subarray(from * rate, to * rate).reduce((highest, sample) => Math.max(highest, Math.abs(sample)), 0)
+      return { quiet: peak(0.5, 1), cry: peak(1, 2), after: peak(3.5, 4) }
+    }
+    const quiet = 10 ** (-49 / 20)
+    const alone = []
+    for (const boost of lib.LISTEN_BOOSTS) {
+      const room = [{ boost, quiet, cry: 1 }]
+      alone.push({ boost, without: await play(room, false), mixed: await play(room, true) })
+    }
+    const both = []
+    for (const boost of lib.LISTEN_BOOSTS) {
+      const rooms = [{ boost, quiet, cry: 1 }, { boost, quiet, cry: 1 }]
+      both.push({ boost, without: await play(rooms, false), mixed: await play(rooms, true) })
+    }
+    return { alone, both, lowest: await play([{ boost: 'normal', quiet, cry: quiet }, { boost: 'max', quiet: 0, cry: 0 }], true) }
+  })
+  const dB = (value: number): number => 20 * Math.log10(value)
+  for (const { boost, without, mixed } of measured.alone) {
+    for (const part of ['quiet', 'cry', 'after'] as const) expect(Math.abs(dB(mixed[part]) - dB(without[part])), `${boost} ${part}`).toBeLessThan(0.2)
+  }
+  // Why it is there: added up as they are, they clip.
+  expect(measured.both.at(-1)!.without.cry).toBeGreaterThan(1.5)
+  for (const { boost, mixed } of measured.both) {
+    expect(mixed.cry, boost).toBeLessThan(0.99)
+    expect(Math.abs(dB(mixed.after) - dB(mixed.quiet)), boost).toBeLessThan(1)
+  }
+  // Next to a room at Max, the lowest volume is still what the nursery sent, or a little more.
+  expect(dB(measured.lowest.quiet)).toBeGreaterThan(-49.5)
+})
