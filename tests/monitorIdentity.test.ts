@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deviceIdFromIdentity, isMediaPurpose, mediaIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
+import { deviceIdFromIdentity, isMediaPurpose, mediaIdentity, talkingDevice, uniqueDeviceCount } from '../utils/monitorIdentity'
 
 const phone = '7837fa47-f652-44dd-8347-9b94a192692a'
 const tablet = '8c020d16-a16c-4dc8-8f27-cc6b9157f77c'
@@ -24,6 +24,15 @@ describe('LiveKit media identities', () => {
     expect(uniqueDeviceCount([`${phone}:audio`, `${phone}:video`])).toBe(1)
     expect(uniqueDeviceCount([`${phone}:audio`, `${phone}:video`, `${tablet}:video`])).toBe(2)
     expect(uniqueDeviceCount([])).toBe(0)
+  })
+
+  it('knows a phone that talks, which is no second viewer and never a way to watch', () => {
+    expect(mediaIdentity(phone, 'talk')).toBe(`${phone}:talk`)
+    expect(deviceIdFromIdentity(`${phone}:talk`)).toBe(phone)
+    expect(talkingDevice(`${phone}:talk`)).toBe(phone)
+    expect(talkingDevice(`${phone}:video`)).toBeNull()
+    expect(uniqueDeviceCount([`${phone}:video`, `${phone}:talk`])).toBe(1)
+    expect(isMediaPurpose('talk')).toBe(false)
   })
 
   it('only accepts the two purposes', () => {

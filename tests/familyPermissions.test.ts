@@ -89,6 +89,11 @@ describe('family permissions', () => {
     expect(can(nursery, 'media.watch')).toBe(false)
   })
 
+  it('lets everyone who may watch talk to the room, babysitters included, and no nursery', () => {
+    expect(MEMBER_ROLES.filter(role => can(member(role), 'media.talk'))).toEqual(MEMBER_ROLES.filter(role => can(member(role), 'media.watch')))
+    expect(can(nursery, 'media.talk')).toBe(false)
+  })
+
   it('maps roles to what older clients understand', () => {
     expect(legacyRole('nursery', null)).toBe('monitor')
     expect(MEMBER_ROLES.map(role => legacyRole('member', role))).toEqual(['owner', 'owner', 'viewer', 'viewer'])

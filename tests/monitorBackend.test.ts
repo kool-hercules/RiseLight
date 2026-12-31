@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const server = vi.hoisted(() => ({
   authenticate: vi.fn(),
@@ -97,6 +97,52 @@ describe('monitor media token endpoint', () => {
     const response = await requestToken(body)
     expect(response.status).toBe(400)
     expect(await response.json()).not.toHaveProperty('token')
+  })
+
+  describe('talking to the room', () => {
+    const household_id = '3d0c1c6e-6f0e-4d53-8a0f-0b1c5a4d2e11'
+    const phone = { ...auth({ ...parentDevice, household_id }), actor: { kind: 'member', memberId: 'm', role: 'sitter' } }
+    const iPad = auth({ ...parentDevice, household_id, kind: 'nursery', role: 'monitor' })
+    const answer = async (who: unknown, purpose?: string) => {
+      server.authenticate.mockResolvedValue(who)
+      const response = await requestToken(JSON.stringify({ purpose }))
+      return { status: response.status, body: await response.json() as { token: string; talk?: boolean } }
+    }
+    afterEach(() => vi.unstubAllEnvs())
+
+    it.each([undefined, '', '7b0c1c6e-6f0e-4d53-8a0f-0b1c5a4d2e11'])('is off for a family that is not listed (%j): every token is as before', async listed => {
+      vi.stubEnv('TALK_HOUSEHOLDS', listed)
+      const refused = await answer(phone, 'talk')
+      expect(refused.status).toBe(409)
+      expect(refused.body).not.toHaveProperty('token')
+      for (const [who, canSubscribe] of [[phone, true], [iPad, false]] as const) {
+        const { body } = await answer(who)
+        expect(body).not.toHaveProperty('talk')
+        expect(claims(body.token).video).toMatchObject({ canSubscribe })
+      }
+    })
+
+    it('gives a phone a connection that may only send its microphone', async () => {
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id.toUpperCase())
+      const { status, body } = await answer(phone, 'talk')
+      expect(status).toBe(200)
+      expect(claims(body.token).sub).toBe(`${parentDevice.id}:talk`)
+      expect(claims(body.token).video).toEqual({
+        roomJoin: true, room: 'private-room', canPublish: true, canPublishSources: ['microphone'],
+        canPublishData: false, canUpdateOwnMetadata: false, canSubscribe: false
+      })
+    })
+
+    it('leaves the connection a phone watches on unable to send, and lets the iPad receive', async () => {
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id)
+      const watching = await answer(phone)
+      expect(watching.body.talk).toBe(true)
+      expect(claims(watching.body.token).video).toMatchObject({ canPublish: false, canSubscribe: true })
+      const nursery = await answer(iPad)
+      expect(nursery.body.talk).toBe(true)
+      expect(claims(nursery.body.token).video).toMatchObject({ canPublish: true, canSubscribe: true })
+      expect((await answer(iPad, 'talk')).status).toBe(409)
+    })
   })
 
   it('turns away an unauthenticated caller before reading its body', async () => {

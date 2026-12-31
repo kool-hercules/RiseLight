@@ -1,14 +1,15 @@
-import { AccessToken } from 'livekit-server-sdk'
+import { AccessToken, TrackSource } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
 import { directService, directServiceFor, idleService, isPhoneApp, wakeNursery } from './_lib/connection'
-import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
+import { talkIsOn } from './_lib/talk'
+import { isMediaPurpose, mediaIdentity, TALK_PURPOSE, type MediaPurpose, type TalkPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
 // viewer's connection, which also carries audio off iOS), and name no nursery,
 // which means the device's home one.
-const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nurseryId?: string }> => {
+const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose | TalkPurpose; nurseryId?: string }> => {
   const text = await request.text()
   if (!text.trim()) return { purpose: 'video' }
   let body: unknown
@@ -18,7 +19,7 @@ const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nur
     throw new HttpError(400, 'Invalid JSON')
   }
   const { purpose = 'video', nurseryId } = (body ?? {}) as { purpose?: unknown; nurseryId?: unknown }
-  if (!isMediaPurpose(purpose)) throw new HttpError(400, "purpose must be 'audio' or 'video'")
+  if (!isMediaPurpose(purpose) && purpose !== TALK_PURPOSE) throw new HttpError(400, "purpose must be 'audio', 'video' or 'talk'")
   // A malformed choice is an error, never quietly the home nursery.
   if (nurseryId !== undefined && !isUuid(nurseryId)) throw new HttpError(400, 'nurseryId must be a nursery ID')
   return { purpose, nurseryId }
@@ -29,7 +30,12 @@ export default endpoint(async (request, context) => {
   const auth = await authenticate(request)
   const { device, member } = auth
   const { purpose, nurseryId } = await optionsOf(request)
-  await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
+  const talking = purpose === TALK_PURPOSE
+  // Counted apart: however often somebody talks, the phone may still ask to watch.
+  await enforceRateLimit(`${talking ? 'talk' : 'media'}:${device.id}:${clientIp(request, context)}`, 30, 60)
+  const talk = talkIsOn(auth)
+  // Not a 403, which would tell the phone that it has lost its access.
+  if (talking && !(talk && device.kind === 'member')) throw new HttpError(409, 'Talking to the room is off')
   const nursery = await requireNursery(auth, nurseryId).catch(async error => {
     // Refused because the device lost access since the check above? Then say
     // that (401), so it stops for good instead of retrying a missing room.
@@ -51,11 +57,25 @@ export default endpoint(async (request, context) => {
   access.addGrant({
     roomJoin: true,
     room: nursery.room_name,
-    canPublish: device.kind === 'nursery',
+    // To talk, a phone sends its microphone and nothing else, and receives
+    // nothing. The connection it watches on never sends anything.
+    canPublish: device.kind === 'nursery' || talking,
+    ...(talking && { canPublishSources: [TrackSource.MICROPHONE] }),
     canPublishData: device.kind === 'nursery',
     // To say how its camera and microphone are (_lib/presence.ts).
     canUpdateOwnMetadata: device.kind === 'nursery',
-    canSubscribe: device.kind === 'member'
+    // The iPad receives only where parents may talk. It takes only a phone that also watches.
+    canSubscribe: device.kind === 'member' ? !talking : talk
+  })
+
+  // Whoever talks is watching already, so the iPad is there.
+  if (talking) return json({
+    token: await access.toJwt(),
+    wsUrl: config.url,
+    roomName: nursery.room_name,
+    role: device.role,
+    purpose,
+    nursery: { id: nursery.id, displayName: nursery.display_name }
   })
 
   // An iPad nobody was watching may have left LiveKit: call it back. This holds
@@ -84,6 +104,8 @@ export default endpoint(async (request, context) => {
     // The iPhone app goes by this alone. Its builds from before it ignore both.
     ...(directInApp && { directInApp: true }),
     // So an iPad leaves LiveKit only where it may.
-    ...(idle && { idle: true })
+    ...(idle && { idle: true }),
+    // So a phone offers to talk, and an iPad listens for it, only where that is on.
+    ...(talk && { talk: true })
   })
 })
