@@ -227,6 +227,12 @@ final class RoomMonitor {
         applyVolume()
     }
 
+    /// While the parent talks to this room. Not `muted`, which is the parent's
+    /// choice and which the page keeps. Checked like any other room meanwhile.
+    var isHushed = false {
+        didSet { if isHushed != oldValue { applyVolume() } }
+    }
+
     /// Only what is heard: the meter looks at the sound before it. `ceiling`: see `BoostGuard`.
     func setBoost(_ gain: Double, ceiling: Double) {
         guard meter.setBoost(gain, ceiling: ceiling) else { return }
@@ -502,7 +508,7 @@ final class RoomMonitor {
     /// consumes, so the next change can queue another.
     private func applyVolume(meterChange: Bool = false) {
         let gain = meter.takeGain(consumingChange: meterChange)
-        source?.play(gain: gain, muted: status.muted)
+        source?.play(gain: gain, muted: status.muted || isHushed)
     }
 
     /// Looks at what has arrived since the last tick, whether or not the parent
@@ -607,7 +613,7 @@ final class RoomMonitor {
     /// How loud it is just now, for the page's level. Nil while nothing of it
     /// plays here, whatever the reason.
     var level: Double? {
-        guard !status.muted, status.nurseryPresent, host?.isInterrupted == false else { return nil }
+        guard !status.muted, !isHushed, status.nurseryPresent, host?.isInterrupted == false else { return nil }
         return meter.currentPeak()
     }
 

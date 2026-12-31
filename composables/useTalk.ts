@@ -99,7 +99,7 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
       began = performance.now()
       microphoneOn.value = true
       // A call, or the phone's own settings, took it.
-      track.addEventListener('ended', () => finish(UNHEARD))
+      for (const taken of ['ended', 'mute']) track.addEventListener(taken, () => finish(UNHEARD))
     }, cause => {
       const why = microphoneTrouble(cause)
       const words = why === 'refused' ? 'Allow the microphone to talk' : why === 'none' ? 'No microphone here' : UNHEARD

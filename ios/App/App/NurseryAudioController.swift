@@ -85,6 +85,10 @@ final class NurseryAudioController: NSObject {
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
     private var interruption = InterruptionTracker()
+    /// The room the parent talks to just now, from the page.
+    private var talk = TalkTurn()
+    /// It ended here, not on the page: the page's microphone has to go off too.
+    var onTalkCut: (() -> Void)?
     private var observers: [NSObjectProtocol] = []
     private let path = NWPathMonitor()
     private(set) var isNetworkAvailable = true
@@ -151,6 +155,8 @@ final class NurseryAudioController: NSObject {
     /// The only room from here on: whatever else was playing stops. Naming a
     /// room means the parent chose it, so the drop alarm is armed from the start.
     func start(_ account: MonitorAccount, nurseryId: String? = nil, nurseryName: String? = nil, muted: Bool? = nil) -> RoomStatus {
+        // Also a page that was reloaded under the parent's finger.
+        cutTalk()
         let current = rooms.first { !$0.isAlongside }
         if let current, account == self.account {
             if current.nurseryId == nurseryId {
@@ -201,6 +207,8 @@ final class NurseryAudioController: NSObject {
     /// Adds a room next to the others started this way, which play on. The
     /// parent chose it, so its silence alarms from the start.
     func startAlongside(_ account: MonitorAccount, nurseryId: String, nurseryName: String?, muted: Bool) -> RoomStatus {
+        // Also a page that was reloaded under the parent's finger.
+        cutTalk()
         let allowed = rooms.first?.status.notificationsAllowed ?? idle.notificationsAllowed
         guard !refusedDeviceIds.contains(account.deviceId) else {
             return RoomStatus(muted: muted, refusedDeviceId: account.deviceId, notificationsAllowed: allowed, nurseryId: nurseryId, nurseryName: nurseryName, sound: .init())
@@ -343,6 +351,32 @@ final class NurseryAudioController: NSObject {
             setIdle(next)
         }
         for room in rooms where nurseryId.map(room.isRoom) ?? true { room.setMuted(muted) }
+    }
+
+    /// The parent holds the talk button for this room, or let go. The page records,
+    /// in WebKit's own audio session: the one here stays as it is, so the other
+    /// rooms play on.
+    func setTalking(_ talking: Bool, to nurseryId: String?) {
+        endTalk()
+        guard talking, let nurseryId, isRunning, !interruption.isInterrupted else { return }
+        talk.begin(nurseryId, now: ProcessInfo.processInfo.systemUptime)
+        rooms.forEach { $0.isHushed = $0.isRoom(nurseryId) }
+    }
+
+    private func endTalk() {
+        guard talk.end() else { return }
+        rooms.forEach { $0.isHushed = false }
+        guard isRunning, !interruption.isInterrupted else { return }
+        // In case the recording stopped a player here, or WebRTC's engine.
+        startSilence()
+        expectDecoding(after: 3)
+    }
+
+    /// The app is left, a call comes, or the page has forgotten it.
+    private func cutTalk() {
+        guard talk.nurseryId != nil else { return }
+        endTalk()
+        onTalkCut?()
     }
 
     /// How loud a room is just now (`RoomMonitor.level`). Nil ID: the only room.
@@ -571,6 +605,7 @@ final class NurseryAudioController: NSObject {
     // MARK: - Once a second
 
     private func onTick() {
+        if talk.isOverdue(now: ProcessInfo.processInfo.systemUptime) { cutTalk() }
         rooms.forEach { $0.look() }
         ensureAudioRunning()
         rearmWatchdog()
@@ -884,6 +919,7 @@ final class NurseryAudioController: NSObject {
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.cutTalk()
                 self.perform(self.policy.didEnterBackground())
             }
         })
@@ -934,6 +970,7 @@ final class NurseryAudioController: NSObject {
     private func interruptionBegan() {
         guard isRunning else { return }
         interruption.announced(now: ProcessInfo.processInfo.systemUptime)
+        cutTalk()
         warnInterrupted()
     }
 
@@ -1001,6 +1038,7 @@ final class NurseryAudioController: NSObject {
     /// `reports: false` is for callers that say more about the rooms themselves.
     private func teardown(restoreSession: Bool = true, reports: Bool = true) {
         guard account != nil else { return }
+        cutTalk()
         idle = status
         generation += 1
         tick?.invalidate()

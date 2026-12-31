@@ -112,6 +112,13 @@ export interface MonitorAudioPlugin {
   /** Without `nurseryId`: every room. It changes only what is heard, never what is checked. */
   setMuted(options: { muted: boolean; nurseryId?: string }): Promise<void>
   /**
+   * The parent holds the talk button for this room, or let go. It isn't heard
+   * here meanwhile, which changes neither `muted` nor what is checked. The app
+   * ends it by itself, with the page's microphone, when it goes to the
+   * background, at a call, and after 65 seconds.
+   */
+  setTalking(options: { talking: boolean; nurseryId: string }): Promise<void>
+  /**
    * Background sound. On: audio keeps playing when the app is in the background
    * or the phone is locked. Off: it plays only while the app is open (it
    * suspends in the background and resumes on return). Call before `start`.

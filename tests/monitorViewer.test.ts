@@ -12,6 +12,7 @@ const plugin = vi.hoisted(() => {
     recheck: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
     setNurseryName: vi.fn(async () => undefined),
+    setTalking: vi.fn(async () => undefined),
     setBackgroundAudio: vi.fn(async () => undefined),
     setBoost: vi.fn(async () => undefined),
     setAudioMode: vi.fn(async () => undefined),
@@ -190,6 +191,18 @@ describe('parent viewer on native iOS', () => {
     viewer.setVideoElement(next)
     expect(track.detach.mock.calls).toEqual([[element]])
     expect(track.attach).toHaveBeenLastCalledWith(next)
+  })
+
+  it('has the app hush the room while the parent talks, which is not their choice to mute it', async () => {
+    const { viewer } = mountViewer({ nursery: { id: 'maya', displayName: 'Maya' } })
+    plugin.setMuted.mockClear()
+    viewer.hush(true)
+    expect(plugin.setTalking).toHaveBeenLastCalledWith({ talking: true, nurseryId: 'maya' })
+    expect(await viewer.soundLevel()).toBeNull()
+    viewer.hush(false)
+    expect(plugin.setTalking).toHaveBeenLastCalledWith({ talking: false, nurseryId: 'maya' })
+    expect(plugin.setMuted).not.toHaveBeenCalled()
+    expect(viewer.muted.value).toBe(false)
   })
 
   describe('a picture that arrives but is not shown', () => {

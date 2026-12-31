@@ -200,6 +200,13 @@ native apps are an additional target that reuses 100% of it.
   can't go on saying Live. A room's sound comes from a
   `RoomSoundSource` (`RoomSoundSource.swift`): `LiveKitSoundSource`, or
   `HomeSoundSource` where streaming on the home Wi-Fi is on.
+- **Hold to talk** (off until a family is listed in `TALK_HOUSEHOLDS`) is the page's:
+  the web view records, on a connection of its own (`composables/useTalk.ts`), in
+  WebKit's own audio session. The app's session isn't touched, so that other rooms
+  play on. `setTalking` has the app hush the one room meanwhile; that isn't `muted`,
+  and its alarm goes on. The app may play in the background, so WebKit would let the
+  page record there too: `NurseryAudioController` ends the page's microphone when the
+  app is left or a call comes, and after 65 seconds (`TalkTurn`), should the page no longer say anything.
 - **Straight from the iPad on the home Wi-Fi** (off until a family is switched on
   for it, see `services/connection/HOSTING.md`). The app does what the browser
   does (`utils/direct`), with two connections to the iPad: native for the sound
@@ -504,6 +511,15 @@ call, on AirPods, and with two rooms. Turn Local Network off in Settings > Apps 
 RiseLight: the sound goes on, and the monitor says why it uses the internet. Unplug
 the internet from the router and leave the Wi-Fi on: the sound goes on, which proves
 that it comes straight from the iPad. Then leave the phone locked for a night.
+
+With hold to talk on, only a real iPhone and iPad can show these. The first press asks
+for the microphone, later ones don't. The child's iPad is loud enough across the room, also
+hours after somebody last touched it, and after a call on it. While talking to one room, the
+other is heard on; both are heard again at once after letting go, as loud as before.
+Repeat with the silent switch on, on AirPods and with wired headphones. Press the side button while
+holding: the orange microphone dot goes out and the rooms play on locked. Take a call
+while holding: the same, and the rooms come back after it. Listen on a second phone meanwhile: a faint hiss, no
+echo, no alarm. Then leave both rooms playing on the locked phone for a night.
 
 The simulator can check most of the switching against a local LiveKit server,
 but it plays through the Mac, so locked audio and calls need a real phone.
