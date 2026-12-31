@@ -26,7 +26,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     nativeAudio: false,
     nativeStatus: ref(null),
     nativeError: ref(null),
-    nativeAudioStopped: ref(false),
+    nativeAudioStopped: ref(false), nativeCantStart: ref(false),
     backgroundSound: ref(true), accessRemovedMessage: 'removed',
     loadCredential: vi.fn(async () => undefined),
     connect: vi.fn(async () => undefined),

@@ -124,3 +124,45 @@ for (const both of [false, true]) {
     await expect(page.getByTestId('first-touch')).toHaveCount(0)
   })
 }
+
+for (const both of [false, true]) test(`a mouse let go over the button doesn’t swallow the next click, ${both ? 'both rooms' : 'one room'}`, async ({ page }) => {
+  await page.setViewportSize(VIEWS[0]!)
+  await openWatching(page, { both, facts: blocked })
+  const middle = async (what: ReturnType<typeof line>) => { const { x, y, width, height } = (await what.boundingBox())!; return [x + width / 2, y + height / 2] as const }
+  await page.mouse.move(...await middle(page.locator('video').first()))
+  await page.mouse.down()
+  await page.mouse.move(...await middle(start(page)))
+  await page.mouse.up()
+  await page.clock.runFor(4_000)
+  await expect(start(page)).toHaveCount(0)
+  await expect(page.getByTestId('first-touch')).toHaveCount(0)
+  await page.mouse.click(...await middle(page.getByRole('button', { name: 'Mute Blue room', exact: true })))
+  await expect(page.getByRole('button', { name: 'Muted. Unmute Blue room' })).toBeVisible()
+})
+
+for (const viewport of [VIEWS[1]!, VIEWS[2]!]) for (const letters of [1, 1.4]) for (const rooms of [2, 3]) {
+  test(`marks a muted room on its tab without making it wider, ${viewport.width}x${viewport.height}, ${rooms} rooms${letters > 1 ? ', larger letters' : ''}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const names = ['Blue room', 'Green room', 'Guest room'].slice(0, rooms)
+    await openWatching(page, { both: true, letters, names, ring: 'off' })
+    await page.getByTestId('room-name').first().click()
+    await page.clock.runFor(2_000)
+    const tabs = page.locator('.nursery-switcher__room')
+    const widths = () => tabs.evaluateAll(all => all.map(tab => Math.round(tab.getBoundingClientRect().width)))
+    const before = await widths()
+    await page.getByRole('button', { name: 'Mute Blue room', exact: true }).click()
+    const sign = tabs.first().getByRole('img', { name: 'Muted' })
+    await expect(sign).toBeVisible()
+    await expect(page.getByTestId('tab-muted')).toHaveCount(1)
+    expect(await widths()).toEqual(before)
+    // Beside the name, not over it.
+    expect(await tabs.first().evaluate(tab => {
+      const words = document.createRange()
+      words.selectNodeContents(tab.querySelector('.nursery-switcher__name')!)
+      const [text, mark] = [words.getBoundingClientRect(), tab.querySelector('svg')!.getBoundingClientRect()]
+      const name = tab.querySelector('.nursery-switcher__name')!.getBoundingClientRect()
+      return Math.min(text.right, name.right) > mark.left + 1 && text.top + (text.height * .2) < mark.bottom - 1
+    })).toBe(false)
+    await shot(page, `tab-${viewport.width}-${rooms}${letters > 1 ? '-large' : ''}`)
+  })
+}

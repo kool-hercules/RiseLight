@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { DeviceCredential, MonitorConnectionState, Nursery } from '../../types/monitor'
 import { REFRESH_MS, useNurseries, useNurseriesRefresh } from '../../composables/useNurseries'
+import { mutedRooms } from '../../utils/mutedRooms'
 import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
 
 // One tab per nursery, always on screen while a family has more than one, and
@@ -67,6 +68,7 @@ watch([() => props.currentId, () => props.live], refresh)
       @click="emit('switch', { id: room.id, displayName: room.displayName })"
     >
       <span class="nursery-switcher__name">{{ room.displayName }}</span>
+      <svg v-if="mutedRooms.has(room.id)" class="nursery-switcher__muted" viewBox="0 0 20 20" role="img" aria-label="Muted" data-testid="tab-muted"><path d="M3 7.5v5h3l4 3.5V4L6 7.5z" fill="currentColor" /><path d="m13 7.5 5 5m0-5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
       <span v-if="wrong(room)" class="nursery-switcher__status" :class="{ 'nursery-switcher__status--calm': isUnsure(room, nurseries.stale.value) }">{{ wrong(room) }}</span>
     </button>
     <button v-if="two" class="nursery-switcher__room nursery-switcher__two" :aria-pressed="two === 'shown'" :aria-label="rooms.length > 2 ? 'See two rooms' : 'See both rooms'" @click="two === 'shown' || emit('two')">
@@ -78,7 +80,7 @@ watch([() => props.currentId, () => props.live], refresh)
 <style scoped>
 .nursery-switcher { @apply flex min-w-0 flex-1 gap-1 overflow-x-auto rounded-2xl bg-white/10 p-1; scrollbar-width: none; }
 .nursery-switcher__room {
-  @apply flex flex-col items-center justify-center rounded-xl px-2 text-white/85;
+  @apply relative flex flex-col items-center justify-center rounded-xl px-2 text-white/85;
   /* Long names give way before the row has to scroll. */
   flex: 1 1 auto;
   min-height: 2.75rem;
@@ -89,6 +91,8 @@ watch([() => props.currentId, () => props.live], refresh)
 .nursery-switcher__room[aria-pressed='true'] { @apply bg-white text-gray-900; }
 .nursery-switcher__room:focus-visible { outline: 2px solid #60a5fa; outline-offset: -2px; }
 .nursery-switcher__name { @apply block max-w-full truncate text-sm font-semibold; }
+/* In the corner, where it takes no width. */
+.nursery-switcher__muted { @apply absolute right-1 top-1; width: 12px; height: 12px; }
 .nursery-switcher__status { @apply block max-w-full truncate text-xs text-amber-300; }
 .nursery-switcher__status--calm { @apply text-white/65; }
 @media (orientation: landscape) and (max-height: 500px) {

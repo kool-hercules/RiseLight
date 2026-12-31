@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
-import { levelOf } from '../../utils/soundLevel'
+import { LEVEL_MISSES, levelOf } from '../../utils/soundLevel'
 
 // What the Start listening button becomes: one quiet line that says sound is
 // heard here, with a level that only what really arrives can move.
@@ -16,8 +16,6 @@ const props = defineProps<{
   needsLevel?: boolean
 }>()
 const LOOK_EVERY_MS = 160
-/** So many looks without a level in a row: nothing plays. */
-const MISSES = 3
 const BARS = 5
 const { dimmed } = useWatchPlaces()
 const bars = ref<number[]>(Array(BARS).fill(0))
@@ -33,7 +31,7 @@ const look = async (mine: number): Promise<void> => {
   if (mine !== turn) return
   misses = peak === null ? misses + 1 : 0
   if (peak !== null) measured.value = true
-  else if (misses >= MISSES) measured.value = false
+  else if (misses >= LEVEL_MISSES) measured.value = false
   bars.value = [...bars.value.slice(1), peak === null ? 0 : levelOf(peak)]
   timer = setTimeout(() => { void look(mine) }, LOOK_EVERY_MS)
 }

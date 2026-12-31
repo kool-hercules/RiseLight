@@ -155,7 +155,7 @@ const enableAudio = (): Promise<void> => {
 }
 /** Of what is heard here. */
 const soundLevel = async (): Promise<number | null> => playing.value && checked.value && !stopped.value ? viewer.soundLevel() : null
-defineExpose({ enableAudio, soundLevel })
+defineExpose({ enableAudio, soundLevel, roomId: computed(() => props.nursery.id), cantStart: viewer.nativeCantStart })
 const tapMute = (): void => {
   if (props.chosen) return emit('choose', false)
   emit('choose', true)

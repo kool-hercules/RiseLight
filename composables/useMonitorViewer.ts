@@ -91,6 +91,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
   const nativeError = ref<string | null>(null)
+  /** Stays while it is tried again, until it does start. */
+  const nativeCantStart = ref(false)
   // Next to another room, native keeps this one apart by its ID. On its own,
   // calls name no room, and mean everything that plays.
   const onlyThis = fixed ? { nurseryId: fixed.id } : undefined
@@ -471,7 +473,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (current !== nativeAttempt || disposed || isRefused(credential.deviceId) ||
       credentials.credential.value?.deviceId !== credential.deviceId) return
     try {
-      applyNativeStatus(await MonitorAudio.start({
+      const started = await MonitorAudio.start({
         apiBase: monitorApiBase(),
         deviceId: credential.deviceId,
         secret: credential.secret,
@@ -480,17 +482,20 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         muted: fixed ? muted.value : nativeMuted ?? undefined,
         ...(nativeReadmit ? { readmitted: true } : {}),
         ...(fixed ? { alongside: true } : {})
-      }))
+      })
       if (current === nativeAttempt) {
         nativeMuted = null
         nativeReadmit = false
+        nativeCantStart.value = started.state === 'stopped' && !started.accessRemoved && !started.nurseryRemoved
       }
+      applyNativeStatus(started)
     } catch (cause) {
       // A session for the room before a switch may still be playing: silence
       // it rather than leave the wrong room's sound under this one's name.
       if (current === nativeAttempt) void MonitorAudio.stop(onlyThis).catch(() => undefined)
       // Show the failure instead of leaving the parent watching silent video.
       nativeStarted = false
+      if (current === nativeAttempt) nativeCantStart.value = true
       nativeStatus.value = { state: 'stopped', muted: muted.value, nurseryPresent: false, alerting: false, accessRemoved: false }
       nativeError.value = cause instanceof Error ? cause.message : 'Nursery audio could not start'
     }
@@ -517,6 +522,13 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     }, Math.min(30_000, 1_000 * 2 ** restarts++))
   }
   watch([nativeStatus, state, leavingFamily], restartNativeAudio, { flush: 'sync' })
+  /** Somebody asks for it: now, and then at short intervals again. */
+  const startNativeNow = (credential: { deviceId: string; secret: string }): Promise<void> => {
+    if (restartTimer) clearTimeout(restartTimer)
+    restartTimer = null
+    restarts = 0
+    return startNativeAudio(credential)
+  }
 
   const nurseryId = computed(() => removedNursery.value ? null : live.value?.id ?? target.value?.id ?? nurseries.list.value?.homeNurseryId ?? null)
   // The list is fresher than the connection after a rename.
@@ -981,7 +993,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (nativeAudio) {
       const credential = credentials.credential.value
       if (removedNursery.value) return
-      if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
+      if (credential && credential.role !== 'monitor') await startNativeNow(credential)
       return
     }
     deafWatch.tap()
@@ -1052,6 +1064,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeStatus: readonly(nativeStatus),
     /** Why native audio failed to start, if it did. */
     nativeError: readonly(nativeError),
+    /** Native audio could not start at all. A tap tries at once (enableAudio). */
+    nativeCantStart: computed(() => nativeCantStart.value && nativeStatus.value?.state === 'stopped' && !['disabled', 'error'].includes(state.value) && !leavingFamily.value),
     /** Native audio exists but is not playing (it stopped, or failed to start). */
     nativeAudioStopped: computed(() => nativeAudio && state.value !== 'error' && nativeStatus.value?.state === 'stopped'),
     readmit,

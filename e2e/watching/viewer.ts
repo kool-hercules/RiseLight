@@ -91,7 +91,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     audioBlocked: computed(() => facts.value.blocked),
     soundHold: computed(() => facts.value.hold),
     homeStreaming: ref(false),
-    nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
+    nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
     accessRemovedMessage: 'This device no longer has access to the monitor',
     connect: async () => { on.value = true },
     disconnect: () => { on.value = false },

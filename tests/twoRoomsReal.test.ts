@@ -845,6 +845,65 @@ describe('two rooms with real viewers', () => {
       expect(page.find('[data-testid=listening]').exists()).toBe(false)
     })
 
+    it.each([['one room', openPage], ['two rooms', openTwo]])('offers Try again only while the sound can’t start at all, and then tries at once, with %s', async (_, open) => {
+      const both = open === openTwo
+      const page = await open()
+      const button = () => page.find('[data-testid=try-again]')
+      const stop = () => native.emit(both ? about('maya', { state: 'stopped', heard: false, nurseryPresent: false }) : { ...native.playing, state: 'stopped', nurseryPresent: false })
+      // It stopped, and starts again by itself.
+      stop()
+      await pass(500)
+      expect(button().exists()).toBe(false)
+      await pass(2_000)
+      native.start.mockRejectedValue(new Error('no'))
+      onTestFinished(() => { native.start.mockImplementation(async () => native.playing) })
+      stop()
+      await pass(90_000)
+      expect(button().text()).toBe('Try again')
+      // Not under a finger while it is being tried: it stays until the sound starts.
+      for (let at = 0; at < 40; at++) {
+        await pass(1_000)
+        expect(button().exists()).toBe(true)
+      }
+      native.start.mockClear()
+      await button().trigger('click')
+      await pass(100)
+      expect(starts()).toHaveLength(1)
+      if (both) expect(starts()[0]).toMatchObject({ nurseryId: 'maya' })
+      // And soon again, not after the long wait from before.
+      await pass(3_500)
+      expect(starts().length).toBeGreaterThanOrEqual(3)
+      native.start.mockImplementation(async ({ nurseryId }) => nurseryId && both ? about(nurseryId) : native.playing)
+      await button().trigger('click')
+      await pass(200)
+      expect(button().exists()).toBe(false)
+      native.start.mockClear()
+      await pass(60_000)
+      expect(starts()).toEqual([])
+    })
+
+    it('names only the rooms that give a level', async () => {
+      const page = await openBoth()
+      const levels: Record<string, number | null> = { maya: 0.02, leo: 0.02 }
+      native.getLevel.mockImplementation((async ({ nurseryId }: { nurseryId: string }) => ({ level: levels[nurseryId] ?? null })) as never)
+      onTestFinished(() => { native.getLevel.mockImplementation(async () => ({ level: null })) })
+      const line = () => page.find('[data-testid=listening]').exists() ? page.get('[data-testid=listening]').text() : null
+      await pass(1_000)
+      expect(line()).toBe('Listening to both rooms')
+      levels.leo = null
+      await pass(1_000)
+      expect(line()).toBe('Listening to Maya only')
+      levels.maya = null
+      await pass(1_000)
+      expect(line()).toBeNull()
+      levels.leo = 0
+      await pass(1_000)
+      expect(line()).toBe('Listening to Leo only')
+      levels.maya = 0.02
+      await pass(1_000)
+      expect(line()).toBe('Listening to both rooms')
+    })
+
     it('leaves a room muted that the parent muted, through Both and back, and hears the other', async () => {
       const page = await openBoth()
       await mute(page, 'Maya')

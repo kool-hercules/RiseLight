@@ -37,6 +37,7 @@ import NurseryManager from '../components/monitor/NurseryManager.vue'
 import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import ListeningLine from '../components/monitor/ListeningLine.vue'
 import TapToListen from '../components/monitor/TapToListen.vue'
+import TryAgain from '../components/monitor/TryAgain.vue'
 import RoomPicture from '../components/monitor/RoomPicture.vue'
 import RoomStrip from '../components/monitor/RoomStrip.vue'
 import DimScreen from '../components/monitor/DimScreen.vue'
@@ -373,10 +374,12 @@ let touchedAt: { x: number; y: number } | null = null
 let touchTimer: ReturnType<typeof setTimeout> | null = null
 /** What the browser still makes of a touch that has ended. */
 const TOUCH_LASTS_MS = 400
+const TOUCH_ENDS = ['pointerup', 'pointercancel'] as const
 const endFirstTouch = (): void => {
   if (touchTimer) clearTimeout(touchTimer)
   if (touchedAt) firstTouchOver = true
   touchTimer = touchedAt = null
+  for (const type of TOUCH_ENDS) window.removeEventListener(type, touchEnds, true)
   firstTouch.value = false
 }
 watch([waitsForTouch, hasPlayed], ([waits, played]) => {
@@ -384,8 +387,17 @@ watch([waitsForTouch, hasPlayed], ([waits, played]) => {
   if (waits && !firstTouchOver) firstTouch.value = true
   else if (!touchedAt) endFirstTouch()
 }, { immediate: true })
-const touchBegins = (event: PointerEvent): void => { touchedAt ??= { x: event.clientX, y: event.clientY } }
-const touchEnds = (event: PointerEvent): void => {
+const touchBegins = (event: PointerEvent): void => {
+  touchedAt ??= { x: event.clientX, y: event.clientY }
+  // Of the whole page: a mouse may be let go anywhere else.
+  for (const type of TOUCH_ENDS) window.addEventListener(type, touchEnds, true)
+}
+function touchEnds (event: PointerEvent): void {
+  // Let go outside of what took it: no click comes that could end it, and the next one is a click like any other.
+  if (!(event.target instanceof Element && event.target.closest('.watch__first-touch'))) {
+    startSound()
+    return endFirstTouch()
+  }
   // One that moved may never become a click.
   if (touchedAt && Math.hypot(event.clientX - touchedAt.x, event.clientY - touchedAt.y) > 8) startSound()
   touchTimer ??= setTimeout(endFirstTouch, TOUCH_LASTS_MS)
@@ -924,6 +936,7 @@ onBeforeUnmount(() => {
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
           <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="roomAlarm?.waitsForTap" :hold="viewer.soundHold.value" :sleepy="screenMaySleep" @tap="tapToListen" />
+          <TryAgain v-if="viewer.nativeCantStart.value" @tap="viewer.enableAudio" />
         </template>
       </div>
       <div ref="sheets" class="watch__rest">
@@ -1084,7 +1097,7 @@ onBeforeUnmount(() => {
           <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
         </template>
       </aside>
-      <div v-if="firstTouch" class="watch__first-touch" aria-hidden="true" data-testid="first-touch" @pointerdown="touchBegins" @pointerup="touchEnds" @pointercancel="touchEnds" @click="endFirstTouch" />
+      <div v-if="firstTouch" class="watch__first-touch" aria-hidden="true" data-testid="first-touch" @pointerdown="touchBegins" @click="endFirstTouch" />
       </div>
       </div>
     </template>
