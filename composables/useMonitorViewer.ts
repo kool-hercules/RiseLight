@@ -8,7 +8,7 @@ import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } f
 import type { CaptureReport } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, listenContextPlays, listenHold, lookAtListenContext, quietListenContext, releaseListenContext, resumeListenContext } from '../utils/listenContext'
-import { createDeafWatch, type Output } from '../utils/deafSound'
+import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
@@ -275,7 +275,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (muted.value) return { plays: true, silent: false }
     playedOnce ||= output === 'sound'
     // Where nothing was ever measured, only what arrives can count, until this device is known to be silent.
-    return { plays: output === 'sound' || (output === null && !playedOnce && !deafWatch.silent()), silent: deafWatch.silent() }
+    return { plays: output === 'sound' || (output === null && !playedOnce && !deafWatch.silent()), silent: deafWatch.silent(), quiet: said !== null && said > 0 && said <= CLEARLY_LOUD }
   }
   const soundHold = computed(() => nativeAudio ? null : (throughGraph.value ? listenHold.value : elementKeeper.hold.value) ?? deafWatch.hold.value)
   const elementBlocked = (paused: boolean): boolean => paused || elementKeeper.hold.value?.again === true || deafWatch.hold.value !== null

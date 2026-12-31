@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
-import { ARRIVAL_WINDOW_MS, createLossCount, createSoundEvidence, RING_AFTER_MS, STEADY_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
+import { ARRIVAL_WINDOW_MS, createLossCount, createMissed, createSoundEvidence, LEVEL_LAG_MS, RING_AFTER_MS, STEADY_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
 
 /** What is known of a room's sound as it arrives here, played or not. */
 export type Heard = 'live' | 'silent' | 'unknown' | 'none'
@@ -9,6 +9,10 @@ const LOOK_EVERY_MS = 1_000
 /** A loss this long is still told after the sound is back, for whoever wasn't looking. */
 const TOLD_AFTER_MS = 3_000
 const TOLD_FOR_MS = 20_000
+/** What the repairs get, once this device is known to play nothing, before a loss that is already old is told or rings. */
+const REPAIR_MS = 10_000
+/** Told this recently, it is still the same loss: it isn't held back again. */
+const SAME_LOSS_MS = 60_000
 
 /**
  * Checks once a second that one room's sound is still arriving, heard or not.
@@ -48,6 +52,13 @@ export const useRoomWatch = (room: {
   let lastPlayed = Date.now()
   let playsSince: number | null = null
   const silentHere = ref(false)
+  /** From when a sound may have been missed: since the last one played, and since sound last stayed. */
+  const missed = createMissed(Date.now())
+  const missedSinceSteady = createMissed(Date.now())
+  let repairsFrom = -Infinity
+  let toldAt = -Infinity
+  /** At the last look the loss here was old enough to tell, held back or not. */
+  let wasDue = false
   let lastLook = Date.now()
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
@@ -79,7 +90,8 @@ export const useRoomWatch = (room: {
     ])
     if (stopped) return
     const now = Date.now()
-    if (now - lastLook >= STOPPED_AFTER_MS) gap.value = { kind: 'unchecked', from: lastLook, until: now }
+    const slept = now - lastLook >= STOPPED_AFTER_MS
+    if (slept) gap.value = { kind: 'unchecked', from: lastLook, until: now }
     lastLook = now
     evidence.record(room.state.value === 'connected' ? sample : null, now)
     microphone.value = evidence.microphone(now)
@@ -93,23 +105,42 @@ export const useRoomWatch = (room: {
     }
     const speaker = room.state.value === 'connected' ? sample?.speaker : undefined
     const plays = evidence.isReal() && (speaker?.plays ?? true)
-    unheard.look(plays, now)
+    const steady = unheard.look(plays, now)
+    // The iPad itself says that there is next to nothing to hear.
+    const nothingToHear = evidence.isReal() && speaker?.quiet === true
+    const found = plays || (nothingToHear && !slept) ? 'fine' : slept || now - lastPlayed > LEVEL_LAG_MS ? 'missed' : 'unsure'
+    missed.look(found, now, plays)
+    missedSinceSteady.look(found, now, steady)
+    const wasSilent = silentHere.value
     if (speaker?.silent) silentHere.value = true
     if (plays) {
       if (playsSince === null || now - lastPlayed > ARRIVAL_WINDOW_MS) playsSince = now
       lastPlayed = now
       if (now - playsSince >= STEADY_MS) silentHere.value = false
+    } else if (nothingToHear && !speaker?.silent) {
+      // Not known to be silent any more, so a repair gave real sound. Then the room went quiet: nothing is lost.
+      silentHere.value = false
     }
-    if (silentHere.value) goneSince.value = unheard.since(now)
-    const last = silentHere.value ? lastPlayed : lastReceived
+    const heardAgain = now - lastPlayed <= ARRIVAL_WINDOW_MS
+    const goneHere = unheard.since(now)
+    const due = silentHere.value && (now - lastPlayed >= WARN_AFTER_MS || (goneHere !== null && now - goneHere >= RING_AFTER_MS))
+    // After a call or a sleep the last sound is long ago, but the repairs have only just begun.
+    if (silentHere.value && (!wasSilent || (slept && !wasDue)) && now - toldAt >= SAME_LOSS_MS) repairsFrom = now
+    wasDue = due
+    /** This device's own silence counts, and not only what arrives. */
+    const counts = silentHere.value && now - repairsFrom >= REPAIR_MS
+    if (due && counts) toldAt = now
+    if (counts) goneSince.value = goneHere
+    const last = counts ? lastPlayed : lastReceived
     if (arriving.value) everReceived.value = true
-    if (arriving.value && (!silentHere.value || now - lastPlayed <= ARRIVAL_WINDOW_MS)) soundBack(now)
+    if (arriving.value && (!silentHere.value || heardAgain)) soundBack(now)
     else {
-      quietSince ??= everReceived.value ? last : null
+      quietSince ??= everReceived.value ? (silentHere.value ? missed.since() : lastReceived) : null
       quiet(now)
     }
     // Sound that comes and goes is told as lost too, once it would ring.
-    const since = now - last >= WARN_AFTER_MS ? last : goneSince.value !== null && now - goneSince.value >= RING_AFTER_MS ? goneSince.value : null
+    const since = now - last >= WARN_AFTER_MS ? (counts ? missed.since() : last)
+      : goneSince.value !== null && now - goneSince.value >= RING_AFTER_MS ? (counts ? missedSinceSteady.since() : goneSince.value) : null
     if (since === null) lostSince.value = null
     else if (lostSince.value?.getTime() !== since) lostSince.value = new Date(since)
     timer = setTimeout(look, LOOK_EVERY_MS)

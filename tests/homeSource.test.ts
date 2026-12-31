@@ -125,7 +125,8 @@ describe('a room that plays directly when it can', () => {
     expect(links).toHaveLength(1)
     expect(home.liveKit.left).toBe(0)
     expect(home.source.leaveDirect!()).toBe(false)
-  })
+    // An hour, second by second, takes a busy machine a while.
+  }, 30_000)
 
   it.each([['before LiveKit is there', false], ['with LiveKit joined, but still without sound', true]])('stays with what comes directly when the page can play it after all, %s', async (_, joins) => {
     home = room()

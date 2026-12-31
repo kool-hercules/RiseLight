@@ -283,7 +283,9 @@ A family can have several nurseries, each with its own device:
   it offers one. If the sound recovers before LiveKit has it, the room stays on the home Wi-Fi.
   Once the page is sure of the silence (the iPad has said 8 times, a second apart, that it hears something), it counts as lost from the
   last sound really played: the message after 30 seconds, and the ring after 2 minutes if it is on. A nursery that
-  is only quiet never gets there. The ring then plays through Web Audio and through an audio element, as
+  is only quiet never gets there, also not after a fault that was mended. Where the last sound is already long ago
+  (after a call, a sleep or a silent stretch), the first repairs get 10 seconds before it is told or rings, and
+  the message names the time from which a sound can have been missed. The ring then plays through Web Audio and through an audio element, as
   one of them may still be heard. The page can't know that, so it says that you may not hear it, and
   that the alarm can't ring if the browser refuses both.
 - **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4

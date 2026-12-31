@@ -36,9 +36,9 @@ vi.mock('../utils/direct/homeRoom', () => ({
   }
 }))
 
-const web = { loudness: 0, graphs: 0 }
+const web = { loudness: 0, graphs: 0, state: 'running' }
 class Context {
-  state = 'running'
+  get state() { return web.state }
   destination = {}
   get currentTime() { return performance.now() / 1_000 }
   resume = async () => undefined
@@ -64,7 +64,7 @@ beforeEach(() => {
   vi.stubGlobal('AudioContext', Context)
   vi.stubGlobal('MediaStream', class {})
   Object.assign(home, { said: 0.1, bytes: 0, energy: null, played: 0, direct: true, canLeave: true, left: 0, stays: 0, allowed: true })
-  Object.assign(web, { loudness: 0, graphs: 0 })
+  Object.assign(web, { loudness: 0, graphs: 0, state: 'running' })
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
@@ -292,4 +292,123 @@ describe('counts as lost what arrives and can’t be played here', () => {
     expect(watch.lostSince.value).toBeNull()
     expect(watch.goneSince.value).toBeNull()
   })
+
+  const works = () => { web.loudness = 0.1; home.energy = 'grows' }
+  const quietRoom = () => { home.said = 2 / 32767; nothing() }
+  type Watch = ReturnType<typeof useRoomWatch>
+  const rings = (watch: Watch) => (seconds(watch.goneSince.value) ?? 0) >= 120
+  const toldOrRings = (watch: Watch) => watch.lostSince.value !== null || rings(watch)
+  /** Passes the time second by second until `done`; returns how many seconds that took. */
+  const until = async (pass: (seconds: number) => Promise<number>, done: () => boolean, most: number) => {
+    for (let second = 0; second < most; second++) {
+      if (done()) return second
+      await pass(1)
+    }
+    return most
+  }
+
+  it.each([[1], [5]])('not once it was mended and the nursery then goes silent, after %s s of sound', async sound => {
+    works()
+    const { watch, pass } = await listen()
+    await pass(60)
+    nothing()
+    await until(pass, () => watch.silentHere.value, 20)
+    works()
+    await pass(sound)
+    // What the iPad says of its microphone may come a moment late.
+    nothing()
+    await pass(2)
+    quietRoom()
+    await pass(1)
+    expect(watch.silentHere.value).toBe(false)
+    expect(await until(pass, () => toldOrRings(watch) || watch.quietFor.value !== null, 600)).toBe(600)
+  })
+
+  it('still when it was not mended, however quiet the nursery gets', async () => {
+    works()
+    const { watch, pass } = await listen()
+    await pass(60)
+    nothing()
+    const last = Date.now()
+    await until(pass, () => watch.silentHere.value, 20)
+    quietRoom()
+    await until(pass, () => rings(watch), 300)
+    expect(Date.now() - last).toBeGreaterThanOrEqual(119_000)
+    expect(Date.now() - last).toBeLessThan(124_000)
+  })
+
+  describe.each([
+    ['a call', async (pass: (seconds: number) => Promise<number>) => { web.state = 'suspended'; await pass(300); web.state = 'running' }],
+    ['a sleep', async () => { vi.setSystemTime(Date.now() + 3_600_000) }],
+    ['a silent hour', async (pass: (seconds: number) => Promise<number>) => { quietRoom(); await pass(3_600); home.said = 0.1 }]
+  ])('after %s', (_, away) => {
+    it('tells and rings nothing while the first repairs have their chance', async () => {
+      works()
+      const { watch, pass } = await listen()
+      await pass(60)
+      nothing()
+      await away(pass)
+      expect(await until(pass, () => watch.silentHere.value || toldOrRings(watch), 30)).toBeLessThan(15)
+      for (let second = 0; second < 8; second++) {
+        expect(toldOrRings(watch)).toBe(false)
+        await pass(1)
+      }
+      works()
+      expect(await until(pass, () => toldOrRings(watch), 200)).toBe(200)
+    }, 30_000)
+
+    it('tells and rings after 10 seconds when nothing helped, and goes on', async () => {
+      works()
+      const { watch, pass } = await listen()
+      await pass(60)
+      nothing()
+      await away(pass)
+      await until(pass, () => watch.silentHere.value, 30)
+      const wait = await until(pass, () => watch.lostSince.value !== null && rings(watch), 60)
+      expect(wait).toBeGreaterThan(8)
+      expect(wait).toBeLessThanOrEqual(10)
+      for (let second = 0; second < 120; second++) {
+        await pass(1)
+        expect(watch.lostSince.value !== null && rings(watch)).toBe(true)
+      }
+    }, 30_000)
+  })
+
+  it('holds a loss back only once, also when the phone stops the page again and again', async () => {
+    works()
+    const { watch, pass } = await listen()
+    await pass(60)
+    nothing()
+    await until(pass, () => watch.silentHere.value, 20)
+    let told = 0
+    for (let sleep = 0; sleep < 6; sleep++) {
+      vi.setSystemTime(Date.now() + 90_000)
+      await pass(1)
+      if (toldOrRings(watch)) told++
+    }
+    expect(told).toBe(5)
+  })
+
+  it('names the time from which a sound can have been missed, not the last one before a silent stretch', async () => {
+    works()
+    const { watch, pass } = await listen()
+    await pass(60)
+    const before = Date.now()
+    // The iPad's word comes a moment late here too.
+    nothing()
+    await pass(2)
+    home.said = 2 / 32767
+    await pass(7_200)
+    home.said = 0.1
+    const noise = Date.now()
+    await until(pass, () => watch.lostSince.value !== null, 60)
+    expect(Math.abs(watch.lostSince.value!.getTime() - noise)).toBeLessThan(2_000)
+    expect(Math.abs(watch.gap.value!.from - noise)).toBeLessThan(2_000)
+    // Quiet again, it is still the same loss.
+    home.said = 2 / 32767
+    await pass(300)
+    expect(Math.abs(watch.lostSince.value!.getTime() - noise)).toBeLessThan(2_000)
+    // Told no later than before: the last sound was long ago.
+    expect(watch.goneSince.value).toBeLessThanOrEqual(before)
+  }, 30_000)
 })

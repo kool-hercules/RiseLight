@@ -8,7 +8,7 @@ import { AGAIN_WITHIN_MS, SOUND_STAYS_MS, type SoundHold } from './soundHold'
 // when no way works.
 
 /** Loud enough that even encoded it can't come out as zeros. */
-const CLEARLY_LOUD = 8 / 32767
+export const CLEARLY_LOUD = 8 / 32767
 /** Looks, one a second, before zeros count as a fault here. The iPad's word holds for 5. */
 const DEAF_LOOKS = 8
 /** Looks each way gets to bring sound. */
