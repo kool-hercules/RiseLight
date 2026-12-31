@@ -4,107 +4,55 @@ import LiveKit
 import MonitorCore
 
 /// Measures each decoded buffer of the nursery's audio (WebRTC hands sinks the
-/// audio before the track's volume is applied) and keeps the boost under
-/// clipping with `BoostGuard`. Runs on LiveKit's renderer queue; `onChange`
-/// asks the room to apply the new gain on the main actor. While the parent wants
-/// to know of a loud room it also takes down what `LoudRule` needs.
+/// audio before the track's volume is applied) with `RoomMeter`, which also keeps
+/// the boost under clipping. Runs on LiveKit's renderer queue; `onChange`
+/// asks the room to apply the new gain on the main actor.
 final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     var onChange: (@Sendable () -> Void)?
     private let lock = NSLock()
-    private var guardrail = BoostGuard()
-    private var boost: Double = 1
-    private var applied: Double = 1
-    private var lastBuffer: TimeInterval?
-    /// Sum of squares and count of the samples since `takeLevel`.
-    private var energy: Double = 0
-    private var samples = 0
-    /// Nil while nobody asks whether the room is loud.
-    private var moments: SoundMoments?
+    private var meter = RoomMeter()
     private var test: AppleDetectorTest?
     /// An onChange is on its way to the main actor; later changes ride on it.
     private var changeQueued = false
 
+    private func locked<T>(_ work: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return work()
+    }
+
     /// The gain to play at now. `consumingChange` is true only for the
     /// queued onChange's own apply, which lets the next change queue again.
     func takeGain(consumingChange: Bool) -> Double {
-        lock.lock()
-        defer { lock.unlock() }
-        if consumingChange { changeQueued = false }
-        return applied
+        locked {
+            if consumingChange { changeQueued = false }
+            return meter.gain
+        }
     }
 
-    /// RMS of the audio decoded since the last call (1 is full scale), nil if
-    /// there was none.
-    func takeLevel() -> Double? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard samples > 0 else { return nil }
-        let level = (energy / Double(samples)).squareRoot()
-        energy = 0
-        samples = 0
-        return level
-    }
-
-    /// Whether to listen for a loud room. Off, it costs nothing.
-    func setListensForLoud(_ listens: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        if listens != (moments != nil) { moments = listens ? SoundMoments() : nil }
-    }
-
-    func setTest(_ test: AppleDetectorTest?) {
-        lock.lock()
-        self.test = test
-        lock.unlock()
-    }
-
-    /// What was heard since the last call.
-    func takeMoments() -> [SoundMoment] {
-        lock.lock()
-        defer { lock.unlock() }
-        return moments?.take() ?? []
-    }
+    func takeLevel() -> Double? { locked { meter.takeLevel() } }
+    func setListensForLoud(_ listens: Bool) { locked { meter.setListensForLoud(listens) } }
+    func setTest(_ test: AppleDetectorTest?) { locked { self.test = test } }
+    func takeMoments() -> [SoundMoment] { locked { meter.takeMoments() } }
+    func setBoost(_ value: Double, ceiling: Double) -> Bool { locked { meter.setBoost(value, ceiling: ceiling) } }
 
     /// A new session: forget the last one's peaks and timing.
     func reset() {
-        lock.lock()
-        energy = 0
-        samples = 0
-        guardrail.reset()
-        applied = boost
-        lastBuffer = nil
-        changeQueued = false
-        lock.unlock()
-    }
-
-    /// False if that is what it was already.
-    func setBoost(_ value: Double, ceiling: Double) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let next = min(10, max(1, value.isFinite ? value : 1))
-        guard next != boost || ceiling != guardrail.ceiling else { return false }
-        boost = next
-        guardrail.ceiling = ceiling
-        applied = guardrail.gain(boost: boost)
-        return true
+        locked {
+            meter.reset()
+            changeQueued = false
+        }
     }
 
     func render(pcmBuffer: AVAudioPCMBuffer) {
-        let (peak, bufferEnergy, bufferSamples) = Self.measure(pcmBuffer)
+        let (peak, energy, samples) = Self.measure(pcmBuffer)
         let now = ProcessInfo.processInfo.systemUptime
-        lock.lock()
-        let elapsed = lastBuffer.map { now - $0 } ?? 0
-        lastBuffer = now
-        energy += bufferEnergy
-        samples += bufferSamples
-        if moments != nil { Self.hear(pcmBuffer, &moments!) }
-        let next = guardrail.gain(boost: boost, bufferPeak: peak, elapsed: elapsed)
-        let changed = BoostGuard.shouldApply(current: applied, next: next, boost: boost)
-        if changed { applied = next }
-        let notify = changed && !changeQueued
-        if notify { changeQueued = true }
-        let test = test
-        lock.unlock()
+        let (notify, test) = locked { () -> (Bool, AppleDetectorTest?) in
+            let changed = meter.hear(peak: peak, energy: energy, samples: samples, now: now) { Self.hear(pcmBuffer, &$0) }
+            let notify = changed && !changeQueued
+            if notify { changeQueued = true }
+            return (notify, self.test)
+        }
         test?.hear(pcmBuffer)
         if notify { onChange?() }
     }
