@@ -1,6 +1,9 @@
-import { createLoudRule, soundMoment } from './loudRule'
+import { createFrameCount } from '../frameCount'
+import { createHearing, MOMENT_MS } from './hearing'
+import { soundMoment } from './loudRule'
 import { createMotionRule, LOOK_MS, MOTION_HEIGHT, MOTION_WIDTH } from './motionRule'
 import { createNoticeLimits, type Notice } from './noticeLimits'
+import { createPace, LOST_MS } from './pace'
 
 // Listens and looks on the nursery iPad itself while no phone watches. Nothing it
 // hears or sees leaves this file: only the word 'sound' or 'motion' does.
@@ -8,9 +11,11 @@ import { createNoticeLimits, type Notice } from './noticeLimits'
 // The browser's own filters and analysers do the work on the sound, ten times a second.
 // Nothing is connected to the speaker.
 
-const MOMENT_MS = 100
-/** Without sound or a new picture for this long, it isn't working, and says so. */
-const LOST_MS = 5_000
+/** The most samples an analyser keeps. */
+const KEPT_SAMPLES = 32_768
+/** So many moments at once: a timer that is up to half a second late misses nothing. */
+const MOST_MOMENTS = 5
+const RESUME_EVERY_MS = 2_000
 /** A Butterworth filter, in the decibels Web Audio wants. */
 const FLAT = -3.01
 
@@ -51,11 +56,11 @@ export interface RoomNotice {
 }
 
 export const startRoomNotice = ({ audio, video, watched, tell, onState }: RoomNoticeOptions): RoomNotice => {
-  let loud = createLoudRule()
+  const hearing = createHearing()
   const motion = createMotionRule()
   const limits = createNoticeLimits()
   const now = (): number => performance.now()
-  let heardAt = -Infinity
+  const looked = createPace(LOOK_MS)
   let seenAt = -Infinity
   let said = ''
 
@@ -66,24 +71,32 @@ export const startRoomNotice = ({ audio, video, watched, tell, onState }: RoomNo
     const { forLevel, forPitch } = splitSound(context, context.createMediaStreamSource(new MediaStream([track])))
     const [level, pitch] = [forLevel, forPitch].map(node => {
       const analyser = context.createAnalyser()
-      analyser.fftSize = 2 ** Math.ceil(Math.log2(context.sampleRate / 10))
+      analyser.fftSize = KEPT_SAMPLES
       node.connect(analyser)
       return { analyser, samples: new Float32Array(analyser.fftSize) }
     })
     const length = Math.floor(context.sampleRate / 10)
-    let clock = 0
+    /** Up to where it was heard, in tenths of a second on the sound's own clock. */
+    let heard = 0
+    let resumedAt = -Infinity
     const timer = setInterval(() => {
       // iOS stops it for a call. It may need several tries, and never a tap while the microphone is on.
-      if (context.state !== 'running') return void context.resume().catch(() => undefined)
-      // Less than half a moment is new: a late timer catching up, or a clock that stands still.
-      if (context.currentTime - clock < MOMENT_MS / 2_000) return
-      clock = context.currentTime
+      if (context.state !== 'running') {
+        if (now() - resumedAt < RESUME_EVERY_MS) return
+        resumedAt = now()
+        return void context.resume().catch(() => undefined)
+      }
+      const until = Math.floor(context.currentTime * 1_000 / MOMENT_MS)
+      const fresh = Math.min(until - heard, MOST_MOMENTS, Math.floor(KEPT_SAMPLES / length))
+      heard = until
+      if (fresh <= 0) return
       for (const { analyser, samples } of [level, pitch]) analyser.getFloatTimeDomainData(samples)
       // A working microphone never gives exactly nothing.
-      if (!works(track) || level.samples.every(sample => sample === 0)) return
-      if (now() - heardAt > LOST_MS) loud.forgetRecent()
-      heardAt = now()
-      loud.hear([soundMoment(level.samples.subarray(-length), pitch.samples.subarray(-length), context.sampleRate)])
+      if (!works(track) || level.samples.subarray(-length * fresh).every(sample => sample === 0)) return
+      hearing.hear(Array.from({ length: fresh }, (_, at) => {
+        const [from, to] = [KEPT_SAMPLES - (fresh - at) * length, KEPT_SAMPLES - (fresh - at - 1) * length]
+        return soundMoment(level.samples.subarray(from, to), pitch.samples.subarray(from, to), context.sampleRate)
+      }), now())
     }, MOMENT_MS)
     return () => {
       clearInterval(timer)
@@ -101,21 +114,27 @@ export const startRoomNotice = ({ audio, video, watched, tell, onState }: RoomNo
     const canvas = document.createElement('canvas')
     Object.assign(canvas, { width: MOTION_WIDTH, height: MOTION_HEIGHT })
     const drawing = canvas.getContext('2d', { willReadFrequently: true })
-    let shown = -1
+    const count = createFrameCount()
+    count.follow(picture)
+    let shown = 0
     const timer = setInterval(() => {
       if (picture.paused) void picture.play().catch(() => undefined)
-      if (!drawing || !works(track) || picture.readyState < 2 || picture.currentTime === shown) return
-      shown = picture.currentTime
+      const frames = count.frames(picture)
+      // Where they can't be counted, nobody can say that the picture isn't frozen.
+      if (!drawing || !works(track) || picture.readyState < 2 || frames === null || frames === shown) return
+      shown = frames
       drawing.drawImage(picture, 0, 0, MOTION_WIDTH, MOTION_HEIGHT)
       const { data } = drawing.getImageData(0, 0, MOTION_WIDTH, MOTION_HEIGHT)
       const grey = new Float32Array(MOTION_WIDTH * MOTION_HEIGHT)
       for (let at = 0; at < grey.length; at++) grey[at] = 0.299 * data[at * 4] + 0.587 * data[at * 4 + 1] + 0.114 * data[at * 4 + 2]
       if (now() - seenAt > LOST_MS) motion.forgetRecent()
       seenAt = now()
+      looked.came(1, seenAt)
       motion.look(grey)
     }, LOOK_MS)
     return () => {
       clearInterval(timer)
+      count.stop()
       picture.srcObject = null
       picture.remove()
     }
@@ -123,21 +142,21 @@ export const startRoomNotice = ({ audio, video, watched, tell, onState }: RoomNo
 
   const stops = [audio && listen(audio), video && see(video)]
   const decide = (): void => {
-    const hears = now() - heardAt <= LOST_MS
-    const sees = now() - seenAt <= LOST_MS
+    const { hears, sound } = hearing.look(now())
+    const sees = looked.keepsUp(now())
     const state: NoticeState = { hears, sees: sees && motion.dark() ? 'dark' : sees }
     if (JSON.stringify(state) !== said) {
       said = JSON.stringify(state)
       onState(state)
     }
     if (watched()) return limits.startAfresh()
-    const notice = limits.look(hears ? loud.sound() : null, sees && motion.moves(), now() / 1_000)
+    const notice = limits.look(sound, sees && motion.moves(), now() / 1_000)
     if (notice) tell(notice)
   }
   const timer = setInterval(decide, 1_000)
 
   return {
-    relearn: () => { loud = createLoudRule() },
+    relearn: hearing.relearn,
     stop: () => {
       clearInterval(timer)
       for (const stop of stops) stop?.()

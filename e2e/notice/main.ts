@@ -11,7 +11,7 @@ AudioNode.prototype.connect = function (this: AudioNode, ...to: unknown[]) {
   return (connect as (...to: unknown[]) => AudioNode).apply(this, to)
 } as AudioNode['connect']
 
-const room = { crying: false, moving: false, dark: false, watched: false }
+const room = { crying: false, moving: false, dark: false, frozen: false, watched: false }
 let stop = (): void => undefined
 
 const start = async (): Promise<void> => {
@@ -39,6 +39,7 @@ const start = async (): Promise<void> => {
   const tiles = Array.from({ length: 16 * 9 * 4 }, () => 60 + Math.random() * 120)
   let at = 0
   setInterval(() => {
+    if (room.frozen) return
     tiles.forEach((grey, tile) => {
       draw.fillStyle = room.dark ? '#000' : `rgb(${grey},${grey},${grey})`
       draw.fillRect(tile % 32 * 20, Math.floor(tile / 32) * 20, 20, 20)

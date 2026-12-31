@@ -7,7 +7,7 @@ import { expect, test } from './fixtures'
 
 interface Own {
   heard: { notices: string[]; states: { hears: boolean; sees: boolean | 'dark' }[]; speakers: number }
-  room: { crying: boolean; moving: boolean; dark: boolean; watched: boolean }
+  room: { crying: boolean; moving: boolean; dark: boolean; frozen: boolean; watched: boolean }
   start(): Promise<void>
   stop(): void
   playItself(id: string, gain: number): Promise<number[]>
@@ -53,6 +53,31 @@ test('tells of movement alone', async ({ page }) => {
   expect((await heard(page)).notices).toEqual([])
   await make(page, { moving: true })
   await expect.poll(async () => (await heard(page)).notices, { timeout: 20_000 }).toEqual(['motion'])
+})
+
+test('says that it doesn’t see a frozen picture', async ({ page }) => {
+  test.setTimeout(60_000)
+  await open(page)
+  await page.getByRole('button').click()
+  await expect.poll(async () => (await heard(page)).states.at(-1), { timeout: 15_000 }).toEqual({ hears: true, sees: true })
+  await make(page, { frozen: true })
+  await expect.poll(async () => (await heard(page)).states.at(-1), { timeout: 15_000 }).toEqual({ hears: true, sees: false })
+})
+
+test('says that it neither hears nor sees on a page slowed to one timer a second', async ({ page }) => {
+  test.setTimeout(60_000)
+  await page.addInitScript(() => {
+    const real = window.setInterval.bind(window)
+    // Not the made-up room's own.
+    window.setInterval = ((run: () => void, every: number) => real(run, every === 100 || every === 500 ? 1_000 : every)) as typeof window.setInterval
+  })
+  await open(page)
+  await page.getByRole('button').click()
+  await make(page, { crying: true, moving: true })
+  await page.waitForTimeout(25_000)
+  const { states, notices } = await heard(page)
+  expect(states).toEqual([{ hears: false, sees: false }])
+  expect(notices).toEqual([])
 })
 
 test('the sounds this iPad plays itself are not a loud room', async ({ page }) => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createLoudRule, isCryLike, soundMoment, type LoudSound, type SoundMoment } from '../utils/roomNotice/loudRule'
+import { createHearing } from '../utils/roomNotice/hearing'
 import { createNoticeLimits, type Notice } from '../utils/roomNotice/noticeLimits'
 import { createSound, seeded } from './helpers/roomSounds'
 
@@ -123,9 +124,71 @@ describe('a loud room', () => {
     expect(isCryLike(Float32Array.from({ length: 800 }, () => random() * 0.6 - 0.3), 8000)).toBe(false)
   })
 
+  /** A second with `count` of its ten moments that loud, over a background of -45. */
+  const some = (count: number, level: number, cryLike: boolean): SoundMoment[] =>
+    sound.steady(-45).map((quiet, at) => at < count ? { level, cryLike } : quiet)
+  const known = (): void => {
+    rule = createLoudRule()
+    for (let second = 0; second < 20; second++) rule.hear(sound.steady(-45))
+  }
+
+  it('needs crying 8 dB above the room, and other noise 10', () => {
+    for (const [level, cryLike, told] of [[-35, true, 'crying'], [-40, true, null], [-32, false, 'noise'], [-38, false, null]] as const) {
+      known()
+      loudAfter(60, () => some(7, level, cryLike))
+      expect(rule.sound(), `${level} dB`).toBe(told)
+    }
+  })
+
+  it('needs three loud moments in a second', () => {
+    for (const [count, isLoud] of [[2, false], [3, true]] as const) {
+      known()
+      expect(loudAfter(60, () => some(count, -20, true)) !== null, `${count} moments`).toBe(isLoud)
+    }
+  })
+
+  it('gets to know the room for ten seconds first, also when it cries from the start', () => {
+    expect(loudAfter(30, () => some(7, -20, true))).toBe(16)
+  })
+
   it('survives broken samples', () => {
     const broken = new Float32Array(1600).fill(NaN)
     expect(Number.isFinite(soundMoment(broken, broken, 16_000).level)).toBe(true)
+  })
+})
+
+describe('whether the room is heard', () => {
+  /** `count` of each second's ten moments arrive. What it says at the end of each second. */
+  const listen = (hearing: ReturnType<typeof createHearing>, from: number, to: number, count: number, level = -65) => {
+    const said: ReturnType<ReturnType<typeof createHearing>['look']>[] = []
+    for (let second = from; second < to; second++) {
+      const moments = Array.from({ length: 10 }, (_, at) => at < 7 ? { level, cryLike: level > -50 } : { level: -65, cryLike: false })
+      for (let at = 0; at < count; at++) hearing.hear([moments[at]], second * 1_000 + at * 100)
+      said.push(hearing.look(second * 1_000 + 999))
+    }
+    return said
+  }
+
+  it('hears a room whose sound arrives whole, and tells of crying', () => {
+    const hearing = createHearing()
+    expect(listen(hearing, 0, 20, 10).at(-1)).toEqual({ hears: true, sound: null })
+    expect(listen(hearing, 20, 40, 10, -20).at(-1)).toEqual({ hears: true, sound: 'crying' })
+  })
+
+  it.each([1, 5, 7])('says that it doesn’t while only %i moments a second arrive', count => {
+    const hearing = createHearing()
+    listen(hearing, 0, 20, 10)
+    const said = listen(hearing, 20, 120, count, -20)
+    expect(said.slice(5).every(({ hears, sound }) => !hears && sound === null)).toBe(true)
+  })
+
+  it('forgets what it just heard after ten seconds without sound, as the iPhone does, and not before', () => {
+    for (const [away, sound] of [[7, 'crying'], [20, null]] as const) {
+      const hearing = createHearing()
+      listen(hearing, 0, 20, 10)
+      expect(listen(hearing, 20, 40, 10, -20).at(-1)!.sound).toBe('crying')
+      expect(listen(hearing, 40 + away, 45 + away, 10).at(-1), `${away} s`).toEqual({ hears: true, sound })
+    }
   })
 })
 

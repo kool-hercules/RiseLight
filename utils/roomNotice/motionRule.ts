@@ -5,7 +5,9 @@
 //   gets stronger or weaker, or a camera that adapts, scales a pattern and leaves it the same.
 // - A lamp or a door changes shadows too, but only for a moment. Movement goes on.
 // - A change in most of the picture at once is light, or the iPad itself being moved.
-// A part that hardly ever stops (a fan, a curtain, a mobile) becomes usual after a few minutes.
+// A part that hardly ever stops (a fan, a curtain, a mobile) becomes usual after a few minutes,
+// until it has been still for one. So a child that moves in one spot for longer, without such a
+// pause, is told of at first and not again before it has lain still.
 // In a room too dark to see anything it says so, and never that nothing moves.
 
 export const MOTION_WIDTH = 160
@@ -33,8 +35,12 @@ const MOVING = { looks: 12, of: 20 }
 /** A part that moved for most of the last minutes is usual. */
 const LEARNS = 1 / 600
 const USUAL = 0.5
-/** Darker than this on average, or with less to see in it than the noise, nothing can be told. */
+/** Still for this many looks, a minute, it is no longer usual: a fan doesn't pause for that long. */
+const STILL = 120
+/** Darker than this on average, nothing can be told. */
 const DARK = 6
+/** Nor with fewer parts than this in which there is more to see than the noise: a night light lights only its own corner. */
+const READABLE = CELLS / 8
 
 export const createMotionRule = () => {
   let frames: Float32Array[] = []
@@ -42,6 +48,8 @@ export const createMotionRule = () => {
   /** What half of the picture differs by at most, for the last looks: at its lowest, the camera's noise alone. */
   let halves: number[][] = []
   const busy = new Float32Array(CELLS)
+  /** For how many looks each part has been still. */
+  const still = new Uint32Array(CELLS)
   let dark = false
 
   /** Two pictures in one, which halves the noise. */
@@ -85,13 +93,19 @@ export const createMotionRule = () => {
       const noises = APART.map((_, at) => halves.map(half => half[at]).sort((one, other) => one - other)[Math.floor(halves.length / 5)])
       const [{ parts }] = compared
       const brightness = now.reduce((sum, value) => sum + value, 0) / now.length
-      dark = brightness < DARK || Math.max(...parts.map(part => part.contrast)) < Math.max(LEAST, ABOVE_NOISE * noises[0])
+      const readable = parts.filter(part => part.contrast >= Math.max(LEAST, ABOVE_NOISE * noises[0])).length
+      dark = brightness < DARK || readable < READABLE
       const changed = parts.map((_, cell) => compared.some(({ parts }, at) =>
         parts[cell].alike < ALIKE && parts[cell].left > Math.max(LEAST, ABOVE_NOISE * noises[at])))
       const count = changed.filter(Boolean).length
       const isLight = count > MOST
       const moving = changed.filter((is, cell) => is && busy[cell] < USUAL).length
-      if (!isLight) changed.forEach((is, cell) => { busy[cell] += ((is ? 1 : 0) - busy[cell]) * LEARNS })
+      if (!isLight) {
+        changed.forEach((is, cell) => {
+          still[cell] = is ? 0 : still[cell] + 1
+          busy[cell] = still[cell] >= STILL ? 0 : busy[cell] + ((is ? 1 : 0) - busy[cell]) * LEARNS
+        })
+      }
       looks = [...looks, !dark && !isLight && moving >= FEWEST].slice(-MOVING.of)
     },
     /** Nothing was seen for a while. What usually moves still holds. */
