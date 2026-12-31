@@ -19,6 +19,7 @@ import { formatClockTime } from '../../utils/time'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
 import SnapshotButton from './SnapshotButton.vue'
+import TalkButton from './TalkButton.vue'
 
 // One of two rooms on screen together. It owns everything about its room: the
 // connection, the check that sound arrives and the warning, so nothing that
@@ -202,6 +203,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
           <button v-if="noPicture.reconnect && canAdd" class="room-tile__button" :aria-label="`Reconnect the iPad of ${name}`" @click="reconnectIPad(noPicture.reconnect)">Reconnect its iPad</button>
         </template>
       </div>
+      <TalkButton :viewer="viewer" :name="name" />
     </template>
   </section>
 </template>

@@ -43,6 +43,7 @@ import RoomPicture from '../components/monitor/RoomPicture.vue'
 import RoomStrip from '../components/monitor/RoomStrip.vue'
 import DimScreen from '../components/monitor/DimScreen.vue'
 import SnapshotButton from '../components/monitor/SnapshotButton.vue'
+import TalkButton from '../components/monitor/TalkButton.vue'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import WatchNotices from '../components/monitor/WatchNotices.vue'
 import WatchSheet from '../components/monitor/WatchSheet.vue'
@@ -996,6 +997,7 @@ onBeforeUnmount(() => {
             <p v-else-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
           </div>
+          <TalkButton v-if="!viewer.nurseryUnavailable.value && viewer.state.value !== 'error'" class="watch__talk" :viewer="viewer" :name="viewer.nurseryName.value ?? 'Nursery'" />
           <WatchNotices
             class="watch__notices"
             :in-app="viewer.nativeAudio"
@@ -1162,7 +1164,7 @@ onBeforeUnmount(() => {
   .watch__more { @apply h-11 w-11 rounded-xl; }
   .watch__bar { @apply p-0; }
   /* One picture as high as the page, and beside it what is left of the width, or what its words need. */
-  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture listening' auto 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
+  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture listening' auto 'picture bar' auto 'picture strip' auto 'picture talk' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
   .watch__view--one > .watch__picture, .watch__view--one > .watch__empty { @apply sticky top-0; grid-area: picture; aspect-ratio: auto; height: 100cqh; min-height: 0; }
   /* Words longer than the page is high start at the top, and scroll. */
   .watch__view--one > .watch__empty { @apply overflow-y-auto; justify-content: safe center; }
@@ -1171,6 +1173,7 @@ onBeforeUnmount(() => {
   .watch__view--one :deep(.nursery-switcher--many) { @apply flex-wrap overflow-y-auto; max-height: 5.75rem; }
   .watch__view--one > .watch__strip { grid-area: strip; @apply flex-wrap py-1; }
   .watch__view--one > .watch__strip :deep(.room-strip__title) { flex-basis: 100%; }
+  .watch__view--one > .watch__talk { grid-area: talk; }
   .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
   /* Two pictures side by side, with the other rooms and ••• in the line under them. */
   .watch__view--two { @apply grid gap-x-1 gap-y-0.5; grid-template: 'tiles tiles' 1fr 'listening bar' auto 'notices bar' auto / minmax(0, 1fr) minmax(0, max-content); }

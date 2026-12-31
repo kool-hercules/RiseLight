@@ -96,6 +96,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     leave: async () => { on.value = false },
     switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
     setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
+    talkLine: () => null, hush: () => undefined,
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
       if (!element || element.srcObject) return

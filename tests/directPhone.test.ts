@@ -107,6 +107,27 @@ describe("a phone's direct connection", () => {
     expect(peer.closed).toBe(true)
   })
 
+  it('can talk to the room only while the iPad says so, on that very link', async () => {
+    const { link, peer } = await started()
+    const hears = (message: object) => peer.channel.onmessage!({ data: JSON.stringify(message) })
+    expect(link.talk()!.iPad()).toBeNull()
+    hears({ type: 'talk-ready', busy: false })
+    const line = link.talk()!
+    expect(line.iPad()).toBe('ready')
+    hears({ type: 'talk-ready', busy: true })
+    expect(line.iPad()).toBe('busy')
+    expect(link.talk()).toBe(line)
+    const heard = vi.fn()
+    line.listen(heard)
+    hears({ type: 'talk-heard', id: 'one', heard: true })
+    expect(heard).toHaveBeenCalledWith({ type: 'talk-heard', id: 'one', heard: true })
+    expect(line.say!({ type: 'talk-end', id: 'one' })).toBe(true)
+    expect(JSON.parse(peer.channel.sent.at(-1)!)).toEqual({ type: 'talk-end', id: 'one' })
+    link.close()
+    expect(link.talk()).toBeNull()
+    expect(line.say!({ type: 'talk-end', id: 'one' })).toBe(false)
+  })
+
   describe('for the picture alone', () => {
     const apart = `${describeAs(print('BB'))}a=x-riselight-apart\r\n`
 

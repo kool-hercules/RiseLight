@@ -5,6 +5,7 @@ import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwor
 import { isApart, LINK_CHANNEL, parseMessage, withoutApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
 import { gathered } from './nursery'
 import { arrivedOn, type Arrived } from './soundPath'
+import { createTalkEars, type TalkLine } from '../talk/talkLine'
 
 // The phone's side of one direct connection to one nursery. Used once: a new
 // attempt is a new link.
@@ -46,6 +47,8 @@ export interface DirectLink {
   /** WebRTC's total of the loudness it has played; null where the browser has none. */
   soundEnergy(): Promise<number | null>
   pictureChanged(): void
+  /** To talk to the room; null while the link isn't open. */
+  talk(): TalkLine | null
   close(): void
 }
 
@@ -71,6 +74,18 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       if (link?.readyState === 'open') link.send(JSON.stringify(message))
     } catch {
       // Closing; whoever watches the sound will notice.
+    }
+  }
+  const ears = createTalkEars()
+  let talkSaid: { busy: boolean; at: number } | null = null
+  const talkLine: TalkLine = {
+    path: 'direct',
+    iPad: () => talkSaid && performance.now() - talkSaid.at < LEVEL_HOLDS_MS ? talkSaid.busy ? 'busy' : 'ready' : null,
+    listen: ears.listen,
+    say: message => {
+      if (over || link?.readyState !== 'open') return false
+      say(message)
+      return true
     }
   }
   const sayHere = (): void => say({ type: 'here', picture: options.pictureWanted() })
@@ -131,6 +146,8 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       if (message?.type === 'bye') end('ended')
       const report = message?.type === 'capture' ? captureReport(message.capture) : null
       if (report && !over) options.nurserySays?.(report)
+      if (message?.type === 'talk-ready') talkSaid = { busy: message.busy === true, at: performance.now() }
+      if (message?.type === 'talk-answer' || message?.type === 'talk-refused' || message?.type === 'talk-heard') ears.tell(message)
       if (message?.type === 'picture' && message.sent === false) saysNone++
       if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }
     }
@@ -189,6 +206,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     pictureBytes: () => bytesOf(picture),
     microphoneLevel: () => said && performance.now() - said.at < LEVEL_HOLDS_MS ? said.level : null,
     pictureChanged: sayHere,
+    talk: () => over || link?.readyState !== 'open' ? null : talkLine,
     close: () => close()
   }
 }

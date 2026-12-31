@@ -9,6 +9,9 @@ import {
   Track
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
+import { talkingDevice } from './monitorIdentity'
+import { createTalkEars, type TalkLine } from './talk/talkLine'
+import { decodeTalk, TALK_ATTRIBUTE, TALK_TOPIC } from './talk/talkMessages'
 import { parseNurseryNews } from './nurseryNews'
 import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from './nurseryStatus'
 
@@ -57,6 +60,8 @@ export interface RoomSource {
   soundEnergy?(): Promise<number | null>
   /** This device can't play what comes straight from the iPad: move to LiveKit for good, once its sound is here. False if that can't be. */
   leaveDirect?(): boolean
+  /** How a parent talks to the room on the path in use. The same one for as long as that lasts; null while there is none. */
+  talk?(): TalkLine | null
   /** It can after all: takes that back, as long as LiveKit hasn't taken over. */
   stayDirect?(): void
 }
@@ -90,6 +95,18 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     Array.from(room.remoteParticipants.values()).flatMap(participant =>
       Array.from(participant.trackPublications.values()) as RemoteTrackPublication[])
 
+  const ears = createTalkEars()
+  const nursery = () => Array.from(room.remoteParticipants.values()).find(({ attributes }) => attributes?.[TALK_ATTRIBUTE])
+  const talkLine: TalkLine = {
+    path: 'livekit',
+    iPad: () => {
+      const says = nursery()?.attributes[TALK_ATTRIBUTE]
+      return says === 'ready' || says === 'busy' ? says : null
+    },
+    listen: ears.listen,
+    nursery: () => nursery()?.identity ?? null
+  }
+
   // Picture only: joined without auto-subscribe, so the nursery's microphone
   // is never played twice (or echoed) by the web view.
   const subscribeToPicture = (publication: RemoteTrackPublication): void => {
@@ -97,7 +114,12 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   }
 
   if (pictureOnly) room.on(RoomEvent.TrackPublished, own(publication => subscribeToPicture(publication)))
-  room.on(RoomEvent.TrackSubscribed, own((track: RemoteTrack, publication: RemoteTrackPublication) => {
+  room.on(RoomEvent.TrackSubscribed, own((track: RemoteTrack, publication: RemoteTrackPublication, participant?: { identity?: string }) => {
+    // Another parent talks to the room. It isn't the room's sound (talkRoom.ts keeps it from here as well).
+    if (talkingDevice(participant?.identity ?? '')) {
+      void publication.setSubscribed(false)
+      return
+    }
     if (track.kind === Track.Kind.Audio) {
       if (pictureOnly) {
         void publication.setSubscribed(false)
@@ -122,6 +144,8 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   // Only a nursery device may send data (media-token.ts).
   room.on(RoomEvent.DataReceived, own((payload, _participant, _kind, topic) => {
     if (topic === CAPTURE_TOPIC) events.nurserySays(decodeCapture(payload))
+    const talk = topic === TALK_TOPIC ? decodeTalk(payload) : null
+    if (talk) ears.tell(talk)
   }))
   room.on(RoomEvent.ParticipantDisconnected, own(() => events.someoneLeft()))
   room.on(RoomEvent.RoomMetadataChanged, own(metadata => {
@@ -155,6 +179,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
         if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
       }
     },
+    talk: () => left || room.state !== 'connected' ? null : talkLine,
     soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null,
     pictureBytes: async () => (await picture?.getReceiverStats())?.bytesReceived ?? null
   }

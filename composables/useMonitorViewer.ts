@@ -84,6 +84,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const state = ref<MonitorConnectionState>('disabled')
   const connectionError = ref<string | null>(null)
   const muted = ref(false)
+  /** The parent talks to this room just now: its sound is off meanwhile, which isn't their choice to mute it. */
+  let hushed = false
+  const quiet = (): boolean => muted.value || hushed
   const audioBlocked = ref(false)
   const videoAvailable = ref(false)
   /** There is a sound track; useRoomWatch says whether anything arrives on it. */
@@ -223,7 +226,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // attach unmutes it). iOS ignores `volume`, hence both.
   const applyElementOutput = (): void => {
     if (!audioElement) return
-    audioElement.muted = listenGraph ? true : muted.value
+    audioElement.muted = listenGraph ? true : quiet()
     audioElement.volume = listenGraph ? 0 : 1
   }
   // LiveKit's startAudio (on Listen, and on its own when an iOS page becomes
@@ -280,9 +283,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     } else if (elementOnly && audioElement) {
       output = audioElement.paused ? 'stopped' : grew === null ? 'unmeasured' : grew ? 'sound' : 'zeros'
     }
-    if (output) deafWatch.look(output, said, muted.value)
+    if (output) deafWatch.look(output, said, quiet())
     // Silence the parent chose is no fault of this device.
-    if (muted.value) return { plays: true, silent: false }
+    if (quiet()) return { plays: true, silent: false }
     playedOnce ||= output === 'sound'
     // Where nothing was ever measured, only what arrives can count, until this device is known to be silent.
     return { plays: output === 'sound' || (output === null && !playedOnce && !deafWatch.silent()), silent: deafWatch.silent(), zeros: output === 'zeros', loud: said !== null && said > CLEARLY_LOUD, quiet: said !== null && said > 0 && said <= CLEARLY_LOUD }
@@ -336,7 +339,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         listenContext,
         new MediaStream([audioTrack.mediaStreamTrack]),
         listenBoost.value,
-        muted.value
+        quiet()
       )
     } catch {
       listenGraph = null
@@ -974,11 +977,16 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       void MonitorAudio.setMuted({ muted: value, ...onlyThis }).catch(() => undefined)
       return
     }
-    if (listenGraph) {
-      listenGraph.setMuted(value)
-      return
-    }
-    if (audioElement) audioElement.muted = value
+    applyQuiet()
+  }
+  const applyQuiet = (): void => {
+    if (listenGraph) listenGraph.setMuted(quiet())
+    else if (audioElement) audioElement.muted = quiet()
+  }
+  /** While the parent talks to this room, so that the phone doesn't send its own sound back to it. */
+  const hush = (on: boolean): void => {
+    hushed = on
+    if (!nativeAudio) applyQuiet()
   }
 
   /** Plays the picture again if the browser paused it; call it from a tap. */
@@ -1090,12 +1098,15 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     setVideoElement,
     setAudioElement,
     setMuted,
+    hush,
+    /** How the parent can talk to this room now (useTalk.ts). Not in the iPhone app yet: its sound is native, and can't be hushed from here. */
+    talkLine: () => !nativeAudio && state.value === 'connected' ? source?.talk?.() ?? null : null,
     backgroundSound: readonly(backgroundSound),
     setBackgroundSound,
     enableAudio,
     /** How loud the room is just now as it plays here, before volume; null while nothing does. For show: `soundReceived` is the proof. */
     soundLevel: async (): Promise<number | null> => {
-      if (muted.value) return null
+      if (quiet()) return null
       if (nativeAudio) return (await MonitorAudio.getLevel({ nurseryId: nurseryId.value ?? undefined }).catch(() => null))?.level ?? null
       return listenGraph && soundAvailable.value && listenContextPlays() ? listenGraph.peak(LEVEL_MS) : null
     },
