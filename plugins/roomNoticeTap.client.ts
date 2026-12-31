@@ -9,7 +9,7 @@ export default defineNuxtPlugin(nuxtApp => {
   if (Capacitor.getPlatform() !== 'ios') return
   const router = useRouter()
 
-  nuxtApp.hook('app:mounted', async () => {
+  const listen = async (): Promise<void> => {
     const { PushNotifications } = await import('@capacitor/push-notifications')
     await PushNotifications.addListener('pushNotificationActionPerformed', async ({ actionId, notification }) => {
       const id: unknown = notification.data?.nurseryId
@@ -22,5 +22,8 @@ export default defineNuxtPlugin(nuxtApp => {
       tappedRoom.value = { id, displayName: notification.title ?? '' }
       if (router.currentRoute.value.path.replace(/\/$/, '') !== '/monitor') void router.push('/monitor/')
     })
-  })
+  }
+  // Without it a tap only opens the app. An error here would put Nuxt's own page in
+  // place of the rooms.
+  nuxtApp.hook('app:mounted', () => listen().catch(() => undefined))
 })

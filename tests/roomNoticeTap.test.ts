@@ -3,10 +3,13 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
-const phone = vi.hoisted(() => ({ platform: 'ios', tap: null as null | ((event: object) => Promise<void>) }))
+const phone = vi.hoisted(() => ({ platform: 'ios', tap: null as null | ((event: object) => Promise<void>), fails: false }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => phone.platform !== 'web', getPlatform: () => phone.platform }, registerPlugin: () => ({}) }))
 vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: {
-  addListener: async (_name: string, tap: typeof phone.tap) => { phone.tap = tap }
+  addListener: async (_name: string, tap: typeof phone.tap) => {
+    if (phone.fails) throw new Error('not implemented')
+    phone.tap = tap
+  }
 } }))
 const credential = ref<Record<string, string> | null>(null)
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined }) }))
@@ -40,6 +43,7 @@ beforeEach(() => {
   localStorage.clear()
   phone.platform = 'ios'
   phone.tap = null
+  phone.fails = false
   tappedRoom.value = null
   router.currentRoute.value.path = '/'
   credential.value = { deviceId: 'p', secret: 's', role: 'owner', monitorId: 'a', householdId: 'h', displayName: 'Phone' }
@@ -78,6 +82,11 @@ describe('a tapped notification', () => {
     await happens()
     expect(tappedRoom.value).toBeNull()
     expect(router.push).not.toHaveBeenCalled()
+  })
+
+  it('never takes the page down where it can’t be listened for', async () => {
+    phone.fails = true
+    await expect(start()).resolves.toBeUndefined()
   })
 
   it.each(['web', 'android'])('isn’t waited for on %s', async platform => {
