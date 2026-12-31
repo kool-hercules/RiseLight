@@ -30,7 +30,7 @@ export const noticeTrouble = ({ choice, hears, sees, needsTap }: NoticesHere): '
     : hears === false && needsTap !== 'microphone' ? choice === 'sound and movement' && sees === false ? 'both' : 'failed'
       : needsTap ? 'ask' : sees === false ? 'camera' : null
 
-/** `aboutDevice`: the title above it is about the camera or microphone, so "it" would not be the connection. */
+/** `aboutDevice`: the title above it is not about the connection but about the camera, the microphone or the phones, so "it" would be that. */
 export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false, aboutDevice = false): string | null => {
   if (choice === 'off') return null
   const on = microphone && camera ? ' Mic and camera are on.' : microphone ? ' Mic is on.' : camera ? ' Camera is on.' : ''

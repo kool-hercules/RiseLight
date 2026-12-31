@@ -26,7 +26,7 @@ export interface Service { url: string; key: CryptoKey }
 type Later = Partial<Pick<Context, 'waitUntil'>>
 
 const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
-const isListed = (households: string | undefined, householdId: string): boolean =>
+export const isListed = (households: string | undefined, householdId: string): boolean =>
   Boolean(households) && listed(households).includes(householdId.toLowerCase())
 
 const report = (what: string, error: unknown): void =>

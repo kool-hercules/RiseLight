@@ -253,13 +253,19 @@ Nothing can be switched on for this yet. When it can, the order matters. An iPad
 then be out of LiveKit with a microphone that doesn't work, and it is our server that
 tells phones so:
 
-1. Update this service first, then the site, and only then let phones choose it.
+1. Update this service first, then the site. Then reload RiseLight on every iPad of the
+   family, and only then list it in `NOTICE_HOUSEHOLDS` and let its phones choose. A page
+   from before iPads could report trouble says nothing of it, and our server never asks
+   such a page to listen: until its reload, that room sends no alerts.
 2. Before the **site** goes back to a version from before iPads could report trouble,
    switch off [leaving LiveKit](#letting-its-ipads-leave-livekit) and wait until the
    iPads are back in LiveKit. An iPad with the newer page and this service would go on
    reporting, but the older site ignores it, and phones would read **Ready** for a room
    that can't be heard. In LiveKit even an older site reads it.
 3. The **service** may go back alone: an iPad with trouble then goes back to LiveKit.
+
+To switch it off, take the family out of `NOTICE_HOUSEHOLDS`, start a production deploy,
+and once it is live reload RiseLight on its iPads: until then they go on listening.
 
 ## Switching a family off
 
