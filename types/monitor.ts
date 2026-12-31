@@ -140,6 +140,8 @@ export interface MediaTokenResponse {
   directInApp?: true
   /** This iPad may leave LiveKit while nobody watches. Absent when it may not. */
   idle?: true
+  /** This iPad may send a sharper picture on the home Wi-Fi. Absent when it may not. */
+  sharper?: true
   /** This iPad may tell phones of sound or movement while nobody watches: what they want between them. Absent when none does. */
   notices?: 'sound' | 'sound and movement'
 }

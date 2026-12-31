@@ -247,6 +247,22 @@ deploy being live, with no reload. **In a hurry,** open the room on a phone, or
 reload RiseLight on the iPad: either puts it back in LiveKit for at least 15
 minutes.
 
+## A sharper picture on the home Wi-Fi
+
+Only for a family that streams directly. LiveKit is sent exactly what it was before.
+
+1. On Netlify, set `SHARPER_HOUSEHOLDS` to the family's ID, for **Production only**, and
+   start a production deploy. The ID must stay in `CONNECTION_HOUSEHOLDS` and
+   `DIRECT_HOUSEHOLDS`; without them this one does nothing.
+2. Reload RiseLight on the iPad, then on the phones.
+3. Open a room at home and turn the phone on its side, or zoom in. Within a few seconds the
+   picture gets sharper. In the dark it gets lighter after about half a minute, and moves
+   less smoothly.
+4. For the first nights, feel the iPad in the morning, and look whether it stayed charged.
+
+**To switch it off,** take the family out of `SHARPER_HOUSEHOLDS`, start a production
+deploy, and reload RiseLight on the iPad once it is live.
+
 ## Telling phones of sound and movement (not switched on yet)
 
 Nothing can be switched on for this yet. When it can, the order matters. An iPad may

@@ -915,7 +915,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const choice = (media.nursery && media.notices) ?? 'off'
       shared = direct || choice !== 'off'
       const idle = media.idle === true
-      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle })
+      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle, ...(media.sharper && { sharper: true }) })
       else streams.stop()
       if (!shared || !media.nursery) {
         // Switched off for this family: LiveKit opens its own from here on, and what

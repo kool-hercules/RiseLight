@@ -21,6 +21,7 @@ const hardware = vi.hoisted(() => {
       if (this.readyState === 'ended') copy.stop()
       return copy
     }
+    applyConstraints = vi.fn(async (_constraints: MediaTrackConstraints) => undefined)
     stop() {
       this.readyState = 'ended'
       this.device.tracks.delete(this)
@@ -229,6 +230,25 @@ describe('one owner for the camera and microphone', () => {
     capture.renew('video')
     expect(onWhenTold).toEqual([])
     expect(capture.inUse()).toBe(false)
+  })
+
+  it('sets the camera back once a copy that changed it is given back, unless it turns off', async () => {
+    const { capture } = owner()
+    const [changed, other] = [await capture.borrow('video', vi.fn()), await capture.borrow('video', vi.fn())]
+    const [source] = hardware.opened[0].tracks as Set<InstanceType<typeof hardware.FakeTrack>>
+    const large = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 5, max: 5 } }
+    await changed.shape!({ width: 1920, height: 1080, frameRate: 5 })
+    expect(changed.track.applyConstraints).toHaveBeenLastCalledWith(large)
+    expect(source.applyConstraints).not.toHaveBeenCalled()
+    changed.giveBack()
+    expect(source.applyConstraints).toHaveBeenCalledExactlyOnceWith({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 15 } })
+    // Too late: it is not this one's camera any more.
+    await changed.shape!({ width: 1920, height: 1080, frameRate: 5 })
+    expect(changed.track.applyConstraints).toHaveBeenCalledTimes(1)
+    await other.shape!({ width: 1920, height: 1080, frameRate: 15 })
+    other.giveBack()
+    expect(source.applyConstraints).toHaveBeenCalledTimes(1)
+    expect(hardware.on()).toEqual([])
   })
 
   it('throws away a camera that was still opening when another was chosen', async () => {

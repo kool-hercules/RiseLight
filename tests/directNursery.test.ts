@@ -21,6 +21,8 @@ const nursery = () => {
   const goneOf = {} as Record<CaptureKind, () => void>
   const options = {
     on: true,
+    sharper: false,
+    shape: vi.fn(async () => undefined),
     allowed: vi.fn(async (): Promise<string[]> => ['one', 'two', 'three']),
     /** Devices that won't open, and why. */
     broken: {} as Partial<Record<CaptureKind, Error>>,
@@ -30,7 +32,7 @@ const nursery = () => {
       if (options.broken[kind]) throw options.broken[kind]
       on.push(kind)
       goneOf[kind] = gone
-      return { track: { kind } as MediaStreamTrack, giveBack: () => { on.splice(on.indexOf(kind), 1) } }
+      return { track: { kind } as MediaStreamTrack, shape: options.shape, giveBack: () => { on.splice(on.indexOf(kind), 1) } }
     })
   }
   let phones: string[] = []
@@ -44,6 +46,7 @@ const nursery = () => {
     openMedia: options.openMedia,
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
+    sharper: () => options.sharper,
     onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
@@ -532,6 +535,24 @@ describe('who a nursery streams to directly', () => {
     // With none but public ones there is no way at home.
     const sent = await maya.offer('two', 'two-1', undefined, `v=0\r\na=fingerprint:sha-256 ${print('BB')}\r\nm=audio 9 x\r\n${outside}`)
     expect(JSON.stringify(sent)).not.toContain('203.0.113.7')
+  })
+
+  it('sends a sharper picture only where that is on, to a phone that shows it large', async () => {
+    const watchLarge = async (sharper: boolean, device: string) => {
+      maya.options.sharper = sharper
+      const peer = await maya.join(device)
+      const [sound, picture] = peer.transceivers.map(({ sender }) => sender)
+      const set = vi.fn(async () => undefined)
+      Object.assign(picture, { getParameters: () => ({ encodings: [{}], codecs: [{ mimeType: 'video/H264' }] }), setParameters: set })
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true, detail: true }), 1_000))
+      await vi.advanceTimersByTimeAsync(5_000)
+      return { sound, set }
+    }
+    expect((await watchLarge(false, 'one')).set).not.toHaveBeenCalled()
+    expect(maya.options.shape).not.toHaveBeenCalled()
+    maya.bye('one', 'one-1')
+    expect((await watchLarge(true, 'two')).set).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 4_000_000 }], codecs: expect.anything(), degradationPreference: 'maintain-resolution' })
+    expect(maya.options.shape).toHaveBeenLastCalledWith({ width: 1920, height: 1080, frameRate: 15 })
   })
 
   it('tells the phone every second how loud the microphone is, with 0 only for one that gives nothing', async () => {

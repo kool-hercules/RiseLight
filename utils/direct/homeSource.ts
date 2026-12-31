@@ -56,6 +56,7 @@ export interface HomeSourceOptions {
   grant: (accepted: boolean) => void
   trust: Trust
   pictureWanted: () => boolean
+  detailWanted?: () => boolean
   /** Only the picture, which decides the path in the sound's place. The app that shows it sleeps whenever it isn't open. */
   pictureOnly?: boolean
   /** Asks for a token and makes a source from it, not yet joined. */
@@ -199,6 +200,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       signal,
       identity: options.identity,
       pictureWanted: options.pictureWanted,
+      detailWanted: options.detailWanted,
       pictureOnly,
       track: track => {
         options.grant(true)

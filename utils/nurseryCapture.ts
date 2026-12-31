@@ -12,8 +12,19 @@ import { isSilent } from './silentSound'
 
 export type CaptureKind = 'audio' | 'video'
 
+/** Always as if the iPad lay on its side: Safari turns the picture by itself. */
+export interface CameraShape { width: number; height: number; frameRate: number }
+/** As useMonitorPublisher.ts opens the camera. */
+export const USUAL_SHAPE: CameraShape = { width: 1280, height: 720, frameRate: 15 }
+
 export interface Copy {
   readonly track: MediaStreamTrack
+  /**
+   * Another size or rate for this copy of the camera. Safari turns the camera itself up for it and
+   * scales it down again for the other copies; it turns it down only where no other copy is in use.
+   * Giving the copy back sets the camera back.
+   */
+  shape?(shape: CameraShape): Promise<void>
   /** Stops this copy, and the device if it was the last one. May be called twice. */
   giveBack(): void
 }
@@ -74,6 +85,9 @@ interface Device {
   /** Each copy, and what to do when the device stops. */
   copies: Map<MediaStreamTrack, (renewed: boolean) => void>
 }
+
+const reshape = (track: MediaStreamTrack, { width, height, frameRate }: CameraShape): Promise<void> =>
+  track.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: frameRate, max: frameRate } })
 
 /** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
 const takeOver = (opened: LocalVideoTrack | LocalAudioTrack): MediaStreamTrack => {
@@ -250,11 +264,15 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       }
       signal.throwIfAborted()
       const track = from.source.clone()
+      let shaped = false
       const forget = (): void => track.removeEventListener('ended', onEnded)
       const giveBack = (): void => {
         forget()
         track.stop()
-        if (from.copies.delete(track) && from.copies.size === 0) turnOff(kind, from)
+        if (!from.copies.delete(track)) return
+        if (from.copies.size === 0) return turnOff(kind, from)
+        // Whoever opens the next copy, LiveKit for one, gets the camera as it was opened.
+        if (shaped) void reshape(from.source, USUAL_SHAPE).catch(() => undefined)
       }
       // Only this copy: the device may still be fine for the others.
       const onEnded = (): void => {
@@ -264,7 +282,12 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       }
       track.addEventListener('ended', onEnded)
       from.copies.set(track, renewed => { forget(); gone(renewed) })
-      return { track, giveBack }
+      const shape = async (wanted: CameraShape): Promise<void> => {
+        if (!from.copies.has(track)) return
+        shaped = true
+        await reshape(track, wanted)
+      }
+      return { track, shape, giveBack }
     },
     renew: kind => {
       renewals[kind]++
