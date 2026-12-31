@@ -1017,6 +1017,28 @@ describe('parent viewer on the web: listening boost', () => {
     expect(muteGain(context)).toBe(0)
   })
 
+  it('is silent while the parent talks to the room, without calling that muted, and as they chose after it', async () => {
+    const { viewer, context } = await listen()
+    viewer.hush(true)
+    expect(muteGain(context)).toBe(0)
+    expect(viewer.muted.value).toBe(false)
+    viewer.hush(false)
+    expect(muteGain(context)).toBe(1)
+    viewer.setMuted(true)
+    viewer.hush(true)
+    viewer.hush(false)
+    expect(muteGain(context)).toBe(0)
+  })
+
+  it('never takes a parent who talks to the room for the room', async () => {
+    const { context } = await listen()
+    const setSubscribed = vi.fn()
+    const before = context.sources.length
+    liveKit.FakeRoom.last!.emit('trackSubscribed', { kind: 'audio', attach: vi.fn(), detach: vi.fn(() => []), mediaStreamTrack: {} }, { setSubscribed }, { identity: '7837fa47-f652-44dd-8347-9b94a192692b:talk' })
+    expect(setSubscribed).toHaveBeenCalledWith(false)
+    expect(context.sources).toHaveLength(before)
+  })
+
   it('resumes the context first on Listen, while the tap still counts as a gesture', async () => {
     FakeContext.startState = 'suspended'
     const { viewer, context, audio } = await listen()
@@ -1047,6 +1069,17 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.muted).toBe(true)
     setRoomBoost('maya', 'max')
     expect(audio.volume).toBe(1)
+  })
+
+  it('hushes the element too while the parent talks', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const { viewer, audio } = await listen()
+    viewer.hush(true)
+    audio.muted = false
+    audio.dispatchEvent(new Event('volumechange'))
+    expect(audio.muted).toBe(true)
+    viewer.hush(false)
+    expect(audio.muted).toBe(false)
   })
 
   it('keeps Mute on the element fallback when LiveKit unmutes it on returning to the page', async () => {

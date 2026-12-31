@@ -4,6 +4,7 @@ import type { SoundHold } from '../../utils/soundHold'
 import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import { createTalkEars, type TalkLine } from '../../utils/talk/talkLine'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
 // browser can show the real watching page in every state without a camera, a
@@ -25,12 +26,16 @@ export interface Facts {
   silentHere: boolean
   capture: string | null
   gone: boolean
+  /** What its iPad says of being talked to; null: nothing. */
+  talk: 'ready' | 'busy' | null
+  /** The iPad plays the voice that a phone sends it. */
+  hearsTalk: boolean
 }
 const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -73,6 +78,19 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   // As the real one does for its first track: until a tap, the browser doesn't let it play.
   if (facts.value.blocked) holdListenContext({}, () => undefined)
   let bytes = 0
+  const ears = createTalkEars()
+  let heardBy: ReturnType<typeof setInterval> | undefined
+  // The real button and microphone code, with an iPad that answers as told.
+  const talkLine: TalkLine = {
+    path: 'direct',
+    iPad: () => facts.value.talk,
+    listen: ears.listen,
+    say: message => {
+      clearInterval(heardBy)
+      if (message.type === 'talk-offer') heardBy = setInterval(() => ears.tell({ type: 'talk-heard', id: message.id, heard: facts.value.hearsTalk }), 500)
+      return true
+    }
+  }
   const viewer = {
     credential: credentials.credential, credentialReady: credentials.ready, loadCredential: credentials.load, saveCredential: credentials.save,
     state, muted,
@@ -96,7 +114,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     leave: async () => { on.value = false },
     switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
     setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
-    talkLine: () => null, hush: () => undefined,
+    talkLine: () => state.value === 'connected' ? talkLine : null, hush: () => undefined,
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
       if (!element || element.srcObject) return
