@@ -24,9 +24,6 @@
 -- Give up rather than hold up every request behind us. Nothing is applied then.
 set local lock_timeout = '3s';
 
--- Somebody who was removed keeps no account. From here on a trigger sees to it.
-update members set account_id = null where removed_at is not null and account_id is not null;
-
 -- One try at signing in, for ten minutes. Finishing it takes two secrets: the
 -- one the device that started it keeps, and the one handed only to the browser
 -- that came back from Google or Apple. So a sign-in link sent to somebody else
@@ -86,6 +83,10 @@ create trigger members_forget_account
   after update on members
   for each row when (old.account_id is not null and new.account_id is distinct from old.account_id)
   execute function forget_unlinked_account();
+
+-- Those removed before the triggers existed. After them, so that an account
+-- nobody else is connected to goes too.
+update members set account_id = null where removed_at is not null and account_id is not null;
 
 -- Whether this person still has a way in: a linked device, or an account to
 -- link one with. Someone with neither would stay in the family unseen, and an

@@ -722,6 +722,31 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
       }
     })
 
+    it('goes in again without keeping the account of somebody removed in between', async () => {
+      const shared = pool
+      pool = await freshSchema()
+      try {
+        const family = await newFamily()
+        const [owner, gone] = [await addMember(family, 'owner'), await addMember(family, 'caregiver')]
+        const [ownerAccount, goneAccount] = [google(), google()]
+        await connect(owner.deviceId, ownerAccount)
+        await connect(gone.deviceId, goneAccount)
+        const { account_id: accountId } = await member(gone.memberId)
+
+        await inOneClient(pool, client => rollBack(client, MIGRATION))
+        await call('remove_member', owner.deviceId, gone.memberId)
+        expect(await accountsOf(goneAccount)).toBe(1)
+        await inOneClient(pool, client => migrate(client))
+
+        expect((await member(gone.memberId)).account_id).toBeNull()
+        expect(await accountsOf(goneAccount)).toBe(0)
+        expect(await one('select count(*)::int as count from accounts where id = $1', [accountId])).toEqual({ count: 0 })
+        expect(await accountsOf(ownerAccount)).toBe(1)
+      } finally {
+        pool = shared
+      }
+    })
+
     it('changes no row and no existing column, comes back out without a trace, and goes in again', async () => {
       const shared = pool
       pool = await freshSchema('0004_nursery_claim.sql')
