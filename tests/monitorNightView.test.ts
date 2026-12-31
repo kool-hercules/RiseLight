@@ -3,7 +3,6 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
-const viewerMock = vi.hoisted(() => ({ setListenBoost: vi.fn() }))
 
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({}) }))
@@ -34,9 +33,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     setAudioElement: vi.fn(),
     setMuted: vi.fn(),
     soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }),
-    enableAudio: vi.fn(),
-    listenBoost: ref('louder'),
-    setListenBoost: viewerMock.setListenBoost
+    enableAudio: vi.fn()
   })
 }))
 
@@ -145,12 +142,6 @@ describe('night view on the parent screen', () => {
     setItem.mockRestore()
   })
 
-  it('Volume steps to the next boost level', async () => {
-    const wrapper = await openMore()
-    await wrapper.findAll('button').find(button => button.text().startsWith('Volume'))!.trigger('click')
-    expect(viewerMock.setListenBoost).toHaveBeenCalledWith('max')
-    wrapper.unmount()
-  })
 })
 
 describe('night view curves', () => {

@@ -108,7 +108,7 @@ import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorV
 import { CONFIRM_REFUSAL_MS, useNurseries } from '../composables/useNurseries'
 import { ROOM_LIMIT_MS } from '../utils/inLimit'
 import { MonitorApiError } from '../utils/monitorApi'
-import { dbToGain, LISTEN_BOOST_DB, ROOM_BOOSTS_STORAGE_KEY } from '../utils/listenBoost'
+import { dbToGain, LISTEN_BOOST_DB, ROOM_BOOSTS_STORAGE_KEY, setRoomBoost } from '../utils/listenBoost'
 import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
 import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
@@ -773,12 +773,11 @@ describe('parent viewer on the web: listening boost', () => {
     liveKit.FakeRoom.last!.emit('trackSubscribed', track, publication('audio'))
     await Promise.resolve()
     await Promise.resolve()
-    return { ...mounted, audio, track, context: FakeContext.created[0] }
+    return { ...mounted, audio, track, context: FakeContext.created.at(-1)! }
   }
 
   it('plays through the boost graph at Louder (+24 dB) by default, with the element silenced', async () => {
     const { viewer, audio, context } = await listen()
-    expect(viewer.listenBoost.value).toBe('louder')
     expect(boostGain(context)).toBeCloseTo(10 ** (24 / 20))
     expect(muteGain(context)).toBe(1)
     expect(context.sources[0].connected[0]).toBe(context.gains[0])
@@ -790,9 +789,9 @@ describe('parent viewer on the web: listening boost', () => {
   it('applies a change at once, keeps it for this room, and leaves the connection alone', async () => {
     const { viewer, context, wrapper } = await listen({ nursery: maya })
     const room = liveKit.FakeRoom.last
-    viewer.setListenBoost('max')
+    setRoomBoost('maya', 'max')
     expect(boostGain(context)).toBeCloseTo(10 ** (36 / 20))
-    viewer.setListenBoost('normal')
+    setRoomBoost('maya', 'normal')
     expect(boostGain(context)).toBe(1)
     // The lowest is still as loud as it was sent, and no mute.
     expect(muteGain(context)).toBe(1)
@@ -803,8 +802,10 @@ describe('parent viewer on the web: listening boost', () => {
     wrapper.unmount()
     expect(context.close).toHaveBeenCalled()
     // By its ID, whatever it is called now.
-    expect(mountViewer({ nursery: { ...maya, displayName: 'Nursery' } }).viewer.listenBoost.value).toBe('normal')
-    expect(mountViewer({ nursery: leo }).viewer.listenBoost.value).toBe('louder')
+    const renamed = await listen({ nursery: { ...maya, displayName: 'Nursery' } })
+    expect(boostGain(renamed.context)).toBe(1)
+    renamed.wrapper.unmount()
+    expect(boostGain((await listen({ nursery: leo })).context)).toBeCloseTo(10 ** (24 / 20))
   })
 
   it('changes one of two rooms without touching the other, and plays both through one limiter', async () => {
@@ -815,11 +816,10 @@ describe('parent viewer on the web: listening boost', () => {
     expect(one.context.gains).toHaveLength(5)
     expect(mayasMute.connected).toEqual(leosMute.connected)
     expect(mix.connected[0]).toMatchObject({ connected: [one.context.destination] })
-    one.viewer.setListenBoost('max')
+    setRoomBoost('maya', 'max')
     expect(mayasGain.gain.value).toBeCloseTo(10 ** (36 / 20))
-    expect(two.viewer.listenBoost.value).toBe('louder')
     for (const { gain } of [mayasMute, mix, leosGain, leosMute]) expect(gain.setTargetAtTime).not.toHaveBeenCalled()
-    two.viewer.setListenBoost('normal')
+    setRoomBoost('leo', 'normal')
     expect(leosGain.gain.value).toBe(1)
     expect(mayasGain.gain.setTargetAtTime).toHaveBeenCalledTimes(1)
     // One room closing leaves the other's way to the speaker alone.
@@ -1045,8 +1045,8 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.volume).toBe(1)
     viewer.setMuted(true)
     expect(audio.muted).toBe(true)
-    viewer.setListenBoost('max')
-    expect(viewer.listenBoost.value).toBe('max')
+    setRoomBoost('maya', 'max')
+    expect(audio.volume).toBe(1)
   })
 
   it('keeps Mute on the element fallback when LiveKit unmutes it on returning to the page', async () => {
@@ -1139,9 +1139,9 @@ describe('parent viewer on native iOS: listening boost', () => {
     expect(gains()).toEqual([[undefined, 5.62], ['maya', 1]])
     expect(plugin.setBoost.mock.invocationCallOrder[1]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
     plugin.setBoost.mockClear()
-    viewer.setListenBoost('max')
-    viewer.setListenBoost('loud')
-    viewer.setListenBoost('normal')
+    setRoomBoost('maya', 'max')
+    setRoomBoost('maya', 'loud')
+    setRoomBoost('maya', 'normal')
     expect(gains()).toEqual([['maya', 10], ['maya', 3.16], ['maya', 1]])
     // Nothing is started or stopped for it.
     expect(plugin.start).toHaveBeenCalledTimes(1)

@@ -1,6 +1,10 @@
 <script setup lang="ts">
-// Above a room's picture: which room, whether it is live, and its mute switch.
+import RoomVolume from './RoomVolume.vue'
+
+// Above a room's picture: which room, whether it is live, its volume and its mute switch.
 defineProps<{
+  /** Its ID, for its volume. Null for a room that is gone, or not known yet. */
+  room: string | null
   name: string
   status: string
   tone: 'good' | 'waiting' | 'bad'
@@ -17,6 +21,7 @@ defineEmits<{ mute: [] }>()
       <p class="room-strip__status" role="status"><span class="room-strip__dot" :class="`room-strip__dot--${tone}`" aria-hidden="true" />{{ status }}</p>
     </div>
     <slot />
+    <RoomVolume v-if="room" :room="room" :name="name" />
     <button v-if="muted !== null" class="room-strip__mute" :class="{ 'room-strip__mute--muted': muted }" :aria-label="muted ? `Muted. Unmute ${name}` : `Mute ${name}`" @click="$emit('mute')">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7.5v5h3l4 3.5V4L6 7.5z" fill="currentColor" /><path :d="muted ? 'M13 8l4 4m0-4l-4 4' : 'M13 7q2 3 0 6M15.5 5q3.5 5 0 10'" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
       <span class="room-strip__label">{{ muted ? 'Muted' : 'Mute' }}</span>

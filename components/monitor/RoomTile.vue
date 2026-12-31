@@ -16,7 +16,6 @@ import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { loudLabel, roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
-import type { ListenBoost } from '../../utils/listenBoost'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
 import SnapshotButton from './SnapshotButton.vue'
@@ -32,7 +31,6 @@ const props = defineProps<{
   lastSeenAt?: string | null
   /** The parent wants to hear this room. */
   chosen: boolean
-  boost: ListenBoost
   /** iPhone app: go on with the phone locked. */
   backgroundSound?: boolean
   pictureFilter?: string
@@ -69,7 +67,6 @@ if (browserWatch) {
 }
 
 watch(() => props.chosen, chosen => viewer.setMuted(!chosen), { immediate: true })
-watch(() => props.boost, boost => viewer.setListenBoost(boost))
 // Before it connects, so native never starts with another choice than the page shows.
 if (viewer.nativeAudio) watch(() => props.backgroundSound, enabled => viewer.setBackgroundSound(enabled), { immediate: true })
 void viewer.connect()
@@ -180,7 +177,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
         <p>{{ name }}: sound is back after {{ soundBack }} s</p>
       </div>
     </Teleport>
-    <RoomStrip :name="name" :status="loudLabel(status.label, loud)" :tone="status.tone" :muted="muted" @mute="tapMute">
+    <RoomStrip :room="gone ? null : nursery.id" :name="name" :status="loudLabel(status.label, loud)" :tone="status.tone" :muted="muted" @mute="tapMute">
       <!-- First, so that only the name gets wider when it leaves, and nothing else moves under a finger. -->
       <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
       <label v-if="others.length" class="room-tile__pick">

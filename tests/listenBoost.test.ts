@@ -8,7 +8,6 @@ import {
   LISTEN_BOOSTS,
   nativeBoostGain,
   createListenGraph,
-  nextListenBoost,
   readListenBoost,
   ROOM_BOOSTS_STORAGE_KEY,
   roomBoost,
@@ -22,10 +21,6 @@ import {
 // a static model here would mislead.
 
 describe('listening boost levels', () => {
-  it('cycles Normal, Loud, Louder, Max and back', () => {
-    expect(LISTEN_BOOSTS.map(nextListenBoost)).toEqual(['loud', 'louder', 'max', 'normal'])
-  })
-
   it('starts boosted, since a quiet nursery is the norm', () => {
     expect(DEFAULT_LISTEN_BOOST).toBe('louder')
   })

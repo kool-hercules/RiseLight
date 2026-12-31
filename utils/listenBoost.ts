@@ -55,9 +55,6 @@ export const dbToGain = (db: number): number => 10 ** (db / 20)
 export const nativeBoostGain = (boost: ListenBoost): number =>
   Math.min(NATIVE_MAX_GAIN, dbToGain(NATIVE_BOOST_DB[boost]))
 
-export const nextListenBoost = (boost: ListenBoost): ListenBoost =>
-  LISTEN_BOOSTS[(LISTEN_BOOSTS.indexOf(boost) + 1) % LISTEN_BOOSTS.length]
-
 const isListenBoost = (value: unknown): value is ListenBoost =>
   typeof value === 'string' && (LISTEN_BOOSTS as readonly string[]).includes(value)
 

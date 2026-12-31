@@ -1,6 +1,5 @@
 import { computed, reactive, ref } from 'vue'
 import type { useMonitorViewer as RealViewer, MonitorViewerOptions } from '../../composables/useMonitorViewer'
-import { readListenBoost, type ListenBoost } from '../../utils/listenBoost'
 import type { SoundHold } from '../../utils/soundHold'
 import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
@@ -69,7 +68,6 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   const facts = computed(() => room(id.value))
   const on = ref(false)
   const muted = ref(false)
-  const boost = ref<ListenBoost>(readListenBoost())
   const state = computed(() => on.value ? facts.value.state : 'disabled')
   const seen = computed(() => (state.value === 'connected' || (on.value && location.search.includes('keeps'))) && facts.value.picture !== 'none')
   // As the real one does for its first track: until a tap, the browser doesn't let it play.
@@ -77,7 +75,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   let bytes = 0
   const viewer = {
     credential: credentials.credential, credentialReady: credentials.ready, loadCredential: credentials.load, saveCredential: credentials.save,
-    state, muted, listenBoost: boost,
+    state, muted,
     error: computed(() => facts.value.error),
     nurseryId: id,
     nurseryName: computed(() => names[id.value] ?? null),
@@ -98,7 +96,6 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     leave: async () => { on.value = false },
     switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
     setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
-    setListenBoost: (next: ListenBoost) => { boost.value = next },
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
       if (!element || element.srcObject) return

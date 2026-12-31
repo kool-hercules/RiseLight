@@ -117,6 +117,7 @@ class BlockedContext {
 }
 
 import { mutedRooms } from '../utils/mutedRooms'
+import { setRoomBoost, type ListenBoost } from '../utils/listenBoost'
 import MonitorPage from '../pages/monitor.vue'
 import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
 import type { DeviceCredential } from '../types/monitor'
@@ -263,6 +264,52 @@ describe('two rooms with real viewers', () => {
     await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
   })
+
+  /** All that the page says and does about its rooms, second by second, through a night with everything in it. */
+  const night = async (volume: (second: number) => ListenBoost) => {
+    setRoomBoost('maya', volume(0))
+    const page = await openTwo()
+    const { audio } = await arrive(page, 'Maya')
+    await arrive(page, 'Leo')
+    BlockedContext.last.allow()
+    const said: string[] = []
+    const watch = async (seconds: number) => {
+      for (let i = 0; i < seconds; i++) {
+        setRoomBoost('maya', volume(said.length))
+        await pass(1_000)
+        said.push([status(page, 'Maya'), status(page, 'Leo'), alertOf(page, 'Maya')?.text().replace(/\d+:\d+( [AP]M)?/, ''), page.get('.two-rooms__summary').text(), home.ring.mock.calls.length].join(' | '))
+      }
+    }
+    await watch(5)
+    // The quietest room that counts as heard, and then a dead microphone.
+    BlockedContext.loudness = 0.0005
+    await watch(20)
+    BlockedContext.loudness = 0
+    await watch(20)
+    BlockedContext.loudness = 1
+    await watch(15)
+    const stats = audio.getReceiverStats
+    audio.getReceiverStats = async () => ({ bytesReceived: 100 })
+    await watch(140)
+    audio.getReceiverStats = stats
+    await watch(20)
+    page.unmount()
+    return said
+  }
+
+  it('notices the same at the lowest and the highest volume, and while it changes', async () => {
+    localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+    const lowest = await night(() => 'normal')
+    home.ring.mockClear()
+    liveKit.FakeRoom.all = []
+    localStorage.removeItem('riselight-sound-losses-v1')
+    const highest = await night(() => 'max')
+    expect(highest).toEqual(lowest)
+    home.ring.mockClear()
+    liveKit.FakeRoom.all = []
+    expect(await night(second => second % 2 ? 'max' : 'normal')).toEqual(lowest)
+    for (const state of [/^Live/, /^Microphone is silent/, /No sound from Maya since/, /\| [1-9]$/]) expect(lowest.some(line => state.test(line)), String(state)).toBe(true)
+  }, 60_000)
 
   describe('one iPad is off, and another app takes the sound of the room that plays', () => {
     /** One tap, and from then on the page may play. */

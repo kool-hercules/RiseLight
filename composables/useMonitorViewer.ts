@@ -20,7 +20,6 @@ import {
   nativeBoostGain,
   readListenBoost,
   roomBoost,
-  setRoomBoost,
   type ListenBoost,
   type ListenGraph
 } from '../utils/listenBoost'
@@ -951,11 +950,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     }
   }
 
-  /** This room's volume, from now on. Only what is heard: every check looks at the sound before it. */
-  const setListenBoost = (boost: ListenBoost): void => {
-    if (nurseryId.value) setRoomBoost(nurseryId.value, boost)
-  }
-  // Also when the server says that this is another room than the page thought.
+  // The parent changed this room's volume (RoomVolume.vue), or the server says that
+  // it is another room than the page thought. It changes only what is heard: every
+  // check looks at the sound before it.
   watch([nurseryId, listenBoost], ([room, boost]) => {
     if (!nativeAudio) listenGraph?.setBoost(boost)
     else if (nativeStarted && room) void sendNativeBoost(boost, room)
@@ -1095,8 +1092,6 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     setMuted,
     backgroundSound: readonly(backgroundSound),
     setBackgroundSound,
-    listenBoost: readonly(listenBoost),
-    setListenBoost,
     enableAudio,
     /** How loud the room is just now as it plays here, before volume; null while nothing does. For show: `soundReceived` is the proof. */
     soundLevel: async (): Promise<number | null> => {
