@@ -1,6 +1,6 @@
 import { newUuid } from '../uuid'
 import type { ControlAccess } from './access'
-import { readPhone, type LightNow, type Part, type Refusal, type RoomNow, type RoomSays } from './messages'
+import { readPhone, type LightNow, type Part, type Refusal, type RoomNow, type RoomSays, type SoundNow } from './messages'
 
 // The iPad's side: it alone decides. It asks our server who may, checks every
 // value, makes one change at a time, and then tells every phone how the room is.
@@ -28,7 +28,7 @@ const COUNTED_MS = 10_000
 
 export const createRoomControl = (options: {
   access: ControlAccess
-  parts: { light: ControlledPart<LightNow> }
+  parts: { light: ControlledPart<LightNow>; sound?: ControlledPart<SoundNow> }
   /** Monitoring is on. */
   on: () => boolean
   now?: () => number
@@ -37,20 +37,23 @@ export const createRoomControl = (options: {
   const epoch = newUuid()
   const lines = new Map<string, { line: PhoneLine; at: number }>()
   const made = new Map<string, number[]>()
-  const revs = { light: 0 }
-  let said = ''
+  const revs = { light: 0, sound: 0 }
+  const said = { light: '', sound: '' }
   let seq = 0
 
   const look = (): { state: RoomNow; changed: boolean } => {
     const light = options.parts.light.now()
-    const next = JSON.stringify(light)
-    const changed = next !== said
-    if (changed) {
-      said = next
-      revs.light++
-      seq++
+    const sound = options.parts.sound?.now()
+    let changed = false
+    for (const [part, now] of Object.entries({ light, sound }) as [Part, unknown][]) {
+      const next = JSON.stringify(now) ?? ''
+      if (next === said[part]) continue
+      said[part] = next
+      revs[part]++
+      changed = true
     }
-    return { state: { epoch, seq, light: { ...light, rev: revs.light } }, changed }
+    if (changed) seq++
+    return { state: { epoch, seq, light: { ...light, rev: revs.light }, ...(sound && { sound: { ...sound, rev: revs.sound } }) }, changed }
   }
 
   const tellOthers = (state: RoomNow, except?: string): void => {
@@ -89,7 +92,7 @@ export const createRoomControl = (options: {
       return
     }
     const refused = await (async (): Promise<Refusal | null> => {
-      const part = Object.keys(options.parts).includes(message.part) ? options.parts[message.part as Part] : null
+      const part = Object.hasOwn(options.parts, message.part) ? options.parts[message.part as Part] : null
       if (!part) return 'value'
       if (tooMany(line.device)) return 'busy'
       // Two phones at once: the second one hasn't seen what the first one did.

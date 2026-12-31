@@ -189,6 +189,8 @@ export const useRemoteLight = (
     // A night that a phone began ends as any other.
     return !isLit(without) && (state === 'wake' || state === 'awake') ? state : without
   })
+  /** What was decided about the plan by hand, as far as the sound follows it. */
+  const soundOverride = computed(() => kept.value?.before ? kept.value.before.override : runtime.override.value as Override | null)
   watch([soundState, runtime.currentState], ([sound, state]) => {
     if (kept.value?.before && sound === state) keep({ ...kept.value, before: undefined })
   }, { immediate: true })
@@ -229,6 +231,7 @@ export const useRemoteLight = (
     level: computed(() => isLit(runtime.currentState.value) ? chosen.value?.level ?? settings.value.brightness[runtime.currentState.value as Exclude<LightState, 'inactive'>] : null),
     keepsAwake: computed(() => kept.value !== null),
     soundState,
+    soundOverride,
     here,
     part: { now: light, change } satisfies ControlledPart<LightNow>
   }

@@ -1,98 +1,143 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { useMonitorViewer } from '../../composables/useMonitorViewer'
+import type { AmbientSoundId } from '../../types'
 import { useRoomRemote } from '../../composables/useRoomRemote'
+import { AMBIENT_SOUNDS } from '../../utils/ambient'
 import { MODE_PRESENTATION } from '../../utils/modes'
 import { colorName } from '../../utils/roomControl/lightColors'
-import { LEVEL_STEP, LOWEST_LEVEL } from '../../utils/roomControl/messages'
+import { LEVEL_STEP, LOWEST_LEVEL, type Part } from '../../utils/roomControl/messages'
 import type { Problem } from '../../utils/roomControl/phone'
 import { formatClockTime } from '../../utils/time'
 
-// Under a room's picture, never over it: its light, and what a parent can
-// change about it. What it shows is what the iPad last said.
+// Under a room's picture, never over it: its light and its sound, and what a
+// parent can change about them. What it shows is what the iPad last said.
 const props = defineProps<{ viewer: ReturnType<typeof useMonitorViewer>; name: string }>()
 const remote = useRoomRemote(props.viewer)
 const { state, changing } = remote
 
-const open = ref(false)
-const button = ref<HTMLElement | null>(null)
+const NAMES: Record<Part, string> = { light: 'Light', sound: 'Sound' }
+const open = ref<Part | null>(null)
+const tabs = ref<HTMLElement | null>(null)
+const panel = ref<HTMLElement | null>(null)
 const light = computed(() => remote.room.value?.light ?? null)
+const sound = computed(() => remote.room.value?.sound ?? null)
+const parts = computed<Part[]>(() => sound.value ? ['light', 'sound'] : ['light'])
 const ready = computed(() => state.value === 'ready')
 const on = computed(() => light.value !== null && light.value.phase !== 'inactive')
-const summary = computed(() => !ready.value || !light.value ? 'Checking…' : !on.value ? 'Off' : light.value.level === null ? 'On' : `On, ${light.value.level}%`)
-
-const PROBLEMS: Record<Problem, string> = {
-  changed: 'Not changed: the light had just changed. This is how it is now.',
-  'no-answer': 'No answer from the iPad. Checking how the light is…',
-  lost: 'Connection lost. Checking how the light is…',
-  unsure: 'Not changed: the iPad needs internet to check this phone.',
-  access: 'This phone can’t change this room.',
-  value: 'Not changed: the iPad didn’t allow that.',
-  'not-now': 'Not changed: that isn’t possible just now.',
-  busy: 'Not changed: too many changes at once. Wait a moment.',
-  failed: 'Not changed: that didn’t work on the iPad.'
+const soundName = (id: AmbientSoundId): string => AMBIENT_SOUNDS.find(sound => sound.id === id)?.label ?? 'Another sound'
+/** Those this page has a name for. */
+const sounds = computed(() => AMBIENT_SOUNDS.filter(({ id }) => sound.value?.sounds.includes(id)))
+/** What the big button plays. */
+const usual = computed(() => sound.value?.usual ?? sounds.value[0]?.id ?? null)
+const summary = (part: Part): string => {
+  if (!ready.value || !light.value) return 'Checking…'
+  if (part === 'sound') return sound.value?.playing ? soundName(sound.value.playing) : 'Off'
+  return !on.value ? 'Off' : light.value.level === null ? 'On' : `On, ${light.value.level}%`
 }
-const plan = computed(() => {
+
+const PROBLEMS: Record<Problem, (what: string) => string> = {
+  changed: what => `Not changed: the ${what} had just changed. This is how it is now.`,
+  'no-answer': what => `No answer from the iPad. Checking how the ${what} is…`,
+  lost: what => `Connection lost. Checking how the ${what} is…`,
+  unsure: () => 'Not changed: the iPad needs internet to check this phone.',
+  access: () => 'This phone can’t change this room.',
+  value: () => 'Not changed: the iPad didn’t allow that.',
+  'not-now': () => 'Not changed: that isn’t possible just now.',
+  busy: () => 'Not changed: too many changes at once. Wait a moment.',
+  failed: () => 'Not changed: that didn’t work on the iPad.',
+  tap: () => 'Not playing: the iPad needs one tap on its screen first.'
+}
+const clock = (at: number): string => formatClockTime(new Date(at))
+const lightPlan = computed(() => {
   if (!light.value) return ''
   const { phase, next } = light.value
-  const at = next === null ? null : formatClockTime(new Date(next))
-  if (phase === 'inactive') return at ? `Comes on by itself at ${at}.` : 'Stays off until someone turns it on.'
-  if (phase === 'wake') return `Sunrise: it changes by itself${at ? ` until ${at}` : ''}.`
-  return `${MODE_PRESENTATION[phase].label}${at ? `. The plan takes over at ${at}.` : '.'}`
+  if (phase === 'inactive') return next === null ? 'Stays off until someone turns it on.' : `Comes on by itself at ${clock(next)}.`
+  if (phase === 'wake') return `Sunrise: it changes by itself${next === null ? '' : ` until ${clock(next)}`}.`
+  return `${MODE_PRESENTATION[phase].label}${next === null ? '.' : `. The plan takes over at ${clock(next)}.`}`
+})
+const soundPlan = computed(() => {
+  if (!sound.value) return ''
+  const { next, playing, usual } = sound.value
+  if (!next) return playing ? 'Plays until someone stops it.' : 'Stays off until someone starts it.'
+  if (next.what === 'stops') return `Stops by itself at ${clock(next.at)}.`
+  return `${usual ? soundName(usual) : 'The usual sound'} starts by itself at ${clock(next.at)}.`
 })
 const words = computed(() => {
-  const next = changing.value
-  if (next) return next.on !== undefined ? `Turning ${next.on ? 'on' : 'off'}…` : next.level !== undefined ? `Changing to ${next.level}%…` : 'Changing the colour…'
-  if (remote.problem.value) return PROBLEMS[remote.problem.value]
-  return ready.value ? plan.value : 'Checking how the light is…'
+  const what = open.value ?? 'light'
+  const { light: lit, sound: heard } = changing.value
+  if (what === 'light' && lit) return lit.on !== undefined ? `Turning ${lit.on ? 'on' : 'off'}…` : lit.level !== undefined ? `Changing to ${lit.level}%…` : 'Changing the colour…'
+  if (what === 'sound' && heard) return heard.volume !== undefined ? `Changing to ${heard.volume}%…` : heard.play ? `Starting ${soundName(heard.play).toLowerCase()}…` : 'Stopping…'
+  const problem = remote.problem.value
+  if (problem?.part === what) return PROBLEMS[problem.why](what)
+  return !ready.value ? `Checking how the ${what} is…` : what === 'light' ? lightPlan.value : soundPlan.value
 })
 
-const step = (by: number): void => {
-  const level = remote.step(by)
-  if (level !== null) remote.change({ level })
+const step = (part: Part, by: number): void => {
+  const to = remote.step(part, by)
+  if (to === null) return
+  if (part === 'light') remote.change('light', { level: to })
+  else remote.change('sound', { volume: to })
 }
-const atEnd = (by: number): boolean => {
-  const level = remote.step(0)
-  return level === null || (by < 0 ? level <= LOWEST_LEVEL : level >= 100)
+const atEnd = (part: Part, by: number): boolean => {
+  const at = remote.step(part, 0)
+  return at === null || (by < 0 ? at <= LOWEST_LEVEL : at >= 100)
 }
 const nameOf = (color: string): string => color === light.value?.colors[0] ? `Usual colour, ${colorName(color)}` : colorName(color)
 
-const panel = ref<HTMLElement | null>(null)
-const toggle = async (): Promise<void> => {
-  open.value = !open.value
+const show = async (part: Part): Promise<void> => {
+  open.value = open.value === part ? null : part
   await nextTick()
   panel.value?.scrollIntoView({ block: 'nearest' })
 }
 const close = (): void => {
-  open.value = false
-  void nextTick(() => button.value?.focus({ preventScroll: true }))
+  const at = open.value ? parts.value.indexOf(open.value) : -1
+  open.value = null
+  void nextTick(() => tabs.value?.querySelectorAll('button')[at]?.focus({ preventScroll: true }))
 }
-watch(() => state.value === 'none' || state.value === 'old' || state.value === 'unsure', gone => { if (gone) open.value = false })
+watch([state, parts], () => {
+  if (state.value === 'none' || state.value === 'old' || state.value === 'unsure' || (open.value && !parts.value.includes(open.value) && ready.value)) open.value = null
+})
 </script>
 
 <template>
-  <section v-if="state !== 'none'" class="room-control" :aria-label="`Light in ${name}`" @keydown.esc="close">
+  <section v-if="state !== 'none'" class="room-control" :aria-label="`Controls for ${name}`" @keydown.esc="close">
     <p v-if="state === 'old'" class="room-control__note">To change the light from here, reload RiseLight on the iPad.</p>
-    <p v-else-if="state === 'unsure'" class="room-control__note">The iPad needs internet before the light can be changed from here.</p>
+    <p v-else-if="state === 'unsure'" class="room-control__note">The iPad needs internet before the room can be changed from here.</p>
     <template v-else>
-      <button ref="button" class="room-control__open" :aria-expanded="open" :aria-label="`Light in ${name}: ${summary}`" @click="toggle">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 15h5M8.5 17.5h3M10 2.5a5 5 0 0 0-3 9c.6.5 1 1.2 1 2h4c0-.8.4-1.5 1-2a5 5 0 0 0-3-9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-        <span class="room-control__word">Light</span>
-        <span class="room-control__now" data-testid="light-now">{{ summary }}</span>
-        <svg class="room-control__arrow" viewBox="0 0 20 20" aria-hidden="true"><path :d="open ? 'M5 12.5l5-5 5 5' : 'M5 7.5l5 5 5-5'" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
-      </button>
-      <div v-if="open" ref="panel" class="room-control__panel">
-        <div class="room-control__row">
-          <button class="room-control__switch" role="switch" :aria-checked="on" :aria-disabled="!ready" aria-label="Light" @click="remote.change({ on: !on })">{{ !light ? '…' : on ? 'Turn off' : 'Turn on' }}</button>
-          <div v-if="light && light.level !== null" class="room-control__level" role="group" aria-label="Brightness">
-            <button aria-label="Darker" :aria-disabled="!ready || atEnd(-1)" @click="step(-LEVEL_STEP)">−</button>
-            <span aria-hidden="true">{{ light.level }}%</span>
-            <button aria-label="Brighter" :aria-disabled="!ready || atEnd(1)" @click="step(LEVEL_STEP)">+</button>
+      <div ref="tabs" class="room-control__tabs">
+        <button v-for="part in parts" :key="part" class="room-control__open" :class="{ 'room-control__open--now': open === part }" :aria-expanded="open === part" :aria-label="`${NAMES[part]} in ${name}: ${summary(part)}`" @click="show(part)">
+          <span class="room-control__what">{{ NAMES[part] }}</span>
+          <span class="room-control__now" :data-testid="`${part}-now`">{{ summary(part) }}</span>
+        </button>
+      </div>
+      <div v-if="open" ref="panel" class="room-control__panel" role="group" :aria-label="`${NAMES[open]} in ${name}`">
+        <template v-if="open === 'light'">
+          <div class="room-control__row">
+            <button class="room-control__switch" role="switch" :aria-checked="on" :aria-disabled="!ready" aria-label="Light" @click="remote.change('light', { on: !on })">{{ !light ? '…' : on ? 'Turn off' : 'Turn on' }}</button>
+            <div v-if="light && light.level !== null" class="room-control__level" role="group" aria-label="Brightness">
+              <button aria-label="Darker" :aria-disabled="!ready || atEnd('light', -1)" @click="step('light', -LEVEL_STEP)">−</button>
+              <span aria-hidden="true">{{ light.level }}%</span>
+              <button aria-label="Brighter" :aria-disabled="!ready || atEnd('light', 1)" @click="step('light', LEVEL_STEP)">+</button>
+            </div>
           </div>
-        </div>
-        <div v-if="light && light.colors.length" class="room-control__colors" role="group" aria-label="Colour">
-          <button v-for="color in light.colors" :key="color" :aria-label="nameOf(color)" :aria-pressed="color === light.color" :aria-disabled="!ready" @click="color !== light.color && remote.change({ color })"><span :style="{ backgroundColor: color }" /></button>
-        </div>
+          <div v-if="light && light.colors.length" class="room-control__colors" role="group" aria-label="Colour">
+            <button v-for="color in light.colors" :key="color" :aria-label="nameOf(color)" :aria-pressed="color === light.color" :aria-disabled="!ready" @click="color !== light.color && remote.change('light', { color })"><span :style="{ backgroundColor: color }" /></button>
+          </div>
+        </template>
+        <template v-else-if="sound">
+          <div class="room-control__row">
+            <button class="room-control__switch" :aria-disabled="!ready || (!sound.playing && !usual)" @click="sound.playing ? remote.change('sound', { play: null }) : usual && remote.change('sound', { play: usual })">{{ sound.playing ? 'Stop' : usual ? `Play ${soundName(usual).toLowerCase()}` : 'Play' }}</button>
+            <div class="room-control__level" role="group" aria-label="Volume in the room">
+              <button aria-label="Quieter" :aria-disabled="!ready || atEnd('sound', -1)" @click="step('sound', -LEVEL_STEP)">−</button>
+              <span><span class="sr-only">Volume </span>{{ sound.volume }}%</span>
+              <button aria-label="Louder" :aria-disabled="!ready || atEnd('sound', 1)" @click="step('sound', LEVEL_STEP)">+</button>
+            </div>
+          </div>
+          <div class="room-control__sounds" role="group" aria-label="Which sound">
+            <button v-for="{ id, label } in sounds" :key="id" :aria-pressed="id === sound.playing" :aria-disabled="!ready" @click="id !== sound.playing && remote.change('sound', { play: id })">{{ label }}</button>
+          </div>
+        </template>
         <p class="room-control__words" role="status">{{ words }}</p>
       </div>
     </template>
@@ -105,20 +150,24 @@ watch(() => state.value === 'none' || state.value === 'old' || state.value === '
 /* The notices stay at the foot of the page: what scrolls into sight stops above them. */
 .room-control__panel, .room-control button { scroll-margin-bottom: 5.5rem; }
 .room-control button { touch-action: manipulation; }
-.room-control__open { @apply flex min-h-[2.75rem] w-full items-center gap-2 rounded-2xl bg-white/10 px-3 text-left; }
-.room-control__open svg { @apply h-5 w-5 shrink-0; }
-.room-control__word { @apply font-semibold; }
-.room-control__now { @apply min-w-0 flex-1 truncate text-right text-white/75; }
+.room-control__tabs { @apply flex gap-1; }
+/* As the volume in RoomStrip.vue: what it is, and under it how it is. */
+.room-control__open { @apply flex min-h-[2.75rem] min-w-0 flex-1 flex-col items-center justify-center rounded-2xl bg-white/10 px-1 leading-tight; }
+.room-control__open--now { @apply bg-white/25; }
+.room-control__what { @apply text-xs text-white/75; }
+.room-control__now { @apply max-w-full truncate font-semibold; }
 .room-control__panel { @apply flex flex-col gap-2 rounded-2xl bg-[#111827] p-2; }
 .room-control__row { @apply flex flex-wrap gap-2; }
-.room-control__switch { @apply rounded-xl bg-white/15 px-3 font-semibold; min-height: 48px; flex: 1 1 6rem; }
+.room-control__switch { @apply rounded-xl bg-white/15 px-2 font-semibold leading-tight; min-height: 48px; flex: 1 1 6rem; }
 .room-control__level { @apply flex items-center justify-between rounded-xl bg-white/10; flex: 1.5 1 9.5rem; }
 .room-control__level button { @apply shrink-0 rounded-xl bg-white/15 text-2xl leading-none; height: 48px; width: 52px; }
-.room-control__level span { @apply font-semibold; font-variant-numeric: tabular-nums; }
+.room-control__level > span { @apply font-semibold; font-variant-numeric: tabular-nums; }
 .room-control__colors { @apply flex justify-between gap-1; }
 .room-control__colors button { @apply flex flex-1 items-center justify-center rounded-xl; min-height: 44px; }
 .room-control__colors span { @apply h-7 w-7 rounded-full opacity-80; }
-.room-control__colors [aria-pressed=true] { @apply bg-white/15; box-shadow: inset 0 0 0 2px #fff; }
+.room-control__sounds { @apply grid gap-1; grid-template-columns: repeat(auto-fill, minmax(max(4.2rem, 21%), 1fr)); }
+.room-control__sounds button { @apply rounded-xl bg-white/10 px-1 text-xs leading-tight; min-height: 44px; }
+.room-control__colors [aria-pressed=true], .room-control__sounds [aria-pressed=true] { @apply bg-white/15; box-shadow: inset 0 0 0 2px #fff; }
 /* Two lines always, so that nothing moves under a finger when the words change. */
 .room-control__words { @apply px-1 text-xs leading-tight text-white/75; min-height: 2.5em; overflow-wrap: anywhere; }
 .room-control [aria-disabled=true] { @apply opacity-40; }
@@ -127,5 +176,7 @@ watch(() => state.value === 'none' || state.value === 'old' || state.value === '
   .room-control__panel { @apply gap-1 p-1; }
   .room-control__row { @apply gap-1; }
   .room-control__switch, .room-control__level button { min-height: 44px; height: 44px; }
+  .room-control__sounds { grid-template-columns: repeat(auto-fill, minmax(3.4rem, 1fr)); }
+  .room-control__sounds button { @apply px-0; font-size: .7rem; }
 }
 </style>

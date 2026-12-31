@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createControlAccess, FRESH_MS } from '../utils/roomControl/access'
 import { colorsFor } from '../utils/roomControl/lightColors'
-import { decodeControl, encodeControl, readLightChange, readRoom, type LightChange, type LightNow, type Refusal, type RoomSays } from '../utils/roomControl/messages'
-import { createRoomControl, type PhoneLine } from '../utils/roomControl/nursery'
+import { decodeControl, encodeControl, readLightChange, readRoom, readSoundChange, type LightChange, type LightNow, type Refusal, type RoomSays, type SoundNow } from '../utils/roomControl/messages'
+import { createRoomControl, type ControlledPart, type PhoneLine } from '../utils/roomControl/nursery'
 import { ANSWER_LIMIT_MS, createRoomRemote } from '../utils/roomControl/phone'
 import { createDefaultSettings } from '../utils/settings'
 
@@ -12,7 +12,7 @@ let clock = 0
 const now = () => clock
 const settled = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve() }
 
-const iPad = () => {
+const iPad = (sound?: ControlledPart<SoundNow>) => {
   const light: LightNow = { phase: 'night', level: 20, color: '#ffe6c7', colors: ['#ffe6c7', '#ffb347'], next: null }
   const made: LightChange[] = []
   const pad = {
@@ -36,7 +36,7 @@ const iPad = () => {
     }
   }
   const access = createControlAccess(() => pad.ask(), now)
-  const control = createRoomControl({ access, now, on: () => pad.on, parts: { light: {
+  const control = createRoomControl({ access, now, on: () => pad.on, parts: { ...(sound && { sound }), light: {
     now: () => ({ ...light }),
     change: set => {
       const change = readLightChange(set)
@@ -67,20 +67,20 @@ describe('a phone and an iPad', () => {
     expect(remote.state.value).toBe('ready')
     expect(remote.room.value?.light.level).toBe(20)
     wire.hears = false
-    remote.change({ level: 25 })
+    remote.change('light', { level: 25 })
     await settled()
     expect(room.light.level).toBe(25)
     expect(remote.room.value?.light.level).toBe(20)
-    expect(remote.changing.value).toEqual({ level: 25 })
+    expect(remote.changing.value).toEqual({ light: { level: 25 } })
     for (const message of wire.held) remote.heard(message)
     expect(remote.room.value?.light.level).toBe(25)
-    expect(remote.changing.value).toBeNull()
+    expect(remote.changing.value).toEqual({})
   })
 
   it('go on in small steps to the last thing that was asked for', async () => {
     const room = iPad()
     const { remote } = await watching(room, 'mom')
-    for (let tap = 0; tap < 5; tap++) remote.change({ level: remote.step(5)! })
+    for (let tap = 0; tap < 5; tap++) remote.change('light', { level: remote.step('light', 5)! })
     await settled()
     expect(room.light.level).toBe(45)
     let before = 20
@@ -90,15 +90,15 @@ describe('a phone and an iPad', () => {
   it('end in one state on both phones when two parents change it at once', async () => {
     const room = iPad()
     const [mom, dad] = [await watching(room, 'mom'), await watching(room, 'dad')]
-    mom.remote.change({ level: 30 })
-    dad.remote.change({ on: false })
+    mom.remote.change('light', { level: 30 })
+    dad.remote.change('light', { on: false })
     await settled()
     expect(room.made).toEqual([{ level: 30 }])
     expect(mom.remote.room.value).toEqual(dad.remote.room.value)
     expect(mom.remote.problem.value).toBeNull()
-    expect(dad.remote.problem.value).toBe('changed')
-    expect(dad.remote.changing.value).toBeNull()
-    dad.remote.change({ on: false })
+    expect(dad.remote.problem.value).toEqual({ part: 'light', why: 'changed' })
+    expect(dad.remote.changing.value).toEqual({})
+    dad.remote.change('light', { on: false })
     await settled()
     expect(mom.remote.room.value?.light.phase).toBe('inactive')
     expect(mom.remote.room.value).toEqual(dad.remote.room.value)
@@ -116,15 +116,15 @@ describe('a phone and an iPad', () => {
     const room = iPad()
     const { remote, wire } = await watching(room, 'mom')
     room.pad.refuses = 'failed'
-    remote.change({ level: 25 })
+    remote.change('light', { level: 25 })
     await settled()
-    expect([remote.problem.value, remote.room.value?.light.level, remote.changing.value]).toEqual(['failed', 20, null])
+    expect([remote.problem.value?.why, remote.room.value?.light.level, remote.changing.value]).toEqual(['failed', 20, {}])
     wire.carries = false
-    remote.change({ level: 25 })
+    remote.change('light', { level: 25 })
     expect(remote.problem.value).toBeNull()
     clock += ANSWER_LIMIT_MS + 1
     remote.look()
-    expect([remote.problem.value, remote.state.value, remote.changing.value]).toEqual(['no-answer', 'waiting', null])
+    expect([remote.problem.value?.why, remote.state.value, remote.changing.value]).toEqual(['no-answer', 'waiting', {}])
     wire.carries = true
     clock += 3_000
     remote.look()
@@ -136,9 +136,9 @@ describe('a phone and an iPad', () => {
     const room = iPad()
     const { remote, wire } = await watching(room, 'mom')
     wire.carries = false
-    remote.change({ level: 25 })
+    remote.change('light', { level: 25 })
     remote.use(true, false)
-    expect([remote.problem.value, remote.state.value]).toEqual(['lost', 'waiting'])
+    expect([remote.problem.value?.why, remote.state.value]).toEqual(['lost', 'waiting'])
     wire.carries = true
     remote.use(true, true)
     await settled()
@@ -166,9 +166,9 @@ describe('a phone and an iPad', () => {
     for (let time = 0; time < 5; time++) { room.light.level!++; room.control.changed() }
     remote.heard({ type: 'control', now: { epoch: 'new', seq: 1, light: { ...room.light, level: 10, rev: 1 } } })
     expect(remote.room.value?.light.level).toBe(10)
-    remote.change({ level: 15 })
+    remote.change('light', { level: 15 })
     await settled()
-    expect(remote.problem.value).toBe('changed')
+    expect(remote.problem.value).toEqual({ part: 'light', why: 'changed' })
   })
 
   it('say so when the iPad’s page is from before this, but not while it isn’t there', async () => {
@@ -189,7 +189,7 @@ describe('a phone and an iPad', () => {
     const remote = createRoomRemote({ say, now })
     remote.use(false, true)
     remote.look()
-    remote.change({ on: false })
+    remote.change('light', { on: false })
     expect(say).not.toHaveBeenCalled()
     expect(remote.state.value).toBe('none')
   })
@@ -314,4 +314,50 @@ it('a phone may choose no colour that would say it is okay to get up', () => {
   expect(colorsFor('night', colors.night, colors)).toEqual(['#ffe6c7', '#ffb347', '#e5484d'])
   expect(colorsFor('night', colors.night, { ...colors, awake: '#FFB040' })).not.toContain('#ffb347')
   for (const state of ['inactive', 'wake', 'awake'] as const) expect(colorsFor(state, colors.wake, colors)).toEqual([])
+})
+
+describe('sound beside the light', () => {
+  const both = async () => {
+    const sound: SoundNow = { playing: null, usual: 'rain', volume: 50, sounds: ['rain', 'fan'], next: null }
+    const room = iPad({ now: () => ({ ...sound }), change: set => {
+      const next = readSoundChange(set)
+      if (!next) return 'value'
+      if (next.play === 'fan') return 'tap'
+      Object.assign(sound, next.play === undefined ? next : { playing: next.play })
+      return null
+    } })
+    return { room, sound, mom: await watching(room, 'mom'), dad: await watching(room, 'dad') }
+  }
+
+  it('is changed on its own: a light changed meanwhile is no reason to refuse', async () => {
+    const { room, sound, mom, dad } = await both()
+    dad.wire.hears = false
+    mom.remote.change('light', { level: 25 })
+    await settled()
+    dad.wire.hears = true
+    dad.remote.change('sound', { play: 'rain' })
+    await settled()
+    expect([room.light.level, sound.playing]).toEqual([25, 'rain'])
+    expect(mom.remote.room.value).toEqual(dad.remote.room.value)
+    expect(dad.remote.problem.value).toBeNull()
+  })
+
+  it('goes there by steps of ten at most, and a refusal leaves the light’s change alone', async () => {
+    const { room, sound, mom } = await both()
+    mom.remote.change('sound', { volume: 75 })
+    await settled()
+    expect(sound.volume).toBe(75)
+    mom.remote.change('sound', { play: 'fan' })
+    mom.remote.change('light', { level: 30 })
+    await settled()
+    expect(room.light.level).toBe(30)
+    expect(mom.remote.problem.value).toEqual({ part: 'sound', why: 'tap' })
+  })
+
+  it('isn’t there for a phone whose iPad can’t yet', async () => {
+    const { remote } = await watching(iPad(), 'mom')
+    expect(remote.room.value?.sound).toBeUndefined()
+    remote.change('sound', { play: null })
+    expect(remote.problem.value).toEqual({ part: 'sound', why: 'not-now' })
+  })
 })

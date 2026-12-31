@@ -17,6 +17,11 @@ export interface RoutineAmbient {
   isPlaying: Readonly<Ref<boolean>>
   // Set while the OS has silenced a sound that needs a tap to restart.
   interruptedSound?: Readonly<Ref<AmbientSoundId | null>>
+  /** What a phone started, or null where it stopped the sound (useAmbient.ts). */
+  fromPhone?: Readonly<Ref<{ readonly sound?: AmbientSoundId | null } | null>>
+  /** As selectSound, for a sound that was to play already. */
+  playAgain?: (id: AmbientSoundId) => Promise<boolean>
+  endPhone?: () => void
 }
 
 // Everything the routine does with sound: auto-start at story time or
@@ -40,8 +45,8 @@ export const useRoutineAudio = (options: {
   const needsAudioUnlock = ref(false)
   let pendingSound: AmbientSoundId | null = null
 
-  const startAmbient = async (id: AmbientSoundId): Promise<void> => {
-    if (!(await ambient.selectSound(id))) {
+  const startAmbient = async (id: AmbientSoundId, again = false): Promise<void> => {
+    if (!(await (again && ambient.playAgain ? ambient.playAgain(id) : ambient.selectSound(id)))) {
       pendingSound = id
       needsAudioUnlock.value = true
     }
@@ -79,7 +84,7 @@ export const useRoutineAudio = (options: {
       const retry = pendingSound
       pendingSound = null
       if (retry && isSleepPhase(currentState.value)) {
-        await startAmbient(retry)
+        await startAmbient(retry, true)
       }
       needsAudioUnlock.value = !unlocked || pendingSound !== null
     })
@@ -97,6 +102,7 @@ export const useRoutineAudio = (options: {
 
     if (state === 'awake' || (state === 'inactive' && previous !== 'awake')) {
       pendingSound = null
+      ambient.endPhone?.()
       // Also a sound an interruption silenced: left alone, a later resume of
       // the audio context would bring it back in the morning.
       if (ambient.isPlaying.value || (ambient.interruptedSound?.value ?? null) !== null) {
@@ -163,8 +169,15 @@ export const useRoutineAudio = (options: {
     // A reload mid-routine: try to resume the bedtime sound and pre-unlock the
     // chime. Without a gesture these usually come back blocked, which raises the
     // unlock badge so one tap restores both.
-    if (isSleepPhase(currentState.value)) {
-      autoStartAmbient()
+    const kept = ambient.fromPhone?.value
+    if (kept?.sound) {
+      void startAmbient(kept.sound, true)
+    } else if (isSleepPhase(currentState.value) && kept?.sound !== null) {
+      if (kept && settings.value.ambientSound) {
+        if (settings.value.ambientAutoStart) void startAmbient(settings.value.ambientSound, true)
+      } else {
+        autoStartAmbient()
+      }
     }
     if (settings.value.chimeEnabled && isArmed.value) {
       primeChime()
@@ -177,5 +190,11 @@ export const useRoutineAudio = (options: {
     }
   })
 
-  return { needsAudioUnlock, startAmbient, primeAudio }
+  /** A phone decided about the sound: no tap brings back what waited for one. `needsTap`: the next one unlocks it. */
+  const phoneDecided = (needsTap: boolean): void => {
+    if (needsTap) needsAudioUnlock.value = true
+    else pendingSound = null
+  }
+
+  return { needsAudioUnlock, startAmbient, primeAudio, phoneDecided }
 }

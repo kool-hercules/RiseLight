@@ -354,3 +354,21 @@ describe('ambient player after an iOS audio interruption', () => {
     expect(listener).not.toHaveBeenCalled()
   })
 })
+
+describe('a sound that comes in slowly', () => {
+  it('rises from silence while the one before goes out, and goes out from where it had got to', async () => {
+    const context = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => context as never })
+    await player.play('white')
+    const before = context.gains.at(-1)!.gain
+    await player.play('pink', 4)
+    const voice = context.gains.at(-1)!.gain
+    expect(voice.setValueAtTime).toHaveBeenLastCalledWith(0.0001, 0)
+    expect(voice.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.6, 4)
+    expect(before.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 4)
+    context.currentTime = 1
+    await player.fadeOutAndStop(4)
+    expect(voice.setValueAtTime.mock.lastCall![0]).toBeCloseTo(0.15)
+    expect(voice.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 5)
+  })
+})

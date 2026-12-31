@@ -81,7 +81,8 @@ export const defaultAmbientContextFactory: AmbientContextFactory = () => {
 // tap. With no Web Audio at all there is nothing to unlock, so they resolve true.
 export interface AmbientPlayer {
   prime: () => Promise<boolean>
-  play: (id: AmbientSoundId) => Promise<boolean>
+  // `fadeSeconds`: come in that slowly, while what played before goes out.
+  play: (id: AmbientSoundId, fadeSeconds?: number) => Promise<boolean>
   stop: () => Promise<void>
   setVolume: (volume: number) => void
   fadeOutAndStop: (seconds: number) => Promise<void>
@@ -249,6 +250,8 @@ interface Voice {
   gain: GainNode
   sources: Array<AudioBufferSourceNode | OscillatorNode>
   baseGain: number
+  // While it still comes in.
+  rises?: { from: number; to: number }
 }
 
 interface FilterConfig {
@@ -523,9 +526,12 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
   const stopVoice = (ctx: AmbientAudioContext, voice: Voice, fadeSeconds: number): void => {
     const now = ctx.currentTime
     const endAt = now + Math.max(0.001, fadeSeconds)
+    // Stopped while it came in, it goes out from where it had got to.
+    const { rises } = voice
+    const risen = rises ? Math.min(1, Math.max(0, (now - rises.from) / (rises.to - rises.from))) : 1
     try {
       voice.gain.gain.cancelScheduledValues(now)
-      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.baseGain), now)
+      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.baseGain * risen), now)
       voice.gain.gain.linearRampToValueAtTime(0.0001, endAt)
     } catch {
       // Ignore scheduling errors — we still stop the sources below.
@@ -549,7 +555,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     return ctx.state === 'running'
   }
 
-  const play = async (id: AmbientSoundId): Promise<boolean> => {
+  const play = async (id: AmbientSoundId, fadeSeconds = 0): Promise<boolean> => {
     const ctx = ensureContext()
     if (!ctx) {
       return true
@@ -588,8 +594,15 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
       voice = buildSynthVoice(ctx, master, id)
     }
 
+    if (fadeSeconds > 0) {
+      const now = ctx.currentTime
+      voice.rises = { from: now, to: now + fadeSeconds }
+      voice.gain.gain.cancelScheduledValues(now)
+      voice.gain.gain.setValueAtTime(0.0001, now)
+      voice.gain.gain.linearRampToValueAtTime(voice.baseGain, now + fadeSeconds)
+    }
     if (current) {
-      stopVoice(ctx, current.voice, 0.04)
+      stopVoice(ctx, current.voice, Math.max(0.04, fadeSeconds))
     }
     current = { id, voice }
     return true
