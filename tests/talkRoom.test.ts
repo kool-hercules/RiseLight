@@ -87,6 +87,8 @@ describe('the connection a phone talks on in LiveKit', () => {
     room.leave()
     fake.getMediaToken.mockRejectedValueOnce(new Error('off'))
     await expect(room.enter(phone, 'maya', 'ipad')).rejects.toThrow('off')
+    // Two imports at the same time can get the real LiveKit from Vitest instead of the stand-in.
+    await vi.dynamicImportSettled()
     await room.enter(phone, 'maya', 'ipad')
     expect(fake.FakeRoom.all).toHaveLength(3)
   })
