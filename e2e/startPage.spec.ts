@@ -327,7 +327,7 @@ test('a phone removed from its family is told so, and shown the way back', async
   await signedOut(page)
   await seed(page, { ...AS_NURSERY, [KEY]: JSON.stringify(PARENT) })
   await page.goto('/monitor/')
-  await expect(page.getByRole('alert').filter({ hasText: 'This phone was signed out' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'This phone was signed out' })).toBeVisible({ timeout: 15_000 })
   await page.getByRole('button', { name: 'None of my phones work' }).click()
   await page.getByRole('button', { name: 'Back' }).click()
   expect(await page.evaluate(key => localStorage.getItem(key), KEY)).not.toBeNull()

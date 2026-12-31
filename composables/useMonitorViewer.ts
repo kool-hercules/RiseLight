@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
-import type { MediaTokenResponse } from '../types/monitor'
+import type { DeviceCredential, MediaTokenResponse } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import type { CaptureReport } from '../utils/nurseryStatus'
@@ -22,7 +22,7 @@ import {
 import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
 import { usePictureWatch } from './usePictureWatch'
-import { readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
+import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
 
@@ -489,6 +489,30 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       void connect()
     }, Math.min(30_000, 1_000 * 2 ** attempt++))
   }
+  // One refusal may be a passing fault, and ending the family's access here for
+  // nothing would leave a parent without sound. So it takes a second one, a
+  // little later, with no other answer in between.
+  let refusedOnce: { deviceId: string; waited: boolean } | null = null
+  /** True if it is final. If not, it is asked again. */
+  const refusedAgain = (credential: DeviceCredential, latest: boolean): boolean => {
+    const { deviceId } = credential
+    if (!latest) {
+      // A newer attempt may be playing: the list finds out, with a second look of its own.
+      void nurseries.refresh(credential).catch(() => undefined)
+      return false
+    }
+    if (refusedOnce?.deviceId === deviceId && refusedOnce.waited) return true
+    const first: { deviceId: string; waited: boolean } = { deviceId, waited: false }
+    refusedOnce = first
+    if (retryTimer) clearTimeout(retryTimer)
+    state.value = 'reconnecting'
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      first.waited = true
+      void connect()
+    }, CONFIRM_REFUSAL_MS)
+    return false
+  }
   // Direct is back as soon as the Wi-Fi is, so don't sit out the wait.
   const handleOnline = (): void => {
     if (!retryTimer || !atHome) return
@@ -660,6 +684,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       const isDirect = (media: MediaTokenResponse): boolean => (nativeAudio ? media.directInApp : media.direct) === true
       const askForToken = async (): Promise<MediaTokenResponse> => {
         const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
+        refusedOnce = null
         if (stale()) return media
         // A server that ignores the choice (rolled back to before nurseries)
         // would hand out the home room: never show that under this one's name.
@@ -688,7 +713,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         track: attachTrack,
         trackGone: detachTrack,
         reconnecting: () => { state.value = 'reconnecting' },
-        reconnected: () => { state.value = 'connected'; attempt = 0; if (!atHome) recheckRoom() },
+        reconnected: () => { state.value = 'connected'; attempt = 0; refusedOnce = null; if (!atHome) recheckRoom() },
         lost: () => { videoAvailable.value = false; soundAvailable.value = false; scheduleRetry() },
         nurserySays: heardCapture,
         // It may be the nursery that left, and what it said with it. One still
@@ -733,6 +758,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         return
       }
       attempt = 0
+      // At home that may never ask for a token, and this is a normal answer too.
+      refusedOnce = null
       state.value = 'connected'
       recheckRoom()
     } catch (cause) {
@@ -741,7 +768,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       // attempt superseded this one; an old credential's refusal does not.
       if (refused && credentials.credential.value?.deviceId === credential.deviceId) {
         next?.leave()
-        accessRemoved()
+        if (refusedAgain(credential, !stale())) accessRemoved()
         return
       }
       if (stale()) {

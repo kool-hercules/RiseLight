@@ -59,8 +59,7 @@ const useAsLight = (): void => {
       <div v-if="firstIPad" class="link-first">
         <ol class="link-steps">
           <li>On the iPad, open RiseLight and choose <b>Put it in a child’s room</b>.</li>
-          <li>In its Settings, open <b>Nurseries</b>, turn on <b>Baby monitor</b> and set up a new nursery.</li>
-          <li>Then open <b>People &amp; invites</b> and tap <b>Invite family</b>.</li>
+          <li>Tap the light, then <b>Set up baby monitor</b>. If that isn’t there, open <b>Nurseries</b> in its Settings.</li>
           <li>Scan the code it shows with this phone.</li>
         </ol>
         <NuxtLink to="/monitor/" class="join-primary">Scan the iPad’s code</NuxtLink>

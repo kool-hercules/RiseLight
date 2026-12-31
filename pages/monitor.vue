@@ -249,6 +249,11 @@ const checkClaimAccess = async (credential: DeviceCredential): Promise<void> => 
  * a family asks first: somebody who watches a room elsewhere would end up with two.
  */
 const ipadCode = ref<'ask' | 'notLinked' | null>(null)
+/** Somebody said this is their first room, also for the next code if this one has run out. */
+const startsFamily = ref(false)
+const codeRanOut = ref(false)
+/** The same code is tried with the same secret, so a request whose answer got lost is found again. */
+let lastTry: { invite: string; secret: string } | null = null
 const inApp = Capacitor.isNativePlatform()
 /** A first iPad that still has the name it gave itself. Nothing connects before this is answered, so no warning is behind it. */
 const naming = ref<NurseryChoice | null>(null)
@@ -530,6 +535,9 @@ const useCode = async (payload: string): Promise<void> => {
   pairingError.value = null
   const { invite, claim } = code
   // A bare secret doesn't say which it is, and has only ever been typed to link a phone.
+  codeRanOut.value = false
+  // Said already, for the code before this one.
+  if (invite && startsFamily.value) return pair(invite)
   ipadCode.value = !invite ? 'notLinked' : claim && claim !== invite ? 'ask' : null
   // It says which nursery it is from: ask before linking, by name.
   if (!invite || code.name || ipadCode.value) {
@@ -547,7 +555,8 @@ const pair = async (invite: string): Promise<void> => {
   const attempt = pairingAttempt
   pairing.value = true
   pairingError.value = null
-  const secret = randomSecret()
+  const secret = lastTry?.invite === invite ? lastTry.secret : randomSecret()
+  lastTry = { invite, secret }
   try {
     // Another tab may have linked this phone since: find out before the invitation is spent.
     const taken = await useMonitorCredential().recheck()
@@ -594,7 +603,17 @@ const pair = async (invite: string): Promise<void> => {
     })
     pairingPoll.start()
   } catch (cause) {
-    if (attempt === pairingAttempt) handlePairingError(cause)
+    if (attempt !== pairingAttempt) return
+    const first = startsFamily.value
+    if (cause instanceof MonitorApiError && cause.status === 410) {
+      startOver()
+      startsFamily.value = first
+      codeRanOut.value = true
+      return
+    }
+    handlePairingError(cause)
+    // Back to the question, with what went wrong beside it.
+    if (first && linkInvite.value) ipadCode.value = 'ask'
   }
 }
 
@@ -609,11 +628,18 @@ const startOver = (): void => {
   linkInvite.value = null
   invitedBy.value = null
   ipadCode.value = null
+  startsFamily.value = codeRanOut.value = false
+}
+/** No, this is our first room. */
+const startFamily = async (invite: string): Promise<void> => {
+  startsFamily.value = true
+  linkInvite.value = invite
+  await pair(invite)
 }
 
 /** From the card for a phone that isn't linked. The code in hand can start the new family. */
 const goOn = async (next: string): Promise<void> => {
-  if (next === '/link/#first' && linkInvite.value) await pair(linkInvite.value)
+  if (next === '/link/#first' && linkInvite.value) await startFamily(linkInvite.value)
   else await navigateTo(next)
 }
 
@@ -791,8 +817,19 @@ onBeforeUnmount(() => {
           <h1 class="join-title">Do you already watch a room with RiseLight?</h1>
           <p class="join-text">{{ inApp ? 'In a browser on this phone, or on another phone.' : 'In this phone’s RiseLight app, in another browser, or on another phone.' }}</p>
           <button class="join-primary" @click="ipadCode = 'notLinked'">Yes, I already use it</button>
-          <button class="join-primary join-primary--other" @click="pair(linkInvite)">No, this is our first room</button>
+          <button class="join-primary join-primary--other" @click="startFamily(linkInvite)">No, this is our first room</button>
           <p class="join-text mt-3 mb-0">Choosing No starts a new family. Phones that watch your other rooms won’t see it.</p>
+          <p v-if="pairingError" class="join-error" role="alert">{{ pairingError }}</p>
+        </div>
+
+        <div v-else-if="codeRanOut" data-testid="code-ran-out">
+          <h1 class="join-title">That code ran out</h1>
+          <p class="join-text">The iPad is showing a new one. If its screen went back to the light, tap <b>Set up baby monitor</b> again. In an older version, make a new code there.</p>
+          <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
+          <button v-if="!scanning" class="join-primary" @click="startScan">Scan the new code</button>
+          <button v-else class="join-secondary" @click="stopScan">Stop scanning</button>
+          <button v-if="!scanning" class="join-secondary" @click="startOver">Not now</button>
+          <p v-if="pairingError" class="join-error" role="alert">{{ pairingError }}</p>
         </div>
 
         <template v-else>
