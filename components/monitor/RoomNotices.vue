@@ -1,24 +1,41 @@
 <script setup lang="ts">
+import { nextTick, onUpdated, ref } from 'vue'
 import type { Staleness } from '../../utils/nurseryStatus'
-import { NOTICE_CHOICES, noticeLine, type RoomToTellOf } from '../../utils/roomNotice/noticeSetting'
+import { NOTICE_CHOICES, noticeLine, type PhoneToTell, type RoomToTellOf } from '../../utils/roomNotice/noticeSetting'
 import type { NoticeChoice } from '../../utils/roomNotice/noticeSign'
 
 // Which rooms this phone wants alerts from while no phone watches them. The inside
 // of a WatchSheet. Only shows and asks: whoever uses it saves the choice.
-defineProps<{
+const props = defineProps<{
   rooms: readonly RoomToTellOf[]
-  /** Whether this phone shows RiseLight's notifications. */
-  allowed: boolean
+  /** Whether alerts get to this phone. */
+  phone: PhoneToTell
   /** What is known of the iPads may be over. */
   stale?: Staleness
 }>()
+/** `allow`: iOS asks only once. After a no, this has to lead to the Settings app instead. */
 const emit = defineEmits<{ choose: [roomId: string, choice: NoticeChoice]; allow: [] }>()
+
+// A tapped button is on at once, for the browser and VoiceOver, whatever becomes
+// of the choice. Vue only sets it again when the choice itself changes.
+const list = ref<HTMLElement | null>(null)
+const showChosen = (): void => {
+  for (const input of list.value?.querySelectorAll('input') ?? []) {
+    input.checked = props.rooms.some(room => input.name === `notices-${room.id}` && input.value === room.choice)
+  }
+}
+onUpdated(showChosen)
+const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
+  // Not `disabled` while saving: that would take the focus away.
+  if (room.save !== 'saving') emit('choose', room.id, choice)
+  void nextTick(showChosen)
+}
 </script>
 
 <template>
-  <div class="room-notices" data-testid="room-notices">
+  <div ref="list" class="room-notices" data-testid="room-notices">
     <p>Get an alert when there’s sound or motion in a room and no phone is watching it.</p>
-    <div v-if="!allowed" class="room-notices__blocked" role="alert">
+    <div v-if="phone === 'blocked'" class="room-notices__blocked" role="alert">
       <p>This phone doesn’t show RiseLight’s notifications yet.</p>
       <button @click="emit('allow')">Allow notifications</button>
     </div>
@@ -26,11 +43,11 @@ const emit = defineEmits<{ choose: [roomId: string, choice: NoticeChoice]; allow
       <legend>{{ room.displayName }}</legend>
       <div class="room-notices__choices">
         <label v-for="{ value, label } in NOTICE_CHOICES" :key="value" :class="{ 'is-chosen': room.choice === value }">
-          <input type="radio" :name="`notices-${room.id}`" :value="value" :checked="room.choice === value" :disabled="room.save === 'saving'" @change="emit('choose', room.id, value)">
+          <input type="radio" :name="`notices-${room.id}`" :value="value" :checked="room.choice === value" :aria-disabled="room.save === 'saving'" @change="choose(room, value)">
           {{ label }}
         </label>
       </div>
-      <p v-for="line in [noticeLine(room, allowed, stale)]" :key="room.id" role="status" :class="`room-notices__line room-notices__line--${line?.tone ?? 'plain'}`">{{ line?.text }}</p>
+      <p v-for="line in [noticeLine(room, phone, stale)]" :key="room.id" role="status" :class="`room-notices__line room-notices__line--${line?.tone ?? 'plain'}`">{{ line?.text }}</p>
     </fieldset>
     <p><strong>No alert doesn’t mean all is well.</strong> This is a help, not a safety device. It can miss things.</p>
     <p class="room-notices__more">Sleep or another Focus can hide alerts. Motion needs some light in the room. While alerts are on, the iPad shows a sign.</p>
