@@ -56,5 +56,5 @@ const { alertsNobody } = useLostSoundRing()
 .watch-notices__line { @apply bg-white/10 text-white/85; }
 @media (orientation: landscape) and (max-height: 500px) { .watch-notices { @apply px-0; } .watch-notices > p { flex-basis: 8rem; } }
 /* The smallest phones, and all but the largest on their side: larger letters grow only as far as every line stays in sight. */
-@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .watch-notices > p { @apply py-1; font-size: min(.75rem, 14px); line-height: 1.25; } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 380px) { .watch-notices > p { @apply py-1; font-size: min(.75rem, 14px); line-height: 1.25; } }
 </style>

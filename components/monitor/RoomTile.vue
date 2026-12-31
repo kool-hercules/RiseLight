@@ -241,5 +241,5 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 }
 /* As in WatchNotices.vue, and on every phone two of these have to fit. */
 @media (max-width: 500px) { .room-tile__alert { font-size: min(1rem, 18px); } }
-@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .room-tile__alert { @apply gap-2 px-2; font-size: min(1rem, 15px); } .room-tile__stop { @apply px-3; font-size: min(.875rem, 14px); } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 380px) { .room-tile__alert { @apply gap-2 px-2; font-size: min(1rem, 15px); } .room-tile__stop { @apply px-3; font-size: min(.875rem, 14px); } }
 </style>

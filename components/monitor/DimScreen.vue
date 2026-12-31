@@ -52,5 +52,5 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
 .dim__back:focus { outline: none; }
 .dim__back:focus-visible { outline: 1px solid #3b404b; }
 /* As in WatchNotices.vue. */
-@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .dim__warning { @apply py-1; font-size: min(.875rem, 14px); } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 380px) { .dim__warning { @apply py-1; font-size: min(.875rem, 14px); } }
 </style>
