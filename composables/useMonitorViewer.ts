@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { NURSERY_NOT_FOUND, type MonitorConnectionState } from '../types/monitor'
-import type { MediaTokenResponse } from '../types/monitor'
+import type { DeviceCredential, MediaTokenResponse } from '../types/monitor'
 import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitorApi'
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import type { CaptureReport } from '../utils/nurseryStatus'
@@ -24,7 +24,7 @@ import {
 import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
 import { usePictureWatch } from './usePictureWatch'
-import { readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
+import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
 const ACCESS_REMOVED = 'This device no longer has access to the monitor'
 
@@ -125,6 +125,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // Set by a switch: the next native start begins unmuted. Unmuting before that
   // start would let the old room be heard for a moment.
   let nativeUnmute = false
+  // Set by readmit: native has refused this device before, too.
+  let nativeReadmit = false
   // Bumped by every native start and stop, so a start still waiting on the
   // Background sound call never lands after a stop (leaving, unmount).
   let nativeAttempt = 0
@@ -415,6 +417,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const applyNativeStatus = (status: NativeMonitorAudioStatus): void => {
     // Rooms next to each other are all reported to every listener.
     if (fixed ? status.nurseryId !== fixed.id : status.alongside) return
+    // About the link before this one: what native remembers of it says nothing about the new one.
+    if (status.accessRemoved && status.refusedDeviceId !== undefined &&
+      status.refusedDeviceId !== credentials.credential.value?.deviceId) return
     nativeStatus.value = status
     // Of two rooms, the page alone decides which is heard: a report from before
     // the last tap must not undo it.
@@ -466,9 +471,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         nurseryId: chosen,
         nurseryName: alertName.value ?? undefined,
         muted: fixed ? muted.value : nativeUnmute ? false : undefined,
+        ...(nativeReadmit ? { readmitted: true } : {}),
         ...(fixed ? { alongside: true } : {})
       }))
-      if (current === nativeAttempt) nativeUnmute = false
+      if (current === nativeAttempt) nativeUnmute = nativeReadmit = false
     } catch (cause) {
       // A session for the room before a switch may still be playing: silence
       // it rather than leave the wrong room's sound under this one's name.
@@ -543,6 +549,30 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       retryTimer = null
       void connect()
     }, Math.min(30_000, 1_000 * 2 ** attempt++))
+  }
+  // One refusal may be a passing fault, and ending the family's access here for
+  // nothing would leave a parent without sound. So it takes a second one, a
+  // little later, with no other answer in between.
+  let refusedOnce: { deviceId: string; waited: boolean } | null = null
+  /** True if it is final. If not, it is asked again. */
+  const refusedAgain = (credential: DeviceCredential, latest: boolean): boolean => {
+    const { deviceId } = credential
+    if (!latest) {
+      // A newer attempt may be playing: the list finds out, with a second look of its own.
+      void nurseries.refresh(credential).catch(() => undefined)
+      return false
+    }
+    if (refusedOnce?.deviceId === deviceId && refusedOnce.waited) return true
+    const first: { deviceId: string; waited: boolean } = { deviceId, waited: false }
+    refusedOnce = first
+    if (retryTimer) clearTimeout(retryTimer)
+    state.value = 'reconnecting'
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      first.waited = true
+      void connect()
+    }, CONFIRM_REFUSAL_MS)
+    return false
   }
   // Direct is back as soon as the Wi-Fi is, so don't sit out the wait.
   const handleOnline = (): void => {
@@ -635,6 +665,19 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     await connect()
   }
 
+  /** The server lets this phone in after all: open the rooms, with nothing remembered of the refusal. */
+  const readmit = async (): Promise<void> => {
+    const deviceId = credentials.credential.value?.deviceId
+    if (!deviceId) return
+    refusedDeviceIds.delete(deviceId)
+    refusedOnce = null
+    nativeReadmit = true
+    nativeStarted = false
+    nativeStatus.value = null
+    attempt = 0
+    await connect()
+  }
+
   // Forget this family so the device can pair with another. Refused device IDs
   // stay refused: a new pairing issues a new device ID.
   const leave = async (): Promise<void> => {
@@ -667,7 +710,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeError.value = null
     nativeStarted = false
     attempt = 0
-    nativeUnmute = false
+    nativeUnmute = nativeReadmit = false
     target.value = null
     nurseryCount.value = 1
     nurseryUnavailable.value = false
@@ -706,6 +749,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       const isDirect = (media: MediaTokenResponse): boolean => (nativeAudio ? media.directInApp : media.direct) === true
       const askForToken = async (): Promise<MediaTokenResponse> => {
         const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
+        refusedOnce = null
         if (stale()) return media
         // A server that ignores the choice (rolled back to before nurseries)
         // would hand out the home room: never show that under this one's name.
@@ -734,7 +778,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         track: attachTrack,
         trackGone: detachTrack,
         reconnecting: () => { state.value = 'reconnecting' },
-        reconnected: () => { state.value = 'connected'; attempt = 0; if (!atHome) recheckRoom() },
+        reconnected: () => { state.value = 'connected'; attempt = 0; refusedOnce = null; if (!atHome) recheckRoom() },
         lost: () => { videoAvailable.value = false; soundAvailable.value = false; scheduleRetry() },
         nurserySays: heardCapture,
         // It may be the nursery that left, and what it said with it. One still
@@ -779,6 +823,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         return
       }
       attempt = 0
+      // At home that may never ask for a token, and this is a normal answer too.
+      refusedOnce = null
       state.value = 'connected'
       recheckRoom()
     } catch (cause) {
@@ -787,7 +833,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       // attempt superseded this one; an old credential's refusal does not.
       if (refused && credentials.credential.value?.deviceId === credential.deviceId) {
         next?.leave()
-        accessRemoved()
+        if (refusedAgain(credential, !stale())) accessRemoved()
         return
       }
       if (stale()) {
@@ -966,6 +1012,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeError: readonly(nativeError),
     /** Native audio exists but is not playing (it stopped, or failed to start). */
     nativeAudioStopped: computed(() => nativeAudio && state.value !== 'error' && nativeStatus.value?.state === 'stopped'),
+    readmit,
     loadCredential: credentials.load,
     saveCredential: credentials.save,
     connect,

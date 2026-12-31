@@ -32,6 +32,8 @@ export interface NativeMonitorAudioStatus {
   notifications?: 'allowed' | 'unanswered' | 'off'
   /** The server refused this device (401/403); the plugin stopped for good. */
   accessRemoved: boolean
+  /** Which device that was: after linking again it may be the one before. Absent from older builds. */
+  refusedDeviceId?: string
   /** `nurseryId` was removed from the family; the plugin stopped, without an alarm. */
   nurseryRemoved?: boolean
   /**
@@ -87,8 +89,11 @@ export interface MonitorAudioPlugin {
    * `alongside` (needs `nurseryId`): adds the room to the others started this
    * way, each with a connection, alarm and status of its own. Without it, the
    * room is the only one from here on.
+   *
+   * `readmitted`: the server has let this device in again since it was refused,
+   * so the app may ask again too.
    */
-  start(options: { apiBase: string; deviceId: string; secret: string; nurseryId?: string; nurseryName?: string; muted?: boolean; alongside?: boolean }): Promise<NativeMonitorAudioStatus>
+  start(options: { apiBase: string; deviceId: string; secret: string; nurseryId?: string; nurseryName?: string; muted?: boolean; alongside?: boolean; readmitted?: boolean }): Promise<NativeMonitorAudioStatus>
   /** Renames the room in alerts, if `nurseryId` is the one playing. null goes back to the unnamed wording. */
   setNurseryName(options: { nurseryId: string; name: string | null }): Promise<void>
   /** Everything, or just one room that was started alongside. */

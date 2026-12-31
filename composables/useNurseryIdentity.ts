@@ -81,7 +81,7 @@ const nameItself = async (credential: DeviceCredential): Promise<void> => {
 
 // The phone confirmed while no page here was looking (a reload in between), so
 // the server has this device in another family than what is stored. With the
-// join on screen, JoinFamily.vue does this and says so.
+// join on screen, useNurserySetUp.ts does this and says so.
 let joinOnScreen = false
 let following = false
 const setJoinOnScreen = (value: boolean): void => { joinOnScreen = value }
@@ -100,6 +100,12 @@ const follow = async (credential: DeviceCredential): Promise<void> => {
   } finally {
     following = false
   }
+}
+
+/** Whether a phone confirmed a join that no page here has heard of. */
+const catchUp = async (): Promise<void> => {
+  const credential = own()
+  if (credential) await follow(credential)
 }
 
 /** The server said what this nursery is called. `moved`: this device has just joined a room that has its name already. */
@@ -129,9 +135,9 @@ const announced = (news: NurseryNews): void => {
   }, IDENTIFY_MS)
 }
 
-// "Yes, reconnect it" needs a nursery of its own to show a code. Until it has
-// joined the family, or somebody says it is a new one after all, it is not set
-// up, and the same one is used for the next try.
+// A device needs a nursery of its own to show a code. Until it has joined a
+// family, or a phone has started one with it, it is not set up, and the same
+// one is used for the next try.
 const UNFINISHED_KEY = 'riselight-nursery-unfinished-v1'
 const unfinishedDevice = ref<string | null>(null)
 let unfinishedRead = false
@@ -143,14 +149,24 @@ const unfinished = computed(() => {
   const credential = own()
   return credential !== null && credential.deviceId === unfinishedDevice.value
 })
+/**
+ * Said before that identity is saved: from the moment it is, a page that is
+ * closed or reloaded must not take it for a nursery. Returns how to take it back.
+ */
+const beginUnfinished = (deviceId: string): (() => void) => {
+  const before = safeGetItem(getBrowserStorage(), UNFINISHED_KEY)
+  markUnfinished(deviceId)
+  return () => markUnfinished(before)
+}
 /** Another tab may have finished it, or started it, since this one looked. */
 const recheckUnfinished = (): void => {
   unfinishedRead = true
   unfinishedDevice.value = safeGetItem(getBrowserStorage(), UNFINISHED_KEY)
 }
-const setUnfinished = (value: boolean): void => {
+const setUnfinished = (value: boolean): void => markUnfinished(value ? own()?.deviceId ?? null : null)
+const markUnfinished = (deviceId: string | null): void => {
   unfinishedRead = true
-  unfinishedDevice.value = value ? own()?.deviceId ?? null : null
+  unfinishedDevice.value = deviceId
   if (unfinishedDevice.value) safeSetItem(getBrowserStorage(), UNFINISHED_KEY, unfinishedDevice.value)
   else safeRemoveItem(getBrowserStorage(), UNFINISHED_KEY)
 }
@@ -163,4 +179,4 @@ const refresh = async (): Promise<void> => {
   if (nursery) heard(nursery)
 }
 
-export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, recheckUnfinished, setJoinOnScreen })
+export const useNurseryIdentity = () => ({ name, identifying: readonly(identifying), rename, heard, announced, refresh, unfinished, setUnfinished, beginUnfinished, recheckUnfinished, setJoinOnScreen, catchUp })

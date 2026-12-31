@@ -38,7 +38,7 @@ native apps are an additional target that reuses 100% of it.
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
   web view is frozen in the background, reconnects with backoff to 30s, stops
-  for good on 401/403 ("access removed", with a notification so a locked phone
+  for good once 401/403 comes twice in a row, 5 seconds apart ("access removed", with a notification so a locked phone
   doesn't stop silently), and recovers after calls, Siri and headphone
   changes. If WebRTC's playout engine stops, the app rejoins to restart it,
   backing off 10s, 20s, 40s ... up to 5 minutes until the engine stays up for
@@ -286,7 +286,8 @@ and the website when it isn't. The pieces:
   updated, so the site must be deployed before the TestFlight build goes out.
 - `plugins/joinLinks.client.ts` hands the link to the join screen in memory
   (`@capacitor/app`). On a device already in a family it only shows a notice, so
-  the nursery's camera or a live view keeps running. Sharing uses `@capacitor/share`.
+  the nursery's camera or a live view keeps running, unless the server says twice
+  that a phone's access has ended: then the invitation links it again. Sharing uses `@capacitor/share`.
 
 Builds from before this keep working; for them a link opens in Safari, which
 joins as a separate web device. Someone on an old build should update first.

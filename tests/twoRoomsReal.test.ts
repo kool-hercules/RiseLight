@@ -118,6 +118,7 @@ class BlockedContext {
 
 import MonitorPage from '../pages/monitor.vue'
 import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
+import type { DeviceCredential } from '../types/monitor'
 import { NURSERY_CHOICE_STORAGE_KEY, useNurseries } from '../composables/useNurseries'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { MonitorApiError } from '../utils/monitorApi'
@@ -459,6 +460,9 @@ describe('two rooms with real viewers', () => {
     api.token.mockRejectedValue(new MonitorApiError(401, 'no'))
     roomOf('leo').emit('disconnected', 5)
     await pass(1_500)
+    // Once may be a passing fault.
+    expect(page.findAll('.room-tile')).toHaveLength(2)
+    await pass(5_000)
     expect(page.find('.room-tile').exists()).toBe(false)
     expect(rooms()).toHaveLength(0)
     expect(page.text()).toContain('This phone was signed out')
@@ -501,6 +505,18 @@ describe('two rooms with real viewers', () => {
       expect(api.list.mock.calls.length).toBe(asked)
       await pass(125_000)
       expect(rooms()).toEqual(watched)
+      expect(page.findAll('.room-tile')).toHaveLength(2)
+      expect(page.text()).not.toContain(lost)
+    })
+
+    it('counts from the start again after an answer in between', async () => {
+      const page = await openTwo()
+      api.list.mockRejectedValueOnce(no())
+      await pass(60_500)
+      // Somebody's own tap, answered before the second look, which is refused then.
+      await useNurseries().refreshNow(phone as DeviceCredential)
+      api.list.mockRejectedValueOnce(no())
+      await pass(59_000)
       expect(page.findAll('.room-tile')).toHaveLength(2)
       expect(page.text()).not.toContain(lost)
     })
@@ -1532,7 +1548,7 @@ describe('two rooms with real viewers', () => {
     it.each(views)('is not asked again after a clear refusal, with %s', async (_, both) => {
       answers = (_room, n) => n === 1 ? 'never' : 'refused'
       const page = await start(both)
-      await pass(20 * SECOND)
+      await pass(30 * SECOND)
       expect(page.text()).toContain('Signed out')
       const asked = asks.length
       await pass(3_600 * SECOND)

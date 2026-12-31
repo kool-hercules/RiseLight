@@ -278,7 +278,7 @@ export const scannerProblem = (cause: unknown): string =>
  */
 export const asksAgain = (): string | null => {
   if (Capacitor.isNativePlatform()) return null
-  const remedy = 'For overnight use, open RiseLight in Safari and set Camera and Microphone to Allow in its Website Settings, or use the RiseLight iPad app. If this iPad is already set up here, choose “Yes, reconnect it” there, or it starts a separate family your phones can’t see.'
+  const remedy = 'For overnight use, open RiseLight in Safari and set Camera and Microphone to Allow in its Website Settings, or use the RiseLight iPad app. If this iPad is already set up here, tap Set up baby monitor there, scan its code with the phone you watch on, and choose this room.'
   if (isOtherBrowserOnIOS()) return `Not for overnight use: this browser can ask for the camera again each time a parent starts watching, and they see nothing until somebody here taps Allow. ${remedy}`
   if (isStandalone() && isAppleTouch()) return `Not for overnight use: from the Home Screen, the iPad can ask for the camera again each time a parent starts watching, and they see nothing until somebody here taps Allow. ${remedy}`
   return null

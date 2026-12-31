@@ -13,7 +13,7 @@ import type {
   Nursery,
   NurseryClaimDecision,
   NurseryClaimInvite,
-  NurseryClaimResume,
+  NurseryClaimAsked, NurseryClaimResume,
   NurseryClaimState,
   NurseryClaimStatus,
   NurseryList,
@@ -279,7 +279,7 @@ export const redeemNurseryClaim = (
   claim: string,
   as: { displayName: string } | { replaceNurseryId: string },
   credential: DeviceCredential
-): Promise<{ requestId: string; fingerprint: string; status: 'pending' }> => request(
+): Promise<NurseryClaimAsked> => request(
   '/nursery-claims/redeem', { method: 'POST', body: JSON.stringify({ claim, ...as }) }, credential)
 
 export const getNurseryClaimStatus = (id: string, credential: DeviceCredential): Promise<NurseryClaimStatus> =>

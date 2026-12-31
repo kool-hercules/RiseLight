@@ -124,7 +124,7 @@ export const useMonitorFamily = () => {
   }
   const canManage = computed(() => ['monitor', 'owner'].includes(credentials.credential.value?.role ?? ''))
 
-  /** Sets this device up as a new nursery, in a family of its own. It names itself. False if it was set up already. */
+  /** Gives this device an identity, as a nursery in a family of its own that isn't set up yet. It names itself. False if it had one already. */
   const initialize = async (displayName = suggestNurseryName()): Promise<boolean> => {
     if (credentials.credential.value) return false
     busy.value = true
@@ -136,7 +136,13 @@ export const useMonitorFamily = () => {
         throw new AlreadyInFamilyError()
       }
       const response = await bootstrapMonitor(displayName)
-      await credentials.save(response.credential)
+      const undo = useNurseryIdentity().beginUnfinished(response.credential.deviceId)
+      try {
+        await credentials.save(response.credential)
+      } catch (cause) {
+        undo()
+        throw cause
+      }
       if (response.monitor) useNurseryIdentity().heard(response.monitor)
       return true
     } catch (cause) {
@@ -147,13 +153,14 @@ export const useMonitorFamily = () => {
     }
   }
 
-  const refresh = async (): Promise<void> => {
+  /** True if the list is the server's from just now. */
+  const refresh = async (): Promise<boolean> => {
     const credential = credentials.credential.value
-    if (!credential || !canManage.value) return
+    if (!credential || !canManage.value) return false
     const generation = familyGeneration
     try {
       const response = await getFamilyDevices(credential)
-      if (generation !== familyGeneration) return
+      if (generation !== familyGeneration) return false
       devices.value = response.devices
       loaded.value = true
       pending.value = response.pending
@@ -163,9 +170,11 @@ export const useMonitorFamily = () => {
       if (createdAt !== null && response.pending.some(request => isInPersonRequest(request) && Date.parse(request.createdAt) >= createdAt)) {
         clearInvite()
       }
+      return true
     } catch (cause) {
-      if (generation !== familyGeneration) return
+      if (generation !== familyGeneration) return false
       error.value = cause instanceof Error ? cause.message : 'Could not load family access'
+      return false
     }
   }
 

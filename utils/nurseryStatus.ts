@@ -111,7 +111,7 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   const { viewerCount } = input
   // Asleep, it comes when called, which is all that being connected promises.
   const connection = input.connection === 'asleep' ? 'connected' : input.connection
-  if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then open Settings > Nurseries.')
+  if (!input.setUp) return attention('Not set up', 'Nobody can watch. Tap, then tap Set up baby monitor.')
   if (connection === 'offline' && !input.direct) return attention('No internet', 'Nobody can watch until it is back.')
   if (input.asking) return attention('Tap Allow', 'The camera or microphone is waiting for an answer on this screen.')
   const soundOnly = viewerCount > 0 && (connection === 'connected' || input.directSound) ? 'Parents have sound, but no picture. ' : ''

@@ -934,7 +934,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     }
   }
 
-  // Joining another family (JoinFamily.vue) keeps this device's ID but gives
+  // Joining another family (useNurserySetUp.ts) keeps this device's ID but gives
   // it another room. Move there now rather than trusting the server to close
   // the old one, or parents would pick a room its camera never entered.
   watch(() => {

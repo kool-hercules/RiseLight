@@ -91,6 +91,7 @@ test.describe('leaving the family', () => {
       contentType: 'application/json',
       body: JSON.stringify({ error: 'Device access was revoked' })
     }))
+    await context.route('**/nurseries', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
     await page.goto('/manifest.webmanifest')
     await page.evaluate(async ({ key, value }) => {
       localStorage.setItem(key, JSON.stringify(value))
@@ -103,7 +104,7 @@ test.describe('leaving the family', () => {
 
     await page.goto('/monitor/')
     await page.getByRole('button', { name: 'Link this phone again' }).click()
-    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible({ timeout: 15_000 })
 
     expect(await page.evaluate(key => localStorage.getItem(key), CREDENTIAL_KEY)).toBeNull()
     await expect.poll(() => cachedPaths(page)).toEqual(['riselight-v4 /icon.svg'])

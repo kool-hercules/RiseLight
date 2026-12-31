@@ -140,6 +140,227 @@ describe('settings store persistence', () => {
   })
 })
 
+describe('storage that stops taking changes', () => {
+  it.each([
+    ['is gone', () => vi.spyOn(window, 'localStorage', 'get').mockReturnValue(null as never)],
+    ['refuses to write', () => vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: () => null, setItem: () => { throw new Error('full') }, removeItem: () => undefined
+    } as never)]
+  ])('warns, and saves once it can again, when it %s', async (_what, block) => {
+    const store = await freshStore()
+    store.updateToggle('monitorEnabled', false)
+    await settle()
+    const blocked = block()
+    store.updateToggle('monitorEnabled', true)
+    await settle()
+    expect(store.saveFailed.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(store.saveFailed.value).toBe(true)
+    blocked.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.saveFailed.value).toBe(false)
+    expect(stored().settings.monitorEnabled).toBe(true)
+    expect((await freshStore()).settings.value.monitorEnabled).toBe(true)
+  })
+})
+
+describe('another tab that saves while this one can’t', () => {
+  const failing = async () => {
+    const store = await freshStore()
+    store.updateBrightness('night', 10)
+    await settle()
+    const real = window.localStorage
+    const full = vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => real.getItem(key), setItem: () => { throw new Error('full') }, removeItem: () => undefined
+    } as never)
+    store.updateToggle('monitorEnabled', true)
+    await settle()
+    expect(store.saveFailed.value).toBe(true)
+    return { store, full, real }
+  }
+
+  it('keeps what that tab saved, with what was changed here on top', async () => {
+    const { store, full, real } = await failing()
+    const theirs = stored()
+    theirs.settings.brightness.night = 55
+    theirs.settings.schedule[3].okayTime = '06:15'
+    // It saves twice, and this one still can't in between.
+    real.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ ...theirs, settings: { ...theirs.settings, brightness: { ...theirs.settings.brightness, night: 33 } } }))
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.settings.value.brightness.night).toBe(33)
+    real.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(theirs))
+    full.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.saveFailed.value).toBe(false)
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 55 } })
+    expect(stored().settings.schedule[3].okayTime).toBe('06:15')
+    expect(store.settings.value.brightness.night).toBe(55)
+  })
+
+  it('loses to the last choice made here, also one that is back to what it was', async () => {
+    const { store, full, real } = await failing()
+    full.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    const theirs = stored()
+    const again = vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: (key: string) => real.getItem(key), setItem: () => { throw new Error('full') }, removeItem: () => undefined
+    } as never)
+    store.updateToggle('monitorEnabled', false)
+    await settle()
+    store.updateToggle('monitorEnabled', true)
+    await settle()
+    theirs.settings.monitorEnabled = false
+    theirs.settings.brightness.night = 55
+    real.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(theirs))
+    // Still failing with theirs taken in, and then not.
+    await vi.advanceTimersByTimeAsync(6_000)
+    again.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 55 } })
+  })
+
+  it('never writes over a newer version’s, unless somebody resets on purpose', async () => {
+    const { store, full, real } = await failing()
+    const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { other: true } })
+    real.setItem(SETTINGS_STORAGE_KEY, newer)
+    full.mockRestore()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(real.getItem(SETTINGS_STORAGE_KEY)).toBe(newer)
+    expect(store.newerSettingsStored.value).toBe(true)
+    store.resetSettings()
+    await settle()
+    expect(stored().version).toBe(SETTINGS_SCHEMA_VERSION)
+  })
+})
+
+describe('another tab that saves too', () => {
+  /** What it saves, on top of what is stored. This page hears of it, or not (yet). */
+  const theirs = (change: (settings: ReturnType<typeof createDefaultSettings>) => void, heard = false) => {
+    const all = stored()
+    change(all.settings)
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(all))
+    if (heard) window.dispatchEvent(new StorageEvent('storage', { key: SETTINGS_STORAGE_KEY }))
+  }
+  const opened = async (monitorEnabled: boolean) => {
+    const settings = { ...createDefaultSettings(), monitorEnabled }
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, settings }))
+    const store = await freshStore()
+    await settle()
+    return store
+  }
+
+  it.each([false, true])('keeps what it saved: a change here writes only itself (heard of it: %s)', async heard => {
+    const store = await opened(false)
+    theirs(settings => { settings.monitorEnabled = true; settings.brightness.wake = 41; settings.schedule[3].okayTime = '06:15' }, heard)
+    store.updateBrightness('night', 7)
+    await settle()
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 7, wake: 41 } })
+    expect(stored().settings.schedule[3].okayTime).toBe('06:15')
+    // And the next one too, now that this page has saved itself.
+    store.updateColor('wake', '#abcdef')
+    await settle()
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, colors: { wake: '#abcdef' }, brightness: { night: 7, wake: 41 } })
+  })
+
+  it('is heard of at once, and what it saved is not saved again', async () => {
+    const store = await opened(false)
+    theirs(settings => { settings.brightness.wake = 41 }, true)
+    expect(store.settings.value.brightness.wake).toBe(41)
+    const setItem = vi.spyOn(window.localStorage, 'setItem')
+    await settle()
+    expect(setItem).not.toHaveBeenCalled()
+  })
+
+  it('loses to a change made here that is not saved yet', async () => {
+    const store = await opened(false)
+    store.updateBrightness('night', 7)
+    theirs(settings => { settings.brightness.night = 55; settings.brightness.wake = 41 }, true)
+    expect(store.settings.value.brightness).toMatchObject({ night: 7, wake: 41 })
+    await settle()
+    expect(stored().settings.brightness).toMatchObject({ night: 7, wake: 41 })
+  })
+
+  it('never switches this page’s monitor, and has its own choice kept in storage', async () => {
+    const running = await opened(true)
+    theirs(settings => { settings.monitorEnabled = false }, true)
+    expect(running.settings.value.monitorEnabled).toBe(true)
+    running.updateBrightness('night', 7)
+    await settle()
+    expect(running.settings.value.monitorEnabled).toBe(true)
+    expect(stored().settings.monitorEnabled).toBe(false)
+    running.switchMonitor(true)
+    expect(stored().settings.monitorEnabled).toBe(true)
+
+    const old = await opened(false)
+    theirs(settings => { settings.monitorEnabled = true }, true)
+    expect(old.settings.value.monitorEnabled).toBe(false)
+    // Off, chosen here on purpose, counts.
+    old.switchMonitor(false)
+    expect(stored().settings.monitorEnabled).toBe(false)
+  })
+
+  it.each([['nothing', null], ['nonsense', '{']])('leaves a monitor on when storage holds %s', async (_what, raw) => {
+    const put = () => {
+      if (raw === null) window.localStorage.removeItem(SETTINGS_STORAGE_KEY)
+      else window.localStorage.setItem(SETTINGS_STORAGE_KEY, raw)
+      window.dispatchEvent(new StorageEvent('storage', { key: raw === null ? null : SETTINGS_STORAGE_KEY }))
+    }
+    const running = await opened(true)
+    put()
+    expect(running.settings.value.monitorEnabled).toBe(true)
+    running.updateBrightness('night', 7)
+    await settle()
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 7 } })
+
+    // Switched on in another tab, as this page knows.
+    const old = await opened(false)
+    theirs(settings => { settings.monitorEnabled = true }, true)
+    put()
+    old.updateBrightness('night', 8)
+    await settle()
+    expect(stored().settings).toMatchObject({ monitorEnabled: true, brightness: { night: 8 } })
+  })
+
+  it('is not written over while storage can’t be read', async () => {
+    const store = await opened(false)
+    theirs(settings => { settings.monitorEnabled = true })
+    const real = window.localStorage
+    const setItem = vi.fn()
+    const blocked = vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+      getItem: () => { throw new Error('locked') }, setItem, removeItem: () => undefined
+    } as never)
+    window.dispatchEvent(new StorageEvent('storage', { key: SETTINGS_STORAGE_KEY }))
+    store.updateBrightness('night', 7)
+    await settle()
+    expect(setItem).not.toHaveBeenCalled()
+    expect(store.saveFailed.value).toBe(true)
+    blocked.mockRestore()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(store.saveFailed.value).toBe(false)
+    expect(JSON.parse(real.getItem(SETTINGS_STORAGE_KEY)!).settings).toMatchObject({ monitorEnabled: true, brightness: { night: 7 } })
+  })
+
+  it.each([false, true])('is left alone if it is a newer version, and the monitor stays on (heard of it: %s)', async heard => {
+    const store = await opened(true)
+    const newer = JSON.stringify({ version: SETTINGS_SCHEMA_VERSION + 1, settings: { monitorEnabled: false } })
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, newer)
+    if (heard) window.dispatchEvent(new StorageEvent('storage', { key: SETTINGS_STORAGE_KEY }))
+    store.updateBrightness('night', 7)
+    await settle()
+    expect(window.localStorage.getItem(SETTINGS_STORAGE_KEY)).toBe(newer)
+    expect(store.newerSettingsStored.value).toBe(true)
+    expect(store.settings.value.monitorEnabled).toBe(true)
+  })
+
+  it('is replaced by a reset', async () => {
+    const store = await opened(false)
+    theirs(settings => { settings.brightness.wake = 41 })
+    store.resetSettings()
+    await settle()
+    expect(stored().settings).toEqual(createDefaultSettings())
+  })
+})
+
 describe('storage that gives no answer at first', () => {
   const custom = () => ({ ...createDefaultSettings(), childLock: true, monitorEnabled: true, schedule: createDefaultSettings().schedule.map(() => ({ okayTime: '06:15', bedtime: '20:05' })) })
   let locked: ReturnType<typeof lockStorage>
@@ -148,6 +369,14 @@ describe('storage that gives no answer at first', () => {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, settings }))
     window.localStorage.setItem(LOCK_DEFAULT_MIGRATION_KEY, '1')
   }
+
+  it('saves the monitor as on at once, also where this page has it on and another tab saved it as off', async () => {
+    put({ ...custom(), monitorEnabled: true })
+    const store = await freshStore()
+    put({ ...custom(), monitorEnabled: false })
+    store.switchMonitor(true)
+    expect(stored().settings.monitorEnabled).toBe(true)
+  })
 
   it('never saves defaults over what is stored, and takes it up once it can be read', async () => {
     put(custom())

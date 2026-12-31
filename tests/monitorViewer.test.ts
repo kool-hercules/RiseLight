@@ -105,7 +105,7 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
-import { useNurseries } from '../composables/useNurseries'
+import { CONFIRM_REFUSAL_MS, useNurseries } from '../composables/useNurseries'
 import { ROOM_LIMIT_MS } from '../utils/inLimit'
 import { MonitorApiError } from '../utils/monitorApi'
 import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
@@ -119,6 +119,18 @@ const mountViewer = () => {
   let viewer!: ReturnType<typeof useMonitorViewer>
   const wrapper = mount(defineComponent({ setup() { viewer = useMonitorViewer(); return () => null } }))
   return { viewer, wrapper }
+}
+/** Refused now, and again on the second look, seconds later. */
+const refuse = async (viewer: ReturnType<typeof useMonitorViewer>, connect = () => viewer.connect()) => {
+  vi.useFakeTimers()
+  try {
+    for (const _ of [1, 2]) api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    await connect()
+    expect(viewer.state.value).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(CONFIRM_REFUSAL_MS)
+  } finally {
+    vi.useRealTimers()
+  }
 }
 const publication = (kind: 'audio' | 'video') => ({ kind, setSubscribed: vi.fn(async () => undefined) })
 
@@ -287,6 +299,56 @@ describe('parent viewer on native iOS', () => {
     }
   })
 
+  describe('after the server refused the link before this one', () => {
+    const NEW = { ...original, deviceId: 'linked-again', secret: 'n'.repeat(43) }
+    // As the app does: any setting makes it say again what it remembers.
+    const remembers = (refusedDeviceId: string) => {
+      const status = { state: 'stopped', muted: false, nurseryPresent: false, alerting: false, accessRemoved: true, refusedDeviceId }
+      plugin.setBackgroundAudio.mockImplementationOnce(async () => { plugin.emit(status); return undefined })
+    }
+
+    it('opens the rooms with the new link, whatever the app still remembers of the old one', async () => {
+      credential.value = NEW
+      remembers(original.deviceId)
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledWith(expect.objectContaining({ deviceId: NEW.deviceId })))
+      expect(viewer.state.value).toBe('connected')
+      expect(viewer.error.value).toBeNull()
+    })
+
+    it('still ends when the app says that the new link itself is refused', async () => {
+      credential.value = NEW
+      remembers(NEW.deviceId)
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await vi.waitFor(() => expect(viewer.error.value).toBe(viewer.accessRemovedMessage))
+      expect(plugin.start).not.toHaveBeenCalled()
+    })
+  })
+
+  it('opens again once the server lets the phone in after all, and tells the app so once', async () => {
+    const { viewer } = mountViewer()
+    await refuse(viewer)
+    expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
+    plugin.start.mockClear()
+    await viewer.readmit()
+    expect(viewer.state.value).toBe('connected')
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledWith(expect.objectContaining({ deviceId: original.deviceId, readmitted: true })))
+    await viewer.enableAudio()
+    expect(plugin.start).toHaveBeenLastCalledWith(expect.not.objectContaining({ readmitted: true }))
+  })
+
+  it('needs two refusals again after the server has let the phone in', async () => {
+    const { viewer } = mountViewer()
+    await refuse(viewer)
+    expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
+    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    await viewer.readmit()
+    expect(viewer.state.value).toBe('reconnecting')
+    expect(viewer.error.value).toBeNull()
+  })
+
   it('stays stopped when a request already in flight fails after access was removed', async () => {
     vi.useFakeTimers()
     try {
@@ -311,6 +373,7 @@ describe('parent viewer on native iOS', () => {
   })
 
   it('does not let a superseded request hide a refusal of the current credential', async () => {
+    useNurseries().forget()
     let refusePending!: (cause: Error) => void
     api.getMediaToken.mockImplementationOnce(() => new Promise((_, reject) => { refusePending = reject }))
     const { viewer } = mountViewer()
@@ -318,17 +381,27 @@ describe('parent viewer on native iOS', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     await viewer.connect()
     expect(viewer.state.value).toBe('connected')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const lists = api.getNurseries.getMockImplementation()!
+    onTestFinished(() => { api.getNurseries.mockImplementation(lists) })
+    api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'no'))
     refusePending(new MonitorApiError(401, 'Device authorization failed'))
     await first
+    // What plays goes on until the second look.
+    expect(viewer.state.value).toBe('connected')
+    await vi.advanceTimersByTimeAsync(CONFIRM_REFUSAL_MS + 40_000)
+    // Native runs, and is asked to look for itself.
+    expect(plugin.recheck).toHaveBeenCalled()
+    plugin.emit({ state: 'stopped', muted: false, nurseryPresent: false, alerting: false, accessRemoved: true })
     expect(viewer.state.value).toBe('error')
     expect(viewer.error.value).toBe('This device no longer has access to the monitor')
     expect(plugin.stop).toHaveBeenCalled()
   })
 
   it('never restarts a refused device, even after leaving and reopening the monitor', async () => {
-    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
     const { viewer, wrapper } = mountViewer()
-    await viewer.connect()
+    await refuse(viewer)
     expect(viewer.state.value).toBe('error')
     wrapper.unmount()
     vi.clearAllMocks()
@@ -352,10 +425,29 @@ describe('parent viewer on native iOS', () => {
     expect(viewer.nativeError.value).toBeNull()
   })
 
-  it('stops native audio too when the video token is refused', async () => {
-    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+  it.each([
+    ['the room itself', () => undefined],
+    ['no network, then the room', () => api.getMediaToken.mockRejectedValueOnce(new TypeError('no network'))]
+  ])('keeps the family after one refusal, when the next answer is %s', async (_what, then) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
     const { viewer } = mountViewer()
-    await viewer.connect()
+    for (let time = 0; time < 2; time++) {
+      api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'no'))
+      then()
+      await viewer.connect()
+      expect(viewer.state.value).toBe('reconnecting')
+      expect(viewer.error.value).toBeNull()
+      await vi.advanceTimersByTimeAsync(CONFIRM_REFUSAL_MS + 5_000)
+      // The second time around it is a first refusal again.
+      expect(viewer.state.value).toBe('connected')
+    }
+    expect(viewer.credential.value).not.toBeNull()
+  })
+
+  it('stops native audio too when the video token is refused', async () => {
+    const { viewer } = mountViewer()
+    await refuse(viewer)
     expect(viewer.state.value).toBe('error')
     expect(plugin.stop).toHaveBeenCalled()
   })
@@ -461,9 +553,8 @@ describe('parent viewer on native iOS', () => {
   })
 
   it('leave from the access-removed state clears the credential and resets state', async () => {
-    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
     const { viewer } = mountViewer()
-    await viewer.connect()
+    await refuse(viewer)
     expect(viewer.state.value).toBe('error')
     await viewer.leave()
     expect(viewer.credential.value).toBeNull()
@@ -1270,8 +1361,8 @@ describe('switching nurseries', () => {
       expect(viewer.nurseryRemoved.value).toBe(true)
       viewer.disconnect()
       // Another view of the same phone (two rooms at once) hears of it first.
-      api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'no'))
-      await mountViewer().viewer.switchNursery(maya)
+      const other = mountViewer().viewer
+      await refuse(other, () => other.switchNursery(maya))
       await viewer.connect()
       expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
       expect(viewer.nurseryRemoved.value).toBe(false)
