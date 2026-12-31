@@ -336,7 +336,9 @@ Our server sends them through Apple's push service
    npm run send-apple-push-key -- SITE-NAME ~/Downloads/AuthKey_XXXXXXXXXX.p8
    ```
 
-   It sends the key straight to Netlify, for **production only**, checks how it is
+   It shows the key's ID and asks whether Apple lists that key for push notifications.
+   Check it under Keys in Apple's developer account, then type `yes`. It sends the key
+   straight to Netlify, for **production only**, checks how it is
    stored, and never shows it. It stops if Netlify already has one. If it says that the
    key **may still be stored**, remove it as it says before anything else.
 3. Keep the file in a password manager and delete it from Downloads.

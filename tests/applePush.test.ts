@@ -1,7 +1,12 @@
 import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto'
-import { createServer, type Http2Server, type IncomingHttpHeaders } from 'node:http2'
-import type { AddressInfo } from 'node:net'
+import { connect, createServer, type Http2Server, type IncomingHttpHeaders } from 'node:http2'
+import { createServer as createTcpServer, type AddressInfo } from 'node:net'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+vi.mock('node:http2', async original => {
+  const real = await original<typeof import('node:http2')>()
+  return { ...real, connect: vi.fn(real.connect) }
+})
+
 import { pushKey, sendToPhones, type RoomPush } from '../netlify/functions/_lib/applePush'
 
 // Against a stand-in for Apple on this machine, with a key made here. Nothing is ever sent to Apple.
@@ -15,7 +20,7 @@ let apple: Http2Server
 let service: string
 let asked: { headers: IncomingHttpHeaders; body: string }[]
 let connections: number
-let answers: Record<string, [number, string?] | null>
+let answers: Record<string, [number, string?, number?] | null>
 const logged = vi.spyOn(console, 'error')
 
 beforeEach(async () => {
@@ -25,7 +30,7 @@ beforeEach(async () => {
   logged.mockReset()
   vi.stubEnv('APPLE_PUSH_KEY', pem)
   vi.stubEnv('APPLE_PUSH_KEY_ID', 'ABCDE12345')
-  apple = createServer()
+  apple = createServer({ settings: { maxConcurrentStreams: 1 } })
   apple.on('session', () => { connections++ })
   apple.on('stream', (stream, headers) => {
     let body = ''
@@ -35,9 +40,9 @@ beforeEach(async () => {
       asked.push({ headers, body })
       const answer = answers[headers[':path']!.split('/').at(-1)!]
       if (answer === null) return
-      const [status, reason] = answer ?? [200]
+      const [status, reason, timestamp] = answer ?? [200]
       stream.respond({ ':status': status })
-      stream.end(reason && JSON.stringify({ reason }))
+      stream.end(reason && JSON.stringify({ reason, timestamp }))
     })
   })
   await new Promise<void>(resolve => apple.listen(0, '127.0.0.1', resolve))
@@ -50,7 +55,7 @@ afterEach(() => {
 })
 
 it('sends one normal notification for the iPhone app, with the room and no more', async () => {
-  expect(await sendToPhones(pushKey()!, [push()], service)).toEqual(['sent'])
+  expect(await sendToPhones(pushKey()!, [push()], service)).toEqual([{ outcome: 'sent' }])
   const [{ headers, body }] = asked
   expect(headers).toMatchObject({
     ':method': 'POST', ':path': `/3/device/${GOOD}`, 'apns-topic': 'com.riselight.app', 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-collapse-id': 'room-1'
@@ -86,28 +91,62 @@ it('signs in as our team, with the same token for half an hour', async () => {
 
 it('says for each phone how it went, over one connection, and never logs an address', async () => {
   const [removed, wrong, busy, denied] = ['b', 'c', 'd', 'e'].map(letter => letter.repeat(64))
-  Object.assign(answers, { [removed]: [410, 'Unregistered'], [wrong]: [400, 'BadDeviceToken'], [busy]: [503, 'ServiceUnavailable'], [denied]: [403, 'InvalidProviderToken'] })
+  Object.assign(answers, { [removed]: [410, 'Unregistered', 1_798_000_000_000], [wrong]: [400, 'BadDeviceToken'], [busy]: [503, 'ServiceUnavailable'], [denied]: [403, 'InvalidProviderToken'] })
   const results = await sendToPhones(pushKey()!, [push(removed), push(), push(wrong), push(busy), push(denied), push('../../4/other')], service)
-  expect(results).toEqual(['gone', 'sent', 'gone', 'failed', 'failed', 'gone'])
+  expect(results).toEqual([
+    { outcome: 'gone', since: 1_798_000_000_000 }, { outcome: 'sent' }, { outcome: 'gone', since: null }, { outcome: 'failed' }, { outcome: 'failed' }, { outcome: 'gone', since: null }
+  ])
   expect(connections).toBe(1)
   expect(asked).toHaveLength(5)
   expect(logged.mock.calls.flat().sort()).toEqual(['Apple push failed: 403 InvalidProviderToken', 'Apple push failed: 503 ServiceUnavailable'])
+})
+
+it('tells every phone, though Apple takes only one request until the first is accepted', async () => {
+  const phones = ['1', '2', '3', '4', '5'].map(digit => push(digit.repeat(64)))
+  expect(await sendToPhones(pushKey()!, phones, service)).toEqual(phones.map(() => ({ outcome: 'sent' })))
+  expect(asked).toHaveLength(5)
+  expect(connections).toBe(1)
+})
+
+it('gives up on a service that takes the connection and says nothing', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const reached = vi.fn()
+  const mute = createTcpServer(socket => { reached(); socket.on('error', () => undefined) })
+  await new Promise<void>(resolve => mute.listen(0, '127.0.0.1', resolve))
+  try {
+    const sending = sendToPhones(pushKey()!, [push(), push()], `http://127.0.0.1:${(mute.address() as AddressInfo).port}`)
+    while (!reached.mock.calls.length) await new Promise(resolve => setImmediate(resolve))
+    vi.advanceTimersByTime(4_000)
+    expect(await sending).toEqual([{ outcome: 'failed' }, { outcome: 'failed' }])
+  } finally {
+    mute.close()
+  }
+})
+
+it('goes to Apple’s service for apps from TestFlight and the App Store, not the one for trying out', async () => {
+  // Nothing leaves this machine: the connection is made to the stand-in instead.
+  const { connect: real } = await vi.importActual<typeof import('node:http2')>('node:http2')
+  vi.mocked(connect).mockClear().mockImplementationOnce((() => real(service)) as typeof connect)
+  expect(await sendToPhones(pushKey()!, [push()])).toEqual([{ outcome: 'sent' }])
+  expect(vi.mocked(connect).mock.calls).toEqual([['https://api.push.apple.com']])
 })
 
 it('gives up on an answer that never comes, and keeps those that did', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const silent = 'f'.repeat(64)
   answers[silent] = null
+  // Apple takes many at once after the first.
+  apple.updateSettings({ maxConcurrentStreams: 100 })
   const sending = sendToPhones(pushKey()!, [push(silent), push()], service)
   await vi.waitFor(() => expect(asked).toHaveLength(2))
   await new Promise(resolve => setImmediate(resolve))
-  vi.advanceTimersByTime(10_000)
-  expect(await sending).toEqual(['failed', 'sent'])
+  vi.advanceTimersByTime(5_000)
+  expect(await sending).toEqual([{ outcome: 'failed' }, { outcome: 'sent' }])
 })
 
 it('fails quietly when Apple can’t be reached', async () => {
   await new Promise(resolve => apple.close(resolve))
-  expect(await sendToPhones(pushKey()!, [push(), push()], service)).toEqual(['failed', 'failed'])
+  expect(await sendToPhones(pushKey()!, [push(), push()], service)).toEqual([{ outcome: 'failed' }, { outcome: 'failed' }])
 })
 
 it('connects to nobody for no phones', async () => {

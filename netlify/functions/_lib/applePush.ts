@@ -1,5 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto'
-import { connect } from 'node:http2'
+import { connect, type ClientHttp2Session } from 'node:http2'
 import type { Notice } from '../../../utils/roomNotice/noticeLimits'
 
 // Sends an iPhone a notification of sound or movement in a room, through Apple's
@@ -12,7 +12,9 @@ const TEAM_ID = '476L6PFM8R'
 const APP_ID = 'com.riselight.app'
 /** A phone that is out of reach for longer isn't told any more: it would be old news. */
 const KEEP_FOR_S = 5 * 60
-const ANSWER_LIMIT_MS = 10_000
+/** Together under the 10 seconds the iPad waits for our server. */
+const CONNECT_LIMIT_MS = 4_000
+const ANSWER_LIMIT_MS = 5_000
 /** Apple wants a new token at most every 20 minutes, and none older than an hour. */
 const TOKEN_EVERY_S = 30 * 60
 
@@ -54,8 +56,35 @@ export interface RoomPush {
   notice: Notice
 }
 
-/** 'gone': Apple says this address will never work again, so forget it. 'failed': may work another time. */
-export type PushResult = 'sent' | 'gone' | 'failed'
+/**
+ * 'gone': Apple says this address doesn't work any more, so forget it, unless the phone
+ * registered it again after `since` (in milliseconds; null where Apple doesn't say).
+ * 'failed': may work another time.
+ */
+export type PushResult = { outcome: 'sent' | 'failed' } | { outcome: 'gone'; since: number | null }
+
+const readAnswer = (text: string): { reason: string; timestamp: number | null } => {
+  try {
+    const { reason, timestamp } = JSON.parse(text) as { reason?: unknown; timestamp?: unknown }
+    return { reason: /^\w+$/.exec(String(reason))?.[0] ?? 'unknown', timestamp: typeof timestamp === 'number' ? timestamp : null }
+  } catch {
+    return { reason: 'no answer', timestamp: null }
+  }
+}
+
+/**
+ * Until Apple has said how many requests it takes at once: only one, before the first is
+ * accepted. Sent sooner, the others would be refused. After this they wait their turn.
+ */
+const isReady = (session: ClientHttp2Session): Promise<boolean> => new Promise(resolve => {
+  const limit = setTimeout(() => session.destroy(), CONNECT_LIMIT_MS)
+  const settle = (ready: boolean) => (): void => {
+    clearTimeout(limit)
+    resolve(ready)
+  }
+  session.once('remoteSettings', settle(true))
+  session.once('close', settle(false))
+})
 
 /** One normal notification: it doesn't ring, and Sleep and other Focus modes keep it quiet. */
 const contentOf = ({ nurseryId, room, notice }: RoomPush): string => JSON.stringify({
@@ -75,10 +104,14 @@ export const sendToPhones = async (key: PushKey, pushes: readonly RoomPush[], se
   const session = connect(service)
   // Every request that is still open fails by itself then.
   session.on('error', () => undefined)
+  if (!await isReady(session)) {
+    console.error('Apple push failed: no connection')
+    return pushes.map(() => ({ outcome: 'failed' }))
+  }
   const limit = setTimeout(() => session.destroy(), ANSWER_LIMIT_MS)
   const send = (push: RoomPush): Promise<PushResult> => new Promise(resolve => {
     // Anything else would be another path at Apple.
-    if (!/^[0-9a-f]{64,200}$/i.test(push.address)) return resolve('gone')
+    if (!/^[0-9a-f]{64,200}$/i.test(push.address)) return resolve({ outcome: 'gone', since: null })
     const request = session.request({
       ':method': 'POST',
       ':path': `/3/device/${push.address}`,
@@ -97,16 +130,16 @@ export const sendToPhones = async (key: PushKey, pushes: readonly RoomPush[], se
     request.on('data', (text: string) => { answer += text })
     request.on('error', () => undefined)
     request.on('close', () => {
-      if (status === 200) return resolve('sent')
-      const reason = /"reason"\s*:\s*"(\w+)"/.exec(answer)?.[1] ?? 'no answer'
-      if (status === 410 || reason === 'BadDeviceToken') return resolve('gone')
+      if (status === 200) return resolve({ outcome: 'sent' })
+      const { reason, timestamp } = readAnswer(answer)
+      if (status === 410 || reason === 'BadDeviceToken') return resolve({ outcome: 'gone', since: timestamp })
       console.error(`Apple push failed: ${status} ${reason}`)
-      resolve('failed')
+      resolve({ outcome: 'failed' })
     })
     request.end(contentOf(push))
   })
   try {
-    return await Promise.all(pushes.map(push => send(push).catch((): PushResult => 'failed')))
+    return await Promise.all(pushes.map(push => send(push).catch((): PushResult => ({ outcome: 'failed' }))))
   } finally {
     clearTimeout(limit)
     session.destroy()

@@ -7,7 +7,7 @@ export const KEY_ID = 'APPLE_PUSH_KEY_ID'
 
 /** The key's ID and the key in one line, or an error that says nothing of the content. */
 export const readKeyFile = (name, text) => {
-  const id = /^[A-Za-z]+_([A-Z0-9]{10})(?: ?\(\d+\))?\.p8$/.exec(name)?.[1]
+  const id = /^AuthKey_([A-Z0-9]{10})(?: ?\(\d+\))?\.p8$/.exec(name)?.[1]
   if (!id) throw new Error('The file must keep the name Apple gave it, like AuthKey_XXXXXXXXXX.p8: the key\'s ID is in it.')
   try {
     const key = createPrivateKey(text)
@@ -18,18 +18,32 @@ export const readKeyFile = (name, text) => {
   }
 }
 
-/** Sends both to Netlify, for production only. Throws, with what to do, unless Netlify confirms it. */
-export const storePushKey = async (netlify, site, { id, key }, alsoBuilds = false) => {
+/**
+ * Sends both to Netlify, for production only. Throws, with what to do, unless Netlify confirms it.
+ * `confirm` is asked last before that, with the key's ID and the names Netlify wouldn't look up
+ * for the whole team: a file for signing in with Apple can have the same kind of name.
+ */
+export const storePushKey = async (netlify, site, { id, key }, confirm, alsoBuilds = false) => {
   const found = await netlify('GET', `/sites/${site}.netlify.app`)
   if (found.status === 404) throw new Error(`There is no Netlify site called ${site} here.`)
   if (!found.content?.id || !found.content.account_id) throw new Error(`The site: ${said(found.status)}. Nothing was changed.`)
-  const variable = name => `/accounts/${found.content.account_id}/env${name ? `/${name}` : ''}?site_id=${found.content.id}`
+  const team = name => `/accounts/${found.content.account_id}/env${name ? `/${name}` : ''}`
+  const variable = name => `${team(name)}?site_id=${found.content.id}`
 
   for (const name of [KEY, KEY_ID]) {
     const { status } = await netlify('GET', variable(name))
     if (status >= 200 && status <= 299) throw new Error(`${name} already exists on Netlify. Nothing was changed.`)
     if (status !== 404) throw new Error(`${name}: ${said(status)}. Nothing was changed.`)
   }
+  // Asked about a site, Netlify leaves out what is set for the whole team.
+  const unknown = []
+  for (const name of [KEY, KEY_ID]) {
+    const { status } = await netlify('GET', team(name))
+    if (status >= 200 && status <= 299) throw new Error(`${name} already exists on Netlify, for the whole team. Nothing was changed.`)
+    if (status === 401 || status === 403) unknown.push(name)
+    else if (status !== 404) throw new Error(`${name}, for the whole team: ${said(status)}. Nothing was changed.`)
+  }
+  if (!await confirm(id, unknown)) throw new Error('Nothing was sent.')
 
   const scopes = alsoBuilds ? ['builds', 'functions', 'runtime'] : ['functions']
   // Production only: deploy previews use the real database.
