@@ -131,8 +131,10 @@ const ROTATE_IF_CURRENT = `
   )
   select rotate_nursery_rooms(array(select id from current))`
 
+const isDaily = (now: Date): boolean => now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
+
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
-  const daily = now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
+  const daily = isDaily(now)
   let connected: Participant[] = []
   try {
     connected = await connectedParticipants()
@@ -177,11 +179,13 @@ const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.
   console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
 })
 
-/** Neither part waits for the other, or fails with it. */
+/** No part waits for another, or fails with it. */
 export const runScheduled = async (now = new Date()): Promise<void> => {
   await Promise.all([
     logged('Expiring sitters', expireSitters(now)),
-    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined
+    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined,
+    // Sign-ins nobody finished, with the user ID some of them hold.
+    isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined
   ])
 }
 

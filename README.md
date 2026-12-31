@@ -114,9 +114,18 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    without it), so redeploy after changing it.
 4. Set `CREDENTIAL_PEPPER` in Netlify (`openssl rand -base64 48`) and keep a
    copy somewhere safe. Changing it signs out every paired device.
-5. Run `netlify dev` when testing API calls locally. `npm run dev` still works
+5. Optional: signing in with Google or Apple, so that a parent's next phone
+   needs no code. A provider's button appears once all its settings exist:
+   `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or `APPLE_SERVICES_ID`,
+   `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY`.
+   - **Give them a value for the Production deploy context only**, never one for
+     all contexts, deploy previews or branch deploys: those share the production
+     database, so unreviewed code there could sign people in. Scope: Functions.
+   - The return addresses to register are
+     `https://<your-site>.netlify.app/sign-in/callback/google` and `/apple`.
+6. Run `netlify dev` when testing API calls locally. `npm run dev` still works
    for light-only development but does not emulate the monitor functions.
-6. Build the apps with
+7. Build the apps with
    `NUXT_PUBLIC_MONITOR_API_BASE=https://<your-site>.netlify.app npm run build:native`.
    The native apps load from the device, so they need the deployed address;
    the build refuses to run without it.
