@@ -5,6 +5,7 @@ import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useStartPage } from '../../composables/useStartPage'
 import { getBrowserStorage } from '../../utils/safeStorage'
 import { readMonitorOn, readOpensOn, startPage, writeOpensOn } from '../../utils/startPage'
+import NurseryToWatch from '../family/NurseryToWatch.vue'
 
 // This device. Family access adds "My devices" (a person's own phones) here.
 
@@ -14,6 +15,8 @@ const emit = defineEmits<{ 'update-toggle': [key: 'childLock', enabled: boolean]
 const { credential } = useMonitorCredential()
 const { isPhoneHere } = useStartPage()
 const nursery = computed(() => credential.value?.role === 'monitor')
+/** Being changed: the rest shows once that is done. */
+const changing = ref(false)
 const linked = computed(() => credential.value !== null && !nursery.value)
 
 const storage = getBrowserStorage()
@@ -48,8 +51,14 @@ const checked = (event: Event): boolean => (event.target as HTMLInputElement).ch
       >
     </label>
 
-    <!-- Not on a nursery: it always stays on its light. -->
-    <template v-if="!nursery">
+    <!-- An iPad set up as a nursery always stays on its light. -->
+    <template v-if="(nursery || changing) && isPhoneHere()">
+      <h3 class="settings-section__heading mt-8">Watch from this device</h3>
+      <NurseryToWatch @step="changing = $event">
+        <p>This phone is set up as a nursery camera, so it always opens on this night light. Use it to watch instead?</p>
+      </NurseryToWatch>
+    </template>
+    <template v-else-if="!nursery">
       <h3 class="settings-section__heading mt-8">Watch from this device</h3>
       <template v-if="linked">
         <label class="flex items-center justify-between gap-4 cursor-pointer mb-4">

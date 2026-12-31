@@ -125,6 +125,82 @@ test.describe('a nursery', () => {
   })
 })
 
+test.describe('a phone that was set up as a nursery', () => {
+  test.use({ serviceWorkers: 'block', viewport: { width: 390, height: 664 }, userAgent: IPHONE })
+  const OFF = { ...AS_NURSERY, 'nightlight-settings': JSON.stringify({ version: 3, settings: { monitorEnabled: false, childLock: false } }) }
+  const INVITATION = `/join/#i=${'t'.repeat(43)}`
+  const answer = (page: Page) => page.context().route('**/family-devices', route => route.fulfill({ json: { devices: [], pending: [] } }))
+  const stored = (page: Page) => page.evaluate(key => localStorage.getItem(key), KEY)
+
+  test('uses an invitation to become one that watches, after a clear yes', async ({ page }) => {
+    await stub(page)
+    await answer(page)
+    await seed(page, OFF)
+    await page.goto(INVITATION)
+    await onLight(page)
+    expect(page.url()).not.toContain('ttt')
+    await page.getByRole('button', { name: 'Use it to watch instead' }).click()
+    await expect(page.getByText('Stop using this phone as a nursery?')).toBeVisible()
+    expect(await stored(page)).not.toBeNull()
+    await page.getByRole('button', { name: 'Stop, and watch from this phone' }).click()
+    await expect(page.getByRole('heading', { name: 'You’re invited to watch a nursery' })).toBeVisible()
+    expect(await stored(page)).toBeNull()
+    // Closed before asking to join: it opens where it can be linked, not on the light.
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+  })
+
+  test('refuses while the nursery is open in another tab, and goes on once that is closed', async ({ page, context }) => {
+    await stub(page)
+    await answer(page)
+    await seed(page, OFF)
+    await page.goto('/')
+    await onLight(page)
+    const second = await context.newPage()
+    await second.goto(INVITATION)
+    await second.getByRole('button', { name: 'Use it to watch instead' }).click()
+    await expect(second.getByText('open in another tab')).toBeVisible()
+    expect(await stored(second)).not.toBeNull()
+    await page.close()
+    await second.getByRole('button', { name: 'Use it to watch instead' }).click()
+    await second.getByRole('button', { name: 'Stop, and watch from this phone' }).click()
+    await expect(second.getByRole('heading', { name: 'You’re invited to watch a nursery' })).toBeVisible()
+    expect(await stored(second)).toBeNull()
+  })
+
+  test('can also do it from its settings, and stays one without a yes', async ({ page }) => {
+    await stub(page)
+    await answer(page)
+    await seed(page, OFF)
+    await page.goto('/')
+    await onLight(page)
+    const open = async () => {
+      await page.mouse.click(195, 500)
+      await page.getByRole('button', { name: 'Open settings' }).click()
+      await page.getByRole('button', { name: /^Devices/ }).click()
+      await page.getByRole('button', { name: 'Use it to watch instead' }).click()
+    }
+    await open()
+    await page.getByRole('button', { name: 'Keep it as a nursery' }).click()
+    expect(await stored(page)).not.toBeNull()
+    await page.getByRole('button', { name: 'Use it to watch instead' }).click()
+    await page.getByRole('button', { name: 'Stop, and watch from this phone' }).click()
+    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+    expect(await stored(page)).toBeNull()
+  })
+
+  test('goes on as a nursery when nobody answers', async ({ page }) => {
+    const api = await stub(page)
+    await seed(page, AS_NURSERY)
+    await page.goto(INVITATION)
+    await runs(page, api)
+    // Its child lock is on: nothing here changes it.
+    await expect(page.getByText('hold the top-right corner for 2 seconds')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Use it to watch instead' })).toHaveCount(0)
+    expect(await stored(page)).not.toBeNull()
+  })
+})
+
 test('without any storage, the light comes on', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(window, 'localStorage', { get: () => { throw new DOMException('denied', 'SecurityError') } }))
   await page.goto('/monitor/')

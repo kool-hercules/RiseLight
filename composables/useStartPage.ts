@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import type { RouteLocationNormalized } from 'vue-router'
-import { joinInviteFromHash, joinLinkNotice } from '../utils/joinInvite'
+import { joinInviteFromHash, joinLinkNotice, offerJoinInvite } from '../utils/joinInvite'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { canReadStart, isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, START_PATHS, startPage, type StartPage } from '../utils/startPage'
 import { useMonitorCredential } from './useMonitorCredential'
@@ -83,7 +83,12 @@ const onLoad = async (to: RouteLocationNormalized): Promise<string | null> => {
   const role = linkedAs()
   if (page === '/monitor' || page === '/join') {
     if (role === 'nursery') {
-      if (page === '/join' && joinInviteFromHash(to.hash)) joinLinkNotice.value = true
+      const invite = page === '/join' ? joinInviteFromHash(to.hash) : null
+      if (invite) {
+        // Kept for a phone that is used to watch instead (NurseryToWatch.vue).
+        if (isPhoneHere()) offerJoinInvite(invite)
+        joinLinkNotice.value = true
+      }
       return '/'
     }
     if (page === '/join') return null

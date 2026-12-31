@@ -44,9 +44,10 @@ export const decodeCapture = (payload: Uint8Array): CaptureReport | null => {
 }
 
 /** Phones that can watch the nursery with this name. Some people may only see some rooms. */
-export const phonesWatching = (devices: readonly FamilyDevice[], name: string | null): number =>
+export const watchingPhones = (devices: readonly FamilyDevice[], name: string | null): FamilyDevice[] =>
   devices.filter(device => device.role !== 'monitor' && !device.revokedAt &&
-    (!device.nurseryNames || name === null || device.nurseryNames.includes(name))).length
+    (!device.nurseryNames || name === null || device.nurseryNames.includes(name)))
+export const phonesWatching = (devices: readonly FamilyDevice[], name: string | null): number => watchingPhones(devices, name).length
 
 export interface NurseryStatusInput {
   /** It has a nursery identity stored, and nobody is still deciding which nursery it is. */
