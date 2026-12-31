@@ -16,9 +16,8 @@
 --   * One account has one provider. A second could only be added safely by
 --     proving the first again: an account can reach several families, and one
 --     phone in one of them must not open the others.
---   * Nothing a device does alone reaches beyond its own family. What does
---     (complete_sign_in, delete_account) needs a fresh sign-in with the very
---     account it is about.
+--   * Only complete_sign_in reaches beyond the caller's own family, and it
+--     needs a fresh sign-in with the very account it is about.
 --   * Babysitters can't add devices, so they can't connect or sign in either.
 --   * Lock order everywhere: families (by id), then the sign-in, then the account.
 
@@ -345,10 +344,14 @@ $$;
 -- Disconnects a person's account in this family, so that it links no further
 -- device. Those that are linked stay. For whoever may revoke that person's
 -- devices: themself, someone who manages them, or the nursery device.
+--
+-- The account and the provider's user ID are deleted with it, unless another
+-- family still uses them. Whether one does is said only to the person
+-- themself: `accountDeleted`, which is null for anybody else.
 create function disconnect_account(
   acting_device_id uuid,
   disconnected_member_id uuid
-) returns void
+) returns jsonb
 language plpgsql as $$
 declare
   actor family_actor;
@@ -369,6 +372,8 @@ begin
   if not member_can_return(target.id) then
     perform end_member(target.id, actor.member_id, actor.device_id, 'member_removed');
   end if;
+  return jsonb_build_object('accountDeleted', case when target.id = actor.member_id
+    then not exists (select 1 from accounts where id = target.account_id) end);
 end;
 $$;
 
@@ -496,62 +501,5 @@ begin
   stays := member_can_return(actor.member_id);
   if not stays then perform end_member(actor.member_id, actor.member_id, actor.device_id, 'member_left'); end if;
   return jsonb_build_object('memberStays', stays);
-end;
-$$;
-
--- Deletes the account of the person who asks, in every family. Their linked
--- devices keep working, as if they had only ever used codes. It reaches other
--- families, so having the phone is not enough: it takes a fresh sign-in with
--- this account, begun on this device as if to connect it.
-create function delete_account(
-  acting_device_id uuid,
-  secret_hash text,
-  completion_secret_hash text
-) returns void
-language plpgsql as $$
-declare
-  actor family_actor;
-  attempt account_sign_ins%rowtype;
-  deleted_account uuid;
-  person record;
-  locked uuid[];
-begin
-  select m.account_id into deleted_account from devices d join members m on m.id = d.member_id where d.id = acting_device_id;
-  select array_agg(id) into locked from (
-    select h.id from households h
-     where h.id = (select household_id from devices where id = acting_device_id)
-        or h.id in (select household_id from members where account_id = deleted_account)
-     order by h.id for update
-  ) families;
-  actor := lock_family_actor(acting_device_id);
-  if actor.kind <> 'member' then raise exception 'not authorized'; end if;
-
-  select * into attempt from account_sign_ins
-   where device_secret_hash = secret_hash and completion_hash = completion_secret_hash
-     and connecting_device_id = actor.device_id and expires_at > now()
-   for update;
-  if not found then raise exception 'sign-in not found'; end if;
-  perform 1 from accounts a join members m on m.account_id = a.id
-   where a.id = deleted_account and m.id = actor.member_id for update of a;
-  if not found then raise exception 'no account connected'; end if;
-  if not exists (
-    select 1 from account_identities where account_id = deleted_account and provider = attempt.provider and subject = attempt.subject
-  ) then
-    raise exception 'another account is connected';
-  end if;
-  if exists (select 1 from members where account_id = deleted_account and household_id <> all(locked)) then
-    raise exception 'account has just changed';
-  end if;
-  delete from account_sign_ins where provider = attempt.provider and subject = attempt.subject;
-
-  for person in select id, household_id from members where account_id = deleted_account order by id loop
-    update members set account_id = null where id = person.id;
-    insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
-    values (person.household_id, person.id, case when person.id = actor.member_id then actor.device_id end,
-            'account_deleted', person.id, '{}');
-    if not member_can_return(person.id) then
-      perform end_member(person.id, person.id, null, 'member_left');
-    end if;
-  end loop;
 end;
 $$;

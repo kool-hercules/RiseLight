@@ -79,11 +79,6 @@ const connect = async (deviceId: string, who: Google, confirmed: string | null =
   const proven = await prove(who, deviceId)
   return call('connect_account', deviceId, proven.secret, proven.completion, confirmed)
 }
-/** Deletes the account, with a fresh sign-in as `who`. */
-const deleteAccount = async (deviceId: string, who: Google) => {
-  const proven = await prove(who, deviceId)
-  return call('delete_account', deviceId, proven.secret, proven.completion)
-}
 /** Holds a family's lock while `during` starts, then lets go. */
 const whileLocked = async <T>(family: Family, during: () => Promise<T>): Promise<T> => inOneClient(pool, async client => {
   await client.query('begin')
@@ -349,28 +344,6 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
       await call('disconnect_account', there.deviceId, there.memberId)
       expect(await connect(there.deviceId, m)).toEqual({ status: 'connected' })
       expect(await signIn(intruder)).toEqual({ status: 'no_family' })
-    })
-
-    it('by deleting the account: that takes a fresh sign-in with it, on that phone', async () => {
-      const { first, second, here, there } = await twoFamilies()
-      const [m, intruder] = [google(), google()]
-      await connect(here.deviceId, m)
-      await connect(there.deviceId, m)
-      // M is signed out in the first family, so the account is their only way back.
-      await call('sign_out_device', here.deviceId)
-      await expect(call('delete_account', there.deviceId, secret(), secret())).rejects.toThrow('sign-in not found')
-      await expect(deleteAccount(there.deviceId, intruder)).rejects.toThrow('another account is connected')
-      await expect(deleteAccount(there.deviceId, { provider: 'apple', subject: m.subject })).rejects.toThrow('another account is connected')
-      // Proofs of M's that were for something else: another phone, or signing in.
-      const elsewhere = await prove(m, (await addMember(second, 'caregiver')).deviceId)
-      const signingIn = await prove(m)
-      const late = await prove(m, there.deviceId)
-      await pool.query('update account_sign_ins set expires_at = now() where device_secret_hash = $1', [late.secret])
-      for (const proven of [elsewhere, signingIn, late]) {
-        await expect(call('delete_account', there.deviceId, proven.secret, proven.completion)).rejects.toThrow('sign-in not found')
-      }
-      expect((await member(here.memberId)).removed_at).toBeNull()
-      expect(await signIn(m, first.householdId)).toMatchObject({ status: 'signed_in', role: 'owner' })
     })
 
     it('by any button there: M keeps the first family', async () => {
@@ -668,24 +641,27 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
       await expect(call('disconnect_account', owner.deviceId, owner.memberId)).rejects.toThrow('no account connected')
     })
 
-    it('deletes an account in every family, and leaves linked devices linked', async () => {
-      const [first, second, third] = [await newFamily(), await newFamily(), await newFamily()]
-      const [here, there, nowhere] = [await addMember(first, 'owner'), await addMember(second, 'caregiver'), await addMember(third, 'owner')]
+    it('deletes the account and the provider’s user ID with its last family, and says so only to the person', async () => {
+      const [first, second] = [await newFamily(), await newFamily()]
+      const [here, there, owner] = [await addMember(first, 'caregiver'), await addMember(second, 'caregiver'), await addMember(first, 'owner')]
       const me = google()
-      for (const person of [here, there, nowhere]) await connect(person.deviceId, me)
-      await call('sign_out_device', nowhere.deviceId)
-      await prove(me)
-      await deleteAccount(here.deviceId, me)
+      for (const person of [here, there]) await connect(person.deviceId, me)
+      expect(await call('disconnect_account', here.deviceId, here.memberId)).toEqual({ accountDeleted: false })
+      expect(await accountsOf(me)).toBe(1)
+      expect((await member(there.memberId)).account_id).not.toBeNull()
+      // The other family is nobody else's business.
+      await connect(here.deviceId, me)
+      for (const actor of [owner.deviceId, first.nurseryDeviceId]) {
+        expect(await call('disconnect_account', actor, here.memberId)).toEqual({ accountDeleted: null })
+        await connect(here.deviceId, me)
+      }
+      await call('disconnect_account', here.deviceId, here.memberId)
+      expect(await call('disconnect_account', there.deviceId, there.memberId)).toEqual({ accountDeleted: true })
       expect(await accountsOf(me)).toBe(0)
-      expect(await one('select count(*)::int as count from account_sign_ins where subject = $1', [me.subject])).toEqual({ count: 0 })
       for (const person of [here, there]) {
         expect((await device(person.deviceId)).revoked_at).toBeNull()
         expect(await member(person.memberId)).toMatchObject({ account_id: null, removed_at: null })
       }
-      // Without a device or an account nobody could be that owner again.
-      expect((await member(nowhere.memberId)).removed_at).not.toBeNull()
-      await expect(deleteAccount(here.deviceId, me)).rejects.toThrow('no account connected')
-      await expect(deleteAccount(first.nurseryDeviceId, me)).rejects.toThrow('not authorized')
       expect(await one('select count(*)::int as count from accounts a where not exists (select 1 from members m where m.account_id = a.id)')).toEqual({ count: 0 })
     })
 

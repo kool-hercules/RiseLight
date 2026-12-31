@@ -18,7 +18,6 @@ select end_member(m.id, null, null, 'member_removed') from members m
  where m.removed_at is null and m.account_id is not null
    and not exists (select 1 from devices d where d.member_id = m.id and d.revoked_at is null);
 
-drop function delete_account(uuid, text, text);
 drop function sign_out_device(uuid);
 drop function revoke_device_keep_member(uuid, uuid);
 drop function revoke_lost_device(uuid, uuid);
