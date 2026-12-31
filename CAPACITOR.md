@@ -500,6 +500,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `dead-microphone`, `dead-from-start` | The nursery sends digital silence |
 | `quiet 36` | A silent room for 36 minutes, half of it with the app in the background, then `no-packets` |
 | `outage` | No network for 45s, twice, and for 150s: alarms, and the sound comes back by itself |
+| `quick-reconnect` | LiveKit resumes the connection while the nursery sends a picture: the phone, which asked only for the sound, still receives nothing else |
 | `broken-sound` | 27s lost, 1.5s heard, over and over: alarms, and moments of sound don't stop it |
 | `call` | The app is told of a phone call while nothing arrives: no alarm or rejoin until it ends, then both |
 | `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
@@ -554,6 +555,9 @@ the `held-` checks read what iOS then shows. The ring counts as heard only while
 the app runs, the player's position moves and it is loud. With
 `SHOTS` (a folder), it keeps its screenshots and `alarm-<check>-events.jsonl`
 there: every notification, call to the service and start or stop of the sound.
+
+`LIVEKIT_IMAGE=livekit/livekit-server:v1.14.1` runs LiveKit in containers instead of
+from Homebrew, for every check but `hiccups`, which freezes the server's process.
 
 `DTX=1` makes the nursery send like a build from before 2026-12-22. Run
 several at once with a different `PORT` and `SIMULATOR` (name) for each. Run

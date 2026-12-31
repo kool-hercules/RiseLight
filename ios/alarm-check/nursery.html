@@ -48,13 +48,17 @@ RTCPeerConnection.prototype.addTransceiver = function (track, init = {}) {
   return addTransceiver.call(this, track, { ...init, sendEncodings: encodings })
 }
 
-/** A picture that moves: the room's name and the time. */
-const drawn = name => {
+/** A picture that moves: the room's name and the time. `busy`: as much to send as a real one. */
+const drawn = (name, busy) => {
   const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 })
   const context = canvas.getContext('2d')
   setInterval(() => {
     context.fillStyle = '#2b3448'
     context.fillRect(0, 0, 1280, 720)
+    for (let i = 0; busy && i < 400; i++) {
+      context.fillStyle = `hsl(${Math.random() * 360} 60% 50%)`
+      context.fillRect(Math.random() * 1280, Math.random() * 720, 40, 40)
+    }
     context.fillStyle = '#c9d3e6'
     context.font = '80px sans-serif'
     context.textAlign = 'center'
@@ -111,9 +115,9 @@ window.nursery = {
     }))).flat()
   },
   /** The picture comes after the sound, and may go without it. */
-  async showPicture(name) {
+  async showPicture(name, busy) {
     if (picture) await room.localParticipant.unpublishTrack(picture)
-    picture = name ? drawn(name) : null
+    picture = name ? drawn(name, busy) : null
     if (picture) await room.localParticipant.publishTrack(picture, { source: Track.Source.Camera })
   },
   /** What is wrong with it, repeated as the real one does. Null: nothing any more. */

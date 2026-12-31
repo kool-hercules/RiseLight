@@ -4,8 +4,10 @@
 // Needs `brew install livekit`. See "Checking the alarm" in CAPACITOR.md.
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { connect, createServer as createRelay } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'
@@ -39,18 +41,65 @@ const cleanup = []
 const host = process.env.HOST ?? Object.entries(networkInterfaces()).filter(([name]) => name.startsWith('en'))
   .flatMap(([, list]) => list).find(({ family, internal }) => family === 'IPv4' && !internal)?.address ?? '127.0.0.1'
 const secret = randomBytes(32).toString('hex')
-// One for each room, so that the phone can lose one of them.
+// One for each room, so that the phone can lose one of them. With LIVEKIT_IMAGE each runs in a container.
 const serve = port => {
-  const server = spawn('livekit-server', ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
+  const options = ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
     port, keys: { check: secret }, rtc: { tcp_port: 0, udp_port: port + 1, use_external_ip: false }, logging: { level: 'error' }
-  })], { stdio: ['ignore', 'ignore', 'inherit'] })
-  cleanup.push(() => { server.kill('SIGCONT'); server.kill('SIGKILL') })
+  })]
+  const image = process.env.LIVEKIT_IMAGE
+  const name = `alarm-check-${port}`
+  const [program, ...args] = image
+    ? ['docker', 'run', '--rm', '--name', name, '-p', `${port}:${port}`, '-p', `${port + 1}:${port + 1}/udp`, image, ...options]
+    : ['livekit-server', ...options]
+  const server = spawn(program, args, { stdio: ['ignore', 'ignore', 'inherit'] })
+  cleanup.push(() => {
+    if (image) try { execFileSync('docker', ['kill', name], { stdio: 'ignore' }) } catch {}
+    server.kill('SIGCONT')
+    server.kill('SIGKILL')
+  })
   return server
 }
 const portOf = { [ROOMS.first]: PORT + 1, [ROOMS.second]: PORT + 3 }
 const liveKit = serve(portOf[ROOMS.first])
 serve(portOf[ROOMS.second])
 const urlOf = room => `ws://${host}:${portOf[room]}`
+
+// The phone's way to anything over TCP, for the checks about reception: what goes over
+// UDP is lost in the shim. iOS isn't told, as when a phone shows a network that carries nothing.
+const WEAK = check === 'quick-reconnect'
+const wires = new Set()
+/** Since when the phone has had no reception; null while it has. */
+let goneSince = null
+const wayTo = async target => {
+  const relay = createRelay(phone => {
+    phone.on('error', () => {})
+    // Begun without reception: never answered, not even once there is some again.
+    if (goneSince !== null) return
+    const far = connect(target, '127.0.0.1').on('error', () => phone.destroy())
+    phone.pipe(far).pipe(phone)
+    const wire = { phone, far }
+    wires.add(wire)
+    phone.on('close', () => { wires.delete(wire); far.destroy() })
+    far.on('close', () => phone.destroy())
+  }).listen(0)
+  await once(relay, 'listening')
+  cleanup.push(() => relay.close())
+  return relay.address().port
+}
+const reception = there => {
+  const lasted = goneSince === null ? 0 : Date.now() - goneSince
+  for (const { phone, far } of wires) {
+    if (!there) { phone.unpipe(far); far.unpipe(phone); phone.pause(); far.pause() }
+    // Nobody keeps a connection that long without a word.
+    else if (lasted > 30_000) phone.destroy()
+    else phone.pipe(far).pipe(phone)
+  }
+  goneSince = there ? null : Date.now()
+  cutNetwork(!there)
+}
+/** Ends the phone's connections to LiveKit's signalling and nothing else, which it answers with a quick reconnect. */
+const hangUp = () => { for (const { phone } of wires) phone.destroy() }
+const phoneUrlOf = WEAK ? Object.fromEntries(await Promise.all(Object.entries(portOf).map(async ([room, port]) => [room, `ws://${host}:${await wayTo(port)}`]))) : null
 const tokenFor = (room, identity, role) => {
   const token = new AccessToken('check', secret, { identity, metadata: JSON.stringify({ role }) })
   token.addGrant({ roomJoin: true, room, canPublish: role === 'monitor', canSubscribe: role !== 'monitor' })
@@ -93,7 +142,10 @@ const server = createServer(async (request, response) => {
     return response.end('outside')
   }
   const asking = direct?.answer(request.url, request.headers, body ? JSON.parse(body) : {})
-  if (request.headers.authorization?.startsWith('Device phone.')) calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined })
+  if (request.headers.authorization?.startsWith('Device phone.')) {
+    calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined })
+    if (goneSince !== null) return
+  }
   if (asking) return json(asking)
   switch (request.url) {
     case '/direct-nursery.mjs': response.writeHead(200, { 'content-type': 'text/javascript' }); return response.end(direct.script)
@@ -115,7 +167,7 @@ const server = createServer(async (request, response) => {
       if (purpose === 'audio') { joins++; joinsOf[id]++ }
       if (process.env.VERBOSE) log('token', NAMES[id], purpose)
       const name = NAMES[id]
-      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2, ...(direct && { direct: true }), ...(direct?.state.app && { directInApp: true }) })
+      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: phoneUrlOf?.[id] ?? urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2, ...(direct && { direct: true }), ...(direct?.state.app && { directInApp: true }) })
     }
     default: response.writeHead(404); response.end()
   }
@@ -182,7 +234,7 @@ const leaveHome = away => away ? writeFileSync(`${dropFlag}-home`, '') : rmSync(
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 let pid = 0
-const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...SILENT, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
+const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...SILENT, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...(WEAK && { SIMCTL_CHILD_ALARM_CHECK_COUNT: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
 // iOS's question stays up after the check that really asked it, and then the next one's app never counts as open.
 if (['no-notifications', 'ring-page'].includes(check)) cleanup.push(() => { try { simctl('shutdown', device) } catch {} })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
@@ -1787,6 +1839,58 @@ const CHECKS = {
       expect(`${pause} s without network: no alarm, heard again`, back !== null && latest().nurseryPresent && !statuses.slice(from).some(status => status.alerting))
       await wait(40_000)
     }
+  },
+  // LiveKit's signalling ends and is resumed, as when reception is weak. The phone asked
+  // only for the sound, and must not be sent the picture afterwards.
+  async 'quick-reconnect'() {
+    const nursery = await openNursery(FIRST)
+    await nursery.call('showPicture', 'A picture', true)
+    start(FIRST, 'First room')
+    await hearing()
+    await wait(5000)
+    /** What arrives on this phone, over ten seconds. */
+    const rate = async () => {
+      const from = Date.now()
+      await wait(10_000)
+      const counts = events().filter(event => event.received !== undefined && event.at >= from)
+      const [first, last] = [counts[0], counts.at(-1)]
+      return (last.received - first.received) * 8 / (last.at - first.at) / 1000
+    }
+    const sound = await rate()
+    log(`sound alone: ${sound.toFixed(3)} Mbit/s`)
+    const soundOnly = async what => {
+      const now = await rate()
+      expect(`${what}: the sound alone`, latest().nurseryPresent && now > sound / 2 && now < sound * 1.5, `${now.toFixed(3)} Mbit/s, was ${sound.toFixed(3)}`)
+    }
+    const reconnect = async () => {
+      const joined = joins
+      hangUp()
+      await wait(5000)
+      expect('resumed without asking our server', joins === joined && latest().state === 'connected', JSON.stringify(latest()))
+    }
+    await reconnect()
+    await soundOnly('after a quick reconnect')
+    await nursery.call('showPicture', 'Another picture', true)
+    await wait(3000)
+    await reconnect()
+    await soundOnly('after a new picture and another one')
+    // Published while the phone can't be told.
+    reception(false)
+    await nursery.call('showPicture', 'A third picture', true)
+    await wait(3000)
+    reception(true)
+    hangUp()
+    await wait(8000)
+    await soundOnly('with a picture from meanwhile')
+    // The first try to resume fails, so LiveKit joins afresh by itself.
+    goneSince = Date.now()
+    hangUp()
+    await wait(12_000)
+    goneSince = null
+    await until(status => status.state === 'connected' && status.nurseryPresent, 40_000)
+    await wait(5000)
+    await reconnect()
+    await soundOnly('after joining afresh and a quick reconnect')
   },
   // The network goes away and comes back. WebRTC then often reports a healthy
   // connection on which nothing arrives, so the app has to rejoin. DTX=1 too.
