@@ -36,6 +36,7 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | Idle | Both iPads leave LiveKit and still say Ready. Opening one room wakes only that iPad, showing both wakes the other |
 | Ring | Off until it is turned on, which plays the beeps once |
 | Second phone | Takes nothing away from the first when it comes or goes |
+| A parent talks | Only that room's iPad plays the voice. No phone hears it come back or loses the other room, and none is warned. The room is heard again after letting go, also when the phone vanishes in mid-sentence |
 | Reload of an iPad | Both phones hear it again untouched. A watching tab from before it was a nursery is open on it from here on |
 | Leaving the Wi-Fi (`direct` only) | LiveKit takes over, and the phone goes back to direct by itself |
 | No internet (`direct` only, LiveKit is stopped) | Both rooms are still heard, and the iPads say "On the home Wi-Fi only" |
@@ -43,7 +44,7 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | It returns | The ring stops and the room is heard, untouched |
 | Reload of a phone | Both rooms again, and the ring still on |
 | Older pages | An older iPad is heard and never leaves LiveKit. An older phone wakes an iPad |
-| Sound on the iPads | None, at any time |
+| Sound on the iPads | None, at any time, but for a parent's voice |
 
 In a container WebKit plays the tones a little too low, and cuts most of them into
 several lines. The two in use come through whole. Its page can also hang for good, seen once under heavy load, blocked inside the
