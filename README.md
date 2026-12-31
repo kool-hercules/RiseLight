@@ -442,11 +442,14 @@ seconds), and the nursery device must stay open and plugged in. Android and
 browser parents hear audio only while the page is in the foreground. See
 CAPACITOR.md for building and shipping to TestFlight (`npm run release:ios`).
 
-Under **•••** is **Volume** (Normal, Loud, Louder, Max; default
-Louder, saved per device) because a nursery's microphone arrives far quieter
-than speech on a call. In a browser each level adds 12 dB ahead of a leveller,
+Each room has its own **Volume** beside its mute button (Normal, Loud, Louder, Max),
+kept on the device by the room's ID. A room without one plays at what the device was
+set to when one Volume went for every room, or at Louder: a nursery's microphone arrives
+far quieter than speech on a call. Normal is what the nursery sends; only Mute silences
+a room. Volume changes only what is heard: alarms, loud-room alerts and "Live" go by the
+sound before it. In a browser each level adds 12 dB ahead of a leveller,
 a limiter and a soft clip, so quiet stirring comes up while a cry stays under
-full scale. iOS Safari plays it with a 'playback' audio session so the silent
+full scale. Two loud rooms would still add up past it, so all rooms share one more limiter. iOS Safari plays it with a 'playback' audio session so the silent
 switch doesn't mute it; an older iOS without that API keeps the unboosted
 audio element instead. In the iOS app the levels are +0, +10, +15 and +20 dB
 (10x, the most it can apply), and the gain backs off whenever a loud sound
