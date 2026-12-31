@@ -165,8 +165,9 @@ watch([state, parts], () => {
 .room-control__colors { @apply flex justify-between gap-1; }
 .room-control__colors button { @apply flex flex-1 items-center justify-center rounded-xl; min-height: 44px; }
 .room-control__colors span { @apply h-7 w-7 rounded-full opacity-80; }
-.room-control__sounds { @apply grid gap-1; grid-template-columns: repeat(auto-fill, minmax(max(4.2rem, 21%), 1fr)); }
-.room-control__sounds button { @apply rounded-xl bg-white/10 px-1 text-xs leading-tight; min-height: 44px; }
+/* As many beside each other as their names allow. */
+.room-control__sounds { @apply flex flex-wrap gap-1; }
+.room-control__sounds button { @apply rounded-xl bg-white/10 px-1 text-xs leading-tight; min-height: 44px; flex: 1 1 21%; }
 .room-control__colors [aria-pressed=true], .room-control__sounds [aria-pressed=true] { @apply bg-white/15; box-shadow: inset 0 0 0 2px #fff; }
 /* Two lines always, so that nothing moves under a finger when the words change. */
 .room-control__words { @apply px-1 text-xs leading-tight text-white/75; min-height: 2.5em; overflow-wrap: anywhere; }
@@ -176,7 +177,6 @@ watch([state, parts], () => {
   .room-control__panel { @apply gap-1 p-1; }
   .room-control__row { @apply gap-1; }
   .room-control__switch, .room-control__level button { min-height: 44px; height: 44px; }
-  .room-control__sounds { grid-template-columns: repeat(auto-fill, minmax(3.4rem, 1fr)); }
-  .room-control__sounds button { @apply px-0; font-size: .7rem; }
+  .room-control__sounds button { flex-basis: 30%; }
 }
 </style>
