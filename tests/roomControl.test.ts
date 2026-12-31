@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createControlAccess, FRESH_MS } from '../utils/roomControl/access'
 import { colorsFor } from '../utils/roomControl/lightColors'
-import { decodeControl, encodeControl, readLightChange, readRoom, readSoundChange, type LightChange, type LightNow, type Refusal, type RoomSays, type SoundNow } from '../utils/roomControl/messages'
+import { decodeControl, encodeControl, readCameraChange, readLightChange, type CameraNow, readRoom, readSoundChange, type LightChange, type LightNow, type Refusal, type RoomSays, type SoundNow } from '../utils/roomControl/messages'
 import { createRoomControl, type ControlledPart, type PhoneLine } from '../utils/roomControl/nursery'
-import { ANSWER_LIMIT_MS, createRoomRemote } from '../utils/roomControl/phone'
+import { ANSWER_LIMIT_MS, CAMERA_LIMIT_MS, createRoomRemote } from '../utils/roomControl/phone'
 import { createDefaultSettings } from '../utils/settings'
 
 // Both ends of changing a room from a phone, with the real messages between them.
@@ -12,7 +12,7 @@ let clock = 0
 const now = () => clock
 const settled = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve() }
 
-const iPad = (sound?: ControlledPart<SoundNow>) => {
+const iPad = (sound?: ControlledPart<SoundNow>, camera?: ControlledPart<CameraNow>) => {
   const light: LightNow = { phase: 'night', level: 20, color: '#ffe6c7', colors: ['#ffe6c7', '#ffb347'], next: null }
   const made: LightChange[] = []
   const pad = {
@@ -36,7 +36,7 @@ const iPad = (sound?: ControlledPart<SoundNow>) => {
     }
   }
   const access = createControlAccess(() => pad.ask(), now)
-  const control = createRoomControl({ access, now, on: () => pad.on, parts: { ...(sound && { sound }), light: {
+  const control = createRoomControl({ access, now, on: () => pad.on, parts: { ...(sound && { sound }), ...(camera && { camera }), light: {
     now: () => ({ ...light }),
     change: set => {
       const change = readLightChange(set)
@@ -359,5 +359,50 @@ describe('sound beside the light', () => {
     expect(remote.room.value?.sound).toBeUndefined()
     remote.change('sound', { play: null })
     expect(remote.problem.value).toEqual({ part: 'sound', why: 'not-now' })
+  })
+})
+
+describe('the camera, which takes its time', () => {
+  const slow = async () => {
+    const camera: CameraNow = { facing: 'user', can: true }
+    let finish = (_refused: Refusal | null): void => undefined
+    const room = iPad(undefined, { now: () => ({ ...camera }), change: set => new Promise(resolve => {
+      const { facing } = readCameraChange(set)!
+      finish = refused => { if (!refused) camera.facing = facing; resolve(refused) }
+    }) })
+    return { room, mom: await watching(room, 'mom'), dad: await watching(room, 'dad'), finish: async (refused: Refusal | null) => { finish(refused); await settled() } }
+  }
+
+  it('shows the old one until the new one is there, and holds up neither the light nor the answers', async () => {
+    const { room, mom, dad, finish } = await slow()
+    mom.remote.change('camera', { facing: 'environment' })
+    await settled()
+    for (let second = 0; second < 30; second++) { clock += 1_000; mom.remote.look(); dad.remote.look(); await settled() }
+    expect([mom.remote.state.value, mom.remote.problem.value]).toEqual(['ready', null])
+    expect(mom.remote.changing.value).toEqual({ camera: { facing: 'environment' } })
+    dad.remote.change('light', { level: 25 })
+    await settled()
+    expect([room.light.level, dad.remote.room.value?.light.level, dad.remote.room.value?.camera?.facing]).toEqual([25, 25, 'user'])
+    await finish(null)
+    expect([mom, dad].map(({ remote }) => remote.room.value?.camera?.facing)).toEqual(['environment', 'environment'])
+    expect(mom.remote.changing.value).toEqual({})
+  })
+
+  it('says when it didn’t work, or never answered', async () => {
+    const { mom, finish } = await slow()
+    mom.remote.change('camera', { facing: 'environment' })
+    await settled()
+    await finish('failed')
+    expect(mom.remote.problem.value).toEqual({ part: 'camera', why: 'failed' })
+    expect(mom.remote.room.value?.camera?.facing).toBe('user')
+    mom.remote.change('camera', { facing: 'environment' })
+    await settled()
+    clock += CAMERA_LIMIT_MS + 1
+    mom.remote.look()
+    expect(mom.remote.problem.value).toEqual({ part: 'camera', why: 'no-answer' })
+  })
+
+  it('takes nothing but the two sides', () => {
+    for (const set of [null, {}, { facing: 'left' }, { facing: 'user', deviceId: 'x' }]) expect(readCameraChange(set)).toBeNull()
   })
 })

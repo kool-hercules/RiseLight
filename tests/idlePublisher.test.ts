@@ -55,7 +55,7 @@ vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => ({ credential: stored, load: async () => undefined })
 }))
 vi.mock('../composables/useMonitorDevices', () => ({
-  useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
+  useMonitorDevices: () => ({ cameras: ref([]), cameraId: ref(null), microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
 }))
 const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.fn(), checkConnection: vi.fn(), sendRoomNotice: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))

@@ -10,6 +10,7 @@ import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
 import { CONTROL_TOPIC, decodeControl, encodeControl } from '../utils/roomControl/messages'
+import type { Facing, Refusal } from '../utils/roomControl/messages'
 import type { PhoneLine } from '../utils/roomControl/nursery'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
@@ -46,6 +47,8 @@ const RECHECK_SETTING_MS = 10_000
 // How long the camera or microphone may take to open, for us or for LiveKit
 // sending them again after a reconnect.
 const OPEN_LIMIT_MS = 10_000
+/** Browsers may keep a camera silent for a moment at the start. */
+const PICTURE_LIMIT_MS = 3_000
 /** An iPad called back to LiveKit is there well within this. */
 export const SLOW_RETURN_MS = 10_000
 const WAITING_FOR_PERMISSION = 'The camera or microphone is waiting for permission'
@@ -56,6 +59,18 @@ const FORGOTTEN = new Error(WAITING_FOR_PERMISSION)
 // moment later. By then the next one may have its microphone on, which that
 // would silence: only who asked for the microphone last may switch it back.
 let sessionUser: symbol | null = null
+
+const facingOf = (track: MediaStreamTrack | undefined): Facing | null => {
+  const mode = track?.getSettings?.().facingMode
+  return mode === 'user' || mode === 'environment' ? mode : null
+}
+const givesPicture = async (track: MediaStreamTrack): Promise<boolean> => {
+  if (track.muted) await new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, PICTURE_LIMIT_MS)
+    track.addEventListener('unmute', () => { clearTimeout(timer); resolve() }, { once: true })
+  })
+  return !track.muted && track.readyState !== 'ended'
+}
 
 export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const self = Symbol('publisher')
@@ -70,7 +85,18 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const state = ref<MonitorConnectionState>('disabled')
   const viewerCount = ref(0)
   const error = ref<string | null>(null)
-  const cameraFacing = ref<'user' | 'environment'>('user')
+  const cameraFacing = ref<Facing>('user')
+  /** By a phone, until somebody chooses a camera here or the page is loaded again. Goes before what is chosen here, and leaves it saved. */
+  const turned = ref<Facing | null>(null)
+  /** What the camera that was opened last says of itself. A computer's says nothing. */
+  let facesNow: Facing | null = null
+  /** The same, for phones: not before a camera they asked for has proven itself. */
+  const facing = ref<Facing | null>(null)
+  let turning = false
+  const noteFacing = (track: MediaStreamTrack | undefined): void => {
+    facesNow = facingOf(track)
+    if (!turning) facing.value = facesNow
+  }
   // Both the camera and the microphone are being sent.
   const publishing = ref(false)
   // Whether they will open when a parent joins, with nobody here to tap Allow.
@@ -142,7 +168,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const readySession = async (): Promise<void> => {
     if (!audioTrack && !owner.inUse('audio')) await setAudioMode('nursery')
   }
-  /** What phones ask about the light, whichever way it comes (useRoomControl.ts). */
+  /** What phones ask to change, whichever way it comes (useRoomControl.ts). */
   let heardPhone = (_line: PhoneLine, _message: unknown): void => undefined
   const streams = useDirectStreams({
     wanted: () => wantsDirect(),
@@ -243,7 +269,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // frame rate is a range that may drop to 5 fps. `plain` is the fixed-15
   // fallback for browsers that reject the range.
   const videoOptions = (plain = false) => ({
-    ...(devices.cameraId.value ? { deviceId: { exact: devices.cameraId.value } } : { facingMode: cameraFacing.value }),
+    ...(devices.cameraId.value && !turned.value ? { deviceId: { exact: devices.cameraId.value } } : { facingMode: turned.value ?? cameraFacing.value }),
     frameRate: plain ? 15 : { ideal: 15, max: 15, min: 5 }
   })
 
@@ -316,7 +342,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     void checkCapture()
     notices.again()
   }
-  watch(streams.complete, both => { if (both) captured() })
+  watch(streams.complete, both => {
+    if (!both) return
+    captured()
+    // How many cameras there are is known only now.
+    void devices.refresh()
+  })
   /** This one opened, whatever the other does. Earlier requests for it no longer matter. */
   const timesOpened: Record<CaptureKind, number> = { audio: 0, video: 0 }
   const deviceOpened = (kind: CaptureKind): void => {
@@ -436,9 +467,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   /** `answered`: what to do if it opens after its time limit. It has been closed again by then. */
   const openFresh = async (kind: CaptureKind, answered: () => void): Promise<Track> => {
     const { createLocalAudioTrack, createLocalVideoTrack, VideoPresets } = await liveKit()
-    return inTime<Track>(kind, recorded<Track>(kind, () => kind === 'video'
+    const opened = await inTime<Track>(kind, recorded<Track>(kind, () => kind === 'video'
       ? withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack)
       : createLocalAudioTrack(audioOptions())), opened => opened.stop(), answered)
+    if (kind === 'video') noteFacing(opened.mediaStreamTrack)
+    return opened
   }
   let sharedAnswered = (): void => tryCapture()
   /** For LiveKit: a copy while phones may be sent the same one directly. */
@@ -1060,7 +1093,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   onBeforeUnmount(() => letGo?.())
 
   const flipCamera = async (): Promise<void> => {
-    cameraFacing.value = cameraFacing.value === 'user' ? 'environment' : 'user'
+    cameraFacing.value = (turned.value ?? cameraFacing.value) === 'user' ? 'environment' : 'user'
+    turned.value = null
     devices.selectCamera(null)
     await serial(async () => {
       if (previewElement) await previewCameraNow(previewElement)
@@ -1073,6 +1107,56 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       }
     })
   }
+
+  /** Closes the camera and opens the one that counts now, for everyone who is sent it. True once that one gives a picture. */
+  const reopenCamera = async (to: Facing | null): Promise<boolean> => {
+    let copy: Copy | null = null
+    try {
+      if (shared) {
+        owner.renew('video')
+        copy = await owner.borrow('video', () => undefined)
+      }
+      if (viewerCount.value > 0 || videoTrack) {
+        await stopPublishingNow(false, 'video')
+        await syncPublishingNow()
+      }
+      const track = copy?.track ?? videoTrack?.mediaStreamTrack
+      return track !== undefined && (to === null || facingOf(track) === to) && await givesPicture(track)
+    } catch {
+      return false
+    } finally {
+      copy?.giveBack()
+    }
+  }
+
+  /**
+   * The front or the back camera, for a phone. An iPad can't open the second one
+   * beside the first, so the picture stops for a moment. The new one has to prove
+   * itself, or the one before comes back. The sound goes on throughout.
+   */
+  const turnCamera = (to: Facing): Promise<Refusal | null> => serial(async () => {
+    const on = (): boolean => wantsDirect() && !previewElement
+    if (!on() || facing.value === null || (shared ? room?.state === 'reconnecting' : !videoTrack || room?.state !== 'connected')) return 'not-now'
+    if (facing.value === to) return null
+    // Nobody is there to answer a question on its screen.
+    if (!await canOpenQuietly('video')) return 'tap'
+    const before = turned.value
+    turning = true
+    try {
+      turned.value = to
+      if (await reopenCamera(to)) return null
+      turned.value = before
+      for (const wait of [0, 1_000, 3_000]) {
+        await new Promise(resolve => setTimeout(resolve, wait))
+        // If none of them works, it is tried again as after any other failure.
+        if (!on() || await reopenCamera(null)) break
+      }
+      return 'failed'
+    } finally {
+      turning = false
+      facing.value = facesNow
+    }
+  })
 
   const previewCameraNow = async (element: HTMLVideoElement): Promise<void> => {
     try {
@@ -1198,11 +1282,15 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     void serial(change).catch(cause => { error.value = cause instanceof Error ? cause.message : `Could not switch ${kind}` })
   }
   watch(devices.cameraId, () => {
+    turned.value = null
     const live = videoTrack
     const preview = previewTrack
     switched('camera', async () => {
       const { VideoPresets } = await liveKit()
-      const restart = (track: LocalVideoTrack) => withFrameRateFallback(VideoPresets.h720.resolution, options => track.restartTrack(options))
+      const restart = async (track: LocalVideoTrack): Promise<void> => {
+        await withFrameRateFallback(VideoPresets.h720.resolution, options => track.restartTrack(options))
+        noteFacing(track.mediaStreamTrack)
+      }
       // The live one last: whether that works is what counts.
       if (preview && preview === previewTrack) {
         await reopenDevice('video', preview, () => restart(preview)).catch(cause => { if (!live) throw cause })
@@ -1250,7 +1338,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     state: readonly(state),
     viewerCount: watching,
     error: readonly(error),
-    cameraFacing: readonly(cameraFacing),
+    cameraFacing: computed(() => turned.value ?? cameraFacing.value),
+    /** For phones: which one is on, if it says so, and whether there is another. */
+    camera: computed(() => ({ facing: facing.value, can: facing.value !== null && devices.cameras.value.length > 1 })),
+    turnCamera,
     publishing: sending,
     /** Phones are watching over the home Wi-Fi, which needs no internet. */
     direct: computed(() => streams.phones.value.length > 0),
