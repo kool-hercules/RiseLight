@@ -33,7 +33,7 @@ drop function forget_unlinked_account();
 drop function unlink_removed_member();
 drop function forget_unused_account(uuid);
 
--- Exactly as in 0002.
+-- Both exactly as in 0002.
 create or replace function retire_family_member(
   retired_member_id uuid,
   actor_member_id uuid,
@@ -67,6 +67,54 @@ begin
   insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
   values (household, actor_member_id, actor_device_id, event_kind, retired_member_id, '{}');
   return rooms;
+end;
+$$;
+
+create or replace function revoke_monitor_device(
+  actor_device_id uuid,
+  target_device_id uuid,
+  next_room_name text
+) returns jsonb
+language plpgsql as $$
+declare
+  actor family_actor;
+  target devices%rowtype;
+  owner_of_target members%rowtype;
+  home_room text;
+  rooms text[];
+begin
+  actor := lock_family_actor(actor_device_id);
+  if not (actor.kind = 'nursery' or actor.access_role in ('owner', 'admin')) then raise exception 'not authorized'; end if;
+  if actor_device_id = target_device_id then raise exception 'cannot revoke current device'; end if;
+
+  select * into target from devices
+   where id = target_device_id and household_id = actor.household_id and kind = 'member' and revoked_at is null
+   for update;
+  if not found then raise exception 'device not found'; end if;
+  select * into owner_of_target from members where id = target.member_id;
+
+  if not (
+    actor.kind = 'nursery'
+    or target.member_id = actor.member_id
+    or family_role_manages(actor.access_role, owner_of_target.access_role)
+  ) then
+    raise exception 'not authorized';
+  end if;
+
+  select room_name into home_room from monitors where id = target.monitor_id;
+
+  if exists (
+    select 1 from devices where member_id = target.member_id and revoked_at is null and id <> target.id
+  ) then
+    update devices set revoked_at = now(), revoked_by_member_id = actor.member_id where id = target.id;
+    rooms := rotate_nursery_rooms(array(select member_nursery_ids(target.member_id)));
+    insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
+    values (actor.household_id, actor.member_id, actor.device_id, 'device_revoked', target.member_id, target.id, '{}');
+  else
+    rooms := retire_family_member(target.member_id, actor.member_id, actor.device_id, 'member_removed');
+  end if;
+
+  return jsonb_build_object('previousRoom', home_room, 'previousRooms', to_jsonb(rooms));
 end;
 $$;
 

@@ -1,7 +1,8 @@
 -- Parent sign-in: what the server needs so that a person can connect a Google
 -- or Apple account and link further devices with it, without a code. Nothing
--- uses it yet. Additive: one table, one index, two triggers and new functions;
--- retire_family_member is replaced, and does what it did.
+-- uses it yet. Additive: one table, one index, two triggers and new functions.
+-- Two functions are replaced: retire_family_member does what it did, and
+-- revoke_monitor_device now disconnects the person's account, if they have one.
 -- Handlers deployed before this migration keep working. The way back is
 -- db/rollback/0005_parent_sign_in.sql.
 --
@@ -23,6 +24,9 @@
 
 -- Give up rather than hold up every request behind us. Nothing is applied then.
 set local lock_timeout = '3s';
+
+-- Somebody who was removed keeps no account. From here on a trigger sees to it.
+update members set account_id = null where removed_at is not null and account_id is not null;
 
 -- One try at signing in, for ten minutes. Finishing it takes two secrets: the
 -- one the device that started it keeps, and the one handed only to the browser
@@ -368,20 +372,70 @@ begin
 end;
 $$;
 
--- Taking a phone away: which of the three, and what is left to somebody who had
--- the phone for a minute and connected an account of their own.
+-- Taking a phone away, and what is left to somebody who had the phone for a
+-- minute and connected an account of their own.
 --
---   revoke_monitor_device (0002)  That phone is out. If it was the person's last
---       one, they leave the family and the account goes with them. If not, the
---       account stays, and can link another phone.
---   revoke_lost_device            The same, and the account is disconnected
---       whether or not it was the last: no way back without a new invitation.
---       What a button that promises to end somebody's access has to call.
---   revoke_device_keep_member     That phone is out, and the person stays,
---       because they can still come back. Only for whoever chooses that.
+--   revoke_monitor_device       That phone is out, and the account is
+--       disconnected: no way back without a new invitation. If it was the
+--       person's last phone, they leave the family.
+--   revoke_lost_device          The same, for anybody's own phone too.
+--   revoke_device_keep_member   That phone is out, and the account stays
+--       connected and can link another. Only for whoever chooses that.
 --
 -- Phones the account has linked already are the person's phones like any other:
 -- they stay in the list until they are revoked themselves.
+
+-- As in 0002, except that it also disconnects the account of somebody who has
+-- other phones. Without an account nothing changes.
+create or replace function revoke_monitor_device(
+  actor_device_id uuid,
+  target_device_id uuid,
+  next_room_name text
+) returns jsonb
+language plpgsql as $$
+declare
+  actor family_actor;
+  target devices%rowtype;
+  owner_of_target members%rowtype;
+  home_room text;
+  rooms text[];
+begin
+  actor := lock_family_actor(actor_device_id);
+  if not (actor.kind = 'nursery' or actor.access_role in ('owner', 'admin')) then raise exception 'not authorized'; end if;
+  if actor_device_id = target_device_id then raise exception 'cannot revoke current device'; end if;
+
+  select * into target from devices
+   where id = target_device_id and household_id = actor.household_id and kind = 'member' and revoked_at is null
+   for update;
+  if not found then raise exception 'device not found'; end if;
+  select * into owner_of_target from members where id = target.member_id;
+
+  if not (
+    actor.kind = 'nursery'
+    or target.member_id = actor.member_id
+    or family_role_manages(actor.access_role, owner_of_target.access_role)
+  ) then
+    raise exception 'not authorized';
+  end if;
+
+  select room_name into home_room from monitors where id = target.monitor_id;
+
+  if exists (
+    select 1 from devices where member_id = target.member_id and revoked_at is null and id <> target.id
+  ) then
+    update devices set revoked_at = now(), revoked_by_member_id = actor.member_id where id = target.id;
+    rooms := rotate_nursery_rooms(array(select member_nursery_ids(target.member_id)));
+    insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
+    values (actor.household_id, actor.member_id, actor.device_id, 'device_revoked', target.member_id, target.id, '{}');
+    if owner_of_target.account_id is not null then perform disconnect_account(actor_device_id, target.member_id); end if;
+  else
+    rooms := retire_family_member(target.member_id, actor.member_id, actor.device_id, 'member_removed');
+  end if;
+
+  return jsonb_build_object('previousRoom', home_room, 'previousRooms', to_jsonb(rooms));
+end;
+$$;
+
 create function revoke_lost_device(
   acting_device_id uuid,
   lost_device_id uuid

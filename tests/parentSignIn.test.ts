@@ -593,19 +593,20 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
       }
       const active = async (id: string) => (await device(id)).revoked_at === null
 
-      // The plain one: their phone is out, but the account links another.
       let scene = await borrowed()
-      await call('revoke_monitor_device', scene.owner.deviceId, scene.theirs, null)
-      expect(await signIn(scene.intruder)).toMatchObject({ status: 'signed_in' })
-
-      // Lost, on either phone: the account is out too. Another phone it had linked stays the person's, in the list.
-      for (const lost of ['theirs', 'own'] as const) {
+      // Revoked or lost, either phone: the account is out too. Another phone it had linked stays the person's, in the list.
+      for (const [button, ...rest] of [['revoke_monitor_device', null], ['revoke_lost_device']] as const) for (const lost of ['theirs', 'own'] as const) {
         scene = await borrowed()
-        await call('revoke_lost_device', scene.owner.deviceId, lost === 'theirs' ? scene.theirs : scene.person.deviceId)
+        await call(button, scene.owner.deviceId, lost === 'theirs' ? scene.theirs : scene.person.deviceId, ...rest)
         expect(await signIn(scene.intruder)).toEqual({ status: 'no_family' })
         expect(await active(lost === 'theirs' ? scene.person.deviceId : scene.theirs)).toBe(true)
         expect((await device(scene.theirs)).member_id).toBe(scene.person.memberId)
       }
+
+      // Kept on purpose: only then does the account link another.
+      scene = await borrowed()
+      await call('revoke_device_keep_member', scene.owner.deviceId, scene.theirs)
+      expect(await signIn(scene.intruder)).toMatchObject({ status: 'signed_in' })
 
       // Disconnecting: no further phone.
       scene = await borrowed()
@@ -726,6 +727,25 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
       ['households', 'monitors', 'members', 'devices', 'pairing_invites', 'pairing_requests', 'family_events', 'accounts', 'account_identities']
         .map(async table => [table, (await from.query(`select to_jsonb(t) as row from ${table} t order by id`)).rows])))
 
+    it('takes the account from somebody who was removed before it, and from nobody else', async () => {
+      const shared = pool
+      pool = await freshSchema('0004_nursery_claim.sql')
+      try {
+        const family = await newFamily()
+        const [owner, gone] = [await addMember(family, 'owner'), await addMember(family, 'caregiver')]
+        for (const person of [owner, gone]) {
+          await pool.query('with made as (insert into accounts default values returning id) update members set account_id = made.id from made where members.id = $1', [person.memberId])
+        }
+        await call('remove_member', owner.deviceId, gone.memberId)
+        expect((await member(gone.memberId)).account_id).not.toBeNull()
+        await inOneClient(pool, client => migrate(client))
+        expect((await member(gone.memberId)).account_id).toBeNull()
+        expect((await member(owner.memberId)).account_id).not.toBeNull()
+      } finally {
+        pool = shared
+      }
+    })
+
     it('changes no row and no existing column, comes back out without a trace, and goes in again', async () => {
       const shared = pool
       pool = await freshSchema('0004_nursery_claim.sql')
@@ -735,19 +755,26 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
         const gone = await addMember(family, 'caregiver')
         await addMember(family, 'sitter')
         await call('revoke_monitor_device', owner.deviceId, gone.deviceId, null)
+        const twoPhones = await addMember(family, 'caregiver')
+        const [second, third] = [await addDevice(family, twoPhones.memberId), await addDevice(family, twoPhones.memberId)]
         const before = { shape: await shape(pool), rows: await rows(pool), counts: await inOneClient(pool, countRows) }
 
         expect(await inOneClient(pool, client => migrate(client))).toEqual([MIGRATION])
         expect(await rows(pool)).toEqual(before.rows)
         expect(compareCounts(before.counts, await inOneClient(pool, countRows))).toEqual([])
         expect((await inOneClient(pool, runChecks)).failures).toEqual([])
-        // Of the functions there were, one is replaced.
+        // Of the functions there were, two are replaced.
         const functions = new Set((await shape(pool)).functions.map(item => item.body))
-        expect(before.shape.functions.filter(item => !functions.has(item.body)).map(item => /FUNCTION (\w+)/.exec(item.body)?.[1])).toEqual(['retire_family_member'])
+        expect(before.shape.functions.filter(item => !functions.has(item.body)).map(item => /FUNCTION (\w+)/.exec(item.body)?.[1])).toEqual(['retire_family_member', 'revoke_monitor_device'])
         const columns = (await shape(pool)).columns
         expect(columns.filter(column => column.table_name !== 'account_sign_ins')).toEqual(before.shape.columns)
 
         // The same call by the handlers that are live now, for somebody without an account.
+        const eventsBefore = (await events(family)).length
+        await call('revoke_monitor_device', owner.deviceId, second, null)
+        expect((await events(family)).slice(eventsBefore)).toEqual(['device_revoked'])
+        expect((await member(twoPhones.memberId)).removed_at).toBeNull()
+        expect((await device(third)).revoked_at).toBeNull()
         const another = await addMember(family, 'caregiver')
         await call('revoke_monitor_device', owner.deviceId, another.deviceId, null)
         expect((await member(another.memberId)).removed_at).not.toBeNull()
