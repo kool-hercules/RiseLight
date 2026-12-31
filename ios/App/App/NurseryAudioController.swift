@@ -326,6 +326,12 @@ final class NurseryAudioController: NSObject {
         for room in rooms where nurseryId.map(room.isRoom) ?? true { room.setMuted(muted) }
     }
 
+    /// How loud a room is just now (`RoomMonitor.level`). Nil ID: the only room.
+    func level(of nurseryId: String?) -> Double? {
+        guard isRunning else { return nil }
+        return rooms.first { room in nurseryId.map(room.isRoom) ?? !room.isAlongside }?.level
+    }
+
     /// Listening boost, a linear gain from 1 (as sent) to 10 (+20 dB),
     /// backed off automatically in each room while a loud sound would clip.
     func setBoost(_ gain: Double) {

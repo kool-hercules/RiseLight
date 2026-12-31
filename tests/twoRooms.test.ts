@@ -40,7 +40,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
   useMonitorViewer: ({ nursery }: { nursery: { id: string; displayName: string } }) => {
     const viewer = {
       id: nursery.id,
-      state: ref('connected'), error: ref(null), audioBlocked: ref(false), soundHold: ref(null), videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
+      state: ref('connected'), error: ref(null), audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01, videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
       nurseryUnavailable: ref(false), nurseryId: ref(nursery.id), nurseryName: ref(nursery.displayName), nurseryCapture: ref(null), accessRemovedMessage: 'refused',
       picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(), retryPicture: vi.fn(),
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
@@ -60,6 +60,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
   }
 }))
 
+import { mutedRooms } from '../utils/mutedRooms'
 import TwoRooms from '../components/monitor/TwoRooms.vue'
 import { TWO_ROOMS_IN_APPS, twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import { useNurseries } from '../composables/useNurseries'
@@ -78,6 +79,7 @@ describe('two rooms on one screen', () => {
     vi.useFakeTimers()
     viewers.clear()
     off.clear()
+    mutedRooms.clear()
     useNurseries().forget()
     api.list = listOf(maya, leo)
   })
@@ -92,8 +94,8 @@ describe('two rooms on one screen', () => {
   type Wrapper = Awaited<ReturnType<typeof open>>
   const tile = (wrapper: Wrapper, name: string) => wrapper.get(`section[aria-label="${name}"]`)
   const status = (wrapper: Wrapper, name: string) => tile(wrapper, name).get('.room-strip__status').text()
-  /** Its sound button: mutes it, or lets it be heard again. */
-  const tapSound = (wrapper: Wrapper, name: string) => tile(wrapper, name).get('.room-strip__sound').trigger('click')
+  /** Its mute switch. */
+  const tapSound = (wrapper: Wrapper, name: string) => tile(wrapper, name).get('.room-strip__mute').trigger('click')
   const summary = (wrapper: Wrapper) => wrapper.find('.two-rooms__summary').exists() ? wrapper.get('.two-rooms__summary').text() : null
 
   it('hears both by default, and shows which are heard', async () => {
@@ -138,11 +140,12 @@ describe('two rooms on one screen', () => {
     viewer('leo').audioBlocked.value = true
     await nextTick()
     expect(summary(wrapper)).toBe('Sound is off until you tap')
-    expect(tile(wrapper, 'Leo').get('.room-strip__label').text()).toBe('Tap to hear')
+    expect(wrapper.find('.room-strip__mute').exists()).toBe(false)
+    expect(wrapper.find('[data-testid=listening]').exists()).toBe(false)
     expect(status(wrapper, 'Leo')).toBe('Picture only, no sound yet')
     expect(wrapper.text()).not.toContain('Live')
     const over = wrapper.get('[data-testid=tap-to-listen]')
-    expect(over.text()).toContain('Tap to listen to both rooms')
+    expect(over.text()).toContain('Start listening')
     await over.trigger('click')
     expect(viewer('maya').enableAudio).toHaveBeenCalled()
     expect(viewer('leo').enableAudio).toHaveBeenCalled()
@@ -237,7 +240,7 @@ describe('two rooms on one screen', () => {
     viewer('leo').peak = null
     await pass(1_000)
     expect(status(wrapper, 'Leo')).toBe('Microphone not checked')
-    expect(tile(wrapper, 'Leo').get('.room-strip__label').text()).toBe('Playing')
+    expect(tile(wrapper, 'Leo').get('.room-strip__label').text()).toBe('Mute')
     expect(summary(wrapper)).toBe("Hearing Maya. Playing Leo, but this phone can't check the microphone")
     await pass(60_000)
     expect(tile(wrapper, 'Leo').find('[role=alert]').exists()).toBe(false)

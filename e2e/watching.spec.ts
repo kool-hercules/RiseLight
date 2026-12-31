@@ -20,7 +20,11 @@ const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christophe
 const VITAL = '.room-alarm, .room-alarm__stop, .room-alarm__unable, .monitor-audio-notice, [data-testid=room-alert], .room-tile__stop, [data-testid=ring-line], [data-testid=ring-news], [data-testid=screen-may-sleep], [data-testid=tap-to-listen]'
 
 /** What of it can't be read, and why. */
-const hidden = (page: Page, vital = VITAL): Promise<string[]> => page.evaluate(vital => [...document.querySelectorAll(vital)].flatMap(element => {
+const hidden = (page: Page, vital = VITAL): Promise<string[]> => page.evaluate(vital => {
+  // What takes the first touch can be seen through.
+  const glass = document.querySelector<HTMLElement>('[data-testid=first-touch]')
+  if (glass) glass.style.pointerEvents = 'none'
+  const found = [...document.querySelectorAll(vital)].flatMap(element => {
   const box = element.getBoundingClientRect()
   if (!box.width || !box.height) return []
   const name = element.textContent!.trim().replace(/\s+/g, ' ')
@@ -32,7 +36,10 @@ const hidden = (page: Page, vital = VITAL): Promise<string[]> => page.evaluate(v
       const there = document.elementFromPoint(x!, y!)
       return !there || !(element.contains(there) || there.contains(element))
     })) ? [`covered: ${name}`] : []
-}), vital)
+  })
+  if (glass) glass.style.pointerEvents = ''
+  return found
+}, vital)
 /** Warnings squeezed until their words stand under each other. */
 const squeezed = (page: Page): Promise<string[]> => page.evaluate(() => [...document.querySelectorAll('.room-alarm p, [data-testid=room-alert] p')].flatMap(element => {
   const lines = Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight))
@@ -59,17 +66,21 @@ for (const viewport of PHONES) {
 
         test('says what a parent has to know before the night', async ({ page }) => {
           await openWatching(page, { ...scene, news: true, sleepy: true, facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
-          await seen(page, both ? 'Tap to listen to both rooms' : 'Tap to listen', 'New: a lost sound no longer rings by itself', 'Ring off. No alert while the phone is locked')
+          await seen(page, 'Start listening', 'New: a lost sound no longer rings by itself', 'Ring off. No alert while the phone is locked')
           // On its side the one tap that fixes both says both, and nothing else asks for it.
           const sideways = viewport.width > viewport.height
           await expect(page.getByText(/^This screen may turn off/).filter({ visible: true })).toHaveText(sideways ? 'This screen may turn off.' : 'This screen may turn off, and the sound with it.')
-          await expect(page.getByText(/tap to (listen|hear)/i).filter({ visible: true })).toHaveCount(sideways ? 1 : both ? 3 : 2)
+          // One place says it, and no room has a switch yet.
+          await expect(page.getByText(/start listening|tap to (listen|hear)/i).filter({ visible: true })).toHaveCount(1)
+          await expect(page.getByRole('button', { name: /mute/i })).toHaveCount(0)
           await expect(live(page)).toHaveCount(0)
           await expect(page.getByText('Picture only, no sound yet')).toHaveCount(both ? 2 : 1)
           // A tap anywhere will do.
-          await page.getByTestId('room-name').first().click()
+          const { x, y } = (await page.getByTestId('room-name').first().boundingBox())!
+          await page.touchscreen.tap(x + 5, y + 5)
           await expect(live(page)).toHaveCount(both ? 2 : 1)
           await expect(page.getByTestId('tap-to-listen')).toHaveCount(0)
+          await expect(page.getByTestId('first-touch')).toHaveCount(0)
           await seen(page, 'This screen may turn off, and the sound with it.')
           await page.getByTestId('ring-news').click()
           await expect(page.getByRole('dialog', { name: 'If the sound is lost' })).toContainText('can’t warn you while the phone is locked')
@@ -133,20 +144,20 @@ for (const viewport of PHONES) {
           const names = (scene.names ?? ['Blue room', 'Green room']).slice(0, rooms.length)
           for (const id of rooms) await change(page, id, { ...lose, blocked: true })
           await page.clock.runFor(1_000)
-          await seen(page, /^Tap to listen/, ...names.map(name => `No sound from ${name}`))
-          await expect(page.getByRole('button', { name: /^Sound on/ })).toHaveCount(0)
+          await seen(page, /^Start listening/, ...names.map(name => `No sound from ${name}`))
+          await expect(page.getByTestId('listening')).toHaveCount(0)
           await page.clock.runFor(33_000)
-          await seen(page, /^Tap to listen/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
+          await seen(page, /^Start listening/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
           await page.clock.runFor(100_000)
           const stop = page.getByRole('button', { name: /^Stop .*alarm$/ })
           await expect(stop).toHaveCount(rooms.length)
           for (const button of await stop.all()) await expect(button).toBeInViewport({ ratio: 1 })
-          await seen(page, /^Tap to listen/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
+          await seen(page, /^Start listening/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
         })
 
         test('says that a room is muted, and never that a room that is off is live', async ({ page }) => {
           await openWatching(page, scene)
-          await page.getByRole('button', { name: `Sound on. Mute ${name}` }).click()
+          await page.getByRole('button', { name: `Mute ${name}`, exact: true }).click()
           await expect(page.getByRole('button', { name: `Muted. Unmute ${name}` })).toBeInViewport({ ratio: 1 })
           await expect(live(page)).toHaveCount(both ? 1 : 0)
           // Muted, it is still watched.
@@ -201,7 +212,7 @@ for (const both of [false, true]) {
     }
 
     for (const viewport of [PHONES[0]!, PHONES[1]!, PHONES[4]!]) {
-      test(`never tapped: says it at 30 s next to Tap to listen, and promises no ring, ${viewport.width}x${viewport.height}`, async ({ page }) => {
+      test(`never tapped: says it at 30 s next to Start listening, and promises no ring, ${viewport.width}x${viewport.height}`, async ({ page }) => {
         await page.setViewportSize(viewport)
         await open(page)
         const lostAt = await now(page)
@@ -209,11 +220,11 @@ for (const both of [false, true]) {
         await expect(red(page)).toHaveCount(0)
         await expect(page.getByText(/^No sound from Blue room/)).toHaveCount(0)
         await drop(page, 10)
-        await seen(page, RED, /^Tap to listen/, /You hear nothing until you tap, and the alarm can’t ring/, 'No ring until you tap this page')
+        await seen(page, RED, /^Start listening/, /You hear nothing until you tap, and the alarm can’t ring/, 'No ring until you tap this page')
         await expect(page.getByText(/^Rings after/)).toHaveCount(0)
         await drop(page, 100)
         // Now it is due, so the tap is no longer only for listening.
-        await seen(page, RED, /^Tap to listen/, /You hear nothing until you tap\. The alarm will then sound/, 'No ring until you tap this page')
+        await seen(page, RED, /^Start listening/, /You hear nothing until you tap\. The alarm will then sound/, 'No ring until you tap this page')
         await expect(page.getByText(/alarm can’t ring/)).toHaveCount(0)
         await expect(stop(page)).toHaveCount(0)
         expect(await loudness(page)).toBe(0)
@@ -267,9 +278,9 @@ for (const both of [false, true]) {
       await open(page)
       await change(page, BLUE, { arriving: false })
       await page.clock.runFor(35_000)
-      await seen(page, RED, /^Tap to listen/, 'No ring until you tap this page')
+      await seen(page, RED, /^Start listening/, 'No ring until you tap this page')
       await page.clock.runFor(100_000)
-      await seen(page, RED, /^Tap to listen/)
+      await seen(page, RED, /^Start listening/)
       await expect(stop(page)).toHaveCount(0)
       expect(await loudness(page)).toBe(0)
       expect(await losses(page)).toHaveLength(1)
@@ -327,8 +338,8 @@ test('nothing lies over a picture, one room or two', async ({ page }) => {
         .filter(there => !there?.closest('.room-picture__tap')).map(there => there?.className)
     }))
     expect(covered).toEqual([])
-    // As wide as the phone.
-    for (const video of await page.locator('video').all()) expect((await video.boundingBox())!.width).toBeGreaterThan(385)
+    // As wide as the phone, or nearly: above two rooms, the line that says Listening takes a little of the height.
+    for (const video of await page.locator('video').all()) expect((await video.boundingBox())!.width).toBeGreaterThan(both ? 365 : 385)
     await expect.poll(() => page.locator('video').first().evaluate(video => (video as HTMLVideoElement).videoWidth)).toBe(1280)
   }
 })
@@ -342,11 +353,14 @@ for (const viewport of PHONES.filter(({ width, height }) => width > height)) {
         await openWatching(page, { both, names: ['Blue room', 'Green room', 'Guest room'], sleepy: tap, facts: { [BLUE]: { blocked: tap }, [GREEN]: { blocked: tap } } })
         await expect(page.getByTestId('tap-to-listen')).toHaveCount(tap ? 1 : 0)
         await expect(page.locator('video')).toHaveCount(both ? 2 : 1)
+        // What takes the first touch can be seen through.
+        const glass = await page.addStyleTag({ content: '[data-testid=first-touch] { pointer-events: none }' })
         const pictures = await page.locator('video').evaluateAll(videos => videos.map(video => {
           const { left, right, top, bottom, width, height } = video.getBoundingClientRect()
           const free = [.05, .5, .95].every(x => [.05, .5, .95].every(y => document.elementFromPoint(left + width * x, top + height * y)?.closest('.room-picture__tap')))
           return { free, inside: left >= -1 && top >= -1 && right <= innerWidth + 1 && bottom <= innerHeight + 1, share: width / innerWidth }
         }))
+        await glass.evaluate(style => (style as HTMLElement).remove())
         // Two take nearly the whole width between them, one all that its words leave.
         for (const picture of pictures) {
           expect(picture).toMatchObject({ free: true, inside: true })
@@ -429,18 +443,18 @@ for (const viewport of PHONES) {
 test('one tap turns on the sound and keeps the screen on', async ({ page }) => {
   await page.setViewportSize({ width: 670, height: 335 })
   await openWatching(page, { both: true, sleepy: 'until-tap', facts: { [BLUE]: { blocked: true }, [GREEN]: { blocked: true } } })
-  await seen(page, 'Tap to listen to both rooms', 'This screen may turn off.')
+  await seen(page, 'Start listening', 'This screen may turn off.')
   await page.getByTestId('tap-to-listen').click()
   await page.clock.runFor(3_000)
   await expect(live(page)).toHaveCount(2)
   await expect(page.getByText(/^This screen may turn off/)).toHaveCount(0)
 })
 
-test('never says Sound on for a room opened again until it is heard again', async ({ page }) => {
+test('never says Listening for a room opened again until it is heard again', async ({ page }) => {
   await page.setViewportSize(PHONES[0]!)
   await openWatching(page, {})
   await page.clock.runFor(4_000)
-  const on = page.getByRole('button', { name: 'Sound on. Mute Blue room' })
+  const on = page.getByTestId('listening')
   await expect(on).toBeVisible()
   await page.getByRole('button', { name: 'See both rooms' }).click()
   await page.clock.runFor(2_000)

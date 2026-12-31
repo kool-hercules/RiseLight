@@ -15,7 +15,7 @@ const native = vi.hoisted(() => {
   const done = () => vi.fn(async () => undefined)
   return {
     playing,
-    start: vi.fn(async (_options: { nurseryId?: string; alongside?: boolean; muted?: boolean }): Promise<object> => playing), stop: done(), recheck: done(), setMuted: done(), setNurseryName: done(),
+    start: vi.fn(async (_options: { nurseryId?: string; alongside?: boolean; muted?: boolean }): Promise<object> => playing), stop: done(), recheck: done(), setLightSound: done(), getLevel: vi.fn(async (): Promise<{ level: number | null }> => ({ level: null })), setMuted: done(), setNurseryName: done(),
     setBackgroundAudio: done(), setBoost: done(), setAudioMode: done(),
     addListener: vi.fn(async (_event: string, heard: (status: unknown) => void) => { listeners.add(heard); return { remove: async () => { listeners.delete(heard) } } }),
     emit: (status: unknown) => { for (const heard of [...listeners]) heard(status) }
@@ -116,6 +116,7 @@ class BlockedContext {
   allow() { this.state = 'running'; this.onstatechange?.() }
 }
 
+import { mutedRooms } from '../utils/mutedRooms'
 import MonitorPage from '../pages/monitor.vue'
 import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
 import type { DeviceCredential } from '../types/monitor'
@@ -137,6 +138,7 @@ describe('two rooms with real viewers', () => {
     platform.name = 'web'
     localStorage.clear()
     forgetRefusedDevicesForTests()
+    mutedRooms.clear()
     useNurseries().forget()
     credential.value = phone
     liveKit.FakeRoom.all = []
@@ -171,7 +173,7 @@ describe('two rooms with real viewers', () => {
     await pass(100)
   }
   const mute = async (page: Page, name: string) => {
-    await tile(page, name).get('.room-strip__sound').trigger('click')
+    await tile(page, name).get('.room-strip__mute').trigger('click')
     await pass(100)
   }
   const openTwo = async () => {
@@ -221,8 +223,8 @@ describe('two rooms with real viewers', () => {
     await arrive(page, 'Maya')
     await arrive(page, 'Leo')
     await flushPromises()
-    expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Tap to hear')
-    expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to listen to both rooms')
+    expect(tile(page, 'Maya').find('.room-strip__mute').exists()).toBe(false)
+    expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Start listening')
     // An audio context that isn't running measures nothing, whatever it returns.
     await pass(15_000)
     expect(status(page, 'Maya')).toBe('Picture only, no sound yet')
@@ -288,7 +290,7 @@ describe('two rooms with real viewers', () => {
       await pass(100)
       expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Another app or a call is using this device’s sound')
       expect(page.get('[data-testid=tap-to-listen]').text()).not.toMatch(/tap/i)
-      expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Interrupted')
+      expect(page.find('[data-testid=listening]').exists()).toBe(false)
       expect(page.get('.two-rooms__summary').text()).toBe('Sound is interrupted on this device')
       await pass(6_000)
       expect(status(page, 'Maya')).toBe('Live')
@@ -318,7 +320,7 @@ describe('two rooms with real viewers', () => {
       const { page, take } = await listening()
       for (let i = 0; i < 2; i++) { take(); await pass(4_500) }
       expect(page.get('[data-testid=tap-to-listen]').text()).toContain('The sound keeps stopping')
-      expect(tile(page, 'Maya').get('.room-strip__sound').attributes('aria-label')).toContain('Mute Maya')
+      expect(tile(page, 'Maya').get('.room-strip__mute').attributes('aria-label')).toContain('Mute Maya')
       await mute(page, 'Maya')
       expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Muted')
     })
@@ -552,6 +554,8 @@ describe('two rooms with real viewers', () => {
 
       it('ends by itself when native has stopped and can\'t say', async () => {
         const page = await openPage()
+        native.start.mockRejectedValue(new Error('no'))
+        onTestFinished(() => { native.start.mockImplementation(async () => native.playing) })
         native.emit({ ...native.playing, state: 'stopped' })
         api.list.mockRejectedValue(no())
         await pass(66_000)
@@ -629,7 +633,7 @@ describe('two rooms with real viewers', () => {
         await pass(1_500)
         const maya = tile(page, 'Maya')
         expect(status(page, 'Maya')).toBe(label)
-        expect(maya.get('.room-strip__label').text()).toBe('Sound on')
+        expect(maya.get('.room-strip__label').text()).toBe('Mute')
         expect(maya.get('.room-tile__words').text()).toContain(`${reason}, but its microphone is`)
         expect(alertOf(page, 'Maya')).toBeUndefined()
         expect(summary(page)).toBe('Hearing Maya and Leo')
@@ -794,19 +798,64 @@ describe('two rooms with real viewers', () => {
       expect(native.stop).not.toHaveBeenCalled()
     })
 
-    it('says so when nothing listens to a room, even one that is muted, and a tap starts it', async () => {
+    it('says so when nothing listens to a room, even one that is muted, and starts it again by itself, muted', async () => {
       const page = await openBoth()
       await mute(page, 'Maya')
       native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
       await pass(100)
-      expect(alertOf(page, 'Maya')!.text()).toBe('Maya: not listening')
+      expect(alertOf(page, 'Maya')!.text()).toBe('Maya: not listening. Starting it again…')
       // Leo is still watched: nothing may cover the pictures.
       expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
       native.start.mockClear()
-      await page.get('.two-rooms__unblock').trigger('click')
-      await pass(100)
-      expect(starts()).toContainEqual(expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true }))
+      await pass(1_500)
+      expect(starts()).toEqual([expect.objectContaining({ nurseryId: 'maya', alongside: true, muted: true })])
       expect(alertOf(page, 'Maya')).toBeUndefined()
+    })
+
+    it.each([['one room', openPage], ['two rooms', openTwo]])('never asks for a tap, however often native stops, and tries less and less often, with %s', async (_, open) => {
+      const page = await open()
+      native.start.mockRejectedValue(new Error('no'))
+      onTestFinished(() => { native.start.mockImplementation(async () => native.playing) })
+      native.start.mockClear()
+      if (open === openTwo) native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
+      else native.emit({ ...native.playing, state: 'stopped', nurseryPresent: false })
+      for (let at = 0; at < 300; at++) {
+        await pass(1_000)
+        expect(page.findAll('button').map(button => button.text()).join('|')).not.toMatch(/tap|start listening/i)
+        if (open === openPage) expect(page.find('[data-testid=listening]').exists()).toBe(false)
+      }
+      expect(starts().length).toBeGreaterThan(8)
+      expect(starts().length).toBeLessThan(20)
+      native.start.mockImplementation(async ({ nurseryId }) => nurseryId && open === openTwo ? about(nurseryId) : native.playing)
+      await pass(31_000)
+      expect(page.text()).not.toMatch(/not listening|Trying again/)
+    })
+
+    it('says Listening only while native gives a level, not during a call', async () => {
+      const page = await openPage()
+      native.emit(native.playing)
+      await pass(1_000)
+      expect(page.find('[data-testid=listening]').exists()).toBe(false)
+      native.getLevel.mockImplementation(async () => ({ level: 0.02 }))
+      onTestFinished(() => { native.getLevel.mockImplementation(async () => ({ level: null })) })
+      await pass(1_000)
+      expect(page.get('[data-testid=listening]').text()).toContain('Listening')
+      native.getLevel.mockImplementation(async () => ({ level: null }))
+      await pass(1_000)
+      expect(page.find('[data-testid=listening]').exists()).toBe(false)
+    })
+
+    it('leaves a room muted that the parent muted, through Both and back, and hears the other', async () => {
+      const page = await openBoth()
+      await mute(page, 'Maya')
+      native.start.mockClear()
+      await press(page, 'Maya')
+      expect(starts().at(-1)).toMatchObject({ nurseryId: 'maya', muted: true })
+      native.emit({ ...native.playing, nurseryId: 'maya', muted: true })
+      await pass(100)
+      expect(page.get('.room-strip__label').text()).toBe('Muted')
+      await press(page, 'Leo')
+      expect(starts().at(-1)).toMatchObject({ nurseryId: 'leo', muted: false })
     })
 
     describe('of a family that streams over the home Wi-Fi', () => {
@@ -858,7 +907,7 @@ describe('two rooms with real viewers', () => {
         const page = await openTwo()
         native.emit(about('maya', { state: 'stopped', heard: false, nurseryPresent: false }))
         await pass(100)
-        expect(alertOf(page, 'Maya')!.text()).toBe('Maya: not listening')
+        expect(alertOf(page, 'Maya')!.text()).toBe('Maya: not listening. Starting it again…')
       })
 
       it.each([['one room', openPage], ['two rooms', openTwo]])('which a browser does itself, with %s', async (_, open) => {
@@ -1038,7 +1087,7 @@ describe('two rooms with real viewers', () => {
       await pass(20_000)
       expect(page.get('[data-testid=tap-to-listen]').text()).toContain('until you tap. The alarm will then sound.')
       expect(page.text()).toContain('No sound from Maya since')
-      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to listen')
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Start listening')
       expect(page.get('[data-testid=ring-line]').text()).toContain('No ring until you tap')
       expect(home.ring).not.toHaveBeenCalled()
     })

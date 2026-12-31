@@ -14,6 +14,8 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     private var boost: Double = 1
     private var applied: Double = 1
     private var lastBuffer: TimeInterval?
+    /// The latest peak, falling off, for the level on the page.
+    private var shown: Double = 0
     /// Sum of squares and count of the samples since `takeLevel`.
     private var energy: Double = 0
     private var samples = 0
@@ -41,6 +43,14 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         return level
     }
 
+    /// The loudest just now (1 is full scale), nil if nothing was decoded for a moment.
+    func currentPeak(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let lastBuffer, now - lastBuffer < 0.3 else { return nil }
+        return shown
+    }
+
     /// A new session: forget the last one's peaks and timing.
     func reset() {
         lock.lock()
@@ -49,6 +59,7 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         guardrail.reset()
         applied = boost
         lastBuffer = nil
+        shown = 0
         changeQueued = false
         lock.unlock()
     }
@@ -66,6 +77,7 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
         lock.lock()
         let elapsed = lastBuffer.map { now - $0 } ?? 0
         lastBuffer = now
+        shown = max(peak, shown * exp(-elapsed / 0.1))
         energy += bufferEnergy
         samples += bufferSamples
         let next = guardrail.gain(boost: boost, bufferPeak: peak, elapsed: elapsed)

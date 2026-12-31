@@ -260,12 +260,12 @@ test('one tap brings the page back, and a second one hits nothing under it', asy
   await page.setViewportSize(PHONES[0]!)
   await start(page, { both: true })
   await goDark(page)
-  const sound = (await page.getByRole('button', { name: 'Sound on. Mute Blue room' }).boundingBox())!
+  const sound = (await page.getByRole('button', { name: 'Mute Blue room', exact: true }).boundingBox())!
   await page.mouse.click(sound.x + 10, sound.y + 10)
   await page.waitForTimeout(120)
   await page.mouse.click(sound.x + 10, sound.y + 10)
   await expect(dim(page)).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Sound on. Mute Blue room' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Mute Blue room', exact: true })).toBeVisible()
   await expect(live(page)).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'More' })).toBeFocused()
   await goDark(page)
@@ -288,7 +288,7 @@ for (const both of [false, true]) {
     await page.setViewportSize(PHONES[0]!)
     await start(page, { both })
     // Muted, it is still told.
-    await page.getByRole('button', { name: 'Sound on. Mute Blue room' }).click()
+    await page.getByRole('button', { name: 'Mute Blue room', exact: true }).click()
     await goDark(page)
     await change(page, BLUE, removed)
     await expect(dim(page)).toHaveCount(0)
@@ -395,10 +395,10 @@ for (const [why, away, back] of [
     const save = page.getByRole('button', { name: 'Save a picture of Blue room' })
     const pick = page.locator('.room-tile__pick').first()
     await expect(save).toBeVisible()
-    // Against its strip and the sound button: a warning at the top moves the whole page down, and "No sound" may be wider than "Sound on".
+    // Against its strip and the mute switch: a warning at the top moves the whole page down.
     const where = () => pick.evaluate(element => {
       const { x, y, width, height } = element.getBoundingClientRect(), strip = element.closest('.room-strip')!.getBoundingClientRect()
-      return { x: x - element.closest('.room-strip')!.querySelector('.room-strip__sound')!.getBoundingClientRect().x, y: y - strip.y, width, height }
+      return { x: x - element.closest('.room-strip')!.querySelector('.room-strip__mute')!.getBoundingClientRect().x, y: y - strip.y, width, height }
     })
     const place = await where()
     const same = async () => {
