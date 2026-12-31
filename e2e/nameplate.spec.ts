@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { nurseryStatus, type NurseryStatusInput } from '../utils/nurseryStatus'
+import { noticeSign, type NoticesHere } from '../utils/roomNotice/noticeSign'
 import { seedReturningParent } from './helpers'
 
 // The nursery's name and status stay on the light all night. They must never
@@ -9,8 +10,19 @@ const LONGEST_NAME = 'Grandma Rosalind and Leonard upstairs rm'
 const working: NurseryStatusInput = {
   setUp: true, connection: 'connected', viewerCount: 0, publishing: false, capture: 'ready', phones: 1, error: null
 }
+// What it adds while phones want to be told of sound and movement, each the longest of its kind.
+const both: NoticesHere = { choice: 'sound and movement', hears: true, sees: true, microphone: true, camera: true, waits: false }
+const sign = (change: Partial<NoticesHere> = {}, reachesServer = true, watched = false) => ({ notice: noticeSign({ ...both, ...change }, reachesServer, watched) })
+const waits = sign({ microphone: false, camera: false, waits: true })
 // One of each thing it can say.
 const STATUSES = ([
+  sign(), sign({ sees: 'dark' }), sign({ sees: null }), { capture: 'unsure', ...waits }, { phones: 0, ...sign() }, { viewerCount: 1, ...sign({}, true, true) },
+  { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null }, ...waits },
+  { capture: 'unsure', check: { state: 'asks', who: 'This browser', wouldAsk: [], left: null }, ...waits },
+  { connection: 'offline', ...sign({}, false) }, { connection: 'reconnecting', ...sign({}, false) }, { capture: 'ask', ...waits }, { capture: 'blocked', ...waits },
+  { asking: true, ...sign({ hears: false, microphone: false }) }, { failed: true, ...sign({ hears: false, sees: false }) },
+  { failed: true, viewerCount: 1, ...sign({ hears: false, sees: false }) }, { failed: true, cameraOnly: true, viewerCount: 1, ...sign({ sees: false }, true, true) },
+  { capture: 'blocked', cameraRefused: true, viewerCount: 1, ...sign({ sees: false, camera: false }, true, true) },
   {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null },
   { capture: 'unsure', check: { state: 'checking', who: 'Safari', wouldAsk: [], left: 11 * 60_000 } },
   { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null } },
@@ -44,6 +56,9 @@ for (const [device, [short, long]] of Object.entries(SCREENS)) {
           nameLine.className = 'nameplate__name'
           nameLine.textContent = name
           plate.prepend(nameLine)
+          const notice = detail.cloneNode() as HTMLElement
+          notice.classList.add('nameplate__notice')
+          plate.append(notice)
           plate.style.transition = 'none'
           const lines = (element: Element): DOMRect[] => {
             const range = document.createRange()
@@ -62,21 +77,23 @@ for (const [device, [short, long]] of Object.entries(SCREENS)) {
           const meet = (a: DOMRect, b: DOMRect): boolean => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
           const found: string[] = picture.length ? [] : ['no picture']
           for (const status of statuses) {
-            for (const [element, base] of [[title, 'nameplate__title'], [detail, 'nameplate__detail']] as const) {
+            for (const [element, base] of [[title, 'nameplate__title'], [detail, 'nameplate__detail'], [notice, 'nameplate__detail']] as const) {
               element.classList.toggle(`${base}--attention`, status.tone === 'attention')
             }
             title.lastChild!.textContent = status.title
             detail.textContent = status.detail
+            notice.textContent = status.notice ?? ''
+            notice.style.display = status.notice ? '' : 'none'
             // As far as it drifts, and in a system font with wider letters than this one.
             for (const [x, y, spacing] of [[-6, -6, 0], [6, -6, 0], [-6, 6, 0], [6, 6, 0], [6, 6, 0.03], [6, -6, 0.03]]) {
               plate.style.letterSpacing = `${spacing}em`
               plate.style.transform = `translate(${x}px, ${y}px)`
               // The name's box: what its line clamp hides is not on the screen.
-              const text = [nameLine.getBoundingClientRect(), ...lines(title), ...lines(detail)]
-              if (text.some(line => picture.some(shape => meet(line, shape)))) found.push(`over the picture: ${status.title}`)
+              const text = [nameLine.getBoundingClientRect(), ...lines(title), ...lines(detail), ...lines(notice)]
+              if (text.some(line => picture.some(shape => meet(line, shape)))) found.push(`over the picture: ${status.title}, ${status.notice ?? status.detail}`)
               if (text.some(line => meet(line, clock))) found.push(`over the clock: ${status.title}`)
               if (text.some(line => line.left < 0 || line.top < 0 || line.right > innerWidth || line.bottom > innerHeight)) found.push(`off the screen: ${status.title}`)
-              for (const element of [title, detail]) {
+              for (const element of [title, detail, notice]) {
                 if (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1) found.push(`cut: ${status.title}`)
                 if (parseFloat(getComputedStyle(element).fontSize) < 13.5) found.push(`too small: ${status.title}`)
               }

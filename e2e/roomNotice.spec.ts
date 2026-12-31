@@ -6,7 +6,7 @@ import { expect, test } from './fixtures'
 // The rules themselves: tests/roomNoticeSound.test.ts and tests/roomNoticeMotion.test.ts.
 
 interface Own {
-  heard: { notices: string[]; states: { hears: boolean; sees: boolean | 'dark' }[]; speakers: number }
+  heard: { notices: string[]; states: { hears: boolean | null; sees: boolean | 'dark' | null }[]; speakers: number }
   room: { crying: boolean; moving: boolean; dark: boolean; frozen: boolean; watched: boolean }
   start(): Promise<void>
   stop(): void
@@ -76,7 +76,8 @@ test('says that it neither hears nor sees on a page slowed to one timer a second
   await make(page, { crying: true, moving: true })
   await page.waitForTimeout(25_000)
   const { states, notices } = await heard(page)
-  expect(states).toEqual([{ hears: false, sees: false }])
+  expect(states.filter(({ hears, sees }) => hears || sees)).toEqual([])
+  expect(states.at(-1)).toEqual({ hears: false, sees: false })
   expect(notices).toEqual([])
 })
 

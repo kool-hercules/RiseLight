@@ -19,7 +19,12 @@ service can reach it.** On any doubt it joins LiveKit by itself.
   of a phone. Such a phone may rejoin without asking our server, so nobody would
   call the iPad.
 - Its screen would say **Ready**, and the page is on screen. An iPad that is still
-  checking whether the camera will ask again stays in LiveKit.
+  checking whether the camera will ask again stays in LiveKit. The exception: where a
+  phone wants to be told of sound or movement (`../../composables/useRoomNotices.ts`, not
+  switched on yet), the microphone is on all night, and one that fails or was refused
+  neither keeps the iPad in LiveKit nor brings it back. That could cost hours of LiveKit
+  each night. Our server must not send that choice (`notices` in the media token's answer)
+  before iPads can tell it of such trouble: phones read Ready for one that is away.
 - `/connection-check` has just reached it, and the service answered `sleep-ok`.
 
 While away it checks again every 2 minutes. It goes back at once if a check

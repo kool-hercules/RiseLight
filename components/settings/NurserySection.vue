@@ -62,9 +62,10 @@ const previewVideo = ref<HTMLVideoElement | null>(null)
 const errorText = computed(() => family.error.value || (props.needsCapture ? null : props.publisherError) || null)
 const statusText = computed(() => {
   if (!props.enabled) return 'Off'
+  const notice = props.status?.notice ? ` ${props.status.notice}` : ''
   // The rest is in the box below, whole.
-  if (props.status && props.captureCheck) return props.status.title
-  if (props.status) return `${props.status.title.replace(/…$/, '')}. ${props.status.detail}`
+  if (props.status && props.captureCheck) return props.status.title + (notice && `.${notice}`)
+  if (props.status) return `${props.status.title.replace(/…$/, '')}. ${props.status.detail}${notice}`
   return `${props.state}${props.viewerCount ? ` · ${props.viewerCount} watching` : ''}`
 })
 

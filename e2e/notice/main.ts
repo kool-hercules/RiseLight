@@ -1,6 +1,6 @@
 import { AMBIENT_SOUNDS, createAmbientPlayer, type AmbientAudioContext } from '../../utils/ambient'
 import { createLoudRule, soundMoment } from '../../utils/roomNotice/loudRule'
-import { splitSound, startRoomNotice, type NoticeState } from '../../utils/roomNotice/roomNotice'
+import { splitSound, createRoomNotice, type NoticeState } from '../../utils/roomNotice/roomNotice'
 
 // The nursery's own listening and looking, with a made-up room; see roomNotice.spec.ts.
 
@@ -50,10 +50,10 @@ const start = async (): Promise<void> => {
     for (let stripe = 0; stripe < 6; stripe++) draw.fillRect(200 + 25 * Math.sin(at / 5) + stripe * 20, 180, 10, 90)
   }, 66)
   const camera = canvas.captureStream(15)
-  stop = startRoomNotice({
-    audio: microphone.stream.getAudioTracks()[0], video: camera.getVideoTracks()[0], watched: () => room.watched,
-    tell: notice => heard.notices.push(notice), onState: state => heard.states.push(state)
-  }).stop
+  const notice = createRoomNotice({ watched: () => room.watched, tell: word => heard.notices.push(word), onState: state => heard.states.push(state) })
+  notice.use('audio', microphone.stream.getAudioTracks()[0])
+  notice.use('video', camera.getVideoTracks()[0])
+  stop = notice.stop
 }
 
 /** Two minutes of a sound this iPad plays itself, as its microphone hears it: at which seconds the room counts as loud. */

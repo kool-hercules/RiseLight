@@ -75,6 +75,8 @@ export interface NurseryStatusInput {
   phones: number | null
   /** What went wrong, from the publisher. */
   error: string | null
+  /** What is on to tell phones of sound or movement here (noticeSign()); null for nothing. */
+  notice?: string | null
 }
 
 export interface NurseryStatus {
@@ -82,6 +84,8 @@ export interface NurseryStatus {
   tone: 'ready' | 'live' | 'unsure' | 'attention'
   title: string
   detail: string
+  /** Also on, or meant to be, to tell phones of sound or movement here. */
+  notice?: string
 }
 
 const attention = (title: string, detail: string): NurseryStatus => ({ tone: 'attention', title, detail })
@@ -103,12 +107,7 @@ const unsureStatus = (check: CaptureCheck | null | undefined): NurseryStatus => 
     : { tone: 'unsure', title: 'The camera may need a tap', detail: 'This device can’t tell if it will start by itself. Somebody here may first have to tap Allow.' }
 }
 
-/**
- * What a nursery device says about itself, on its light and in settings.
- * "Ready" is a promise that the camera will start when a parent opens the live
- * view, so anything that would break it, or that isn't known, comes first.
- */
-export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
+const streamStatus = (input: NurseryStatusInput): NurseryStatus => {
   const { viewerCount } = input
   // Asleep, it comes when called, which is all that being connected promises.
   const connection = input.connection === 'asleep' ? 'connected' : input.connection
@@ -138,6 +137,18 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   if (input.capture === 'unsure') return unsureStatus(input.check)
   if (input.phones === null) return { tone: 'unsure', title: 'Checking…', detail: 'Not sure yet that a phone is linked.' }
   return { tone: 'ready', title: 'Ready', detail: 'Camera and microphone are off. They start when a parent opens the live view.' }
+}
+
+/**
+ * What a nursery device says about itself, on its light and in settings.
+ * "Ready" is a promise that the camera will start when a parent opens the live
+ * view, so anything that would break it, or that isn't known, comes first.
+ */
+export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
+  const status = streamStatus(input)
+  if (!input.notice || status.tone === 'live') return status
+  // "Camera and microphone are off" would not be true.
+  return status.tone === 'ready' ? { ...status, detail: input.notice } : { ...status, notice: input.notice }
 }
 
 /** Beside the button that asks for the camera and microphone. */
