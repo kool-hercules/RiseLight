@@ -9,8 +9,10 @@ import { AGAIN_WITHIN_MS, SOUND_STAYS_MS, type SoundHold } from './soundHold'
 
 /** Loud enough that even encoded it can't come out as zeros. */
 export const CLEARLY_LOUD = 8 / 32767
-/** Looks, one a second, before zeros count as a fault here. The iPad's word holds for 5. */
+/** Loud looks since the last sound, one a second, before zeros count as a fault here. The iPad's word holds for 5. */
 const DEAF_LOOKS = 8
+/** Of those, one look with sound takes back this many: more than the 2 the iPad's word may be late. */
+const SOUND_UNDOES = 3
 /** Looks each way gets to bring sound. */
 const WAY_LOOKS = 5
 /** LiveKit has to be joined first, and the iPad may have to come back to it. */
@@ -40,10 +42,11 @@ export const createDeafWatch = (ways: {
   let again = false
   /** What is playing now has given real sound, and nothing since has put that in doubt. */
   let proven = false
-  let everProven = false
   let way: number = WAYS.none
   let zeros = 0
   let loud = 0
+  /** Looks in a row without the iPad's word, which LiveKit never brings. */
+  let unsaid = 0
   let looks = 0
   let lastDeaf = -Infinity
   let soundSince: number | null = null
@@ -76,8 +79,8 @@ export const createDeafWatch = (ways: {
     silent: (): boolean => deaf,
     /** Something else plays it from now on, and hasn't given any sound yet. */
     fresh: (): void => {
-      proven = everProven = false
-      zeros = loud = looks = 0
+      proven = false
+      zeros = loud = unsaid = looks = 0
     },
     /** The room was connected to anew, straight from the iPad again. */
     reopened: (): void => { if (way >= WAYS.other) way = WAYS.none },
@@ -87,8 +90,10 @@ export const createDeafWatch = (ways: {
       stopped = output === 'stopped' && deaf && !held
       if (output === 'sound') {
         ways.stay()
-        proven = everProven = true
-        zeros = loud = looks = 0
+        proven = true
+        zeros = unsaid = looks = 0
+        // A blip of sound now and then is no working sound. After a repair it begins anew.
+        loud = deaf ? 0 : Math.max(0, loud - SOUND_UNDOES)
         soundSince ??= now
         deaf = false
         if (now - soundSince >= SOUND_STAYS_MS) again = false
@@ -105,9 +110,11 @@ export const createDeafWatch = (ways: {
         if (looks >= limit()) tryNext()
         return tell()
       }
-      // Sound that was real before may just be quiet now. What never gave any is judged by all its looks.
-      loud = isLoud ? loud + 1 : everProven ? 0 : loud
-      if (loud < DEAF_LOOKS) return
+      // Pauses between cries don't start this over.
+      if (said !== null) unsaid = 0
+      else if (isLoud) unsaid++
+      if (said !== null && isLoud) loud++
+      if (loud + unsaid < DEAF_LOOKS) return
       deaf = true
       soundSince = null
       again ||= now - lastDeaf < AGAIN_WITHIN_MS
@@ -132,9 +139,9 @@ export const createDeafWatch = (ways: {
     },
     /** Another room, or none. */
     stop: (): void => {
-      deaf = again = proven = everProven = stopped = false
+      deaf = again = proven = stopped = false
       way = WAYS.none
-      zeros = loud = looks = 0
+      zeros = loud = unsaid = looks = 0
       lastDeaf = -Infinity
       soundSince = null
       tell()

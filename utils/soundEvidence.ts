@@ -45,9 +45,10 @@ export interface SoundReceived {
   /**
    * What this device makes of it, where that can be told. `plays`: real sound
    * came out just now. `silent`: for sure none does, although it arrives.
-   * `quiet`: the iPad says its room is nearly silent, which may come out as nothing.
+   * `quiet` and `loud`: what the iPad says of its room; a nearly silent one may
+   * come out as nothing, a loud one can't. `zeros`: that is what was measured just now.
    */
-  speaker?: { plays: boolean; silent: boolean; quiet?: boolean }
+  speaker?: { plays: boolean; silent: boolean; quiet?: boolean; loud?: boolean; zeros?: boolean }
 }
 
 export type Microphone = 'live' | 'dead' | 'unknown'

@@ -275,7 +275,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (muted.value) return { plays: true, silent: false }
     playedOnce ||= output === 'sound'
     // Where nothing was ever measured, only what arrives can count, until this device is known to be silent.
-    return { plays: output === 'sound' || (output === null && !playedOnce && !deafWatch.silent()), silent: deafWatch.silent(), quiet: said !== null && said > 0 && said <= CLEARLY_LOUD }
+    return { plays: output === 'sound' || (output === null && !playedOnce && !deafWatch.silent()), silent: deafWatch.silent(), zeros: output === 'zeros', loud: said !== null && said > CLEARLY_LOUD, quiet: said !== null && said > 0 && said <= CLEARLY_LOUD }
   }
   const soundHold = computed(() => nativeAudio ? null : (throughGraph.value ? listenHold.value : elementKeeper.hold.value) ?? deafWatch.hold.value)
   const elementBlocked = (paused: boolean): boolean => paused || elementKeeper.hold.value?.again === true || deafWatch.hold.value !== null
@@ -998,7 +998,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
       if (!homeStreaming.value) return { bytes, peak: roomPeak(peak, null) }
       const said = source?.microphoneLevel?.() ?? null
-      const speaker = noteOutput(roomPeak(peak, null), elementOnly ? await source?.soundEnergy?.() ?? null : null, said)
+      // Already before the element takes over, so that its first second can be told from none.
+      const speaker = noteOutput(roomPeak(peak, null), await source?.soundEnergy?.() ?? null, said)
       const heard = roomPeak(peak, said)
       // It arrives, but nothing of it was ever measured on its way to the speaker: not to be called heard.
       const doubted = said !== null && said > 0 && (listenGraph !== null || elementOnly) && !deafWatch.proven()
