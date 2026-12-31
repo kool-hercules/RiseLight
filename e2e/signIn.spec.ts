@@ -87,15 +87,26 @@ test('a connected phone signs out, and ends its access', async ({ page }) => {
 })
 
 test('a new connection is told on the watching page, and can be undone', async ({ page }) => {
-  await stub(page, { newConnections: [{ id: 7, provider: 'google', at: new Date().toISOString(), memberName: 'Alex', you: true, here: false }] })
+  const list: Parameters<typeof stub>[1] = { newConnections: [{
+    id: 7, provider: 'google', at: new Date().toISOString(), memberName: 'Alex', you: true, here: false, connected: true,
+    letIn: [{ name: 'Alex', devices: ['New phone'], wholly: false, removable: true }], rooms: []
+  }] }
+  await stub(page, list)
   await seed(page, { [KEY]: PARENT })
   const sent: unknown[] = []
-  await page.route('**/account', route => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: {} }) })
+  await page.route('**/account', route => {
+    sent.push(route.request().postDataJSON())
+    list.newConnections = []
+    return route.fulfill({ json: { done: true, disconnected: true, stillLinked: [] } })
+  })
   await page.goto('/monitor/')
   const notice = page.getByTestId('new-connection')
   await notice.getByRole('button', { name: 'Google was connected to you' }).click()
   await expect(notice).toContainText('It can link more phones')
+  await expect(notice.getByTestId('undo-removes')).toContainText('New phone')
   await fits(page)
+  // Its buttons can be reached on a phone held sideways too.
+  await page.setViewportSize({ width: 568, height: 320 })
   await notice.getByRole('button', { name: 'Undo it' }).click()
   await expect(notice).toHaveCount(0)
   expect(sent).toEqual([expect.objectContaining({ action: 'undo', connectionId: 7 })])

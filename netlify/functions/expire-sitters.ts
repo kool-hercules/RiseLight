@@ -185,7 +185,9 @@ export const runScheduled = async (now = new Date()): Promise<void> => {
     logged('Expiring sitters', expireSitters(now)),
     now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.
-    isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined
+    isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,
+    // Counts for the limits, many by internet address. No limit looks back further.
+    isDaily(now) ? logged('Clearing old counts', query("delete from api_rate_limits where window_started_at < now() - interval '1 day'")) : undefined
   ])
 }
 

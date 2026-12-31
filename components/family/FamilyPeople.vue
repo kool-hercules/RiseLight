@@ -27,7 +27,7 @@ const roleLabel = (device: FamilyDevice): string => {
 const hasNoNursery = (person: Person): boolean => person.devices[0].nurseryNames?.length === 0
 const detailOf = (person: Person): string => {
   const [first] = person.devices
-  if (first.noDevice) return `${roleLabel(first)}, no phone linked. Can sign in${first.signsInWith ? ` with ${PROVIDER_LABEL[first.signsInWith]}` : ''}`
+  if (first.noDevice) return `${roleLabel(first)}, no phone linked${first.signsInWith ? `. ${PROVIDER_LABEL[first.signsInWith]} account connected` : ''}`
   if (person.devices.length > 1) return `${roleLabel(first)}, ${person.devices.length} phones`
   return first.displayName === person.name ? roleLabel(first) : `${roleLabel(first)}, ${first.displayName}`
 }
@@ -84,7 +84,7 @@ const remove = async (id: string): Promise<void> => {
         </button>
       </div>
       <div v-if="confirming === person.id" class="family-person__confirm" role="group" :aria-label="`Remove ${person.name}?`">
-        <p>Remove {{ person.name }}? {{ person.devices[0].noDevice ? 'They can’t sign in any more' : person.devices.length > 1 ? `All ${person.devices.length} of their phones stop watching` : 'Their phone stops watching' }}, and they need a new invitation to come back.</p>
+        <p>Remove {{ person.name }}? {{ person.devices[0].noDevice ? 'Their account is disconnected' : person.devices.length > 1 ? `All ${person.devices.length} of their phones stop watching` : 'Their phone stops watching' }}, and they need a new invitation to come back.</p>
         <button class="family-person__yes" @click="remove(person.id)">Yes, remove</button>
         <button class="family-person__no" @click="confirming = null">Keep</button>
       </div>

@@ -176,7 +176,7 @@ export interface NurseryList {
   canManage: boolean
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
-  /** This person's account, if they connected one. */
+  /** This person's account, if they connected one and signing in is offered. */
   signsInWith?: SignInProvider
   /** Accounts connected lately, to this person or to someone they manage. Absent when there are none. */
   newConnections?: NewConnection[]
@@ -197,6 +197,20 @@ export interface NewConnection {
   you: boolean
   /** It was done on this device. */
   here: boolean
+  /** False once it is disconnected, while somebody it let in still has access. */
+  connected: boolean
+  /** Whose devices came in through it, directly or let in by one that did, and still have access. */
+  letIn: readonly LetIn[]
+  /** Rooms added that way. Undoing leaves them. */
+  rooms: readonly string[]
+}
+export interface LetIn {
+  name: string
+  devices: readonly string[]
+  /** Undoing ends all their access, not only these devices'. */
+  wholly: boolean
+  /** By this device. */
+  removable: boolean
 }
 
 /** POST /account-sign-in */

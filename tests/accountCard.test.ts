@@ -4,14 +4,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getAccount: vi.fn(), disconnectAccount: vi.fn(), revokeFamilyDevice: vi.fn(), undoConnection: vi.fn() }))
 const begin = vi.hoisted(() => vi.fn())
-const list = vi.hoisted(() => ({ value: null as unknown }))
+const refresh = vi.hoisted(() => vi.fn())
+const here = vi.hoisted(() => ({ canSignIn: true }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
-vi.mock('../composables/useAccountSignIn', () => ({ canSignInHere: () => true, useAccountSignIn: () => ({ begin }) }))
-vi.mock('../composables/useNurseries', () => ({ useNurseries: () => ({ list, refresh: vi.fn(async () => undefined) }) }))
+vi.mock('../composables/useAccountSignIn', () => ({ canSignInHere: () => here.canSignIn, useAccountSignIn: () => ({ begin }) }))
+vi.mock('../composables/useNurseries', () => ({ useNurseries: () => ({ list, refresh }) }))
 
+import { shallowRef } from 'vue'
 import AccountCard from '../components/family/AccountCard.vue'
 import NewConnectionNotice from '../components/family/NewConnectionNotice.vue'
+import { MonitorApiError } from '../utils/monitorApi'
 import { noteConnectedHere } from '../utils/newConnections'
+
+const list = shallowRef<unknown>(null)
 
 const credential = { deviceId: 'd1', secret: 's', role: 'owner' as const, monitorId: 'm', householdId: 'h', displayName: 'Phone' }
 const devices = [
@@ -35,7 +40,8 @@ const show = async (component: typeof AccountCard | typeof NewConnectionNotice) 
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
-  sessionStorage.clear()
+  here.canSignIn = true
+  refresh.mockResolvedValue(undefined)
   list.value = null
 })
 
@@ -58,6 +64,15 @@ describe('the account of a linked phone', () => {
     await tap('Connect Google')
     await tap('No, that’s somebody else')
     expect(begin).toHaveBeenLastCalledWith('google', true)
+  })
+
+  it('promises a sign-in only where there is one', async () => {
+    api.getAccount.mockResolvedValue(connected('google'))
+    expect((await show(AccountCard)).wrapper.text()).toContain('On your next phone or browser, sign in')
+    here.canSignIn = false
+    expect((await show(AccountCard)).wrapper.text()).toContain('This app needs a code')
+    api.getAccount.mockResolvedValue({ ...connected('google'), providers: [] })
+    expect((await show(AccountCard)).wrapper.text()).not.toMatch(/sign in/i)
   })
 
   it('disconnects only after asking, and says where Apple still lists it', async () => {
@@ -93,35 +108,79 @@ describe('the account of a linked phone', () => {
 })
 
 describe('an account was connected', () => {
-  const connection = { id: 7, provider: 'google', at: '2026-12-31T09:00:00Z', memberName: 'Alex', you: true, here: false }
+  const connection = { id: 7, provider: 'google', at: '2026-12-31T09:00:00Z', memberName: 'Alex', you: true, here: false, connected: true, letIn: [], rooms: [] }
+  const stranger = { name: 'Alex', devices: ['New phone', 'Laptop'], wholly: false, removable: true }
+  const friend = { name: 'Friend', devices: ['Friend’s phone'], wholly: true, removable: true }
+  const tell = (...connections: unknown[]) => { list.value = { newConnections: connections } }
+  const open = async () => {
+    const shown = await show(NewConnectionNotice)
+    await shown.wrapper.find('button').trigger('click')
+    await flushPromises()
+    return shown
+  }
+
   it('is said until it is answered on this phone', async () => {
-    list.value = { newConnections: [connection] }
-    const { wrapper, tap } = await show(NewConnectionNotice)
-    expect(wrapper.text()).toContain('Google was connected to you')
-    await wrapper.find('button').trigger('click')
+    tell(connection)
+    const { wrapper, tap } = await open()
     expect(wrapper.text()).toContain('It can link more phones')
     await tap('That was me')
     expect(wrapper.text()).toBe('')
     expect((await show(NewConnectionNotice)).wrapper.text()).toBe('')
   })
 
-  it('can be undone, and stays when that fails', async () => {
-    list.value = { newConnections: [{ ...connection, you: false }] }
-    const { wrapper, tap } = await show(NewConnectionNotice)
-    api.undoConnection.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined)
-    await wrapper.find('button').trigger('click')
-    await tap('Undo it')
-    expect(wrapper.find('[role="alert"]').text()).toContain('Couldn’t undo')
-    await tap('Undo it')
-    expect(api.undoConnection).toHaveBeenLastCalledWith(7, credential)
-    expect(wrapper.text()).toBe('')
+  it('looks again when it is opened, and names whom undoing removes', async () => {
+    tell(connection)
+    refresh.mockImplementationOnce(async () => tell({ ...connection, letIn: [stranger, friend] }))
+    const { wrapper } = await open()
+    expect(wrapper.findAll('[data-testid="undo-removes"] li').map(item => item.text()))
+      .toEqual(['New phone, Laptop (Alex stays)', 'Friend (Friend’s phone)'])
   })
 
-  it('waits for the next visit on the phone that just did it', async () => {
-    list.value = { newConnections: [{ ...connection, here: true }] }
+  it('is undone, and said again if somebody it let in is back', async () => {
+    tell({ ...connection, connected: false, letIn: [stranger] })
+    const { wrapper, tap } = await open()
+    expect(wrapper.text()).toContain('still has access')
+    api.undoConnection.mockResolvedValue({ disconnected: true, stillLinked: [] })
+    refresh.mockRejectedValueOnce(new Error('offline'))
+    await tap('Undo it')
+    expect(api.undoConnection).toHaveBeenCalledWith(7, credential)
+    expect(wrapper.text()).toBe('')
+    tell({ ...connection, connected: false, letIn: [stranger] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Google was connected to you')
+  })
+
+  it('never takes a refusal for done: it says who still has access', async () => {
+    tell(connection)
+    const { wrapper, tap } = await open()
+    api.undoConnection.mockRejectedValueOnce(new MonitorApiError(409, 'No account is connected', 'not_connected'))
+    refresh.mockImplementationOnce(async () => tell({ ...connection, connected: false, letIn: [stranger] }))
+    await tap('Undo it')
+    expect(wrapper.find('[role="alert"]').text()).toContain('This is who still has access')
+    expect(wrapper.text()).toContain('New phone, Laptop')
+    api.undoConnection.mockRejectedValueOnce(new Error('offline'))
+    refresh.mockRejectedValueOnce(new Error('offline'))
+    await tap('Undo it')
+    expect(wrapper.find('[role="alert"]').text()).toContain('Couldn’t undo')
+  })
+
+  it('says whom this phone can’t remove, and which rooms stay', async () => {
+    tell({ ...connection, connected: false, letIn: [{ ...friend, removable: false }], rooms: ['Their room'] })
+    const { wrapper } = await open()
+    expect(wrapper.find('[data-testid="undo-leaves"]').text()).toContain('can’t remove Friend (Friend’s phone)')
+    expect(wrapper.text()).toContain('Their room')
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['That was me'])
+  })
+
+  it('waits on the phone that just did it until that is opened again', async () => {
+    tell({ ...connection, here: true })
     noteConnectedHere()
-    expect((await show(NewConnectionNotice)).wrapper.text()).toBe('')
-    sessionStorage.clear()
-    expect((await show(NewConnectionNotice)).wrapper.text()).toContain('Google was connected')
+    const { wrapper } = await show(NewConnectionNotice)
+    expect(wrapper.text()).toBe('')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    visibility.mockRestore()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Google was connected')
   })
 })

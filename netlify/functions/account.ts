@@ -1,6 +1,7 @@
 import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson } from './_lib/http'
-import { query, transaction } from './_lib/db'
+import { query } from './_lib/db'
+import { undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
 import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
@@ -8,7 +9,7 @@ import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, type
 import { can } from './_lib/permissions'
 import { forgettingSignInsOf, providersFor } from './_lib/signIn'
 import { MEDIA_PURPOSES, mediaIdentity } from '../../utils/monitorIdentity'
-import type { AccountState, SignInProvider } from '../../types/monitor'
+import type { AccountState, LetIn, SignInProvider } from '../../types/monitor'
 
 const RULES = {
   'member not found': new HttpError(404, 'Family member not found'),
@@ -55,42 +56,27 @@ const signOut = async (auth: AuthContext): Promise<void> => {
   ])
 }
 
-/**
- * "That wasn't me": disconnects the account, and revokes the devices that came
- * in through it since. Both or neither, under the family's lock, so that no
- * further device gets in between.
- */
-const undoConnection = async ({ device }: AuthContext, eventId: number, context: Context): Promise<boolean> => {
-  const [event] = await query<{ member_id: string }>(
-    `select subject_member_id as member_id from family_events
-      where id = $1 and household_id = $2 and kind = 'account_connected' and subject_member_id is not null`,
-    [eventId, device.household_id]
-  )
-  if (!event) throw RULES['member not found']
-  const [, revoked] = await transaction([
-    ['select lock_family_actor($1)', [device.id]],
-    [`select revoke_device($1, d.id) as result from devices d
-       where d.member_id = $2 and d.revoked_at is null and d.id <> $1
-         and exists (select 1 from family_events e
-                      where e.id > $3 and e.subject_device_id = d.id and e.subject_member_id = $2
-                        and e.kind in ('device_signed_in', 'entries_merged'))`,
-    [device.id, event.member_id, eventId]],
-    // Last: it also ends someone who has no device left.
-    [`${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2)`, [device.id, event.member_id]]
-  ]) as [unknown, { result: { previousRooms: string[] } }[], unknown]
-  if (!revoked.length) return true
+const undo = async (auth: AuthContext, eventId: number, context: Context): Promise<{ disconnected: boolean; stillLinked: LetIn[] }> => {
+  const undone = await undoConnection(auth, eventId)
+  if (undone === 'not found') throw RULES['member not found']
+  if (undone === 'not authorized') throw RULES['not authorized']
+  if (undone === 'came in with it') {
+    throw new HttpError(403, 'This device came in with that account. Undo it on another one.', { reason: 'came_in_with_it' })
+  }
+  const { previousRooms, stillLinked } = undone
+  const household = auth.device.household_id
   const closed = await Promise.all([
-    closeRooms(revoked.flatMap(({ result }) => result.previousRooms)),
-    accessChanged({ households: [device.household_id], nurseries: () => nurseriesOf(device.household_id) }, context)
+    closeRooms(previousRooms),
+    previousRooms.length ? accessChanged({ households: [household], nurseries: () => nurseriesOf(household) }, context) : true
   ])
-  return closed.every(Boolean)
+  return { disconnected: closed.every(Boolean), stillLinked }
 }
 
 // GET  /account   what is connected to this device's person
 // POST /account   { action: 'sign_out' }                 this device only
 //                 { action: 'disconnect', memberId? }    theirs, or of someone they manage; devices stay linked.
 //                                                        The account is deleted with it unless another family uses it
-//                 { action: 'undo', connectionId }       from the notice: also revokes devices that came in through it
+//                 { action: 'undo', connectionId }       from the notice: out with whoever came in through it
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST'])
   const auth = await authenticate(request)
@@ -113,7 +99,7 @@ export default endpoint(async (request, context) => {
       }
       case 'undo':
         if (!Number.isSafeInteger(body.connectionId)) throw new HttpError(400, 'Connection ID required')
-        return json({ done: true, disconnected: await undoConnection(auth, body.connectionId as number, context) })
+        return json({ done: true, ...await undo(auth, body.connectionId as number, context) })
     }
   } catch (error) {
     if (error instanceof HttpError) throw error

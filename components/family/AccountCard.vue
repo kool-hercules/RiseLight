@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import type { AccountState, DeviceCredential } from '../../types/monitor'
 import { canSignInHere } from '../../composables/useAccountSignIn'
 import { useNurseries } from '../../composables/useNurseries'
@@ -49,6 +49,13 @@ const disconnect = (): Promise<void> => act(async () => {
   gone.value = { apple, deleted: accountDeleted }
 })
 const lost = (id: string): Promise<void> => act(async () => { await revokeFamilyDevice(id, props.credential as DeviceCredential) })
+const canConnect = computed(() => canSignInHere() && Boolean(state.value?.providers.length))
+/** Promises nothing where signing in isn't offered: not in the app, nor while its settings are missing. */
+const nextTime = computed(() => {
+  const connected = state.value?.connected
+  if (!connected || !state.value?.providers.includes(connected.provider)) return ''
+  return canSignInHere() ? ' On your next phone or browser, sign in instead of using a code.' : ' In a browser you can sign in instead of using a code. This app needs a code.'
+})
 const day = (at: string): string => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
 </script>
 
@@ -65,9 +72,9 @@ const day = (at: string): string => new Date(at).toLocaleDateString(undefined, {
 
       <template v-if="state.connected">
         <p class="font-medium">Connected with {{ PROVIDER_LABEL[state.connected.provider] }}</p>
-        <p class="text-white/65">Since {{ day(state.connected.since) }}. On your next phone or browser, sign in instead of using a code.</p>
+        <p class="text-white/65">Since {{ day(state.connected.since) }}.{{ nextTime }}</p>
       </template>
-      <template v-else-if="state.providers.length && canSignInHere()">
+      <template v-else-if="canConnect">
         <p class="font-medium">Next phone without a code</p>
         <p class="text-white/65">Connect an account once, then just sign in on your other phones and browsers. RiseLight keeps no name or email address from it.</p>
         <SignInButtons :providers="state.providers" verb="Connect" class="mt-3" />
@@ -83,7 +90,7 @@ const day = (at: string): string => new Date(at).toLocaleDateString(undefined, {
               <button v-if="!device.current" class="account__end" :aria-label="`Remove ${device.displayName}`" :disabled="busy" @click="asking = device.id">Remove</button>
             </div>
             <div v-if="asking === device.id" role="group" :aria-label="`Remove ${device.displayName}?`">
-              <p>It stops watching at once.{{ state.connected ? ` Your ${PROVIDER_LABEL[state.connected.provider]} account is disconnected too, in case somebody else has that phone. You can connect it again here.` : '' }}</p>
+              <p>It stops watching at once.{{ state.connected ? ` Your ${PROVIDER_LABEL[state.connected.provider]} account is disconnected too, in case somebody else has that phone.${canConnect ? ' You can connect it again here.' : ''}` : '' }}</p>
               <button class="account__yes" :disabled="busy" @click="lost(device.id)">Yes, remove</button>
               <button class="account__no" @click="asking = null">Keep</button>
             </div>
@@ -95,7 +102,7 @@ const day = (at: string): string => new Date(at).toLocaleDateString(undefined, {
         <button v-if="asking !== 'disconnect'" class="account__end mt-3" @click="asking = 'disconnect'">Disconnect and delete account</button>
         <div v-else class="mt-3" role="group" aria-label="Disconnect and delete account?">
           <p class="font-medium">Disconnect and delete this account?</p>
-          <p class="mt-1 text-white/75">RiseLight deletes what it keeps of your {{ PROVIDER_LABEL[state.connected.provider] }} account. Linked phones keep watching, and your name stays in the family’s list until you leave the family. New phones need a code again.</p>
+          <p class="mt-1 text-white/75">RiseLight deletes the ID it keeps of your {{ PROVIDER_LABEL[state.connected.provider] }} account. The family’s record still says that one was connected, and when. Linked phones keep watching, and your name stays in the family’s list until you leave the family. New phones need a code again.</p>
           <button class="account__yes" :disabled="busy" @click="disconnect">Disconnect and delete</button>
           <button class="account__no" @click="asking = null">Keep</button>
         </div>

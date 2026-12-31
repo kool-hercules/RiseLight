@@ -1,5 +1,5 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
-import { query } from './_lib/db'
+import { query, transaction } from './_lib/db'
 import { accessChanged, nurseriesOf } from './_lib/connection'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
@@ -17,14 +17,17 @@ const AWAY = `m.removed_at is null and m.account_id is not null
 
 /** For somebody listed without a device. They watch nothing now, so no room has to close. False if it is nobody like that. */
 const endWayBack = async (current: { id: string; household_id: string }, memberId: string): Promise<boolean> => {
-  const [away] = await query(`select 1 from members m where m.id = $1 and m.household_id = $2 and ${AWAY}`, [memberId, current.household_id])
-  if (!away) return false
+  const away = `select m.id from members m where m.id = $2::uuid and m.household_id = $3::uuid and ${AWAY}`
   try {
-    await query(`${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2)`, [current.id, memberId])
+    // Looked at under the family's lock: they may be signing in just now.
+    const [, ended] = await transaction([
+      ['select lock_family_actor($1)', [current.id]],
+      [`${forgettingSignInsOf(`(${away})`)} select disconnect_account($1, a.id) from (${away}) a`, [current.id, memberId, current.household_id]]
+    ])
+    return ended.length > 0
   } catch (error) {
     return databaseRule(error, { 'not authorized': new HttpError(403, 'This device cannot remove that person') })
   }
-  return true
 }
 
 export default endpoint(async (request, context) => {

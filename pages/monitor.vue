@@ -5,6 +5,7 @@ import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite, signOutDevice } from '../utils/monitorApi'
+import { canSignInHere } from '../composables/useAccountSignIn'
 import { PROVIDER_LABEL } from '../utils/signIn'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
@@ -1072,7 +1073,7 @@ onBeforeUnmount(() => {
       <div v-if="confirmingLeave" class="monitor-leave" role="group" :aria-label="signsInWith ? 'Sign out this phone' : 'Leave this family'">
         <div class="monitor-leave__text" tabindex="0">
           <p class="font-medium">{{ signsInWith ? 'Sign out this phone?' : 'Leave this family?' }}</p>
-          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. {{ signsInWith ? `Your other phones stay as they are. To watch here again, sign in with ${PROVIDER_LABEL[signsInWith]}.` : 'To watch again, it has to be invited again.' }}</p>
+          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. {{ signsInWith ? `Your other phones stay as they are. To watch here again, ${canSignInHere() ? `sign in with ${PROVIDER_LABEL[signsInWith]}` : 'link it with a code from one of them'}.` : 'To watch again, it has to be invited again.' }}</p>
         </div>
         <div class="flex gap-2 mt-3">
           <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily()">{{ signsInWith ? 'Sign out' : 'Leave' }}</button>

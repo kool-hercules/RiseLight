@@ -7,7 +7,7 @@ import { credentialHash } from './server'
 import type { SignInProvider } from '../../../types/monitor'
 
 interface Provider {
-  issuer: string
+  issuer: string | string[]
   authorizeUrl: string
   tokenUrl: string
   keys: ReturnType<typeof createRemoteJWKSet>
@@ -30,12 +30,14 @@ const applePrivateKey = (pasted: string) => {
 
 const PROVIDERS: Record<SignInProvider, Provider> = {
   google: {
-    issuer: 'https://accounts.google.com',
+    // Its documentation names both.
+    issuer: ['https://accounts.google.com', 'accounts.google.com'],
     authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
     tokenUrl: 'https://oauth2.googleapis.com/token',
     keys: createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'), { timeoutDuration: PROVIDER_LIMIT_MS }),
-    // `openid` alone: Google then sends its user ID, and no name or address.
-    authorizeParams: { scope: 'openid', prompt: 'select_account' },
+    // Google's documentation demands `profile` or `email` besides `openid`. The
+    // first may bring a name and a picture, which nothing here reads or keeps.
+    authorizeParams: { scope: 'openid profile', prompt: 'select_account' },
     pkce: true,
     client: () => {
       const { GOOGLE_CLIENT_ID: id, GOOGLE_CLIENT_SECRET: secret } = process.env

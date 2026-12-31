@@ -7,6 +7,7 @@ import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { nurseryPresence } from './_lib/presence'
 import { newConnections, signsInWith } from './_lib/accountNotices'
+import { providersFor } from './_lib/signIn'
 import { DEFAULT_NURSERY_NAME } from '../../utils/nurseryNames'
 import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type RemovedNursery } from '../../types/monitor'
 
@@ -152,7 +153,7 @@ export default endpoint(async (request, context) => {
 
   const auth = await authenticate(request)
   const nurseries = await accessibleNurseries(auth)
-  const [presence, connections, provider] = await Promise.all([nurseryPresence(auth.device.household_id, nurseries), newConnections(auth), signsInWith(auth)])
+  const [presence, connections, provider] = await Promise.all([nurseryPresence(auth.device.household_id, nurseries), newConnections(auth), signsInWith(auth, providersFor(request))])
 
   return json({
     familyName: auth.household.display_name,

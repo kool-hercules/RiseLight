@@ -149,8 +149,10 @@ another browser as the same person. RiseLight stores the provider's ID for the
 account and never an email address. Nurseries and babysitters can't connect one,
 and in the iPhone app there are only codes for now.
 
-- A connection is told on that person's devices and to whoever manages them, and
-  can be undone there.
+- A connection is told on that person's devices and to whoever manages them. It
+  is still told once the account is disconnected, while anybody it let in has
+  access. "Undo it" names and removes all of them: who signed in with it, whom
+  they let in, and so on (`_lib/accountNotices.ts`).
 - Removing a phone also disconnects the account, since a lost phone may still be
   signed in to it. **Sign out this phone** affects that phone only.
 - **Disconnect and delete account** acts in the family it is tapped in. The

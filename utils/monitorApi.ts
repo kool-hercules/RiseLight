@@ -11,6 +11,7 @@ import type {
   FamilyInvitesResponse,
   IdentifiedNursery,
   InviteProblem,
+  LetIn,
   MediaTokenResponse,
   MonitorBootstrapResponse,
   Nursery,
@@ -33,7 +34,7 @@ export class MonitorApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected',
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it',
     /** With 'nursery_removed': the name it had. */
     public nurseryName?: string,
     /** With 'connected_with_less': who has the account. */
@@ -216,7 +217,7 @@ const accountAction = <T>(body: Record<string, unknown>, credential: DeviceCrede
 /** One's own, or that of somebody one manages. `accountDeleted`: false if another family still uses it; null about somebody else's. */
 export const disconnectAccount = (credential: DeviceCredential, memberId?: string): Promise<{ accountDeleted: boolean | null }> =>
   accountAction({ action: 'disconnect', memberId }, credential)
-export const undoConnection = (connectionId: number, credential: DeviceCredential): Promise<{ disconnected: boolean }> =>
+export const undoConnection = (connectionId: number, credential: DeviceCredential): Promise<{ disconnected: boolean; stillLinked: LetIn[] }> =>
   accountAction({ action: 'undo', connectionId }, credential)
 /** This device only. */
 export const signOutDevice = (credential: DeviceCredential, signal?: AbortSignal): Promise<unknown> =>

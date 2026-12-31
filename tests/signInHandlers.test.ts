@@ -35,6 +35,8 @@ const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `sign_in_${randomUUID().replace(/-/g, '')}`
 const SITE = 'https://riselight.test'
 let pool: pg.Pool
+/** What happens just before a transaction gets its locks. */
+let beforeTransaction = async (): Promise<void> => undefined
 
 interface Device { deviceId: string; secret: string }
 interface Person extends Device { memberId: string }
@@ -105,6 +107,8 @@ const comeBack = async (name: string, params: Record<string, string>) => {
   expect(response.status).toBe(303)
   const to = new URL(response.headers.get('location')!)
   expect(to.origin + to.pathname + to.search).toBe(`${SITE}/sign-in/`)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(response.headers.get('referrer-policy')).toBe('no-referrer')
   return Object.fromEntries(new URLSearchParams(to.hash.slice(1))) as { c?: string; e?: string }
 }
 /** Signs in with the provider as `who`, up to having come back. */
@@ -153,6 +157,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
     useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, async statements => {
+      await beforeTransaction()
       const client = await pool.connect()
       try {
         await client.query('begin')
@@ -204,11 +209,11 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
   })
 
   describe('at the provider', () => {
-    it('asks Google for no address, and proves to it that we began this', async () => {
+    it('asks Google for no more than it demands, never an address, and proves to it that we began this', async () => {
       const { sentTo } = await begin()
       const params = Object.fromEntries(sentTo!.searchParams)
       expect(sentTo!.origin).toBe('https://accounts.google.com')
-      expect(params).toMatchObject({ client_id: CLIENT.google, redirect_uri: `${SITE}/sign-in/callback/google`, response_type: 'code', scope: 'openid', code_challenge_method: 'S256' })
+      expect(params).toMatchObject({ client_id: CLIENT.google, redirect_uri: `${SITE}/sign-in/callback/google`, response_type: 'code', scope: 'openid profile', code_challenge_method: 'S256' })
       subject = 'pkce'
       nonce = params.nonce
       expect(await comeBack('google', { state: params.state, code: 'the-code' })).toEqual({ c: expect.any(String) })
@@ -233,7 +238,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
 
     it('refuses an answer that is not meant for this sign-in, and logs nothing of it', async () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      for (const lie of [{ nonce: 'another' }, { aud: 'another-app' }, { iss: 'https://evil.test' }, { exp: 1 }, { sub: '' }]) {
+      for (const lie of [{ nonce: 'another' }, { aud: 'another-app' }, { iss: 'https://evil.test' }, { iss: 'accounts.google.com.evil.test' }, { exp: 1 }, { exp: undefined }, { sub: '' }]) {
         lies = lie
         const { sentTo } = await begin()
         subject = 'secret-subject'
@@ -245,9 +250,44 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       tokenAnswer = () => new Response('secret-body', { status: 400 })
       const { sentTo } = await begin()
       expect(await comeBack('google', { state: sentTo!.searchParams.get('state')!, code: 'secret-code' })).toEqual({ e: 'failed' })
-      expect(errors).toHaveBeenCalledTimes(6)
+      expect(errors).toHaveBeenCalledTimes(8)
       expect(JSON.stringify(errors.mock.calls)).not.toMatch(/secret-/)
       expect(await sql("select 1 from account_sign_ins where subject = 'secret-subject'")).toEqual([])
+    })
+
+    it('takes both names Google signs with, and keeps nothing else it sends', async () => {
+      const owner = await addPerson(await newFamily(), 'owner')
+      lies = { iss: 'accounts.google.com', name: 'Secret Name', picture: 'https://secret.test/photo', email: 'secret@example.test' }
+      expect((await connect(owner, 'short-issuer')).body).toEqual({ status: 'connected' })
+      await prove('short-issuer')
+      const kept = await sql(`select (select jsonb_agg(to_jsonb(i)) from account_identities i where subject = 'short-issuer') as identity,
+        (select jsonb_agg(to_jsonb(s)) from account_sign_ins s) as attempts, (select jsonb_agg(to_jsonb(e)) from family_events e) as events`)
+      expect(JSON.stringify(kept)).not.toMatch(/Secret Name|secret\.test|secret@/)
+    })
+
+    it('takes no answer of one provider for a sign-in with the other', async () => {
+      for (const [begun, answers] of [['google', 'apple'], ['apple', 'google']] as const) {
+        const { sentTo } = await begin(begun)
+        subject = 'mixed-up'
+        nonce = sentTo!.searchParams.get('nonce')!
+        const state = sentTo!.searchParams.get('state')!
+        expect(await comeBack(answers, { state, code: 'code' })).toEqual({ e: 'expired' })
+        expect(tokenRequests).toEqual([])
+      }
+      expect(await sql("select 1 from account_sign_ins where subject = 'mixed-up'")).toEqual([])
+    })
+
+    it('limits how often one address may start, come back and finish', async () => {
+      const spent = (what: string, hits: number) => sql(
+        'insert into api_rate_limits (key, window_started_at, hits) values ($1, now(), $2)', [`${what}:10.0.0.1`, hits])
+      const { sentTo } = await begin()
+      await spent('sign-in-callback', 60)
+      expect(await comeBack('google', { state: sentTo!.searchParams.get('state')!, code: 'code' })).toEqual({ e: 'failed' })
+      expect(tokenRequests).toEqual([])
+      await spent('sign-in-finish', 60)
+      expect((await call(finish, '/account-sign-in/finish', null, { deviceSecret: randomSecret(), completion: randomSecret() })).status).toBe(429)
+      await sql("update api_rate_limits set hits = 30 where key = 'sign-in-start:10.0.0.1'")
+      expect((await begin()).answer.status).toBe(429)
     })
 
     it('says when it was cancelled, ran out, or comes back twice', async () => {
@@ -515,6 +555,34 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       }
     })
 
+    it('takes nobody for away who signed in just before', async () => {
+      const family = await newFamily()
+      const owner = await addPerson(family, 'owner')
+      const person = await addPerson(family, 'caregiver', 'Nana')
+      await connect(person, 'just-back')
+      await remove(owner, person.deviceId, '?keep=1')
+      // They finish a sign-in, which holds the family's lock, just as this looks for it.
+      const other = await pool.connect()
+      let finished: Promise<unknown> = Promise.resolve()
+      beforeTransaction = async () => {
+        await other.query('begin')
+        await other.query('select 1 from households where id = $1 for update', [family.householdId])
+        await other.query("insert into devices (household_id, monitor_id, member_id, display_name, kind, credential_hash) values ($1, $2, $3, 'Back', 'member', $4)",
+          [family.householdId, family.monitorId, person.memberId, randomSecret()])
+        finished = vi.waitFor(async () => {
+          expect((await sql('select count(*)::int as waiting from pg_locks where not granted and pid <> pg_backend_pid()'))[0].waiting).toBeGreaterThan(0)
+        }).finally(() => other.query('commit'))
+      }
+      try {
+        expect((await remove(owner, person.memberId)).status).toBe(404)
+        await finished
+      } finally {
+        beforeTransaction = async () => undefined
+        other.release()
+      }
+      expect((await signIn('just-back')).body).toMatchObject({ status: 'signed_in' })
+    })
+
     it('lets a caregiver report their own lost phone, and nobody else’s', async () => {
       const family = await newFamily()
       const owner = await addPerson(family, 'owner')
@@ -540,13 +608,14 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       const tablet = await addDevice(family, admin.memberId)
       expect(await noticesOn(admin)).toBeUndefined()
       await connect(admin, 'notice')
-      const notice = { id: expect.any(Number), provider: 'google', at: expect.any(String), memberName: 'Alex' }
+      const notice = { id: expect.any(Number), provider: 'google', at: expect.any(String), memberName: 'Alex', connected: true, letIn: [], rooms: [] }
       expect(await noticesOn(admin)).toEqual([{ ...notice, you: true, here: true }])
       expect(await noticesOn(tablet)).toEqual([{ ...notice, you: true, here: false }])
       expect(await noticesOn(owner)).toEqual([{ ...notice, you: false, here: false }])
       expect(await noticesOn(other)).toBeUndefined()
       expect(await noticesOn(family.nursery)).toBeUndefined()
       await call(account, '/account', admin, { action: 'disconnect' })
+      // It let nobody in.
       expect(await noticesOn(owner)).toBeUndefined()
     })
 
@@ -558,7 +627,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       const { body: { credential: intruder } } = await signIn('intruder')
       expect(await watches(intruder)).toBe(true)
       const [{ id }] = await noticesOn(tablet)
-      expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual({ done: true, disconnected: true })
+      expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual({ done: true, disconnected: true, stillLinked: [] })
       expect(await watches(intruder)).toBe(false)
       expect(await watches(owner)).toBe(true)
       expect(await watches(tablet)).toBe(true)
@@ -580,6 +649,143 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect(await watches(credential)).toBe(true)
     })
 
+    describe('after a borrowed phone', () => {
+      const undoOn = (device: Device, id: number) => call(account, '/account', device, { action: 'undo', connectionId: id })
+      /** An invitation made on one device and approved on another (or the same). Null while nobody approved. */
+      const invite = async (family: Family, by: Person | Device & { memberId: string }, role: MemberRole | null, name: string, approver: Device | null = by) => {
+        const secret = randomSecret()
+        const [{ id: inviteId }] = await sql(
+          `insert into pairing_invites (household_id, created_by_device_id, created_by_member_id, invite_hash, purpose, grant_role, target_member_id, expires_at, consumed_at)
+           values ($1, $2, $3, $4, $5::invite_purpose, $6::member_role, $7, now() + interval '1 day', $8) returning id`,
+          [family.householdId, by.deviceId, by.memberId, randomSecret(), role ? 'member' : 'device', role, role ? null : by.memberId, name === '' ? null : new Date()])
+        if (name === '') return { inviteId, person: null }
+        const [{ id: requestId }] = await sql(
+          `insert into pairing_requests (invite_id, household_id, display_name, requested_credential_hash, fingerprint, purpose, monitor_id)
+           values ($1, $2, $3, $4, '123456', $5::invite_purpose, $6) returning id`,
+          [inviteId, family.householdId, name, credentialHash(secret), role ? 'member' : 'device', family.monitorId])
+        if (!approver) return { inviteId, person: null }
+        const [{ result }] = await sql("select decide_join_request($1, $2, 'approve') as result", [requestId, approver.deviceId])
+        return { inviteId, person: { deviceId: result.deviceId, memberId: result.memberId, secret } as Person }
+      }
+      /** The owner's phone was borrowed: the borrower connected their account there, and signed in on their own. */
+      const borrowed = async (who: string) => {
+        const family = await newFamily()
+        const owner = await addPerson(family, 'owner', 'Sam')
+        await connect(owner, who)
+        const { body: { credential } } = await signIn(who)
+        const [{ id }] = await noticesOn(owner)
+        return { family, owner, intruder: { ...credential, memberId: owner.memberId } as Person, id: id as number }
+      }
+
+      it('is still said, and undone, once they disconnected the account', async () => {
+        const { owner, intruder, id } = await borrowed('silenced')
+        expect((await call(account, '/account', intruder, { action: 'disconnect' })).status).toBe(200)
+        await sql("update family_events set at = at - interval '60 days' where id = $1", [id])
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({
+          id, connected: false, letIn: [{ name: 'Sam', devices: ['New phone'], wholly: false, removable: true }]
+        })])
+        expect((await undoOn(owner, id)).body).toEqual({ done: true, disconnected: true, stillLinked: [] })
+        expect(await watches(intruder)).toBe(false)
+        expect(await watches(owner)).toBe(true)
+        expect(await noticesOn(owner)).toBeUndefined()
+      })
+
+      it('can’t be undone, or read, on a device that came in that way', async () => {
+        const { family, owner, intruder, id } = await borrowed('undoes-it')
+        const { person: second } = await invite(family, intruder, null, 'Second phone')
+        for (const device of [intruder, second!]) {
+          expect(await noticesOn(device)).toBeUndefined()
+          expect(await undoOn(device, id)).toMatchObject({ status: 403, body: { reason: 'came_in_with_it' } })
+        }
+        expect(await watches(intruder)).toBe(true)
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ id, connected: true })])
+      })
+
+      it('puts out everybody they let in, and names them first', async () => {
+        const { family, owner, intruder, id } = await borrowed('lets-in')
+        const { person: second } = await invite(family, intruder, null, 'Second phone')
+        const { person: friend } = await invite(family, second!, 'admin', 'Friend')
+        // The friend's own account, and a phone that came in with that.
+        await connect(friend!, 'friend-account')
+        const { body: { credential: friends } } = await signIn('friend-account')
+        const { person: nana } = await invite(family, friend!, 'caregiver', 'Nana')
+        const kept = (await invite(family, owner, 'caregiver', 'Real nana')).person!
+        const notice = (await noticesOn(owner)).find((item: any) => item.id === id)
+        expect(notice.letIn).toEqual([
+          { name: 'Friend', devices: ['Friend', 'New phone'], wholly: true, removable: true },
+          { name: 'Nana', devices: ['Nana'], wholly: true, removable: true },
+          { name: 'Sam', devices: ['New phone', 'Second phone'], wholly: false, removable: true }
+        ])
+        expect((await undoOn(owner, id)).body).toEqual({ done: true, disconnected: true, stillLinked: [] })
+        for (const device of [intruder, second!, friend!, friends, nana!]) expect(await watches(device)).toBe(false)
+        for (const device of [owner, kept]) expect(await watches(device)).toBe(true)
+        expect((await sql('select display_name from members where household_id = $1 and removed_at is null order by 1', [family.householdId])).map(row => row.display_name))
+          .toEqual(['Real nana', 'Sam'])
+        for (const who of ['lets-in', 'friend-account']) {
+          expect(await sql('select 1 from account_identities where subject = $1', [who])).toEqual([])
+          expect((await signIn(who)).body).toEqual({ status: 'no_family' })
+        }
+        expect(await noticesOn(owner)).toBeUndefined()
+      })
+
+      it('cancels the invitations they left open, and no others', async () => {
+        const { family, owner, intruder, id } = await borrowed('open-invitations')
+        const theirs = [await invite(family, intruder, 'admin', ''), await invite(family, intruder, 'caregiver', 'Waiting', null)]
+        const own = [await invite(family, owner, 'caregiver', ''), await invite(family, owner, 'caregiver', 'Expected', null)]
+        await undoOn(owner, id)
+        const open = async (list: { inviteId: string }[]) => (await sql(
+          `select i.revoked_at is null as open, r.status from pairing_invites i left join pairing_requests r on r.invite_id = i.id
+            where i.id = any($1::uuid[]) order by r.status nulls first`, [list.map(({ inviteId }) => inviteId)]))
+        expect(await open(theirs)).toEqual([{ open: false, status: null }, { open: false, status: 'rejected' }])
+        expect(await open(own)).toEqual([{ open: true, status: null }, { open: true, status: 'pending' }])
+      })
+
+      it('leaves a later connection of the real person alone', async () => {
+        const { owner, intruder, id } = await borrowed('first-connection')
+        await call(account, '/account', intruder, { action: 'disconnect' })
+        await connect(owner, 'really-me')
+        const { body: { credential: laptop } } = await signIn('really-me')
+        expect((await undoOn(owner, id)).body).toMatchObject({ stillLinked: [] })
+        expect(await watches(intruder)).toBe(false)
+        expect(await watches(laptop)).toBe(true)
+        expect((await call(account, '/account', owner)).body.connected).toMatchObject({ provider: 'google' })
+        expect((await noticesOn(owner)).map((item: any) => item.connected)).toEqual([true])
+      })
+
+      it('also ends an account they connected instead, from the phone that came in', async () => {
+        const { owner, intruder, id } = await borrowed('instead-1')
+        await call(account, '/account', intruder, { action: 'disconnect' })
+        await connect(intruder, 'instead-2')
+        await undoOn(owner, id)
+        expect((await call(account, '/account', owner)).body.connected).toBeNull()
+        expect((await signIn('instead-2')).body).toEqual({ status: 'no_family' })
+      })
+
+      it('says who it could not remove, and removes the rest', async () => {
+        const { family, owner, intruder, id } = await borrowed('takes-over')
+        const { person: friend } = await invite(family, intruder, 'admin', 'Friend')
+        await sql('select transfer_ownership($1, $2)', [intruder.deviceId, friend!.memberId])
+        const friends = { name: 'Friend', devices: ['Friend'], wholly: true, removable: false }
+        expect((await undoOn(owner, id)).body).toEqual({ done: true, disconnected: true, stillLinked: [friends] })
+        expect(await watches(intruder)).toBe(false)
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ id, connected: false, letIn: [friends] })])
+      })
+
+      it('counts a nursery device they added, which can let phones in too', async () => {
+        const { family, owner, intruder, id } = await borrowed('nursery')
+        const [{ id: monitorId }] = await sql(
+          "insert into monitors (household_id, room_name, display_name) values ($1, new_monitor_room_name(), 'Their room') returning id", [family.householdId])
+        const theirs = await addDevice({ ...family, monitorId }, null)
+        await sql("insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_device_id) values ($1, $2, $3, 'nursery_added', $4)",
+          [family.householdId, intruder.memberId, intruder.deviceId, theirs.deviceId])
+        const { person } = await invite(family, owner, 'caregiver', 'Let in there', theirs)
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ rooms: ['Their room'] })])
+        await undoOn(owner, id)
+        expect(await watches(person!)).toBe(false)
+        expect(await watches(theirs)).toBe(true)
+      })
+    })
+
     it('never keeps the nurseries from being listed', async () => {
       const owner = await addPerson(await newFamily(), 'owner')
       vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -590,6 +796,24 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
         await sql('alter table family_events_away rename to family_events')
       }
     })
+  })
+
+  it('clears the counts for the limits once no limit needs them', async () => {
+    await sql(`insert into api_rate_limits (key, window_started_at) values ('old:10.0.0.9', now() - interval '25 hours'), ('new:10.0.0.9', now() - interval '23 hours')`)
+    await runScheduled(new Date('2030-01-01T09:01:00Z'))
+    expect(await sql("select key from api_rate_limits where key like '%10.0.0.9'")).toEqual([{ key: 'new:10.0.0.9' }])
+  })
+
+  it('promises no sign-in where it is not offered', async () => {
+    const owner = await addPerson(await newFamily(), 'owner')
+    await connect(owner, 'promised')
+    expect((await call(nurseries, '/nurseries', owner)).body.signsInWith).toBe('google')
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', '')
+    try {
+      expect((await call(nurseries, '/nurseries', owner)).body.signsInWith).toBeUndefined()
+    } finally {
+      vi.stubEnv('GOOGLE_CLIENT_SECRET', 'google-secret')
+    }
   })
 
   it('clears sign-ins nobody finished once a day', async () => {
