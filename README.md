@@ -271,8 +271,9 @@ A family can have several nurseries, each with its own device:
   monitor says **Picture frozen**. While the browser blocks sound (before the
   first tap), one large yellow **Start listening**
   stands at the top. A touch anywhere turns on the sound, and the ring if it is on, and that first touch
-  does nothing else. The iPhone app needs no tap: it starts by itself, and again whenever it stopped. A room the parent
-  muted says **Muted**. Where a browser can't measure sound (without Web Audio),
+  does nothing else. The iPhone app needs no tap: it starts by itself, and again whenever it stopped. Only where
+  its sound can't start at all does it offer **Try again**. With two rooms, the line names only those
+  that really give a level. A room the parent muted says **Muted**, and its tab has a small sign. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
