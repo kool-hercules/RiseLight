@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import capacitorConfig from '../capacitor.config'
 
 // Static checks on the iOS project for what App Store review and TestFlight
 // processing reject, which no simulator build catches.
@@ -89,6 +90,23 @@ describe('the web view', () => {
   it('starts our own page without the check for fraudulent websites', () => {
     expect(read('ios/App/App/MainViewController.swift')).toContain('preferences.isFraudulentWebsiteWarningEnabled = false')
     expect(read('ios/App/App/Base.lproj/Main.storyboard')).toContain('customClass="MainViewController"')
+  })
+})
+
+describe('push notifications', () => {
+  it('get Apple’s answer passed on to the plugin, which waits for it', () => {
+    const delegate = read('ios/App/App/AppDelegate.swift')
+    expect(delegate).toMatch(/didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data\) \{\s*NotificationCenter\.default\.post\(name: \.capacitorDidRegisterForRemoteNotifications, object: deviceToken\)/)
+    expect(delegate).toMatch(/didFailToRegisterForRemoteNotificationsWithError error: Error\) \{\s*NotificationCenter\.default\.post\(name: \.capacitorDidFailToRegisterForRemoteNotifications, object: error\)/)
+  })
+
+  it('are in the iPhone app only: Android gets every other plugin', () => {
+    const { android } = capacitorConfig
+    const plugins = Object.keys(JSON.parse(read('package.json')).dependencies)
+      .filter(name => existsSync(join(root, 'node_modules', name, 'android/build.gradle')))
+    expect(plugins).toContain('@capacitor/push-notifications')
+    expect([...android!.includePlugins!].sort()).toEqual(plugins.filter(name => name !== '@capacitor/push-notifications').sort())
+    expect(read('ios/App/Podfile')).toContain("pod 'CapacitorPushNotifications'")
   })
 })
 

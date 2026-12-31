@@ -16,6 +16,7 @@ import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFam
 import { useFamilyRooms } from '../composables/useFamilyRooms'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
+import { tappedRoom } from '../utils/roomNotice/tappedRoom'
 import { addNurseryWanted, ipadCodeUnused, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
 import type { DeviceCredential } from '../types/monitor'
 import { scannerProblem } from '../utils/capturePermission'
@@ -787,10 +788,26 @@ const openFamily = async (part: 'rooms' | 'people'): Promise<void> => {
   await family.refresh()
 }
 
+let roomsOpened = false
 const openRooms = async (): Promise<void> => {
   if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
-  if (!twoRooms.restore(viewer.credential.value.deviceId)) await viewer.connect()
+  const two = twoRooms.restore(viewer.credential.value.deviceId)
+  roomsOpened = true
+  if (tappedRoom.value) await openTapped()
+  else if (!two) await viewer.connect()
 }
+/** From a notification of sound or motion. Two rooms on screen stay, if it is about one of them. */
+const openTapped = async (): Promise<void> => {
+  const room = tappedRoom.value
+  tappedRoom.value = null
+  if (!room || !viewer.credential.value) return
+  showMore.value = false
+  closeAdding()
+  showFamily.value = null
+  if (!twoRooms.rooms.value?.some(({ id }) => id === room.id)) await seeRoom(room)
+}
+// The one that opened the app waits until its rooms are open.
+watch(tappedRoom, room => { if (room && roomsOpened) void openTapped() })
 
 onMounted(async () => {
   const url = new URL(window.location.href)
