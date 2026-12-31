@@ -1,7 +1,7 @@
 -- Parent sign-in: what the server needs so that a person can connect a Google
 -- or Apple account and link further devices with it, without a code. Nothing
--- uses it yet. Additive: one table, two triggers and new functions; two
--- functions are replaced and behave as before for everyone without an account.
+-- uses it yet. Additive: one table, one index, two triggers and new functions;
+-- retire_family_member is replaced, and does what it did.
 -- Handlers deployed before this migration keep working. The way back is
 -- db/rollback/0005_parent_sign_in.sql.
 --
@@ -12,6 +12,12 @@
 --     sets it, from a device that is already linked.
 --   * account_identities.email and its two companions stay empty. Nothing
 --     here or in the handlers may write them.
+--   * One account has one provider. A second could only be added safely by
+--     proving the first again: an account can reach several families, and one
+--     phone in one of them must not open the others.
+--   * Nothing a device does alone reaches beyond its own family. What does
+--     (complete_sign_in, delete_account) needs a fresh sign-in with the very
+--     account it is about.
 --   * Babysitters can't add devices, so they can't connect or sign in either.
 --   * Lock order everywhere: families (by id), then the sign-in, then the account.
 
@@ -39,6 +45,8 @@ create table account_sign_ins (
   constraint account_sign_ins_proven_shape check ((subject is null) = (completion_hash is null))
 );
 create index account_sign_ins_expiry_idx on account_sign_ins(expires_at);
+
+create unique index account_identities_one_per_account_idx on account_identities(account_id);
 
 -- An account nobody in any family is connected to is not kept.
 create function forget_unused_account(unused_account_id uuid) returns void
@@ -125,56 +133,6 @@ language plpgsql as $$
 begin
   perform end_member(retired_member_id, actor_member_id, actor_device_id, event_kind);
   return rotate_nursery_rooms(array(select member_nursery_ids(retired_member_id)));
-end;
-$$;
-
--- As in 0002, except for someone who can sign in again: revoking their last
--- phone no longer removes them from the family.
-create or replace function revoke_monitor_device(
-  actor_device_id uuid,
-  target_device_id uuid,
-  next_room_name text
-) returns jsonb
-language plpgsql as $$
-declare
-  actor family_actor;
-  target devices%rowtype;
-  owner_of_target members%rowtype;
-  home_room text;
-  rooms text[];
-begin
-  actor := lock_family_actor(actor_device_id);
-  if not (actor.kind = 'nursery' or actor.access_role in ('owner', 'admin')) then raise exception 'not authorized'; end if;
-  if actor_device_id = target_device_id then raise exception 'cannot revoke current device'; end if;
-
-  select * into target from devices
-   where id = target_device_id and household_id = actor.household_id and kind = 'member' and revoked_at is null
-   for update;
-  if not found then raise exception 'device not found'; end if;
-  select * into owner_of_target from members where id = target.member_id;
-
-  if not (
-    actor.kind = 'nursery'
-    or target.member_id = actor.member_id
-    or family_role_manages(actor.access_role, owner_of_target.access_role)
-  ) then
-    raise exception 'not authorized';
-  end if;
-
-  select room_name into home_room from monitors where id = target.monitor_id;
-
-  if exists (
-    select 1 from devices where member_id = target.member_id and revoked_at is null and id <> target.id
-  ) or (owner_of_target.account_id is not null and owner_of_target.access_role <> 'sitter') then
-    update devices set revoked_at = now(), revoked_by_member_id = actor.member_id where id = target.id;
-    rooms := rotate_nursery_rooms(array(select member_nursery_ids(target.member_id)));
-    insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
-    values (actor.household_id, actor.member_id, actor.device_id, 'device_revoked', target.member_id, target.id, '{}');
-  else
-    rooms := retire_family_member(target.member_id, actor.member_id, actor.device_id, 'member_removed');
-  end if;
-
-  return jsonb_build_object('previousRoom', home_room, 'previousRooms', to_jsonb(rooms));
 end;
 $$;
 
@@ -314,59 +272,62 @@ begin
   select account_id into proven_account from account_identities
    where provider = attempt.provider and subject = attempt.subject;
 
-  if proven_account is null then
-    if mine.account_id is null then
-      insert into accounts default values returning id into mine.account_id;
-    elsif exists (select 1 from account_identities where account_id = mine.account_id and provider = attempt.provider) then
-      raise exception 'another account is connected';
-    end if;
-    insert into account_identities (account_id, provider, subject) values (mine.account_id, attempt.provider, attempt.subject);
-    update members set account_id = mine.account_id where id = mine.id;
-  elsif mine.account_id is distinct from proven_account then
-    if mine.account_id is not null then raise exception 'another account is connected'; end if;
-    perform 1 from accounts where id = proven_account for update;
-    if not found then raise exception 'sign-in not found'; end if;
-
-    select * into other from members
-     where household_id = actor.household_id and account_id = proven_account and removed_at is null;
-    if found then
-      if other.access_role = 'sitter'
-        or (mine.access_role <> other.access_role and not family_role_manages(other.access_role, mine.access_role))
-        or exists (select member_nursery_ids(mine.id) except select member_nursery_ids(other.id))
-      then
-        raise exception 'connected entry has less access';
-      end if;
-      if confirmed_member_id is distinct from other.id then
-        return jsonb_build_object(
-          'status', 'confirm_merge',
-          'from', jsonb_build_object('memberId', mine.id, 'name', mine.display_name, 'accessRole', mine.access_role),
-          'into', jsonb_build_object('memberId', other.id, 'name', other.display_name, 'accessRole', other.access_role)
-        );
-      end if;
-
-      update devices set member_id = other.id where id = actor.device_id;
-      -- What this device did stays its person's.
-      update pairing_requests set created_member_id = other.id
-       where approved_device_id = actor.device_id and created_member_id = mine.id;
-      update pairing_invites set created_by_member_id = other.id
-       where created_by_device_id = actor.device_id and created_by_member_id = mine.id;
-      insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
-      values (actor.household_id, other.id, actor.device_id, 'entries_merged', other.id, actor.device_id,
-              jsonb_build_object('provider', attempt.provider, 'fromMemberId', mine.id, 'fromName', mine.display_name));
-      if not member_can_return(mine.id) then
-        perform end_member(mine.id, other.id, actor.device_id, 'member_merged');
-      end if;
-      delete from account_sign_ins where id = attempt.id;
-      return jsonb_build_object('status', 'merged', 'memberId', other.id, 'name', other.display_name,
-                                'accessRole', other.access_role, 'role', legacy_member_role(other.access_role));
-    end if;
-    update members set account_id = proven_account where id = mine.id;
-  else
+  if mine.account_id is not null then
+    -- Never a second way into the same account: see the top.
+    if mine.account_id is distinct from proven_account then raise exception 'another account is connected'; end if;
     -- Connected already: nothing new to tell anyone.
     delete from account_sign_ins where id = attempt.id;
     return jsonb_build_object('status', 'connected');
   end if;
 
+  if proven_account is null then
+    insert into accounts default values returning id into proven_account;
+    insert into account_identities (account_id, provider, subject) values (proven_account, attempt.provider, attempt.subject)
+      on conflict (provider, subject) do nothing;
+    if not found then
+      -- Another family connected it while this waited: join that one.
+      delete from accounts where id = proven_account;
+      select account_id into proven_account from account_identities
+       where provider = attempt.provider and subject = attempt.subject;
+    end if;
+  end if;
+  perform 1 from accounts where id = proven_account for update;
+  if not found then raise exception 'sign-in not found'; end if;
+
+  select * into other from members
+   where household_id = actor.household_id and account_id = proven_account and removed_at is null;
+  if found then
+    if other.access_role = 'sitter'
+      or (mine.access_role <> other.access_role and not family_role_manages(other.access_role, mine.access_role))
+      or exists (select member_nursery_ids(mine.id) except select member_nursery_ids(other.id))
+    then
+      raise exception 'connected entry has less access';
+    end if;
+    if confirmed_member_id is distinct from other.id then
+      return jsonb_build_object(
+        'status', 'confirm_merge',
+        'from', jsonb_build_object('memberId', mine.id, 'name', mine.display_name, 'accessRole', mine.access_role),
+        'into', jsonb_build_object('memberId', other.id, 'name', other.display_name, 'accessRole', other.access_role)
+      );
+    end if;
+
+    update devices set member_id = other.id where id = actor.device_id;
+    -- What this device did stays its person's.
+    update pairing_requests set created_member_id = other.id
+     where approved_device_id = actor.device_id and created_member_id = mine.id;
+    update pairing_invites set created_by_member_id = other.id
+     where created_by_device_id = actor.device_id and created_by_member_id = mine.id;
+    insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
+    values (actor.household_id, other.id, actor.device_id, 'entries_merged', other.id, actor.device_id,
+            jsonb_build_object('provider', attempt.provider, 'fromMemberId', mine.id, 'fromName', mine.display_name));
+    if not member_can_return(mine.id) then
+      perform end_member(mine.id, other.id, actor.device_id, 'member_merged');
+    end if;
+    delete from account_sign_ins where id = attempt.id;
+    return jsonb_build_object('status', 'merged', 'memberId', other.id, 'name', other.display_name,
+                              'accessRole', other.access_role, 'role', legacy_member_role(other.access_role));
+  end if;
+  update members set account_id = proven_account where id = mine.id;
   delete from account_sign_ins where id = attempt.id;
   insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
   values (actor.household_id, mine.id, actor.device_id, 'account_connected', mine.id, actor.device_id,
@@ -407,8 +368,20 @@ begin
 end;
 $$;
 
--- A lost phone: whoever has it could sign in again with the account it is
--- signed in to, so that is disconnected with it.
+-- Taking a phone away: which of the three, and what is left to somebody who had
+-- the phone for a minute and connected an account of their own.
+--
+--   revoke_monitor_device (0002)  That phone is out. If it was the person's last
+--       one, they leave the family and the account goes with them. If not, the
+--       account stays, and can link another phone.
+--   revoke_lost_device            The same, and the account is disconnected
+--       whether or not it was the last: no way back without a new invitation.
+--       What a button that promises to end somebody's access has to call.
+--   revoke_device_keep_member     That phone is out, and the person stays,
+--       because they can still come back. Only for whoever chooses that.
+--
+-- Phones the account has linked already are the person's phones like any other:
+-- they stay in the list until they are revoked themselves.
 create function revoke_lost_device(
   acting_device_id uuid,
   lost_device_id uuid
@@ -416,13 +389,39 @@ create function revoke_lost_device(
 language plpgsql as $$
 declare
   actor family_actor;
-  person uuid;
+  person members%rowtype;
 begin
   actor := lock_family_actor(acting_device_id);
-  select m.id into person from devices d join members m on m.id = d.member_id
-   where d.id = lost_device_id and d.household_id = actor.household_id and d.revoked_at is null and m.account_id is not null;
-  if found then perform disconnect_account(acting_device_id, person); end if;
+  if actor.device_id = lost_device_id then raise exception 'cannot revoke current device'; end if;
+  select m.* into person from devices d join members m on m.id = d.member_id
+   where d.id = lost_device_id and d.household_id = actor.household_id and d.kind = 'member' and d.revoked_at is null;
+  if not found then raise exception 'device not found'; end if;
+  -- Both functions below check who may.
+  if person.account_id is not null then perform disconnect_account(acting_device_id, person.id); end if;
+  -- One's own is for everybody; revoke_monitor_device is for owners and admins.
+  if person.id = actor.member_id then return revoke_device(acting_device_id, lost_device_id); end if;
   return revoke_monitor_device(acting_device_id, lost_device_id, null);
+end;
+$$;
+
+create function revoke_device_keep_member(
+  acting_device_id uuid,
+  target_device_id uuid
+) returns jsonb
+language plpgsql as $$
+declare
+  actor family_actor;
+  person uuid;
+  result jsonb;
+begin
+  actor := lock_family_actor(acting_device_id);
+  if actor.device_id = target_device_id then raise exception 'cannot revoke current device'; end if;
+  select member_id into person from devices where id = target_device_id;
+  -- Checks who may, and that it is a phone of this family.
+  result := revoke_device(acting_device_id, target_device_id);
+  -- Undoes that. Nobody stays in a family with no way to come back.
+  if not member_can_return(person) then raise exception 'no account connected'; end if;
+  return result;
 end;
 $$;
 
@@ -447,11 +446,18 @@ end;
 $$;
 
 -- Deletes the account of the person who asks, in every family. Their linked
--- devices keep working, as if they had only ever used codes.
-create function delete_account(acting_device_id uuid) returns void
+-- devices keep working, as if they had only ever used codes. It reaches other
+-- families, so having the phone is not enough: it takes a fresh sign-in with
+-- this account, begun on this device as if to connect it.
+create function delete_account(
+  acting_device_id uuid,
+  secret_hash text,
+  completion_secret_hash text
+) returns void
 language plpgsql as $$
 declare
   actor family_actor;
+  attempt account_sign_ins%rowtype;
   deleted_account uuid;
   person record;
   locked uuid[];
@@ -465,14 +471,24 @@ begin
   ) families;
   actor := lock_family_actor(acting_device_id);
   if actor.kind <> 'member' then raise exception 'not authorized'; end if;
-  delete from account_sign_ins s using account_identities i
-   where i.account_id = deleted_account and s.provider = i.provider and s.subject = i.subject;
+
+  select * into attempt from account_sign_ins
+   where device_secret_hash = secret_hash and completion_hash = completion_secret_hash
+     and connecting_device_id = actor.device_id and expires_at > now()
+   for update;
+  if not found then raise exception 'sign-in not found'; end if;
   perform 1 from accounts a join members m on m.account_id = a.id
    where a.id = deleted_account and m.id = actor.member_id for update of a;
   if not found then raise exception 'no account connected'; end if;
+  if not exists (
+    select 1 from account_identities where account_id = deleted_account and provider = attempt.provider and subject = attempt.subject
+  ) then
+    raise exception 'another account is connected';
+  end if;
   if exists (select 1 from members where account_id = deleted_account and household_id <> all(locked)) then
     raise exception 'account has just changed';
   end if;
+  delete from account_sign_ins where provider = attempt.provider and subject = attempt.subject;
 
   for person in select id, household_id from members where account_id = deleted_account order by id loop
     update members set account_id = null where id = person.id;
