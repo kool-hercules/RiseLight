@@ -66,6 +66,34 @@ test('a phone that was signed out finds the way back where it wanted to scan', a
   expect(await stored(page)).toBeNull()
 })
 
+test('a phone the server lets in after all keeps its link, and opens its rooms from the same button', async ({ page }) => {
+  await stub(page)
+  let asked = 0
+  await page.route('**/media-token', route => ++asked === 1 ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }) : route.fallback())
+  await page.goto('/monitor/')
+  await page.getByRole('button', { name: 'Link this phone again' }).click()
+  await expect(page.getByTestId('signed-out')).toHaveCount(0)
+  await expect.poll(() => asked).toBeGreaterThan(1)
+  expect(await stored(page)).toBe('phone')
+})
+
+test('an invitation opened on a phone whose access has ended links it again', async ({ page }) => {
+  const api = await stub(page)
+  const isOld = (headers: Record<string, string>) => headers.authorization?.includes(`${PHONE.deviceId}.`) ?? false
+  await page.route(/\/(media-token|nurseries)$/, route => isOld(route.request().headers())
+    ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }) : route.fallback())
+  await page.goto(`/join/#i=${'t'.repeat(43)}&t=device`)
+  await page.getByLabel('Name for this phone').fill('Phone', { timeout: 15_000 })
+  expect(await stored(page)).toBe('phone')
+  api.status = { status: 'approved', credential: OTHER }
+  await page.getByRole('button', { name: 'Add this phone' }).click()
+  await expect(page.getByRole('heading', { name: 'You’re in' })).toBeVisible({ timeout: 15_000 })
+  expect(await stored(page)).toBe('phone-again')
+  await page.getByRole('link', { name: 'Watch the nursery' }).click()
+  await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
+  await expect(page.getByTestId('signed-out')).toHaveCount(0)
+})
+
 const CLAIM_LINK = `/monitor/?claim=${'c'.repeat(43)}`
 test('a signed-out phone that opens an iPad’s code hears that first, and is never sent to scan', async ({ page }) => {
   await stub(page)
@@ -174,6 +202,9 @@ for (const way of ['Leave', 'Link this phone again']) {
       await page.route('**/media-token', route => route.request().headers().authorization?.includes(PHONE.deviceId + '.')
         ? route.fulfill({ status: 403, json: { error: 'Device access was revoked' } })
         : route.fulfill({ status: 503, json: { error: 'No media in this test' } }))
+      await page.route('**/nurseries', route => route.request().headers().authorization?.includes(PHONE.deviceId + '.')
+        ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } })
+        : route.fallback())
     }
     await page.goto('/monitor/')
     // The page has read the first family by now.
@@ -183,7 +214,7 @@ for (const way of ['Leave', 'Link this phone again']) {
     await page.getByRole('button', { name: way, exact: true }).click()
 
     const moved = page.getByRole('group', { name: 'You’re in another family now' })
-    await expect(moved).toContainText('You haven’t left it')
+    await expect(moved).toContainText('You haven’t left it', { timeout: 15_000 })
     expect(await stored(page)).toBe('phone-again')
     await moved.getByRole('button', { name: 'OK' }).click()
     await expect(moved).toHaveCount(0)

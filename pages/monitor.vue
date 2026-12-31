@@ -644,6 +644,10 @@ const startScan = async (): Promise<void> => {
   }
 }
 
+/** The server lets this phone in after all. */
+const letIn = async (): Promise<void> => {
+  if (viewer.error.value === viewer.accessRemovedMessage) await viewer.readmit()
+}
 /** From a sheet that lies over the page. What went wrong is said where it can be tried again. */
 const leaveFromSheet = async (next: string): Promise<void> => {
   await leaveFamily(next)
@@ -898,7 +902,7 @@ onBeforeUnmount(() => {
               <p>{{ waitingReason.detail }}</p>
               <button v-if="waitingReason.reconnect && familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary" @click="reconnectIPad(waitingReason.reconnect)">Reconnect its iPad</button>
             </template>
-            <SignedOut v-if="viewer.error.value === viewer.accessRemovedMessage" @leave="leaveFamily" />
+            <SignedOut v-if="viewer.error.value === viewer.accessRemovedMessage" :credential="viewer.credential.value" :leave="leaveFamily" @allowed="viewer.readmit" />
             <p v-else-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
           </div>
@@ -991,7 +995,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">Add or reconnect an iPad</h2>
           <button class="min-h-[44px] px-2" @click="closeAdding">Done</button>
         </div>
-        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" @leave="leaveFromSheet" />
+        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" @leave="leaveFromSheet" @allowed="letIn" />
       </aside>
 
       <aside v-if="showFamily" class="family-sheet">
@@ -999,7 +1003,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
           <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
-        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" />
+        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" @allowed="letIn" />
         <template v-else>
           <FamilyInvites @changed="family.refresh" />
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>

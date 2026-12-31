@@ -40,6 +40,11 @@ const addNursery = (): void => {
     <p>This device is already in a family, so the invitation wasn’t used. Open it on the phone you want to add.</p>
     <button class="join-link-notice__ok" @click.stop="dismiss">OK</button>
   </div>
+  <div v-else-if="joinLinkNotice === 'checking' || joinLinkNotice === 'unchecked'" class="join-link-notice flex flex-col" role="status">
+    <p class="font-medium text-white">{{ joinLinkNotice === 'checking' ? 'Checking this phone’s access…' : 'Couldn’t check this phone’s access' }}</p>
+    <p class="mt-1">{{ joinLinkNotice === 'checking' ? 'This takes a few seconds.' : 'The invitation hasn’t been used. Check your connection, then open it again.' }}</p>
+    <button class="join-link-notice__ok w-full mt-1" @click.stop="dismiss">{{ joinLinkNotice === 'checking' ? 'Not now' : 'OK' }}</button>
+  </div>
   <div v-else-if="joinLinkNotice" class="join-link-notice flex flex-col" role="status">
     <div class="join-link-notice__text" tabindex="0">
     <p class="font-medium text-white">You’re already in a family</p>

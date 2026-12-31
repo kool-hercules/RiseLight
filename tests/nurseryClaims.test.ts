@@ -362,7 +362,21 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(wrapper.text()).toContain('This phone was signed out')
     expect(wrapper.text()).not.toContain('Checking')
     await press(wrapper, 'Link this phone again')
+    await flushPromises()
     expect(wrapper.emitted('leave')).toEqual([['/link/']])
+  })
+
+  it('goes on with the scan when the server lets the phone in after all', async () => {
+    api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'Device authorization failed'))
+    wrapper = mount(NurseryAdd, { props: { credential: owner } })
+    await press(wrapper, 'Scan an iPad’s code')
+    await pass(6_000)
+    api.getNurseries.mockResolvedValue(family(maya))
+    await press(wrapper, 'Link this phone again')
+    await pass(1_000)
+    expect(wrapper.emitted('leave')).toBeUndefined()
+    expect(wrapper.emitted('allowed')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('signed out')
   })
 
   it('goes on by itself after a refusal that was a passing fault', async () => {

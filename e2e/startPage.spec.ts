@@ -31,6 +31,10 @@ const stub = async (page: Page) => {
   }
   return api
 }
+/** The server refuses this phone, whatever it asks. */
+const signedOut = async (page: Page) => {
+  for (const path of ['media-token', 'nurseries']) await page.context().route(`**/${path}`, route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+}
 const path = (page: Page) => new URL(page.url()).pathname
 /** Opening the light's files takes real time, in which a paused clock would hold it back. */
 const letTimePass = async (page: Page, ms: number) => {
@@ -301,7 +305,7 @@ for (const icon of [false, true]) {
       test(`that ${how} gets back to its own schedule`, async ({ page }) => {
         const own = JSON.stringify({ version: 3, settings: { monitorEnabled: false, schedule: Array.from({ length: 7 }, () => ({ okayTime: '06:15', bedtime: '20:05' })) } })
         await seed(page, { ...AS_NURSERY, [KEY]: JSON.stringify(PARENT), 'nightlight-settings': own })
-        if (how === 'was signed out') await page.context().route('**/media-token', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+        if (how === 'was signed out') await signedOut(page)
         await page.goto('/')
         if (how === 'was signed out') await page.getByRole('button', { name: 'Link this phone again' }).click()
         else {
@@ -309,7 +313,7 @@ for (const icon of [false, true]) {
           await page.getByRole('button', { name: 'Leave this family' }).click()
           await page.getByRole('button', { name: 'Leave', exact: true }).click()
         }
-        await expect(page.getByRole('heading', { name: heading })).toBeVisible()
+        await expect(page.getByRole('heading', { name: heading })).toBeVisible({ timeout: 15_000 })
         await chooseLight(page)
         expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings')!).settings.schedule[3].okayTime)).toBe('06:15')
       })
@@ -320,7 +324,7 @@ for (const icon of [false, true]) {
 test('a phone removed from its family is told so, and shown the way back', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 })
   await stub(page)
-  await page.context().route('**/media-token', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  await signedOut(page)
   await seed(page, { ...AS_NURSERY, [KEY]: JSON.stringify(PARENT) })
   await page.goto('/monitor/')
   await expect(page.getByRole('alert').filter({ hasText: 'This phone was signed out' })).toBeVisible()
@@ -328,7 +332,7 @@ test('a phone removed from its family is told so, and shown the way back', async
   await page.getByRole('button', { name: 'Back' }).click()
   expect(await page.evaluate(key => localStorage.getItem(key), KEY)).not.toBeNull()
   await page.getByRole('button', { name: 'Link this phone again' }).click()
-  await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible({ timeout: 15_000 })
   expect(await page.evaluate(key => localStorage.getItem(key), KEY)).toBeNull()
 })
 

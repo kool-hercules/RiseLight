@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useJoinFamily, type JoinProblem } from '../composables/useJoinFamily'
+import { Capacitor } from '@capacitor/core'
+import { isPhoneHere } from '../composables/useStartPage'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
 import { addNurseryWanted, ipadCodeUnused, joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite } from '../utils/joinInvite'
 
@@ -11,6 +13,9 @@ import { addNurseryWanted, ipadCodeUnused, joinInviteFromHash, offeredJoinInvite
 const join = useJoinFamily()
 const rooms = useFamilyRooms()
 const router = useRouter()
+
+// An iPhone's app and each of its browsers are linked apart.
+const besideApp = !Capacitor.isNativePlatform() && isPhoneHere() && !/Android/.test(navigator.userAgent)
 
 const name = ref('')
 const typed = ref('')
@@ -55,6 +60,8 @@ onMounted(async () => {
 
 // A link opened while this screen is already up.
 const useOffered = (): void => {
+  // It is only offered here once this phone's own link is known to have ended.
+  if (offeredJoinInvite.value && join.step.value === 'member') return void join.start(takeOfferedJoinInvite())
   if (!offeredJoinInvite.value || !['enter', 'ready', 'problem'].includes(join.step.value)) return
   join.showInvite(takeOfferedJoinInvite())
 }
@@ -131,6 +138,7 @@ watch(join.step, async () => {
             :placeholder="join.forOwnPhone.value ? 'My iPad' : 'Grandma'"
           >
           <p v-if="join.error.value" class="join-error" role="alert">{{ join.error.value }}</p>
+          <p v-if="besideApp" class="join-text">This links only this browser. To link the RiseLight app, open the app and type the code there.</p>
           <button type="submit" class="join-primary" :disabled="join.asking.value || !name.trim()">
             {{ join.asking.value ? 'Asking…' : join.forOwnPhone.value ? 'Add this phone' : 'Ask to join' }}
           </button>
@@ -154,7 +162,8 @@ watch(join.step, async () => {
 
       <template v-else-if="join.step.value === 'joined'">
         <h1 ref="heading" tabindex="-1" class="join-title">You’re in</h1>
-        <p class="join-text">This phone can now see and hear the nursery.</p>
+        <p class="join-text">{{ besideApp ? 'This browser can now see and hear the nursery.' : 'This phone can now see and hear the nursery.' }}</p>
+        <p v-if="besideApp" class="join-text">The RiseLight app on this phone has its own link. To link it too, make another code here (<b>•••</b>, <b>People and invitations</b>, <b>Add another phone of mine</b>) and type it in the app.</p>
         <NuxtLink to="/monitor/" class="join-primary">Watch the nursery</NuxtLink>
       </template>
 

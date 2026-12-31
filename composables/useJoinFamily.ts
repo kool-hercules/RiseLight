@@ -1,10 +1,13 @@
 import { computed, onBeforeUnmount, readonly, ref } from 'vue'
-import type { InviteProblem } from '../types/monitor'
+import type { DeviceCredential, InviteProblem } from '../types/monitor'
 import { askToJoin, getPairingStatus, MonitorApiError } from '../utils/monitorApi'
 import { AlreadyInFamilyError, UnreadableSetupError } from '../utils/alreadyInFamily'
 import { randomSecret } from '../utils/monitorSecurity'
 import type { JoinInvite } from '../utils/joinInvite'
+import { useFamilyInvites } from './useFamilyInvites'
 import { useMonitorCredential } from './useMonitorCredential'
+import { useMonitorFamily } from './useMonitorFamily'
+import { useNurseries } from './useNurseries'
 import { usePendingJoin } from './usePendingJoin'
 
 // The invited person's side: spend the invitation on a request, wait for an
@@ -23,6 +26,7 @@ export const joinPollDelay = (waitedMs: number): number => {
 export const useJoinFamily = () => {
   const credentials = useMonitorCredential()
   const pending = usePendingJoin()
+  const nurseries = useNurseries()
   const step = ref<JoinStep>('loading')
   const invite = ref<JoinInvite | null>(null)
   const problem = ref<JoinProblem | null>(null)
@@ -33,6 +37,8 @@ export const useJoinFamily = () => {
   // One secret per invitation, so asking again after a lost answer gets the
   // same request back instead of "already used".
   let secret = randomSecret()
+  /** The server has refused this link for good. Asking to join replaces it. */
+  let ended: string | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let waitingSince = 0
   let checking = false
@@ -120,6 +126,7 @@ export const useJoinFamily = () => {
   /** True, and says so, if this device has a family already. */
   const inFamily = (): boolean => {
     const role = credentials.credential.value?.role
+    if (role && ended && credentials.credential.value?.deviceId === ended) return false
     if (role) step.value = role === 'monitor' ? 'nursery' : 'member'
     return role !== undefined
   }
@@ -129,6 +136,9 @@ export const useJoinFamily = () => {
     document.addEventListener('visibilitychange', onVisible)
     // Unreadable: asking looks again, and says so.
     await credentials.recheck().catch(() => undefined)
+    const linked = credentials.credential.value as DeviceCredential | null
+    // With no invitation in hand there is nothing to replace it with.
+    if (opened && linked && linked.role !== 'monitor' && !disposed && await nurseries.checkAccess(linked) === 'refused') ended = linked.deviceId
     if (disposed || inFamily()) return
     const waiting = await pending.load()
     if (disposed) return
@@ -143,6 +153,19 @@ export const useJoinFamily = () => {
     showInvite(opened)
   }
 
+  /** Another tab may have replaced it since: that link stays, and is the one in memory then. */
+  const dropEnded = async (): Promise<void> => {
+    if (!ended || credentials.credential.value?.deviceId !== ended) return
+    let moved = false
+    await credentials.clear().catch((cause: unknown) => {
+      if (!(cause instanceof AlreadyInFamilyError)) throw new UnreadableSetupError()
+      moved = true
+    })
+    nurseries.forget(moved)
+    useMonitorFamily().forget()
+    useFamilyInvites().forget()
+  }
+
   const ask = async (name: string): Promise<void> => {
     const using = invite.value
     if (!using || asking.value) return
@@ -150,6 +173,7 @@ export const useJoinFamily = () => {
     error.value = null
     try {
       // Before the invitation is spent.
+      await dropEnded()
       await credentials.recheck()
       if (inFamily()) return
       const accepted = await askToJoin(using, name, secret)

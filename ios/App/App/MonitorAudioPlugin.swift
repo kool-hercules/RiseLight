@@ -68,6 +68,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let nurseryName = call.getString("nurseryName")
         let muted = call.getBool("muted")
         let account = MonitorAccount(apiBase: apiBase, deviceId: deviceId, secret: secret)
+        if call.getBool("readmitted") == true { onMain { [self] in sharedController().readmit(deviceId) } }
         guard call.getBool("alongside") == true else {
             onMain { [self] in
                 let controller = sharedController()

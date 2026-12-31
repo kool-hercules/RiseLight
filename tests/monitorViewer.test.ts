@@ -287,6 +287,47 @@ describe('parent viewer on native iOS', () => {
     }
   })
 
+  describe('after the server refused the link before this one', () => {
+    const NEW = { ...original, deviceId: 'linked-again', secret: 'n'.repeat(43) }
+    // As the app does: any setting makes it say again what it remembers.
+    const remembers = (refusedDeviceId: string) => {
+      const status = { state: 'stopped', muted: false, nurseryPresent: false, alerting: false, accessRemoved: true, refusedDeviceId }
+      plugin.setBackgroundAudio.mockImplementationOnce(async () => { plugin.emit(status); return undefined })
+    }
+
+    it('opens the rooms with the new link, whatever the app still remembers of the old one', async () => {
+      credential.value = NEW
+      remembers(original.deviceId)
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledWith(expect.objectContaining({ deviceId: NEW.deviceId })))
+      expect(viewer.state.value).toBe('connected')
+      expect(viewer.error.value).toBeNull()
+    })
+
+    it('still ends when the app says that the new link itself is refused', async () => {
+      credential.value = NEW
+      remembers(NEW.deviceId)
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await vi.waitFor(() => expect(viewer.error.value).toBe(viewer.accessRemovedMessage))
+      expect(plugin.start).not.toHaveBeenCalled()
+    })
+  })
+
+  it('opens again once the server lets the phone in after all, and tells the app so once', async () => {
+    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
+    plugin.start.mockClear()
+    await viewer.readmit()
+    expect(viewer.state.value).toBe('connected')
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledWith(expect.objectContaining({ deviceId: original.deviceId, readmitted: true })))
+    await viewer.enableAudio()
+    expect(plugin.start).toHaveBeenLastCalledWith(expect.not.objectContaining({ readmitted: true }))
+  })
+
   it('stays stopped when a request already in flight fails after access was removed', async () => {
     vi.useFakeTimers()
     try {

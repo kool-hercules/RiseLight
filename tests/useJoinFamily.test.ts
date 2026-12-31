@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 
 const store = vi.hoisted(() => new Map<string, unknown>())
-const api = vi.hoisted(() => ({ askToJoin: vi.fn(), getPairingStatus: vi.fn() }))
+const api = vi.hoisted(() => ({ askToJoin: vi.fn(), getPairingStatus: vi.fn(), getNurseries: vi.fn() }))
 
 vi.mock('@aparajita/capacitor-secure-storage', () => ({
   KeychainAccess: { whenUnlockedThisDeviceOnly: 1, afterFirstUnlockThisDeviceOnly: 2 },
@@ -44,6 +44,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   api.askToJoin.mockResolvedValue(accepted)
   api.getPairingStatus.mockResolvedValue({ status: 'pending' })
+  api.getNurseries.mockResolvedValue({ familyName: '', homeNurseryId: 'm', canManage: true, nurseries: [] })
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -169,6 +170,47 @@ describe('joining a family', () => {
     await join.ask('Grandma')
     expect(api.askToJoin).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  describe('on a phone whose link has ended', () => {
+    const open = async (answer: (MonitorApiError: new (status: number, message: string) => Error) => void) => {
+      store.set('riselight-monitor-credential-v1', { ...credential, deviceId: 'ended', role: 'owner' })
+      const launched = await launch()
+      answer(launched.MonitorApiError as never)
+      const started = launched.join.start({ token })
+      await vi.advanceTimersByTimeAsync(6_000)
+      await started
+      return launched
+    }
+
+    it('takes the invitation, and the new link replaces the ended one', async () => {
+      const { join, wrapper } = await open(E => api.getNurseries.mockRejectedValue(new E(401, 'no')))
+      expect(join.step.value).toBe('ready')
+      // Not given up before they ask.
+      expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
+      await join.ask('Phone')
+      expect(store.has('riselight-monitor-credential-v1')).toBe(false)
+      api.getPairingStatus.mockResolvedValue({ status: 'approved', credential })
+      await vi.advanceTimersByTimeAsync(6_000)
+      await flushPromises()
+      expect(join.step.value).toBe('joined')
+      expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'd' })
+      wrapper.unmount()
+    })
+
+    it('keeps the link while the server does not say that it ended, or takes it back', async () => {
+      for (const answer of [
+        (E: new (status: number, message: string) => Error) => api.getNurseries.mockRejectedValue(new E(503, 'down')),
+        (E: new (status: number, message: string) => Error) => api.getNurseries.mockRejectedValueOnce(new E(401, 'no'))
+      ]) {
+        const { join, wrapper } = await open(answer)
+        expect(join.step.value).toBe('member')
+        await join.ask('Phone')
+        expect(api.askToJoin).not.toHaveBeenCalled()
+        expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
+        wrapper.unmount()
+      }
+    })
   })
 
   const elsewhere = { ...credential, deviceId: 'other', householdId: 'first-family' }

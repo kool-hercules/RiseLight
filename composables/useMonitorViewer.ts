@@ -123,6 +123,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // Set by a switch: the next native start begins unmuted. Unmuting before that
   // start would let the old room be heard for a moment.
   let nativeUnmute = false
+  // Set by readmit: native has refused this device before, too.
+  let nativeReadmit = false
   // Bumped by every native start and stop, so a start still waiting on the
   // Background sound call never lands after a stop (leaving, unmount).
   let nativeAttempt = 0
@@ -354,6 +356,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const applyNativeStatus = (status: NativeMonitorAudioStatus): void => {
     // Rooms next to each other are all reported to every listener.
     if (fixed ? status.nurseryId !== fixed.id : status.alongside) return
+    // About the link before this one: what native remembers of it says nothing about the new one.
+    if (status.accessRemoved && status.refusedDeviceId !== undefined &&
+      status.refusedDeviceId !== credentials.credential.value?.deviceId) return
     nativeStatus.value = status
     // Of two rooms, the page alone decides which is heard: a report from before
     // the last tap must not undo it.
@@ -405,9 +410,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         nurseryId: chosen,
         nurseryName: alertName.value ?? undefined,
         muted: fixed ? muted.value : nativeUnmute ? false : undefined,
+        ...(nativeReadmit ? { readmitted: true } : {}),
         ...(fixed ? { alongside: true } : {})
       }))
-      if (current === nativeAttempt) nativeUnmute = false
+      if (current === nativeAttempt) nativeUnmute = nativeReadmit = false
     } catch (cause) {
       // A session for the room before a switch may still be playing: silence
       // it rather than leave the wrong room's sound under this one's name.
@@ -571,6 +577,18 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     await connect()
   }
 
+  /** The server lets this phone in after all: open the rooms, with nothing remembered of the refusal. */
+  const readmit = async (): Promise<void> => {
+    const deviceId = credentials.credential.value?.deviceId
+    if (!deviceId) return
+    refusedDeviceIds.delete(deviceId)
+    nativeReadmit = true
+    nativeStarted = false
+    nativeStatus.value = null
+    attempt = 0
+    await connect()
+  }
+
   // Forget this family so the device can pair with another. Refused device IDs
   // stay refused: a new pairing issues a new device ID.
   const leave = async (): Promise<void> => {
@@ -603,7 +621,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeError.value = null
     nativeStarted = false
     attempt = 0
-    nativeUnmute = false
+    nativeUnmute = nativeReadmit = false
     target.value = null
     nurseryCount.value = 1
     nurseryUnavailable.value = false
@@ -897,6 +915,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeError: readonly(nativeError),
     /** Native audio exists but is not playing (it stopped, or failed to start). */
     nativeAudioStopped: computed(() => nativeAudio && state.value !== 'error' && nativeStatus.value?.state === 'stopped'),
+    readmit,
     loadCredential: credentials.load,
     saveCredential: credentials.save,
     connect,

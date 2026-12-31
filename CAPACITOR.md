@@ -280,7 +280,8 @@ and the website when it isn't. The pieces:
   updated, so the site must be deployed before the TestFlight build goes out.
 - `plugins/joinLinks.client.ts` hands the link to the join screen in memory
   (`@capacitor/app`). On a device already in a family it only shows a notice, so
-  the nursery's camera or a live view keeps running. Sharing uses `@capacitor/share`.
+  the nursery's camera or a live view keeps running, unless the server says twice
+  that a phone's access has ended: then the invitation links it again. Sharing uses `@capacitor/share`.
 
 Builds from before this keep working; for them a link opens in Safari, which
 joins as a separate web device. Someone on an old build should update first.
