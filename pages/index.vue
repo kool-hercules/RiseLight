@@ -157,7 +157,7 @@ import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { useNurserySetUp } from '../composables/useNurserySetUp'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
-import { noticeSign, reachesServer } from '../utils/roomNotice/noticeSign'
+import { noticeSign, noticeTrouble, reachesServer } from '../utils/roomNotice/noticeSign'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import NurserySetUp from '../components/NurserySetUp.vue'
 import KidScene from '../components/KidScene.vue'
@@ -222,7 +222,9 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     asking: monitorPublisher.asking.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
     error: monitorPublisher.error.value,
-    notice: noticeSign(monitorPublisher.noticesHere.value, reachesServer(monitorPublisher.state.value), monitorPublisher.viewerCount.value > 0)
+    notice: noticeSign(monitorPublisher.noticesHere.value, reachesServer(monitorPublisher.state.value), monitorPublisher.viewerCount.value > 0,
+      monitorPublisher.failed.value || monitorPublisher.asking.value || monitorPublisher.capture.value === 'blocked'),
+    noticeTrouble: noticeTrouble(monitorPublisher.noticesHere.value)
   })
   : null)
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&

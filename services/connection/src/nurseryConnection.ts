@@ -16,6 +16,8 @@ export const MESSAGE_LIMIT_BYTES = 32 * 1024
 export const MESSAGES_PER_MINUTE = { member: 60, nursery: 240 } as const
 export const CHECKS_PER_MINUTE = 10
 export const PHONE_SOCKETS = 20
+/** The site decides which words there are. */
+const CAPTURE_LENGTH = 40
 /** How many direct connections one phone socket is remembered for. */
 export const SESSIONS_PER_PHONE = 8
 /** With nobody connected, everything is forgotten once no ticket or grant from before can still be valid. */
@@ -37,6 +39,8 @@ interface Session {
   count: number
   /** An iPad out of LiveKit. */
   asleep: boolean
+  /** What it said is wrong with its camera or microphone when it left. */
+  capture?: string
   /** An iPad that can stream directly. */
   direct: boolean
   /** The direct connections a phone offered from this socket, newest last. */
@@ -248,9 +252,9 @@ export class NurseryConnection extends DurableObject<Env> {
       const answered = this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0
       return Date.now() - Math.max(answered, sessionOf(socket).heardAt) < FRESH_MS
     })
-    return here
-      ? { connectedDevice: sessionOf(here).device, asleep: sessionOf(here).asleep }
-      : { connectedDevice: null, asleep: false }
+    if (!here) return { connectedDevice: null, asleep: false }
+    const { device, asleep, capture } = sessionOf(here)
+    return { connectedDevice: device, asleep, ...(capture && { capture }) }
   }
 
   override async alarm(): Promise<void> {
@@ -272,10 +276,11 @@ export class NurseryConnection extends DurableObject<Env> {
     if (type === 'sleep') {
       const wake = await this.ctx.storage.get<Wake>('wake')
       if (wake) return this.send(socket, { type: 'wake', wakeId: wake.id })
-      change(socket, { asleep: true })
-      this.send(socket, { type: 'sleep-ok' })
+      const capture = typeof message.capture === 'string' && message.capture.length <= CAPTURE_LENGTH ? message.capture : undefined
+      change(socket, { asleep: true, capture })
+      this.send(socket, { type: 'sleep-ok', ...(capture && { capture }) })
     } else if (type === 'awake') {
-      change(socket, { asleep: false })
+      change(socket, { asleep: false, capture: undefined })
       const wake = await this.ctx.storage.get<Wake>('wake')
       if (!wake || message.wakeId !== wake.id) return
       await this.ctx.storage.delete('wake')

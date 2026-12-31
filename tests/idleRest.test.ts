@@ -11,6 +11,11 @@ let said: string[] = []
 /** What our server and the service do with a check and with `sleep`. */
 let answer: () => Promise<{ reached: boolean }>
 let sleepOk = true
+let trouble: string | null = null
+/** A service from before it knew of trouble. */
+let old = false
+/** The trouble named with each `sleep`. */
+let named: (string | undefined)[] = []
 const check = vi.fn(async (_pass: string) => answer())
 const leave = vi.fn(() => { there = false })
 const join = vi.fn(() => { there = true })
@@ -21,10 +26,14 @@ const reached = async () => { rest.heard('checked'); return { reached: true } }
 const start = () => {
   rest = createIdleRest({
     mayRest: () => may.rest, inLiveKit: () => there, lineOpen: () => may.line, check, leave, join,
-    say: ({ type }) => {
+    trouble: () => trouble,
+    say: message => {
       if (!may.line) return false
-      said.push(type)
-      if (type === 'sleep' && sleepOk) queueMicrotask(() => rest.heard('sleep-ok'))
+      said.push(message.type)
+      if (message.type === 'sleep') {
+        named.push(message.capture)
+        if (sleepOk) queueMicrotask(() => rest.heard('sleep-ok', old ? undefined : message.capture))
+      }
       return true
     }
   })
@@ -44,6 +53,9 @@ beforeEach(() => {
   there = true
   said = []
   sleepOk = true
+  trouble = null
+  old = false
+  named = []
   answer = reached
 })
 afterEach(() => { rest.stop(); vi.useRealTimers() })
@@ -187,5 +199,45 @@ describe('while it is away', () => {
     rest.lineLost()
     await pass(60 * 60_000)
     expect(join).not.toHaveBeenCalled()
+  })
+})
+
+describe('trouble with the camera or microphone while it is away', () => {
+  it('is told once at each change, also that it is over, without going back', async () => {
+    await asleep()
+    trouble = 'failed'
+    await pass(3 * TICK_MS)
+    trouble = 'camera'
+    await pass(3 * TICK_MS)
+    trouble = null
+    await pass(60 * 60_000)
+    expect(named).toEqual([undefined, 'failed', 'camera', undefined])
+    expect(join).not.toHaveBeenCalled()
+  })
+
+  it('is told as it leaves', async () => {
+    trouble = 'blocked'
+    await asleep()
+    expect(named).toEqual(['blocked'])
+    await pass(60_000)
+    expect(named).toHaveLength(1)
+  })
+
+  it.each([['doesn’t know of it', () => { old = true }], ['doesn’t answer', () => { sleepOk = false }], ['is gone', () => { may.line = false }]])(
+    'brings it back when the service %s: phones would read Ready', async (_what, change) => {
+      await asleep()
+      change()
+      trouble = 'failed'
+      await pass(TICK_MS + PROOF_LIMIT_MS + 100)
+      expect(join).toHaveBeenCalledTimes(1)
+      expect(said.at(-1)).toBe(may.line ? 'awake' : 'sleep')
+    })
+
+  it('keeps it in LiveKit where the service doesn’t know of it', async () => {
+    old = true
+    trouble = 'failed'
+    start()
+    await pass(3 * 60 * 60_000)
+    expect(leave).not.toHaveBeenCalled()
   })
 })

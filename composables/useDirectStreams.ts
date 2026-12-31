@@ -140,7 +140,7 @@ export const useDirectStreams = (options: {
     /** LiveKit works, so the internet does: don't sit out a long wait for the connection service. */
     online: (): void => { running?.signal.check?.() },
     lineOpen: (): boolean => running?.signal.open?.() ?? false,
-    say: (message: { type: 'sleep' | 'awake' }): boolean => running?.signal.say(message) ?? false,
+    say: (message: Parameters<NurserySignal['say']>[0]): boolean => running?.signal.say(message) ?? false,
     /** This iPad is in LiveKit now, where a phone may have called it. */
     arrived: (): void => { running?.signal.arrived?.() }
   }

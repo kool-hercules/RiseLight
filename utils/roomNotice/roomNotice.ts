@@ -175,6 +175,7 @@ export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions):
     stops[kind]?.()
     stops[kind] = undefined
     usedFrom[kind] = track && now()
+    ;(kind === 'audio' ? hearing : looked).startOver()
     if (track) stops[kind] = kind === 'audio' ? listen(track) : see(track)
     say()
   }

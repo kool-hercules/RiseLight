@@ -31,7 +31,9 @@ export interface IdleRestOptions {
   /** Whether the line to the connection service is open, as far as is known. */
   lineOpen: () => boolean
   /** False if it can't be sent. */
-  say: (message: { type: 'sleep' | 'awake' }) => boolean
+  say: (message: { type: 'sleep'; capture?: string } | { type: 'awake' }) => boolean
+  /** What phones must be told is wrong with the camera or microphone here; null for nothing. */
+  trouble: () => string | null
   /** Asks our server for proof (POST /connection-check). */
   check: (pass: string) => Promise<{ reached: boolean }>
   leave: () => void
@@ -53,13 +55,16 @@ export const createIdleRest = (options: IdleRestOptions) => {
   let untilCheck = 0
   let timer: ReturnType<typeof setInterval> | null = null
   let last = { wall: 0, steady: 0 }
-  const listening = new Map<News, () => void>()
+  const listening = new Map<News, (capture?: string) => void>()
+  /** What the service last agreed to say is wrong here. */
+  let told: string | null = null
+  let telling = false
 
   const within = <T>(work: Promise<T>): Promise<T | null> => new Promise(resolve => {
     const limit = setTimeout(() => resolve(null), PROOF_LIMIT_MS)
     work.then(resolve, () => resolve(null)).finally(() => clearTimeout(limit))
   })
-  const news = (type: News): Promise<true> => new Promise(resolve => { listening.set(type, () => resolve(true)) })
+  const news = (type: News): Promise<{ capture?: string }> => new Promise(resolve => { listening.set(type, capture => resolve({ capture })) })
 
   /** Our server says it reached this iPad, and this iPad heard it. */
   const proven = async (): Promise<boolean> => {
@@ -67,6 +72,15 @@ export const createIdleRest = (options: IdleRestOptions) => {
     const heard = news('checked')
     const both = await within(Promise.all([options.check(pass), heard]))
     return both?.[0].reached === true
+  }
+
+  /** Asks to be away, or goes on being away, with this trouble. Only a service that repeats it will tell phones. */
+  const mayBeAway = async (trouble: string | null): Promise<boolean> => {
+    const heard = news('sleep-ok')
+    if (!options.say({ type: 'sleep', ...(trouble && { capture: trouble }) })) return false
+    const answer = await within(heard)
+    told = trouble
+    return answer !== null && (answer.capture ?? null) === trouble
   }
 
   /** Stays, or goes back. */
@@ -87,9 +101,8 @@ export const createIdleRest = (options: IdleRestOptions) => {
     resting = 'asking'
     const mine = ++turn
     const still = (): boolean => mine === turn && options.mayRest() && options.inLiveKit()
-    const agreed = await proven() && still()
-      // The service refuses while a call is open, and says so with `wake`.
-      && await within((heard => options.say({ type: 'sleep' }) ? heard : Promise.reject(new Error('No line')))(news('sleep-ok')))
+    // The service refuses while a call is open, and says so with `wake`.
+    const agreed = await proven() && still() && await mayBeAway(options.trouble())
     if (mine !== turn) return
     if (!agreed || !still()) return wake(true)
     resting = 'yes'
@@ -106,12 +119,22 @@ export const createIdleRest = (options: IdleRestOptions) => {
     else failures = 0
   }
 
+  /** Phones would go on reading Ready, or the old trouble. If they can't be told from here, they are from LiveKit. */
+  const tellTrouble = async (): Promise<void> => {
+    const mine = turn
+    telling = true
+    const agreed = await mayBeAway(options.trouble())
+    telling = false
+    if (mine === turn && !agreed) wake(true)
+  }
+
   const tick = (): void => {
     const now = { wall: Date.now(), steady: performance.now() }
     const stopped = Math.max(now.wall - last.wall, now.steady - last.steady) > STOPPED_MS
     last = now
     if (resting === 'yes') {
       if (stopped || !options.mayRest()) return wake(true)
+      if (!telling && options.trouble() !== told) void tellTrouble()
       untilCheck -= TICK_MS
       if (untilCheck > 0) return
       untilCheck = CHECK_EVERY_MS
@@ -164,12 +187,12 @@ export const createIdleRest = (options: IdleRestOptions) => {
     /** What this iPad checks the line with, new with every ticket. */
     pass: (next: string | null): void => { pass = next },
     lineLost: (): void => wake(true),
-    heard: (type: News): void => {
+    heard: (type: News, capture?: string): void => {
       if (type === 'wake') {
         quiet = QUIET_MS
         return wake(false)
       }
-      listening.get(type)?.()
+      listening.get(type)?.(capture)
       listening.delete(type)
     },
     stop

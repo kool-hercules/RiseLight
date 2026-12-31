@@ -108,6 +108,25 @@ describe('sleep and wake', () => {
     expect(await pad.next()).toEqual({ type: 'sleep-ok' })
   })
 
+  it('passes on what is wrong with the camera or microphone of an iPad that sleeps, until it is over', async () => {
+    const pad = await connected()
+    for (const capture of ['failed', 'camera']) {
+      pad.send({ type: 'sleep', capture })
+      expect(await pad.next()).toEqual({ type: 'sleep-ok', capture })
+      expect(await status()).toEqual({ connectedDevice: device, asleep: true, capture })
+    }
+    pad.send({ type: 'sleep' })
+    expect(await pad.next()).toEqual({ type: 'sleep-ok' })
+    expect(await status()).toEqual({ connectedDevice: device, asleep: true })
+
+    pad.send({ type: 'sleep', capture: 'failed' })
+    await pad.next()
+    pad.send({ type: 'awake' })
+    await vi.waitFor(async () => expect(await status()).toEqual({ connectedDevice: device, asleep: false }))
+    pad.send({ type: 'sleep', capture: 'x'.repeat(41) })
+    expect(await pad.next()).toEqual({ type: 'sleep-ok' })
+  })
+
   it('never says sleep-ok after a wake that arrived at the same moment', async () => {
     for (let round = 0; round < 20; round++) {
       const pad = await connected()

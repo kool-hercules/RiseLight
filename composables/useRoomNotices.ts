@@ -21,14 +21,15 @@ export const useRoomNotices = (options: {
   mayRun: () => boolean
   /** Whether opening this one is sure not to put a question on the screen. */
   mayOpen: (kind: CaptureKind) => Promise<boolean>
-  borrow: (kind: CaptureKind, gone: () => void) => Promise<Copy>
+  borrow: (kind: CaptureKind, gone: (renewed: boolean) => void) => Promise<Copy>
   watched: () => boolean
   tell: (notice: Notice) => void
 }) => {
   const choice = ref<NoticeChoice>('off')
   const given = reactive<NoticeState>({ hears: null, sees: null })
   const on = reactive({ audio: false, video: false })
-  const failed = reactive({ audio: false, video: false })
+  /** It wouldn't open, stopped by itself or gave nothing, and hasn't really been heard or seen since: opening alone proves nothing. */
+  const trouble = reactive({ audio: false, video: false })
   /** It could put a question on the screen, so it was left alone. */
   const held = reactive({ audio: false, video: false })
   const copies: Partial<Record<CaptureKind, Copy>> = {}
@@ -41,10 +42,18 @@ export const useRoomNotices = (options: {
   const mayHave = (kind: CaptureKind): boolean => wants(kind) && options.mayRun()
 
   const giveBack = (kind: CaptureKind): void => {
+    // First: what it says of one that was just turned off is no trouble.
+    on[kind] = false
     own?.use(kind, null)
     copies[kind]?.giveBack()
     copies[kind] = undefined
-    on[kind] = false
+  }
+
+  const heard = (state: NoticeState): void => {
+    Object.assign(given, state)
+    for (const [kind, gives] of [['audio', state.hears], ['video', state.sees]] as const) {
+      if (on[kind] && gives !== null) trouble[kind] = gives === false
+    }
   }
 
   const postpone = (kind: CaptureKind): void => {
@@ -59,9 +68,11 @@ export const useRoomNotices = (options: {
       if (held[kind] || !mayHave(kind)) return
       let ended = false
       const from = performance.now()
-      const copy = await options.borrow(kind, () => {
+      const copy = await options.borrow(kind, renewed => {
         ended = true
         giveBack(kind)
+        // Another camera chosen here is no trouble.
+        if (!renewed && mayHave(kind)) trouble[kind] = true
         if (performance.now() - from < WORKED_MS) postpone(kind)
         else retry[kind] = { count: 0, at: 0 }
       })
@@ -69,11 +80,10 @@ export const useRoomNotices = (options: {
       copies[kind] = copy
       own?.use(kind, copy.track)
       on[kind] = true
-      failed[kind] = false
     } catch {
       giveBack(kind)
       if (!mayHave(kind)) return
-      failed[kind] = true
+      trouble[kind] = true
       postpone(kind)
     }
   }
@@ -88,7 +98,7 @@ export const useRoomNotices = (options: {
 
   const choose = (next: NoticeChoice): void => {
     choice.value = next
-    for (const kind of ['audio', 'video'] as const) if (!wants(kind)) failed[kind] = held[kind] = false
+    for (const kind of ['audio', 'video'] as const) if (!wants(kind)) trouble[kind] = held[kind] = false
     if (next === 'off') {
       if (timer) clearInterval(timer)
       timer = null
@@ -97,7 +107,7 @@ export const useRoomNotices = (options: {
       own = null
       return
     }
-    own ??= createRoomNotice({ watched: options.watched, tell: options.tell, onState: state => { Object.assign(given, state) } })
+    own ??= createRoomNotice({ watched: options.watched, tell: options.tell, onState: heard })
     timer ??= setInterval(look, LOOK_EVERY_MS)
     look()
   }
@@ -105,14 +115,17 @@ export const useRoomNotices = (options: {
   /** What is on, and whether it works: nothing is claimed before it is known. */
   const here = computed<NoticesHere>(() => {
     const waits = (['audio', 'video'] as const).every(kind => !wants(kind) || (held[kind] && !on[kind]))
-    const missing = (kind: CaptureKind): false | null => failed[kind] || (held[kind] && !waits) ? false : null
+    // Trouble stays until it is over; without any, nothing is known yet.
+    const unknown = (kind: CaptureKind): false | null => trouble[kind] || (held[kind] && !on[kind] && !waits) ? false : null
+    const asks = (kind: CaptureKind): boolean => held[kind] && !on[kind] && (!waits || trouble[kind])
     return {
       choice: choice.value,
-      hears: on.audio ? given.hears : missing('audio'),
-      sees: on.video ? given.sees : missing('video'),
+      hears: (on.audio ? given.hears : null) ?? unknown('audio'),
+      sees: (on.video ? given.sees : null) ?? unknown('video'),
       microphone: on.audio,
       camera: on.video,
-      waits
+      waits,
+      needsTap: asks('audio') ? 'microphone' : asks('video') ? 'camera' : null
     }
   })
 

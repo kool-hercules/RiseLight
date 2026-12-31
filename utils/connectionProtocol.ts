@@ -109,8 +109,11 @@ export const REFUSALS = ['grant', 'full', 'off', 'camera'] as const
 export type Refusal = typeof REFUSALS[number]
 
 export type NurseryMessage =
-  /** "Nobody is watching; may I leave LiveKit?" */
-  | { type: 'sleep' }
+  /**
+   * "Nobody is watching; may I leave LiveKit?" `capture`: what is wrong with its camera or
+   * microphone (CaptureReport), if anything. Said again, while away, whenever that changes.
+   */
+  | { type: 'sleep'; capture?: string }
   /** "I am in the LiveKit room." Names the wake it answers, if any. */
   | { type: 'awake'; wakeId?: string }
   /** Whether this iPad can stream directly now. Said after each `welcome` and at each change. */
@@ -131,7 +134,8 @@ export type PhoneMessage =
 export type ServiceMessage =
   /** Always first. `wakeId` is a wake that nobody has answered yet. */
   | { type: 'welcome'; wakeId?: string }
-  | { type: 'sleep-ok' }
+  /** Repeats `capture`, which proves that phones will be told. A service from before it doesn't. */
+  | { type: 'sleep-ok'; capture?: string }
   | { type: 'wake'; wakeId: string }
   /** Our server reached this device through the service, the way a wake would. */
   | { type: 'checked'; wakeId?: string }
@@ -161,6 +165,8 @@ export interface NurseryStatus {
   /** The iPad heard from in the last FRESH_MS; null if none. Its ID, so a replaced iPad never passes for the new one. */
   connectedDevice: string | null
   asleep: boolean
+  /** Asleep, and what it said is wrong with its camera or microphone. Absent if nothing is. */
+  capture?: string
 }
 
 const ALGORITHM = { name: 'ECDSA', namedCurve: 'P-256' } as const

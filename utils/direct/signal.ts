@@ -29,14 +29,14 @@ export interface NurserySignalEvents {
   /** For an iPad that may leave LiveKit (connection/idleRest.ts): what came with a ticket to check the line with. */
   pass?(pass: string | null): void
   /** `wake`: it is called to LiveKit. Answered by itself if it is there, otherwise by arrived(). */
-  heard?(news: 'checked' | 'sleep-ok' | 'wake'): void
+  heard?(news: 'checked' | 'sleep-ok' | 'wake', capture?: string): void
   /** The line ended, whatever the reason. */
   lost?(): void
 }
 
 export interface NurserySignal extends OpenSignal<NurseryMessage, PhoneMessage> {
   /** About being in LiveKit or not. False if it can't be said now. */
-  say(message: { type: 'sleep' | 'awake' }): boolean
+  say(message: { type: 'sleep'; capture?: string } | { type: 'awake' }): boolean
   /** It is in LiveKit now: answers the call that is still open, if any. */
   arrived(): void
 }
@@ -84,7 +84,8 @@ export const openNurserySignal = (
     message: message => {
       // A check carries a call that is still open.
       if (message.type === 'wake' || message.type === 'checked') answerWake(message)
-      if (message.type === 'checked' || message.type === 'sleep-ok') events.heard?.(message.type)
+      if (message.type === 'checked') events.heard?.('checked')
+      if (message.type === 'sleep-ok') events.heard?.('sleep-ok', typeof message.capture === 'string' ? message.capture : undefined)
       // The service names the sender, from their ticket. Without a name it is nobody's word.
       if ((message.type === 'offer' || message.type === 'bye') && typeof message.from === 'string') tell(message, message.from)
     },

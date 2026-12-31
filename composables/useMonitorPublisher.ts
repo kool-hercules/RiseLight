@@ -9,6 +9,7 @@ import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentit
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
+import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
@@ -143,7 +144,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
     inLiveKit: () => room?.state === 'connected',
-    line: { pass: pass => rest.pass(pass), heard: news => rest.heard(news), lost: () => rest.lineLost() }
+    line: { pass: pass => rest.pass(pass), heard: (news, capture) => rest.heard(news, capture), lost: () => rest.lineLost() }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
   const watching = computed(() => {
@@ -190,8 +191,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // this screen would say Ready, so that is what a sleeping iPad always is.
   // Except where phones want to be told of sound: the microphone is on all night
   // then, and trouble with it is no reason to be in LiveKit, which could cost
-  // hours of it. Our server must not send that choice before iPads can tell it
-  // of such trouble, or phones would read Ready.
+  // hours of it. The connection service tells phones of it instead (`trouble`).
   const rest = createIdleRest({
     mayRest: () => wantsDirect() && navigator.onLine && document.visibilityState === 'visible' && watching.value === 0 &&
       !videoTrack && !audioTrack && !previewTrack &&
@@ -201,6 +201,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     inLiveKit: () => room?.state === 'connected',
     lineOpen: streams.lineOpen,
     say: streams.say,
+    trouble: () => reported.value === 'ready' ? null : reported.value,
     check: checkConnection,
     leave: () => {
       const closing = room
@@ -579,17 +580,24 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (sending.value || watching.value === 0 || asking.value) tellWatching()
   })
 
-  // The phones' list asks the server, which reads this from the room.
+  // The phones' list asks the server, which reads this from the room, or from
+  // the connection service while this iPad is out of it.
+  const reported = computed<CaptureReport>(() => {
+    if (asking.value) return 'ask'
+    if (failed.value) return cameraOnly.value ? 'camera' : 'failed'
+    if (cameraRefused.value) return 'camera-blocked'
+    // Never Ready for a room that can't be heard.
+    const trouble = noticeTrouble(notices.here.value)
+    return capture.value === 'blocked' ? 'blocked' : trouble === 'both' ? 'failed' : trouble ?? capture.value
+  })
   const announceCapture = (): void => {
     if (room?.state !== 'connected') return
-    const value: CaptureReport = asking.value ? 'ask' : failed.value ? cameraOnly.value ? 'camera' : 'failed'
-      : cameraRefused.value ? 'camera-blocked' : capture.value
-    void room.localParticipant.setAttributes?.({ [CAPTURE_ATTRIBUTE]: value }).catch(() => undefined)
+    void room.localParticipant.setAttributes?.({ [CAPTURE_ATTRIBUTE]: reported.value }).catch(() => undefined)
   }
   // At once, and not at the next look: a parent is waiting for a picture nobody is sending.
   watch(() => [...prompts.values()].some(kind => kind !== 'video'), asks => streams.asking(asks))
   watch(asking, asks => { if (asks && watching.value > 0) tellWatching() })
-  watch([capture, asking, failed, cameraOnly, cameraRefused, state], announceCapture)
+  watch([reported, state], announceCapture)
 
   const unpublish = async (from: Room, tracks: (Track | null)[]): Promise<void> => {
     for (const track of tracks) {

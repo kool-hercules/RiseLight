@@ -30,6 +30,8 @@ export const createHearing = () => {
       heardAt = now
       return { hears: true, sound: rule.sound() }
     },
+    /** Another microphone track: whether it is heard has to show again. What is known of the room stays. */
+    startOver: pace.startOver,
     /** Gets to know the room afresh. */
     relearn: (): void => { rule = createLoudRule() }
   }

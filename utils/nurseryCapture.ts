@@ -38,9 +38,9 @@ export interface NurseryCapture {
    * A copy of the camera or microphone, opened if it isn't on. Everyone asking
    * at once shares one request. `gone` is called at most once, if the copy
    * stops and nobody here gave it back: the system ended the device, or
-   * renew() did. It has then been given back.
+   * renew() did (`renewed`). It has then been given back.
    */
-  borrow(kind: CaptureKind, gone: () => void): Promise<Copy>
+  borrow(kind: CaptureKind, gone: (renewed: boolean) => void): Promise<Copy>
   /**
    * Turns the device off for everyone, so the next borrow opens it afresh
    * (another camera, say). One still opening is thrown away and opened again.
@@ -72,7 +72,7 @@ interface Device {
   /** Stops listening to the device and the page. */
   forget: () => void
   /** Each copy, and what to do when the device stops. */
-  copies: Map<MediaStreamTrack, () => void>
+  copies: Map<MediaStreamTrack, (renewed: boolean) => void>
 }
 
 /** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
@@ -111,13 +111,13 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
     maybeOff()
   }
 
-  const stopForEveryone = (kind: CaptureKind, device: Device): void => {
+  const stopForEveryone = (kind: CaptureKind, device: Device, renewed = false): void => {
     const borrowers = [...device.copies]
     device.copies.clear()
     // Every copy first: Safari won't open a microphone again while one is live.
     for (const [copy] of borrowers) copy.stop()
     turnOff(kind, device)
-    for (const [, gone] of borrowers) gone()
+    for (const [, gone] of borrowers) gone(renewed)
   }
 
   const adopt = (kind: CaptureKind, source: MediaStreamTrack): Device => {
@@ -260,17 +260,17 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       const onEnded = (): void => {
         if (!from.copies.has(track)) return
         giveBack()
-        gone()
+        gone(false)
       }
       track.addEventListener('ended', onEnded)
-      from.copies.set(track, () => { forget(); gone() })
+      from.copies.set(track, renewed => { forget(); gone(renewed) })
       return { track, giveBack }
     },
     renew: kind => {
       renewals[kind]++
       repairs[kind] = { count: 0, notBefore: 0 }
       const device = devices.get(kind)
-      if (device) stopForEveryone(kind, device)
+      if (device) stopForEveryone(kind, device, true)
     },
     askAgain: () => { for (const kind of pending.keys()) renewals[kind]++ },
     closeAll: () => {
