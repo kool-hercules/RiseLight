@@ -23,7 +23,9 @@ import type { MemberRole } from '../netlify/functions/_lib/permissions'
 import account from '../netlify/functions/account'
 import familyDevices from '../netlify/functions/family-devices'
 import { runScheduled } from '../netlify/functions/expire-sitters'
+import familyInvites from '../netlify/functions/family-invites'
 import nurseries from '../netlify/functions/nurseries'
+import pairingInvites from '../netlify/functions/pairing-invites'
 import callback from '../netlify/functions/sign-in-callback'
 import finish from '../netlify/functions/sign-in-finish'
 import start from '../netlify/functions/sign-in-start'
@@ -598,6 +600,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
   })
 
   describe('the notice that an account was connected', () => {
+    const undone = { done: true, disconnected: true, stillLinked: [], nurseries: [], roles: [], noOwner: false }
     const noticesOn = async (device: Device) => (await call(nurseries, '/nurseries', device)).body.newConnections
 
     it('reaches the person on every device, and who manages them, but nobody else', async () => {
@@ -608,7 +611,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       const tablet = await addDevice(family, admin.memberId)
       expect(await noticesOn(admin)).toBeUndefined()
       await connect(admin, 'notice')
-      const notice = { id: expect.any(Number), provider: 'google', at: expect.any(String), memberName: 'Alex', connected: true, letIn: [], rooms: [] }
+      const notice = { id: expect.any(Number), provider: 'google', at: expect.any(String), memberName: 'Alex', connected: true, letIn: [], nurseries: [], roles: [], changes: [] }
       expect(await noticesOn(admin)).toEqual([{ ...notice, you: true, here: true }])
       expect(await noticesOn(tablet)).toEqual([{ ...notice, you: true, here: false }])
       expect(await noticesOn(owner)).toEqual([{ ...notice, you: false, here: false }])
@@ -627,7 +630,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       const { body: { credential: intruder } } = await signIn('intruder')
       expect(await watches(intruder)).toBe(true)
       const [{ id }] = await noticesOn(tablet)
-      expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual({ done: true, disconnected: true, stillLinked: [] })
+      expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual(undone)
       expect(await watches(intruder)).toBe(false)
       expect(await watches(owner)).toBe(true)
       expect(await watches(tablet)).toBe(true)
@@ -650,7 +653,8 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
     })
 
     describe('after a borrowed phone', () => {
-      const undoOn = (device: Device, id: number) => call(account, '/account', device, { action: 'undo', connectionId: id })
+      const undoOn = (device: Device, id: number, nurseryIds: string[] = []) => call(account, '/account', device, { action: 'undo', connectionId: id, nurseryIds })
+      const confirmOn = (device: Device, id: number) => call(account, '/account', device, { action: 'confirm', connectionId: id })
       /** An invitation made on one device and approved on another (or the same). Null while nobody approved. */
       const invite = async (family: Family, by: Person | Device & { memberId: string }, role: MemberRole | null, name: string, approver: Device | null = by) => {
         const secret = randomSecret()
@@ -684,7 +688,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
         expect(await noticesOn(owner)).toEqual([expect.objectContaining({
           id, connected: false, letIn: [{ name: 'Sam', devices: ['New phone'], wholly: false, removable: true }]
         })])
-        expect((await undoOn(owner, id)).body).toEqual({ done: true, disconnected: true, stillLinked: [] })
+        expect((await undoOn(owner, id)).body).toEqual(undone)
         expect(await watches(intruder)).toBe(false)
         expect(await watches(owner)).toBe(true)
         expect(await noticesOn(owner)).toBeUndefined()
@@ -716,7 +720,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
           { name: 'Nana', devices: ['Nana'], wholly: true, removable: true },
           { name: 'Sam', devices: ['New phone', 'Second phone'], wholly: false, removable: true }
         ])
-        expect((await undoOn(owner, id)).body).toEqual({ done: true, disconnected: true, stillLinked: [] })
+        expect((await undoOn(owner, id)).body).toEqual(undone)
         for (const device of [intruder, second!, friend!, friends, nana!]) expect(await watches(device)).toBe(false)
         for (const device of [owner, kept]) expect(await watches(device)).toBe(true)
         expect((await sql('select display_name from members where household_id = $1 and removed_at is null order by 1', [family.householdId])).map(row => row.display_name))
@@ -766,23 +770,255 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
         const { person: friend } = await invite(family, intruder, 'admin', 'Friend')
         await sql('select transfer_ownership($1, $2)', [intruder.deviceId, friend!.memberId])
         const friends = { name: 'Friend', devices: ['Friend'], wholly: true, removable: false }
-        expect((await undoOn(owner, id)).body).toEqual({ done: true, disconnected: true, stillLinked: [friends] })
+        expect((await undoOn(owner, id)).body).toEqual({ ...undone, stillLinked: [friends] })
         expect(await watches(intruder)).toBe(false)
         expect(await noticesOn(owner)).toEqual([expect.objectContaining({ id, connected: false, letIn: [friends] })])
       })
 
-      it('counts a nursery device they added, which can let phones in too', async () => {
-        const { family, owner, intruder, id } = await borrowed('nursery')
-        const [{ id: monitorId }] = await sql(
-          "insert into monitors (household_id, room_name, display_name) values ($1, new_monitor_room_name(), 'Their room') returning id", [family.householdId])
-        const theirs = await addDevice({ ...family, monitorId }, null)
-        await sql("insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_device_id) values ($1, $2, $3, 'nursery_added', $4)",
-          [family.householdId, intruder.memberId, intruder.deviceId, theirs.deviceId])
-        const { person } = await invite(family, owner, 'caregiver', 'Let in there', theirs)
-        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ rooms: ['Their room'] })])
-        await undoOn(owner, id)
+      /** A nursery device they set up: in a room of its own, or in one the family has. */
+      const addNursery = async (family: Family, by: Person, name: string, into: string | null = null) => {
+        const monitorId = into ?? (await sql(
+          'insert into monitors (household_id, room_name, display_name) values ($1, new_monitor_room_name(), $2) returning id', [family.householdId, name]))[0].id as string
+        if (into) await sql("update devices set revoked_at = now() where monitor_id = $1 and kind = 'nursery'", [into])
+        const device = await addDevice({ ...family, monitorId }, null, name)
+        await sql(`insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_device_id, detail)
+          values ($1, $2, $3, $4, $5, jsonb_build_object('nurseryId', $6::uuid, 'name', $7::text))`,
+        [family.householdId, by.memberId, by.deviceId, into ? 'nursery_replaced' : 'nursery_added', device.deviceId, monitorId, name])
+        return { ...device, monitorId }
+      }
+      const listed = (nursery: Device, name: string, added = true, removable = true) => ({ id: nursery.deviceId, name, added, removable })
+
+      it('stays while a nursery device they added is linked, and removes it only when it is chosen', async () => {
+        const { family, owner, intruder, id } = await borrowed('attic')
+        const attic = await addNursery(family, intruder, 'Attic')
+        const { person } = await invite(family, owner, 'caregiver', 'Let in there', attic)
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ nurseries: [listed(attic, 'Attic')] })])
+        // One that isn't theirs is never touched, whatever the page sends.
+        expect((await undoOn(owner, id, [family.nursery.deviceId])).body).toEqual({ ...undone, nurseries: [listed(attic, 'Attic')] })
         expect(await watches(person!)).toBe(false)
-        expect(await watches(theirs)).toBe(true)
+        expect(await watches(attic)).toBe(true)
+        expect(await watches(family.nursery)).toBe(true)
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ connected: false, letIn: [], nurseries: [listed(attic, 'Attic')] })])
+
+        expect((await undoOn(owner, id, [attic.deviceId])).body).toEqual(undone)
+        expect(await watches(attic)).toBe(false)
+        expect((await call(nurseries, '/nurseries', owner)).body.nurseries.map((item: any) => item.displayName)).toEqual(['Nursery'])
+        expect(await noticesOn(owner)).toBeUndefined()
+        // It takes nobody out and lets nobody in any more.
+        await expect(sql('select revoke_device($1, $2)', [attic.deviceId, owner.deviceId])).rejects.toThrow('not authorized')
+      })
+
+      it('unlinks a device that took the place of another, and keeps the room', async () => {
+        const { family, owner, intruder, id } = await borrowed('took-its-place')
+        const theirs = await addNursery(family, intruder, 'Nursery', family.monitorId)
+        expect((await undoOn(owner, id)).body.nurseries).toEqual([listed(theirs, 'Nursery', false)])
+        const [{ room_name: before }] = await sql('select room_name from monitors where id = $1', [family.monitorId])
+        expect((await undoOn(owner, id, [theirs.deviceId])).body).toEqual(undone)
+        expect(await watches(theirs)).toBe(false)
+        const [room] = await sql('select room_name, removed_at from monitors where id = $1', [family.monitorId])
+        expect(room.removed_at).toBeNull()
+        expect(room.room_name).not.toBe(before)
+        expect(liveKit.deleteRoom).toHaveBeenCalledWith(before)
+      })
+
+      it('unlinks the device of the family’s last room too', async () => {
+        const { family, owner, intruder, id } = await borrowed('last-room')
+        const attic = await addNursery(family, intruder, 'Attic')
+        await sql('select remove_nursery($1, $2)', [intruder.deviceId, family.monitorId])
+        expect((await noticesOn(owner))[0].changes).toEqual([{ kind: 'nursery_removed', name: 'Nursery', to: null }])
+        expect((await undoOn(owner, id, [attic.deviceId])).body).toEqual(undone)
+        expect(await watches(attic)).toBe(false)
+        expect(await sql('select display_name from monitors where household_id = $1 and removed_at is null', [family.householdId])).toEqual([{ display_name: 'Attic' }])
+      })
+
+      it('leaves a nursery device to who may remove one', async () => {
+        const { family, owner, intruder, id } = await borrowed('no-right')
+        const attic = await addNursery(family, intruder, 'Attic')
+        await sql("update members set access_role = 'caregiver' where id = $1", [owner.memberId])
+        expect((await undoOn(owner, id, [attic.deviceId])).body).toMatchObject({ nurseries: [listed(attic, 'Attic', true, false)] })
+        expect(await watches(attic)).toBe(true)
+      })
+
+      it.each(['owner', 'admin'] as const)('stays while somebody they made %s is that, and names them', async role => {
+        const { family, owner, intruder, id } = await borrowed(`raises-${role}`)
+        const nana = await addPerson(family, 'caregiver', 'Nana')
+        if (role === 'owner') await sql('select transfer_ownership($1, $2)', [intruder.deviceId, nana.memberId])
+        else await sql("select change_member_role($1, $2, 'admin', null)", [intruder.deviceId, nana.memberId])
+        const roles = [{ name: 'Nana', role }]
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ letIn: [expect.anything()], roles })])
+        expect((await undoOn(owner, id)).body).toEqual({ ...undone, roles })
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ connected: false, letIn: [], roles })])
+        expect(await watches(nana)).toBe(true)
+        // Until somebody else decided about it, or they are gone.
+        if (role === 'owner') await sql('select revoke_monitor_device($1, $2, null)', [family.nursery.deviceId, nana.deviceId])
+        else await sql("select change_member_role($1, $2, 'caregiver', null)", [owner.deviceId, nana.memberId])
+        expect(await noticesOn(owner)).toBeUndefined()
+        if (role === 'admin') {
+          await sql("select change_member_role($1, $2, 'admin', null)", [owner.deviceId, nana.memberId])
+          expect(await noticesOn(owner)).toBeUndefined()
+        }
+      })
+
+      it('says when nobody is the owner any more', async () => {
+        const { family, owner, intruder, id } = await borrowed('no-owner')
+        const nana = await addPerson(family, 'caregiver', 'Nana')
+        await sql('select transfer_ownership($1, $2)', [intruder.deviceId, nana.memberId])
+        await sql('select revoke_monitor_device($1, $2, null)', [family.nursery.deviceId, nana.deviceId])
+        expect((await undoOn(owner, id)).body).toEqual({ ...undone, noOwner: true })
+      })
+
+      it('puts out whom they invited, also if somebody else approved it', async () => {
+        const { family, owner, intruder, id } = await borrowed('invites')
+        const { person } = await invite(family, intruder, 'caregiver', 'Friend', family.nursery)
+        const { person: nana } = await invite(family, owner, 'caregiver', 'Nana', family.nursery)
+        expect((await undoOn(owner, id)).body).toEqual(undone)
+        expect(await watches(person!)).toBe(false)
+        expect(await watches(nana!)).toBe(true)
+      })
+
+      it('says what else they did to the family, not to each other', async () => {
+        const { family, owner, intruder, id } = await borrowed('damage')
+        const nana = await addPerson(family, 'caregiver', 'Nana')
+        const alex = await addPerson(family, 'caregiver', 'Alex')
+        await addDevice(family, alex.memberId, 'Alex’s tablet')
+        await connect(alex, 'alex-account')
+        const [open, waiting] = [await invite(family, owner, 'caregiver', ''), await invite(family, owner, 'caregiver', 'Expected', null)]
+        const own = await invite(family, intruder, 'caregiver', '')
+        const { person: friend } = await invite(family, intruder, 'caregiver', 'Friend')
+        const attic = await addNursery(family, intruder, 'Attic')
+        for (const [text, ...params] of [
+          ['select remove_member($1, $2)', nana.memberId],
+          ['select remove_member($1, $2)', friend!.memberId],
+          ['select revoke_monitor_device($1, $2, null)', alex.deviceId],
+          ["select rename_nursery($1, $2, 'Den')", family.monitorId],
+          ['select remove_nursery($1, $2)', attic.monitorId]
+        ] as [string, string][]) await sql(text, [intruder.deviceId, ...params])
+        for (const { inviteId } of [open, own]) {
+          const response = await familyInvites(new Request(`${SITE}/family-invites/${inviteId}`, {
+            method: 'DELETE', headers: { authorization: `Device ${intruder.deviceId}.${intruder.secret}` }
+          }), context)
+          expect(response.status).toBe(200)
+        }
+        const [{ id: requestId }] = await sql('select id from pairing_requests where invite_id = $1', [waiting.inviteId])
+        await sql("select decide_join_request($1, $2, 'reject')", [requestId, intruder.deviceId])
+        const [{ changes }] = await noticesOn(owner)
+        expect(changes).toEqual([
+          { kind: 'member_removed', name: 'Nana', to: null },
+          { kind: 'device_revoked', name: 'Alex\'s phone', to: null },
+          { kind: 'account_disconnected', name: 'Alex', to: null },
+          { kind: 'nursery_renamed', name: 'Nursery', to: 'Den' },
+          { kind: 'invite_cancelled', name: null, to: null },
+          { kind: 'join_rejected', name: 'Expected', to: null }
+        ])
+        // It gives nobody access, so it keeps no notice.
+        expect((await undoOn(owner, id)).body).toEqual(undone)
+        expect(await noticesOn(owner)).toBeUndefined()
+      })
+
+      it('doesn’t count what a device did before it came in', async () => {
+        const { family, owner, id } = await borrowed('before')
+        const laptop = await addPerson(family, 'admin', 'Sam on a laptop')
+        const { person: nana } = await invite(family, laptop, 'caregiver', 'Nana')
+        const { person: early } = await invite(family, laptop, 'caregiver', 'Early', family.nursery)
+        const { inviteId } = await invite(family, laptop, 'caregiver', 'Asked early', null)
+        const uncle = await addPerson(family, 'caregiver', 'Uncle')
+        await sql('select remove_member($1, $2)', [laptop.deviceId, uncle.memberId])
+        expect((await connect(laptop, 'before', { confirmMemberId: owner.memberId })).body.status).toBe('merged')
+        const [{ id: requestId }] = await sql('select id from pairing_requests where invite_id = $1', [inviteId])
+        await sql("select decide_join_request($1, $2, 'approve')", [requestId, family.nursery.deviceId])
+        const { person: later } = await invite(family, { ...laptop, memberId: owner.memberId }, 'caregiver', 'Later')
+        const [notice] = await noticesOn(owner)
+        expect(notice.letIn.map((person: any) => person.name)).toEqual(['Later', 'Sam'])
+        expect(notice.changes).toEqual([])
+        await undoOn(owner, id)
+        for (const device of [nana!, early!]) expect(await watches(device)).toBe(true)
+        for (const device of [laptop, later!]) expect(await watches(device)).toBe(false)
+      })
+
+      it('keeps somebody who has an account of their own', async () => {
+        const { family, owner, intruder, id } = await borrowed('own-account')
+        const nana = await addPerson(family, 'caregiver', 'Nana')
+        await connect(nana, 'nana-account')
+        const { person: added } = await invite(family, nana, null, 'New one', intruder)
+        await sql('select sign_out_device($1)', [nana.deviceId])
+        expect((await noticesOn(owner))[0].letIn).toContainEqual({ name: 'Nana', devices: ['New one'], wholly: false, removable: true })
+        await undoOn(owner, id)
+        expect(await watches(added!)).toBe(false)
+        expect((await signIn('nana-account')).body.status).toBe('signed_in')
+      })
+
+      it('isn’t said again to somebody who said it was them, on any device', async () => {
+        const { family, owner, intruder, id } = await borrowed('really-them')
+        const tablet = await addDevice(family, owner.memberId)
+        // On the phone it was done on, whoever had borrowed it could say so.
+        expect((await confirmOn(owner, id)).status).toBe(200)
+        expect(await noticesOn(tablet)).toHaveLength(1)
+        expect((await confirmOn(intruder, id)).status).toBe(403)
+        expect((await confirmOn(await addPerson(family, 'caregiver'), id)).status).toBe(403)
+        expect((await confirmOn(await addPerson(await newFamily(), 'owner'), id)).status).toBe(404)
+        expect((await confirmOn(family.nursery, id)).status).toBe(403)
+        expect(await noticesOn(tablet)).toHaveLength(1)
+        for (let time = 0; time < 2; time++) expect((await confirmOn(tablet, id)).status).toBe(200)
+        expect(await sql("select 1 from family_events where household_id = $1 and kind = 'connection_confirmed'", [family.householdId])).toHaveLength(1)
+        for (const device of [owner, tablet, await addDevice(family, owner.memberId)]) expect(await noticesOn(device)).toBeUndefined()
+      })
+
+      it('is remembered for that person only', async () => {
+        const family = await newFamily()
+        const owner = await addPerson(family, 'owner', 'Sam')
+        const nana = await addPerson(family, 'caregiver', 'Nana')
+        const tablet = await addDevice(family, nana.memberId)
+        await connect(nana, 'nana-said-so')
+        const [{ id }] = await noticesOn(tablet)
+        await confirmOn(tablet, id)
+        expect(await noticesOn(nana)).toBeUndefined()
+        expect(await noticesOn(owner)).toHaveLength(1)
+        await confirmOn(owner, id)
+        expect(await noticesOn(owner)).toBeUndefined()
+      })
+
+      it('leaves no way in to a sign-in at the same moment', async () => {
+        for (let round = 0; round < 10; round++) {
+          await sql('delete from api_rate_limits')
+          const who = `race-sign-in-${round}`
+          const { family, owner, id } = await borrowed(who)
+          const { deviceSecret, completion } = await prove(who)
+          const [answer, late] = await Promise.all([
+            undoOn(owner, id), call(finish, '/account-sign-in/finish', null, { deviceSecret, completion, deviceName: 'Late' })])
+          expect(answer.status).toBe(200)
+          if (late.body.credential) expect(await watches(late.body.credential)).toBe(false)
+          expect(await sql('select display_name from devices where household_id = $1 and member_id is not null and revoked_at is null', [family.householdId])).toEqual([{ display_name: 'Sam\'s phone' }])
+          expect((await signIn(who)).body).toEqual({ status: 'no_family' })
+        }
+      })
+
+      it.each([
+        ['an invitation', familyInvites, '/family-invites', { kind: 'member', role: 'admin' }],
+        ['a pairing code', pairingInvites, '/pairing-invites', {}]
+      ])('leaves %s made at the same moment closed', async (_what, handler, path, body) => {
+        for (let round = 0; round < 10; round++) {
+          await sql('delete from api_rate_limits')
+          const { family, owner, intruder, id } = await borrowed(`race-${path}-${round}`)
+          const [answer, made] = await Promise.all([undoOn(owner, id), call(handler, path, intruder, body)])
+          expect(answer.status).toBe(200)
+          expect([201, 401, 403]).toContain(made.status)
+          expect(await sql('select 1 from pairing_invites where household_id = $1 and revoked_at is null', [family.householdId])).toEqual([])
+        }
+        // For certain: it was let in, and waits for the family while the undo goes on.
+        const { family, intruder } = await borrowed(`waits-${path}`)
+        const undoing = await pool.connect()
+        try {
+          await undoing.query('begin')
+          await undoing.query('select 1 from households where id = $1 for update', [family.householdId])
+          const made = call(handler, path, intruder, body)
+          await new Promise(resolve => setTimeout(resolve, 200))
+          await undoing.query('update devices set revoked_at = now() where id = $1', [intruder.deviceId])
+          await undoing.query('commit')
+          expect((await made).status).toBe(403)
+        } finally {
+          undoing.release()
+        }
+        expect(await sql('select 1 from pairing_invites where household_id = $1', [family.householdId])).toEqual([])
       })
     })
 
@@ -799,9 +1035,11 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
   })
 
   it('clears the counts for the limits once no limit needs them', async () => {
-    await sql(`insert into api_rate_limits (key, window_started_at) values ('old:10.0.0.9', now() - interval '25 hours'), ('new:10.0.0.9', now() - interval '23 hours')`)
+    await sql(`insert into api_rate_limits (key, window_started_at) values ('old:10.0.0.9', now() - interval '25 hours'), ('new:10.0.0.9', now() - interval '23 hours'),
+      ('approve-code:old', now() - interval '193 hours'), ('approve-code:waiting', now() - interval '190 hours')`)
     await runScheduled(new Date('2030-01-01T09:01:00Z'))
-    expect(await sql("select key from api_rate_limits where key like '%10.0.0.9'")).toEqual([{ key: 'new:10.0.0.9' }])
+    expect(await sql("select key from api_rate_limits where key like '%10.0.0.9' or key like 'approve-code:%' order by 1"))
+      .toEqual([{ key: 'approve-code:waiting' }, { key: 'new:10.0.0.9' }])
   })
 
   it('promises no sign-in where it is not offered', async () => {

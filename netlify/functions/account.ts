@@ -1,7 +1,7 @@
 import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson } from './_lib/http'
 import { query } from './_lib/db'
-import { undoConnection } from './_lib/accountNotices'
+import { confirmConnection, undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
 import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
@@ -9,7 +9,7 @@ import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, type
 import { can } from './_lib/permissions'
 import { forgettingSignInsOf, providersFor } from './_lib/signIn'
 import { MEDIA_PURPOSES, mediaIdentity } from '../../utils/monitorIdentity'
-import type { AccountState, LetIn, SignInProvider } from '../../types/monitor'
+import type { AccountState, SignInProvider, UndoneConnection } from '../../types/monitor'
 
 const RULES = {
   'member not found': new HttpError(404, 'Family member not found'),
@@ -56,33 +56,38 @@ const signOut = async (auth: AuthContext): Promise<void> => {
   ])
 }
 
-const undo = async (auth: AuthContext, eventId: number, context: Context): Promise<{ disconnected: boolean; stillLinked: LetIn[] }> => {
-  const undone = await undoConnection(auth, eventId)
-  if (undone === 'not found') throw RULES['member not found']
-  if (undone === 'not authorized') throw RULES['not authorized']
-  if (undone === 'came in with it') {
-    throw new HttpError(403, 'This device came in with that account. Undo it on another one.', { reason: 'came_in_with_it' })
-  }
-  const { previousRooms, stillLinked } = undone
+const refusal = (why: 'not found' | 'not authorized' | 'came in with it'): HttpError => why === 'came in with it'
+  ? new HttpError(403, 'This device came in with that account. Answer it on another one.', { reason: 'came_in_with_it' })
+  : RULES[why === 'not found' ? 'member not found' : why]
+
+const undo = async (auth: AuthContext, eventId: number, nurseryIds: string[], context: Context): Promise<UndoneConnection> => {
+  const undone = await undoConnection(auth, eventId, nurseryIds)
+  if (typeof undone === 'string') throw refusal(undone)
+  const { previousRooms, removedNurseryIds, ...left } = undone
   const household = auth.device.household_id
   const closed = await Promise.all([
     closeRooms(previousRooms),
-    previousRooms.length ? accessChanged({ households: [household], nurseries: () => nurseriesOf(household) }, context) : true
+    previousRooms.length ? accessChanged({
+      households: [household], nurseries: async () => [...await nurseriesOf(household), ...removedNurseryIds]
+    }, context) : true
   ])
-  return { disconnected: closed.every(Boolean), stillLinked }
+  return { disconnected: closed.every(Boolean), ...left }
 }
 
 // GET  /account   what is connected to this device's person
 // POST /account   { action: 'sign_out' }                 this device only
 //                 { action: 'disconnect', memberId? }    theirs, or of someone they manage; devices stay linked.
 //                                                        The account is deleted with it unless another family uses it
-//                 { action: 'undo', connectionId }       from the notice: out with whoever came in through it
+//                 { action: 'undo', connectionId, nurseryIds? }
+//                                                        from the notice: out with whoever came in through it, and
+//                                                        with those of the nursery devices that are chosen
+//                 { action: 'confirm', connectionId }    from the notice: that was me, don't tell me again
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST'])
   const auth = await authenticate(request)
   if (request.method === 'GET') return json(await stateOf(auth, providersFor(request)))
 
-  const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown }>(request)
+  const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown; nurseryIds?: unknown }>(request)
   await enforceRateLimit(`account:${auth.device.id}`, 30)
   try {
     switch (body.action) {
@@ -99,7 +104,16 @@ export default endpoint(async (request, context) => {
       }
       case 'undo':
         if (!Number.isSafeInteger(body.connectionId)) throw new HttpError(400, 'Connection ID required')
-        return json({ done: true, ...await undo(auth, body.connectionId as number, context) })
+        if (body.nurseryIds !== undefined && !(Array.isArray(body.nurseryIds) && body.nurseryIds.length <= 50 && body.nurseryIds.every(isUuid))) {
+          throw new HttpError(400, 'Nursery device IDs required')
+        }
+        return json({ done: true, ...await undo(auth, body.connectionId as number, (body.nurseryIds as string[] | undefined) ?? [], context) })
+      case 'confirm': {
+        if (!Number.isSafeInteger(body.connectionId)) throw new HttpError(400, 'Connection ID required')
+        const refused = await confirmConnection(auth, body.connectionId as number)
+        if (refused) throw refusal(refused)
+        return json({ done: true })
+      }
     }
   } catch (error) {
     if (error instanceof HttpError) throw error

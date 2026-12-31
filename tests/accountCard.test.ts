@@ -2,13 +2,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ getAccount: vi.fn(), disconnectAccount: vi.fn(), revokeFamilyDevice: vi.fn(), undoConnection: vi.fn() }))
+const api = vi.hoisted(() => ({ getAccount: vi.fn(), disconnectAccount: vi.fn(), revokeFamilyDevice: vi.fn(), undoConnection: vi.fn(), confirmConnection: vi.fn() }))
 const begin = vi.hoisted(() => vi.fn())
 const refresh = vi.hoisted(() => vi.fn())
 const here = vi.hoisted(() => ({ canSignIn: true }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 vi.mock('../composables/useAccountSignIn', () => ({ canSignInHere: () => here.canSignIn, useAccountSignIn: () => ({ begin }) }))
-vi.mock('../composables/useNurseries', () => ({ useNurseries: () => ({ list, refresh }) }))
+vi.mock('../composables/useNurseries', () => ({ useNurseries: () => ({ list, refreshNow: refresh }) }))
 
 import { shallowRef } from 'vue'
 import AccountCard from '../components/family/AccountCard.vue'
@@ -42,6 +42,7 @@ beforeEach(() => {
   localStorage.clear()
   here.canSignIn = true
   refresh.mockResolvedValue(undefined)
+  api.confirmConnection.mockResolvedValue({ done: true })
   list.value = null
 })
 
@@ -108,7 +109,9 @@ describe('the account of a linked phone', () => {
 })
 
 describe('an account was connected', () => {
-  const connection = { id: 7, provider: 'google', at: '2026-12-31T09:00:00Z', memberName: 'Alex', you: true, here: false, connected: true, letIn: [], rooms: [] }
+  const connection = { id: 7, provider: 'google', at: '2026-12-31T09:00:00Z', memberName: 'Alex', you: true, here: false, connected: true, letIn: [], nurseries: [], roles: [], changes: [] }
+  const undone = { disconnected: true, stillLinked: [], nurseries: [], roles: [], noOwner: false }
+  const attic = { id: 'attic', name: 'Attic', added: true, removable: true }
   const stranger = { name: 'Alex', devices: ['New phone', 'Laptop'], wholly: false, removable: true }
   const friend = { name: 'Friend', devices: ['Friend’s phone'], wholly: true, removable: true }
   const tell = (...connections: unknown[]) => { list.value = { newConnections: connections } }
@@ -125,6 +128,7 @@ describe('an account was connected', () => {
     expect(wrapper.text()).toContain('It can link more phones')
     await tap('That was me')
     expect(wrapper.text()).toBe('')
+    expect(api.confirmConnection).toHaveBeenCalledWith(7, credential)
     expect((await show(NewConnectionNotice)).wrapper.text()).toBe('')
   })
 
@@ -140,10 +144,12 @@ describe('an account was connected', () => {
     tell({ ...connection, connected: false, letIn: [stranger] })
     const { wrapper, tap } = await open()
     expect(wrapper.text()).toContain('still has access')
-    api.undoConnection.mockResolvedValue({ disconnected: true, stillLinked: [] })
+    api.undoConnection.mockResolvedValue(undone)
     refresh.mockRejectedValueOnce(new Error('offline'))
     await tap('Undo it')
-    expect(api.undoConnection).toHaveBeenCalledWith(7, credential)
+    expect(api.undoConnection).toHaveBeenCalledWith(7, [], credential)
+    expect(wrapper.text()).toContain('Undone. Check the list of phones too')
+    await tap('OK')
     expect(wrapper.text()).toBe('')
     tell({ ...connection, connected: false, letIn: [stranger] })
     await flushPromises()
@@ -164,12 +170,54 @@ describe('an account was connected', () => {
     expect(wrapper.find('[role="alert"]').text()).toContain('Couldn’t undo')
   })
 
-  it('says whom this phone can’t remove, and which rooms stay', async () => {
-    tell({ ...connection, connected: false, letIn: [{ ...friend, removable: false }], rooms: ['Their room'] })
+  it('says whom this phone can’t remove', async () => {
+    tell({ ...connection, connected: false, letIn: [{ ...friend, removable: false }] })
     const { wrapper } = await open()
     expect(wrapper.find('[data-testid="undo-leaves"]').text()).toContain('can’t remove Friend (Friend’s phone)')
-    expect(wrapper.text()).toContain('Their room')
     expect(wrapper.findAll('button').map(button => button.text())).toEqual(['That was me'])
+  })
+
+  it('removes a nursery device only once it is ticked, and stays while one is left', async () => {
+    tell({ ...connection, nurseries: [attic, { ...attic, id: 'blue', name: 'Blue room', added: false }] })
+    const { wrapper, tap } = await open()
+    const nurseries = () => wrapper.find('[data-testid="undo-nurseries"]')
+    expect(nurseries().text()).toContain('can let phones in and remove yours')
+    expect(nurseries().findAll('label').map(label => label.text())).toEqual(['Remove “Attic”', 'Unlink the device in “Blue room” (the room stays)'])
+    expect(nurseries().findAll('input').map(input => (input.element as HTMLInputElement).checked)).toEqual([false, false])
+    api.undoConnection.mockResolvedValueOnce({ ...undone, nurseries: [attic] })
+    refresh.mockImplementationOnce(async () => tell({ ...connection, connected: false, nurseries: [attic] }))
+    await tap('Undo it')
+    expect(api.undoConnection).toHaveBeenLastCalledWith(7, [], credential)
+    expect(wrapper.text()).toContain('Undone, except for what is listed below')
+    // Nothing else is left to undo.
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['That’s fine'])
+    await nurseries().find('input').setValue(true)
+    api.undoConnection.mockResolvedValueOnce(undone)
+    refresh.mockImplementationOnce(async () => tell())
+    await tap('Undo it')
+    expect(api.undoConnection).toHaveBeenLastCalledWith(7, ['attic'], credential)
+    expect(wrapper.text()).toContain('Undone. Check')
+  })
+
+  it('names whom it made owner or admin, and what else was done', async () => {
+    tell({
+      ...connection, connected: false, roles: [{ name: 'Nana', role: 'owner' }, { name: 'Uncle', role: 'admin' }],
+      changes: [{ kind: 'member_removed', name: 'Aunt', to: null }, { kind: 'nursery_renamed', name: 'Blue', to: 'Den' }]
+    })
+    const { wrapper } = await open()
+    const roles = wrapper.find('[data-testid="undo-roles"]').text()
+    expect(roles).toContain('Nana was made the owner that way')
+    expect(roles).toContain('Uncle was made an admin that way')
+    expect(wrapper.findAll('[data-testid="undo-changes"] li').map(item => item.text())).toEqual(['Removed Aunt from the family', 'Renamed “Blue” to “Den”'])
+  })
+
+  it('says that the next phone becomes the owner when there is none', async () => {
+    tell({ ...connection, letIn: [stranger] })
+    const { wrapper, tap } = await open()
+    api.undoConnection.mockResolvedValue({ ...undone, noOwner: true })
+    refresh.mockImplementationOnce(async () => tell())
+    await tap('Undo it')
+    expect(wrapper.find('[data-testid="undo-done"]').text()).toContain('The next phone approved on the nursery device becomes the owner')
   })
 
   it('waits on the phone that just did it until that is opened again', async () => {

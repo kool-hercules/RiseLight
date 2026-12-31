@@ -89,7 +89,9 @@ test('a connected phone signs out, and ends its access', async ({ page }) => {
 test('a new connection is told on the watching page, and can be undone', async ({ page }) => {
   const list: Parameters<typeof stub>[1] = { newConnections: [{
     id: 7, provider: 'google', at: new Date().toISOString(), memberName: 'Alex', you: true, here: false, connected: true,
-    letIn: [{ name: 'Alex', devices: ['New phone'], wholly: false, removable: true }], rooms: []
+    letIn: [{ name: 'Alex', devices: ['New phone'], wholly: false, removable: true }],
+    nurseries: [{ id: 'attic', name: 'Attic', added: true, removable: true }], roles: [{ name: 'Nana', role: 'admin' }],
+    changes: [{ kind: 'member_removed', name: 'Uncle', to: null }]
   }] }
   await stub(page, list)
   await seed(page, { [KEY]: PARENT })
@@ -97,7 +99,7 @@ test('a new connection is told on the watching page, and can be undone', async (
   await page.route('**/account', route => {
     sent.push(route.request().postDataJSON())
     list.newConnections = []
-    return route.fulfill({ json: { done: true, disconnected: true, stillLinked: [] } })
+    return route.fulfill({ json: { done: true, disconnected: true, stillLinked: [], nurseries: [], roles: [], noOwner: true } })
   })
   await page.goto('/monitor/')
   const notice = page.getByTestId('new-connection')
@@ -107,9 +109,12 @@ test('a new connection is told on the watching page, and can be undone', async (
   await fits(page)
   // Its buttons can be reached on a phone held sideways too.
   await page.setViewportSize({ width: 568, height: 320 })
+  await notice.getByLabel('Remove “Attic”').check()
   await notice.getByRole('button', { name: 'Undo it' }).click()
+  await expect(notice).toContainText('has no owner now')
+  await notice.getByRole('button', { name: 'OK' }).click()
   await expect(notice).toHaveCount(0)
-  expect(sent).toEqual([expect.objectContaining({ action: 'undo', connectionId: 7 })])
+  expect(sent).toEqual([expect.objectContaining({ action: 'undo', connectionId: 7, nurseryIds: ['attic'] })])
 })
 
 test('a nursery opened at the sign-in address stays a nursery', async ({ page }) => {

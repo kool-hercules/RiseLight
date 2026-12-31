@@ -11,7 +11,7 @@ import type {
   FamilyInvitesResponse,
   IdentifiedNursery,
   InviteProblem,
-  LetIn,
+  UndoneConnection,
   MediaTokenResponse,
   MonitorBootstrapResponse,
   Nursery,
@@ -217,8 +217,12 @@ const accountAction = <T>(body: Record<string, unknown>, credential: DeviceCrede
 /** One's own, or that of somebody one manages. `accountDeleted`: false if another family still uses it; null about somebody else's. */
 export const disconnectAccount = (credential: DeviceCredential, memberId?: string): Promise<{ accountDeleted: boolean | null }> =>
   accountAction({ action: 'disconnect', memberId }, credential)
-export const undoConnection = (connectionId: number, credential: DeviceCredential): Promise<{ disconnected: boolean; stillLinked: LetIn[] }> =>
-  accountAction({ action: 'undo', connectionId }, credential)
+/** `nurseryIds`: nursery devices that came in that way and go too. No others are touched. */
+export const undoConnection = (connectionId: number, nurseryIds: string[], credential: DeviceCredential): Promise<UndoneConnection> =>
+  accountAction({ action: 'undo', connectionId, nurseryIds }, credential)
+/** "That was me", for this person on all their devices. */
+export const confirmConnection = (connectionId: number, credential: DeviceCredential): Promise<unknown> =>
+  accountAction({ action: 'confirm', connectionId }, credential)
 /** This device only. */
 export const signOutDevice = (credential: DeviceCredential, signal?: AbortSignal): Promise<unknown> =>
   accountAction({ action: 'sign_out' }, credential, signal)

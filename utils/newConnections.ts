@@ -3,7 +3,8 @@ import type { NewConnection } from '../types/monitor'
 import { getBrowserStorage, safeGetItem, safeSetItem } from './safeStorage'
 
 // "An account was connected" is said on every device of that person until it is
-// answered there. On the phone it was done on it waits until that is opened
+// answered on one of them. The server remembers that for the person, and this
+// browser for itself: at once, and when it was answered where it was done. On the phone it was done on it waits until that is opened
 // again: the one who did it knows, but the phone may belong to somebody else.
 
 const SEEN_KEY = 'riselight-connections-seen-v1'

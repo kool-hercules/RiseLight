@@ -1,6 +1,7 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
+import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -186,8 +187,14 @@ export const runScheduled = async (now = new Date()): Promise<void> => {
     now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.
     isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,
-    // Counts for the limits, many by internet address. No limit looks back further.
-    isDaily(now) ? logged('Clearing old counts', query("delete from api_rate_limits where window_started_at < now() - interval '1 day'")) : undefined
+    // Counts for the limits, many by internet address. Only the tries at a
+    // request's six-digit code count for longer; those name no address.
+    isDaily(now)
+      ? logged('Clearing old counts', query(
+        `delete from api_rate_limits
+          where window_started_at < now() - case when key like 'approve-code:%' then make_interval(secs => $1) else interval '1 day' end`,
+        [APPROVAL_CODE_WINDOW_SECONDS]))
+      : undefined
   ])
 }
 

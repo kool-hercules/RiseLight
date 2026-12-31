@@ -16,7 +16,7 @@
       <h2>Signing in with Google or Apple</h2>
       <p>This is optional. RiseLight stores the ID that Google or Apple gives your account, which of the two it is, and when you connected it. Google may also send your name and picture, which RiseLight doesn’t read or keep, and it never asks for your email address. It doesn’t use your account for anything but linking your phones.</p>
       <p>A sign-in you don’t finish holds that ID for up to about a day.</p>
-      <p>To delete it, tap <b>•••</b>, <b>Account</b>, <b>Disconnect and delete account</b>. If it is connected in two families, do that in each. Your family’s record of changes still says that a Google or Apple account was connected, and when, but not which one.</p>
+      <p>To delete it, tap <b>•••</b>, <b>Account</b>, <b>Disconnect and delete account</b>. If it is connected in two families, do that in each. Your family’s record of changes still says that a Google or Apple account was connected, and when, but not which one. It also says when you answered “That was me”.</p>
       <NuxtLink to="/" class="join-secondary">Back to RiseLight</NuxtLink>
     </article>
   </main>

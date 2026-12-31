@@ -152,7 +152,11 @@ and in the iPhone app there are only codes for now.
 - A connection is told on that person's devices and to whoever manages them. It
   is still told once the account is disconnected, while anybody it let in has
   access. "Undo it" names and removes all of them: who signed in with it, whom
-  they let in, and so on (`_lib/accountNotices.ts`).
+  they let in, and so on (`_lib/accountNotices.ts`). A nursery device added that
+  way is removed only if it is ticked, and somebody made owner or admin that way
+  is only named; the notice stays while either is left.
+- "That was me" counts for that person on all their devices, except when it is
+  tapped on the phone the account was connected on: then only there.
 - Removing a phone also disconnects the account, since a lost phone may still be
   signed in to it. **Sign out this phone** affects that phone only.
 - **Disconnect and delete account** acts in the family it is tapped in. The

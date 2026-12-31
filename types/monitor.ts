@@ -201,8 +201,36 @@ export interface NewConnection {
   connected: boolean
   /** Whose devices came in through it, directly or let in by one that did, and still have access. */
   letIn: readonly LetIn[]
-  /** Rooms added that way. Undoing leaves them. */
-  rooms: readonly string[]
+  /** Nursery devices that came in that way. Undoing leaves those that aren't chosen. */
+  nurseries: readonly LetInNursery[]
+  /** People of the family who got their role that way. Undoing leaves it. */
+  roles: readonly RaisedRole[]
+  /** What else was done that way. Undoing doesn't bring it back. */
+  changes: readonly ConnectionChange[]
+}
+export interface LetInNursery {
+  /** The device's, not the room's. */
+  id: string
+  name: string
+  /** The room came with it. Otherwise it took the place of the device in a room the family had. */
+  added: boolean
+  removable: boolean
+}
+export interface RaisedRole { name: string; role: MemberRole }
+export interface ConnectionChange {
+  kind: 'member_removed' | 'device_revoked' | 'account_disconnected' | 'nursery_removed' | 'nursery_renamed' | 'invite_cancelled' | 'join_rejected'
+  name: string | null
+  /** A room's new name. */
+  to: string | null
+}
+/** POST /account { action: 'undo' }: what is left of it. */
+export interface UndoneConnection {
+  disconnected: boolean
+  stillLinked: readonly LetIn[]
+  nurseries: readonly LetInNursery[]
+  roles: readonly RaisedRole[]
+  /** The next phone approved on a nursery device becomes the owner. */
+  noOwner: boolean
 }
 export interface LetIn {
   name: string
