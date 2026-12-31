@@ -128,7 +128,7 @@ for (const icon of [false, true]) {
     await expect(page.getByText(`This links only this ${icon ? 'Home Screen icon' : 'browser'}.`)).toContainText('copy its link and paste it there')
     await page.getByLabel('Your name').fill('Sam')
     await page.getByRole('button', { name: 'Ask to join' }).click()
-    await expect(page.getByRole('heading', { name: 'You’re in' })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('heading', { name: 'You’re in', exact: true })).toBeVisible({ timeout: 15_000 })
     // A sitter isn't offered that.
     await expect(page.getByText('If that isn’t offered, ask the family for another invitation.')).toBeVisible()
     await context.close()
