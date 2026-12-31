@@ -16,6 +16,9 @@ vi.mock('../netlify/functions/_lib/nurseries', () => ({
   requireNursery: vi.fn(async () => ({ id: 'nursery', display_name: 'Nursery', room_name: 'private-room', nursery_count: 1 }))
 }))
 
+const notices = vi.hoisted(() => ({ noticesFor: vi.fn(async (): Promise<string | null> => null) }))
+vi.mock('../netlify/functions/_lib/notices', () => notices)
+
 import mediaToken from '../netlify/functions/media-token'
 
 const context = { ip: '127.0.0.1' } as never
@@ -143,6 +146,20 @@ describe('monitor media token endpoint', () => {
       expect(claims(nursery.body.token).video).toMatchObject({ canPublish: true, canSubscribe: true })
       expect((await answer(iPad, 'talk')).status).toBe(409)
     })
+  })
+
+  it.each([['{}', false], ['{"reportsTrouble":"yes"}', false], ['{"reportsTrouble":true}', true], [undefined, false]])('believes only a page that says it can report trouble (%j)', async (body, can) => {
+    server.authenticate.mockResolvedValue(parent)
+    expect((await requestToken(body)).status).toBe(200)
+    expect(notices.noticesFor.mock.calls).toEqual([[parentDevice, can]])
+  })
+
+  it.each(['sound', 'sound and movement', null])('gives on what phones chose (%s), and says nothing where that is nothing', async choice => {
+    server.authenticate.mockResolvedValue(parent)
+    notices.noticesFor.mockResolvedValueOnce(choice)
+    const body = await (await requestToken()).json() as object
+    if (choice) expect(body).toMatchObject({ notices: choice })
+    else expect(body).not.toHaveProperty('notices')
   })
 
   it('turns away an unauthenticated caller before reading its body', async () => {
