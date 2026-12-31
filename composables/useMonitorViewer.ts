@@ -23,6 +23,7 @@ import {
   type ListenGraph
 } from '../utils/listenBoost'
 import { useLostSoundRing } from './useLostSoundRing'
+import { useLoudAlerts } from './useLoudAlerts'
 import { useMonitorCredential } from './useMonitorCredential'
 import { usePictureWatch } from './usePictureWatch'
 import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
@@ -417,6 +418,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   const applyNativeStatus = (status: NativeMonitorAudioStatus): void => {
+    useLoudAlerts().note(status)
     // Rooms next to each other are all reported to every listener.
     if (fixed ? status.nurseryId !== fixed.id : status.alongside) return
     // About the link before this one: what native remembers of it says nothing about the new one.

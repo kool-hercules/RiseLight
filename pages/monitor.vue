@@ -7,6 +7,7 @@ import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
+import { useLoudAlerts } from '../composables/useLoudAlerts'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { isMadeUpName, nurseryNameIn } from '../utils/nurseryNames'
@@ -29,6 +30,7 @@ import { readOpensOn, writeOpensOn } from '../utils/startPage'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LOCKED_WORDS, lockedPhone } from '../utils/lockedPhone'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
+import { loudLabel } from '../utils/roomStatus'
 import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NameRoom from '../components/monitor/NameRoom.vue'
@@ -404,6 +406,13 @@ const statusLabel = computed(() => {
   const { state } = viewer
   return state.value === 'connected' ? 'Live' : state.value.charAt(0).toUpperCase() + state.value.slice(1)
 })
+/** iPhone app: this room is loud. */
+const loudNow = computed(() => {
+  const native = viewer.nativeStatus.value
+  return native?.loud === true && (!native.nurseryId || native.nurseryId === viewer.nurseryId.value) &&
+    viewer.state.value === 'connected' && ['live', 'muted', 'unknown'].includes(sounding.value)
+})
+const { on: loudAlerts } = useLoudAlerts()
 const statusTone = computed(() => {
   if (statusLabel.value === 'Live') return 'good'
   if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent' || (sounding.value === 'blocked' && viewer.soundHold.value)) return 'bad'
@@ -417,7 +426,7 @@ const lockedHere = computed(() => {
 /** Two rooms say it for themselves. */
 const night = computed(() => twoRooms.rooms.value
   ? twoRoomsView.value?.night ?? { status: 'Connecting', well: false, gone: false, locked: 'unsure' as const }
-  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${statusLabel.value}`, well: statusLabel.value === 'Live', gone: viewer.nurseryUnavailable.value || viewer.state.value === 'error', locked: lockedHere.value })
+  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${loudLabel(statusLabel.value, loudNow.value)}`, well: statusLabel.value === 'Live' && !loudNow.value, gone: viewer.nurseryUnavailable.value || viewer.state.value === 'error', locked: lockedHere.value })
 /** What a lost sound would do if the phone is locked instead. */
 const locked = computed(() => viewer.nativeAudio && viewer.backgroundSound.value ? night.value.locked : 'stops')
 // A room that is over has no alert at the top, so its words have to be seen: never dark with one.
@@ -930,7 +939,7 @@ onBeforeUnmount(() => {
         />
         <template v-else>
           <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay class="hidden" />
-          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : statusLabel" :tone="statusTone" :sound="soundButton" @sound="tapSound">
+          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : loudLabel(statusLabel, loudNow)" :tone="statusTone" :sound="soundButton" @sound="tapSound">
             <SnapshotButton :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" @save="picture?.save()" />
           </RoomStrip>
           <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
@@ -990,7 +999,7 @@ onBeforeUnmount(() => {
           <button class="more__row" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"><span>Background sound</span> <span>{{ viewer.backgroundSound.value ? 'On' : 'Off' }}</span></button>
           <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         </template>
-        <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>If the sound is lost</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
+        <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>{{ loudAlerts === null ? 'If the sound is lost' : 'Alerts on this phone' }}</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
         <button v-if="canFill" class="more__row" @click="fillScreen"><span>Full screen</span></button>
         <h3 class="more__heading">Family</h3>
         <template v-if="credentialRole === 'owner'">

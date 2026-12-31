@@ -25,6 +25,7 @@ enum NotificationAnswer: String {
 @MainActor
 final class NurseryAudioController: NSObject {
     private static let dropNotificationId = "riselight-monitor-drop"
+    private static let loudNotificationId = "riselight-monitor-loud"
     private static let pausedNotificationId = "riselight-monitor-paused"
     /// The Background sound setting suspended monitoring.
     private static let suspendedNotificationId = "riselight-monitor-suspended"
@@ -39,6 +40,7 @@ final class NurseryAudioController: NSObject {
     private static let knownRoomsKey = "riselight-monitor-known-rooms"
     private static let directKey = "riselight-monitor-direct"
     private static let ringKey = "riselight-monitor-lost-sound-ring"
+    private static let loudKey = "riselight-monitor-loud-alerts"
 
     /// Every change, for one room at a time.
     var onStatus: ((RoomStatus) -> Void)?
@@ -92,9 +94,14 @@ final class NurseryAudioController: NSObject {
     private var alarmPlayer: AVAudioPlayer?
     /// The parent's choice for this device, and whether it is a nursery.
     private var ring = LostSoundRing(stored: UserDefaults.standard.data(forKey: NurseryAudioController.ringKey))
+    /// "Tell me when a room gets loud": off until the parent turns it on here.
+    private var wantsLoudAlerts = UserDefaults.standard.bool(forKey: NurseryAudioController.loudKey)
+    /// Never on a nursery.
+    private var tellsOfLoud: Bool { wantsLoudAlerts && !ring.isNursery && !isCapturing }
     /// The nursery's own screen is open.
     private var isCapturing = false
     private var samplePlayer: AVAudioPlayer?
+    private var detectorTest: AppleDetectorTest?
     /// The alarm is meant to sound now.
     private var isRinging = false
     /// Whether warnings can reach the parent; nil until iOS has answered.
@@ -119,12 +126,18 @@ final class NurseryAudioController: NSObject {
         }
     }
 
+    /// Its notifications make no sound.
+    private static let isPad = UIDevice.current.model.hasPrefix("iPad")
+
     // MARK: - Notifications
 
     /// The only way to the notification service, for the whole app: some of its
     /// calls wait for an answer, which can take over a minute, and one on the
     /// main thread froze the app at opening.
     private nonisolated static let outbox = Outbox(label: "com.riselight.app.notifications")
+
+    /// Of its own, so that nothing about a loud room can hold up a warning of lost sound.
+    private nonisolated static let loudOutbox = Outbox(label: "com.riselight.app.loud")
 
     nonisolated static func notifications(_ work: @escaping @Sendable (UNUserNotificationCenter) -> Void) {
         outbox.send { work(service) }
@@ -177,6 +190,7 @@ final class NurseryAudioController: NSObject {
         if switchingRooms { remember(nurseryId) }
         armIfKnown(room)
         room.setLocalNetworkBlocked(isLocalNetworkBlocked)
+        room.setLoudAlerts(tellsOfLoud)
         room.connect()
         // Started already in the background with Background sound off: no
         // background transition is coming, so suspend now (resumes on return).
@@ -215,6 +229,7 @@ final class NurseryAudioController: NSObject {
         if rooms.count == 1 { startAction = begin(account) }
         armIfKnown(room)
         room.setLocalNetworkBlocked(isLocalNetworkBlocked)
+        room.setLoudAlerts(tellsOfLoud)
         renameWatchdog()
         // Suspended: `resume` connects it with the others.
         if isRunning { room.connect() }
@@ -293,6 +308,7 @@ final class NurseryAudioController: NSObject {
         room.end()?.leave()
         applyBoosts()
         stopAlarm(for: room)
+        takeDownLoud([room])
         renameWatchdog()
         if reports { reportStopped(room) }
     }
@@ -351,7 +367,21 @@ final class NurseryAudioController: NSObject {
         UserDefaults.standard.set(ring.data, forKey: Self.ringKey)
         if !enabled || nursery { samplePlayer?.stop() }
         updateRing()
+        updateLoudAlerts()
         reportAll()
+    }
+
+    /// The parent's choice on this device, for every room. Kept, like the ring.
+    func setLoudAlerts(_ enabled: Bool) {
+        wantsLoudAlerts = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.loudKey)
+        updateLoudAlerts()
+        reportAll()
+    }
+
+    private func updateLoudAlerts() {
+        rooms.forEach { $0.setLoudAlerts(tellsOfLoud) }
+        if !tellsOfLoud { takeDownLoud(rooms) }
     }
 
     /// The alarm's beeps once, over the room's sound, for the parent who just
@@ -400,12 +430,15 @@ final class NurseryAudioController: NSObject {
         isCapturing = capturing
         if capturing { samplePlayer?.stop() }
         updateRing()
+        updateLoudAlerts()
     }
 
     /// With what is the same for every room.
     func dictionary(for status: RoomStatus) -> [String: Any] {
         var values = status.dictionary
         values["lostSoundRing"] = ring.isEnabled
+        values["loudAlerts"] = wantsLoudAlerts
+        values["silentNotifications"] = Self.isPad
         values["notifications"] = notifications?.rawValue
         return values
     }
@@ -449,6 +482,7 @@ final class NurseryAudioController: NSObject {
         tick = nil
         let old = rooms.compactMap { $0.suspend() }
         rooms.forEach(stopAlarm)
+        takeDownLoud(rooms)
         silencePlayer?.stop()
         interruption.ended()
         clearPausedNotification()
@@ -535,6 +569,28 @@ final class NurseryAudioController: NSObject {
         ensureAudioRunning()
         rearmWatchdog()
         rooms.forEach { $0.askAgainIfNurseryIsAbsent() }
+        if let detectorTest {
+            detectorTest.look()
+            if detectorTest.isOver {
+                rooms.forEach { $0.setTest(nil) }
+                detectorTest.finish()
+            }
+        }
+    }
+
+    /// With the sound of the first room. False if none is listened to.
+    func startDetectorTest() -> Bool {
+        guard isRunning, let room = rooms.first else { return false }
+        let test = AppleDetectorTest()
+        detectorTest?.finish()
+        detectorTest = test
+        rooms.forEach { $0.setTest(nil) }
+        room.setTest(test)
+        return true
+    }
+
+    func detectorTestResult(_ answer: @escaping ([String: Any]) -> Void) {
+        if let detectorTest { detectorTest.result(answer) } else { answer([:]) }
     }
 
     /// Every room a warning about the whole phone is about.
@@ -636,6 +692,32 @@ final class NurseryAudioController: NSObject {
             level: .active
         )
         updateRing()
+        // Nothing is known of the room now. After the warning, which it must not hold up.
+        takeDownLoud([room])
+    }
+
+    /// Not merely behind iOS's own things, such as Control Center or a question: the page is still there then.
+    var isShown: Bool { UIApplication.shared.applicationState != .background }
+
+    /// A room is loud. In the open app its status line says so, and that is enough.
+    private func tellOfLoud(_ room: RoomMonitor, _ alert: LoudAlerts.Alert) {
+        guard tellsOfLoud, !isShown else { return }
+        postAlert(
+            id: notificationId(Self.loudNotificationId, for: room),
+            text: .loud(room: room.name, alert),
+            // The ring is about more than this.
+            sound: !isRinging,
+            level: .active,
+            // iOS stacks what belongs together, the newest on top: a loud room must
+            // not lie over the warning that another one is lost.
+            thread: Self.loudNotificationId,
+            through: Self.loudOutbox
+        )
+    }
+
+    private func takeDownLoud(_ rooms: [RoomMonitor]) {
+        guard !rooms.isEmpty else { return }
+        removeNotifications(rooms.map { notificationId(Self.loudNotificationId, for: $0) }, through: Self.loudOutbox)
     }
 
     /// This room's alarm is over; another's goes on.
@@ -750,23 +832,23 @@ final class NurseryAudioController: NSObject {
     /// the phone's own Silent and Focus settings decide; the ring is for more.
     /// `sound: false` is for news the parent caused themselves; an iPad and a
     /// nursery never make one. `after` nil delivers now.
-    private func postAlert(id: String, text: MonitorAlertText, after delay: TimeInterval? = nil, sound: Bool = true, level: UNNotificationInterruptionLevel = .timeSensitive) {
+    private func postAlert(id: String, text: MonitorAlertText, after delay: TimeInterval? = nil, sound: Bool = true, level: UNNotificationInterruptionLevel = .timeSensitive, thread: String = "", through outbox: Outbox = NurseryAudioController.outbox) {
         let content = UNMutableNotificationContent()
         content.title = text.title
         content.body = text.body
         // The model, because an app made for iPhone calls itself one on an iPad.
-        let isPad = UIDevice.current.model.hasPrefix("iPad")
-        content.sound = sound && ring.notificationsSound(isPad: isPad, isCapturing: isCapturing) ? .default : nil
+        content.sound = sound && ring.notificationsSound(isPad: Self.isPad, isCapturing: isCapturing) ? .default : nil
         content.interruptionLevel = level
+        content.threadIdentifier = thread
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
-        Self.outbox.post(id) { Self.service.add(request) }
+        outbox.post(id) { Self.service.add(request) }
     }
 
     /// A slow service may still be putting one up that was posted just before,
     /// and then it stays after all: hence once more, two seconds later.
-    private func removeNotifications(_ ids: [String]) {
-        Self.outbox.takeDown(ids, againAfter: 2) {
+    private func removeNotifications(_ ids: [String], through outbox: Outbox = NurseryAudioController.outbox) {
+        outbox.takeDown(ids, againAfter: 2) {
             Self.service.removePendingNotificationRequests(withIdentifiers: ids)
             Self.service.removeDeliveredNotifications(withIdentifiers: ids)
         } later: { left in
@@ -813,6 +895,8 @@ final class NurseryAudioController: NSObject {
                 self.perform(self.policy.didReturnToForeground())
                 // Back from Settings, maybe with notifications turned on.
                 self.refreshNotificationPermission()
+                // The page shows which room is loud.
+                self.takeDownLoud(self.rooms)
                 // Or with Local Network turned on.
                 if self.isRunning { self.rooms.forEach { $0.networkMoved() } }
                 guard self.interruption.isInterrupted else { return }
@@ -923,6 +1007,7 @@ final class NurseryAudioController: NSObject {
         let old = ended.compactMap { $0.end() }
         policy.stopped()
         ended.forEach(stopAlarm)
+        takeDownLoud(ended)
         silencePlayer?.stop()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
@@ -997,6 +1082,7 @@ extension NurseryAudioController: RoomMonitorHost {
 
     func alarmStarted(in room: RoomMonitor, cause: LossCause) { startAlarm(for: room, cause: cause) }
     func alarmCleared(in room: RoomMonitor) { stopAlarm(for: room) }
+    func isLoud(_ room: RoomMonitor, _ alert: LoudAlerts.Alert) { tellOfLoud(room, alert) }
 
     /// The server refused this phone, so every room ends.
     func accessRemoved() {
