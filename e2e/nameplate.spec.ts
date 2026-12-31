@@ -19,6 +19,7 @@ const STATUSES = ([
   sign(), sign({ sees: 'dark' }), sign({ sees: null }), { capture: 'unsure', ...waits }, { phones: 0, ...sign() }, { viewerCount: 1, ...sign({}, true, true) },
   { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null }, ...waits },
   { capture: 'unsure', check: { state: 'asks', who: 'This browser', wouldAsk: [], left: null }, ...waits },
+  { ...sign({ hears: false }), noticeTrouble: 'failed' }, { ...sign({ hears: false, sees: false }), noticeTrouble: 'failed' }, { ...sign({ sees: false }), noticeTrouble: 'camera' },
   { connection: 'offline', ...sign({}, false) }, { connection: 'reconnecting', ...sign({}, false) }, { capture: 'ask', ...waits }, { capture: 'blocked', ...waits },
   { asking: true, ...sign({ hears: false, microphone: false }) }, { failed: true, ...sign({ hears: false, sees: false }) },
   { failed: true, viewerCount: 1, ...sign({ hears: false, sees: false }) }, { failed: true, cameraOnly: true, viewerCount: 1, ...sign({ sees: false }, true, true) },

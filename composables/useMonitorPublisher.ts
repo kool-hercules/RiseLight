@@ -9,6 +9,7 @@ import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentit
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
+import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
@@ -585,10 +586,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (asking.value) return 'ask'
     if (failed.value) return cameraOnly.value ? 'camera' : 'failed'
     if (cameraRefused.value) return 'camera-blocked'
-    if (capture.value === 'blocked' || notices.choice.value === 'off') return capture.value
-    // On, as far as anybody says, but it gives nothing: never Ready for a room that can't be heard.
-    const { hears, sees } = notices.here.value
-    return hears === false ? 'failed' : sees === false ? 'camera' : capture.value
+    // Never Ready for a room that can't be heard.
+    return capture.value === 'blocked' ? 'blocked' : noticeTrouble(notices.here.value) ?? capture.value
   })
   const announceCapture = (): void => {
     if (room?.state !== 'connected') return

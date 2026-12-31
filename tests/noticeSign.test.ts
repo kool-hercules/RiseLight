@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { nurseryStatus, type NurseryStatusInput } from '../utils/nurseryStatus'
-import { noticeSign, reachesServer, type NoticesHere } from '../utils/roomNotice/noticeSign'
+import { noticeSign, noticeTrouble, reachesServer, type NoticesHere } from '../utils/roomNotice/noticeSign'
 
 const sound: NoticesHere = { choice: 'sound', hears: true, sees: null, microphone: true, camera: false, waits: false }
 const both: NoticesHere = { choice: 'sound and movement', hears: true, sees: true, microphone: true, camera: true, waits: false }
@@ -47,5 +47,24 @@ describe('the sign in the room', () => {
     const live = { ...ready, publishing: true, viewerCount: 1 }
     expect(nurseryStatus({ ...live, notice })).toEqual(nurseryStatus(live))
     expect(nurseryStatus({ ...ready, notice: null })).toEqual(nurseryStatus(ready))
+  })
+
+  it.each([
+    [{ ...sound, hears: false }, 'Can’t hear the room'],
+    [{ ...both, hears: false }, 'Can’t hear the room'],
+    [{ ...both, hears: false, sees: false }, 'Can’t hear the room'],
+    [{ ...both, sees: false }, 'Can’t see the room']
+  ] as [NoticesHere, string][])('never says Ready above what doesn’t work: %#', (here, title) => {
+    const notice = noticeSign(here, true)!
+    const own = { notice, noticeTrouble: noticeTrouble(here) }
+    expect(nurseryStatus({ ...ready, ...own })).toEqual({ tone: 'attention', title, detail: notice })
+    // Something worse keeps its own title.
+    expect(nurseryStatus({ ...ready, failed: true, ...own })).toEqual({ ...nurseryStatus({ ...ready, failed: true }), notice })
+  })
+
+  it('stays Ready while it works, is too dark, only begins or is off', () => {
+    for (const here of [sound, both, { ...both, sees: 'dark' as const }, { ...both, hears: null, sees: null }, { ...both, choice: 'off' as const, hears: false, sees: false }]) {
+      expect(noticeTrouble(here)).toBeNull()
+    }
   })
 })

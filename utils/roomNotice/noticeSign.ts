@@ -22,6 +22,10 @@ export interface NoticesHere {
 /** Whether our server could be told. 'error': in the room, but the camera or microphone won't open. */
 export const reachesServer = (state: MonitorConnectionState): boolean => ['connected', 'asleep', 'error'].includes(state)
 
+/** On, as far as anybody says, but it gives nothing: 'failed' without sound, 'camera' without only the picture. */
+export const noticeTrouble = ({ choice, hears, sees }: NoticesHere): 'failed' | 'camera' | null =>
+  choice === 'off' ? null : hears === false ? 'failed' : sees === false ? 'camera' : null
+
 export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false): string | null => {
   if (choice === 'off') return null
   const on = microphone && camera ? ' The microphone and camera are on.' : microphone ? ' The microphone is on.' : camera ? ' The camera is on.' : ''
