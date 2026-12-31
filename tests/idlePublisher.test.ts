@@ -95,7 +95,7 @@ class Service {
   static all: Service[] = []
   static get last() { return Service.all.at(-1)! }
   readyState = 1
-  said: { type: string; wakeId?: string }[] = []
+  said: { type: string; wakeId?: string; capture?: string }[] = []
   onmessage: ((event: { data: string }) => void) | null = null
   onclose: ((event: { code: number }) => void) | null = null
   constructor() {
@@ -107,7 +107,7 @@ class Service {
     if (text === 'ping') return void queueMicrotask(() => this.onmessage?.({ data: 'pong' }))
     const message = JSON.parse(text)
     this.said.push(message)
-    if (message.type === 'sleep') queueMicrotask(() => this.tell({ type: 'sleep-ok' }))
+    if (message.type === 'sleep') queueMicrotask(() => this.tell({ type: 'sleep-ok', capture: message.capture }))
   }
   close() { this.readyState = 3 }
   crash() { this.readyState = 3; this.onclose?.({ code: 1006 }) }
@@ -490,6 +490,7 @@ describe('an iPad that phones want to be told by', () => {
     await pass(10_000)
     expect(light()).toMatch(/^Camera or microphone (failed|blocked)$/)
     expect(sign(publisher)).toBe('Not working: phones aren’t told of sound.')
+    expect(Service.last.said.at(-1)).toEqual({ type: 'sleep', capture: _what === 'breaks' ? 'failed' : 'blocked' })
     microphone.mockClear()
     await pass(3 * 60 * 60_000)
     expect(publisher.state.value).toBe('asleep')
@@ -500,6 +501,26 @@ describe('an iPad that phones want to be told by', () => {
     await pass(11 * 60_000)
     expect(running()).toEqual(['audio'])
     expect(light()).toBe('Ready')
+    await pass(2 * TICK_MS)
+    expect(Service.last.said.at(-1)).toEqual({ type: 'sleep' })
+  })
+
+  it('never lets phones read Ready while its microphone is on and gives nothing', async () => {
+    chosen('sound')
+    await nursery()
+    await vi.waitFor(() => expect(running()).toEqual(['audio']))
+    const last = () => (room().localParticipant.setAttributes.mock.calls.at(-1) as unknown as [{ capture: string }])[0].capture
+    notice.state({ hears: true, sees: false })
+    await pass(0)
+    expect(last()).toBe('ready')
+    notice.state({ hears: false, sees: false })
+    await pass(0)
+    expect(last()).toBe('failed')
+    await pass(UNSEEN_MS + 2 * TICK_MS)
+    expect(Service.last.said.at(-1)).toEqual({ type: 'sleep', capture: 'failed' })
+    notice.state({ hears: true, sees: false })
+    await pass(2 * TICK_MS)
+    expect(Service.last.said.at(-1)).toEqual({ type: 'sleep' })
   })
 
   it('opens nothing where the browser could ask, and says when it will', async () => {
