@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import type { LightMode } from '../types'
 import { NAP_OPTIONS } from '../types'
 import type { ModeIconName } from '../utils/modes'
@@ -8,6 +9,7 @@ import { useSoundLevels } from '../composables/useSoundLevels'
 import ModeIcon from './ModeIcon.vue'
 import SoundIcon from './SoundIcon.vue'
 import CaptureNotice from './CaptureNotice.vue'
+import { useStartPage } from '../composables/useStartPage'
 import type { CaptureCheck } from '../utils/nurseryStatus'
 import { parentIdleMs } from '../utils/parentLayer'
 
@@ -49,6 +51,8 @@ const props = defineProps<{
   captureCheck?: CaptureCheck | null
   /** What to do when the browser refuses without asking again. */
   captureHelp?: string | null
+  /** The baby monitor on this device; without a title it isn't set up. Null where it has none to speak of. */
+  monitor?: { name: string | null; title: string | null } | null
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -57,6 +61,7 @@ const emit = defineEmits<{
   'start-nap': [minutes: number]
   'toggle-sound': []
   'open-settings': []
+  'set-up': []
   'allow-capture': []
   'check-capture': []
   'open-help': []
@@ -68,6 +73,10 @@ const emit = defineEmits<{
 
 // The volume row's glyph moves with the sound that's playing.
 const soundLevels = useSoundLevels(computed(() => props.isSoundPlaying && Boolean(props.soundIcon)))
+
+// Each browser, and the app, keeps its own setup.
+const inApp = Capacitor.isNativePlatform()
+const device = useStartPage().isPhoneHere() ? 'phone' : 'iPad'
 
 const sliderValue = (event: Event): number => Number((event.target as HTMLInputElement).value)
 
@@ -124,155 +133,170 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="parent-layer" @click.self="!pinned && emit('close')">
-    <div ref="panelRef" class="parent-center legible outline-none" role="region" aria-label="Parent controls" tabindex="-1">
-      <ModeIcon :name="icon" class="w-12 h-12 mx-auto mb-3 text-white/90" />
-      <div class="text-3xl font-semibold mb-1">{{ headline }}</div>
-      <div class="text-sm text-white/80 mb-6 min-h-[1.25rem]">{{ detail }}</div>
+  <div class="parent-layer">
+    <div class="parent-scroll" @click.self="!pinned && emit('close')">
+      <div ref="panelRef" class="parent-center legible outline-none" role="region" aria-label="Parent controls" tabindex="-1">
+        <ModeIcon :name="icon" class="w-12 h-12 mx-auto mb-3 text-white/90" />
+        <p v-if="monitor" class="eyebrow">Night light</p>
+        <div class="text-3xl font-semibold mb-1">{{ headline }}</div>
+        <div class="text-sm text-white/80 mb-6 min-h-[1.25rem]">{{ detail }}</div>
 
-      <div v-if="screenMaySleep" class="screen-warning mb-5" role="alert">
-        Keep RiseLight open, on screen and plugged in — this browser may let the screen sleep.
-      </div>
-
-      <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureCheck }" :role="captureCheck ? undefined : 'alert'" data-testid="allow-capture">
-        <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => { showingSteps = open }" />
-      </div>
-
-      <template v-if="!napSheetOpen">
-        <div class="flex flex-wrap justify-center gap-3">
-          <button class="control-button text-lg min-w-[150px]" @click="emit('toggle-light')">
-            {{ isLit ? 'Off for now' : 'Start now' }}
-          </button>
-          <button v-if="canNap" class="control-button text-lg min-w-[110px]" @click="openNapSheet">
-            Nap
-          </button>
+        <div v-if="screenMaySleep" class="screen-warning mb-5" role="alert">
+          Keep RiseLight open, on screen and plugged in — this browser may let the screen sleep.
         </div>
-      </template>
 
-      <div v-else class="nap-sheet" role="dialog" aria-label="Nap length">
-        <p class="text-sm text-white/80 mb-3">How long is the nap?</p>
-        <div class="timer-row justify-center mb-4">
-          <button
-            v-for="minutes in NAP_OPTIONS"
-            :key="minutes"
-            class="timer-chip"
-            :class="{ 'timer-chip--active': napMinutes === minutes }"
-            :aria-pressed="napMinutes === minutes"
-            @click="napMinutes = minutes"
-          >
-            {{ minutes < 60 ? `${minutes}m` : minutes % 60 === 0 ? `${minutes / 60}h` : `${Math.floor(minutes / 60)}h ${minutes % 60}m` }}
-          </button>
+        <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureCheck }" :role="captureCheck ? undefined : 'alert'" data-testid="allow-capture">
+          <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => { showingSteps = open }" />
         </div>
-        <div class="flex justify-center gap-3">
-          <button class="control-button" @click="confirmNap">Start nap</button>
-          <button class="control-button bg-transparent" @click="napSheetOpen = false">Cancel</button>
-        </div>
-      </div>
 
-      <!-- The two things a parent reaches for at 2 AM, without opening settings. -->
-      <div v-if="brightness !== null || isSoundPlaying" class="quick-adjust mt-6 mx-auto max-w-[16rem] space-y-3">
-        <label v-if="brightness !== null" class="quick-row">
-          <ModeIcon name="sun" class="w-4 h-4 shrink-0 text-white/60" />
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            class="slider flex-1"
-            :value="brightness"
-            aria-label="Brightness for this part of the routine"
-            @input="emit('update-brightness', sliderValue($event))"
-          >
-        </label>
-        <label v-if="isSoundPlaying" class="quick-row">
-          <SoundIcon v-if="soundIcon" :name="soundIcon" :levels="soundLevels" class="w-5 h-5 shrink-0 text-white/70" data-test="playing-sound-icon" />
-          <svg v-else class="w-4 h-4 shrink-0 text-white/60" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M11 5L6 9H2v6h4l5 4V5z" />
-            <path d="M15.5 8.5a5 5 0 010 7" />
-          </svg>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            class="slider flex-1"
-            :value="volume"
-            aria-label="Sound volume"
-            @input="emit('update-volume', sliderValue($event))"
-          >
-        </label>
-      </div>
-
-      <div v-if="plan.length" class="plan mt-8 mx-auto max-w-[16rem] text-left">
-        <p class="text-xs uppercase tracking-wide text-white/70 mb-3 text-center">Tonight’s plan</p>
-        <ul class="space-y-2.5">
-          <li v-for="phase in plan" :key="phase.key" class="flex items-center gap-3">
-            <span
-              class="shrink-0 w-7 h-7 rounded-full flex items-center justify-center"
-              :style="{ backgroundColor: phase.color }"
-            >
-              <ModeIcon :name="phase.icon" class="w-4 h-4 text-black/70" />
-            </span>
-            <span class="flex-1 text-sm text-white/85">{{ phase.label }}</span>
-            <span class="text-sm text-white/80 tabular-nums">{{ phase.time }}</span>
-          </li>
-        </ul>
-      </div>
-
-      <p v-if="monitorViewerCount" class="mt-5 text-xs text-green-200" role="status">
-        ● {{ monitorViewerCount }} {{ monitorViewerCount === 1 ? 'viewer' : 'viewers' }} watching
-      </p>
-
-      <div v-if="lockResetNotice" class="lock-reset-notice mt-6" data-testid="lock-reset-notice" role="status">
-        <p>The child lock was turned off in this update. To lock the screen again, hold the top-right corner for 2 seconds, or switch Child lock on in Settings.</p>
-        <button type="button" class="settings-button px-4 text-sm text-white mt-2" @click="emit('dismiss-lock-notice')">Got it</button>
-      </div>
-
-      <p v-if="pinned" class="first-run-hint mt-8" role="status">
-        <template v-if="childLock">Hold the top-right corner for 2 seconds to open these controls later.</template>
-        <template v-else>Tap anywhere to open these controls later. Hold the top-right corner for 2 seconds to lock the screen.</template>
-      </p>
-    </div>
-
-    <div class="corner corner--bottom-left">
-      <button class="settings-button" aria-label="Open settings" @click="emit('open-settings')">
-        <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-      </button>
-      <button class="settings-button" aria-label="How RiseLight works" @click="emit('open-help')">
-        <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9" />
-          <path d="M9.5 9.2a2.5 2.5 0 015 .1c0 1.6-1.7 2-2.4 2.7-.3.3-.6.7-.6 1.5" />
-          <path d="M12 17h.01" />
-        </svg>
-      </button>
-    </div>
-
-    <div class="corner corner--bottom-right">
-      <button
-        v-if="hasSound"
-        class="settings-button"
-        :aria-label="isSoundPlaying ? 'Stop sound' : 'Play sound'"
-        :aria-pressed="isSoundPlaying"
-        @click="emit('toggle-sound')"
-      >
-        <svg class="w-6 h-6" :class="isSoundPlaying ? 'text-white' : 'text-white/70'" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M11 5L6 9H2v6h4l5 4V5z" />
-          <template v-if="isSoundPlaying">
-            <path d="M15.5 8.5a5 5 0 010 7" />
-            <path d="M18.5 5.5a9 9 0 010 13" />
-          </template>
+        <section v-if="monitor" class="monitor-line mb-6" aria-label="Baby monitor" data-testid="monitor-line">
+          <p class="eyebrow">Baby monitor</p>
+          <p v-if="monitor.title" class="font-medium break-words">{{ monitor.name ? `${monitor.name}: ` : '' }}{{ monitor.title }}</p>
           <template v-else>
-            <path d="M22 9l-6 6" />
-            <path d="M16 9l6 6" />
+            <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
+            <p class="mt-1 text-sm text-white/80">Nobody can watch through it. {{ inApp ? `Used a browser on this ${device} before? The app` : `Used another browser on this ${device} before? Each one` }} needs its own setup. Your rooms and phones stay.</p>
+            <button class="monitor-line__button" @click="emit('set-up')">Set up baby monitor</button>
           </template>
-        </svg>
-      </button>
-      <button class="settings-button px-4 text-sm text-white" @click="emit('close')">
-        {{ pinned ? 'Got it' : 'Done' }}
-      </button>
+        </section>
+
+        <template v-if="!napSheetOpen">
+          <div class="flex flex-wrap justify-center gap-3">
+            <button class="control-button text-lg min-w-[150px]" @click="emit('toggle-light')">
+              {{ isLit ? 'Off for now' : 'Start now' }}
+            </button>
+            <button v-if="canNap" class="control-button text-lg min-w-[110px]" @click="openNapSheet">
+              Nap
+            </button>
+          </div>
+        </template>
+
+        <div v-else class="nap-sheet" role="dialog" aria-label="Nap length">
+          <p class="text-sm text-white/80 mb-3">How long is the nap?</p>
+          <div class="timer-row justify-center mb-4">
+            <button
+              v-for="minutes in NAP_OPTIONS"
+              :key="minutes"
+              class="timer-chip"
+              :class="{ 'timer-chip--active': napMinutes === minutes }"
+              :aria-pressed="napMinutes === minutes"
+              @click="napMinutes = minutes"
+            >
+              {{ minutes < 60 ? `${minutes}m` : minutes % 60 === 0 ? `${minutes / 60}h` : `${Math.floor(minutes / 60)}h ${minutes % 60}m` }}
+            </button>
+          </div>
+          <div class="flex justify-center gap-3">
+            <button class="control-button" @click="confirmNap">Start nap</button>
+            <button class="control-button bg-transparent" @click="napSheetOpen = false">Cancel</button>
+          </div>
+        </div>
+
+        <!-- The two things a parent reaches for at 2 AM, without opening settings. -->
+        <div v-if="brightness !== null || isSoundPlaying" class="quick-adjust mt-6 mx-auto max-w-[16rem] space-y-3">
+          <label v-if="brightness !== null" class="quick-row">
+            <ModeIcon name="sun" class="w-4 h-4 shrink-0 text-white/60" />
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              class="slider flex-1"
+              :value="brightness"
+              aria-label="Brightness for this part of the routine"
+              @input="emit('update-brightness', sliderValue($event))"
+            >
+          </label>
+          <label v-if="isSoundPlaying" class="quick-row">
+            <SoundIcon v-if="soundIcon" :name="soundIcon" :levels="soundLevels" class="w-5 h-5 shrink-0 text-white/70" data-test="playing-sound-icon" />
+            <svg v-else class="w-4 h-4 shrink-0 text-white/60" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path d="M15.5 8.5a5 5 0 010 7" />
+            </svg>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              class="slider flex-1"
+              :value="volume"
+              aria-label="Sound volume"
+              @input="emit('update-volume', sliderValue($event))"
+            >
+          </label>
+        </div>
+
+        <div v-if="plan.length" class="plan mt-8 mx-auto max-w-[16rem] text-left">
+          <p class="text-xs uppercase tracking-wide text-white/70 mb-3 text-center">Tonight’s plan</p>
+          <ul class="space-y-2.5">
+            <li v-for="phase in plan" :key="phase.key" class="flex items-center gap-3">
+              <span
+                class="shrink-0 w-7 h-7 rounded-full flex items-center justify-center"
+                :style="{ backgroundColor: phase.color }"
+              >
+                <ModeIcon :name="phase.icon" class="w-4 h-4 text-black/70" />
+              </span>
+              <span class="flex-1 text-sm text-white/85">{{ phase.label }}</span>
+              <span class="text-sm text-white/80 tabular-nums">{{ phase.time }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <p v-if="monitorViewerCount" class="mt-5 text-xs text-green-200" role="status">
+          ● {{ monitorViewerCount }} {{ monitorViewerCount === 1 ? 'viewer' : 'viewers' }} watching
+        </p>
+
+        <div v-if="lockResetNotice" class="lock-reset-notice mt-6" data-testid="lock-reset-notice" role="status">
+          <p>The child lock was turned off in this update. To lock the screen again, hold the top-right corner for 2 seconds, or switch Child lock on in Settings.</p>
+          <button type="button" class="settings-button px-4 text-sm text-white mt-2" @click="emit('dismiss-lock-notice')">Got it</button>
+        </div>
+
+        <p v-if="pinned" class="first-run-hint mt-8" role="status">
+          <template v-if="childLock">Hold the top-right corner for 2 seconds to open these controls later.</template>
+          <template v-else>Tap anywhere to open these controls later. Hold the top-right corner for 2 seconds to lock the screen.</template>
+        </p>
+      </div>
+    </div>
+
+    <div class="corners" @click.self="!pinned && emit('close')">
+      <div class="corner">
+        <button class="settings-button" aria-label="Open settings" @click="emit('open-settings')">
+          <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+        </button>
+        <button class="settings-button" aria-label="How RiseLight works" @click="emit('open-help')">
+          <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9.5 9.2a2.5 2.5 0 015 .1c0 1.6-1.7 2-2.4 2.7-.3.3-.6.7-.6 1.5" />
+            <path d="M12 17h.01" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="corner">
+        <button
+          v-if="hasSound"
+          class="settings-button"
+          :aria-label="isSoundPlaying ? 'Stop sound' : 'Play sound'"
+          :aria-pressed="isSoundPlaying"
+          @click="emit('toggle-sound')"
+        >
+          <svg class="w-6 h-6" :class="isSoundPlaying ? 'text-white' : 'text-white/70'" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 5L6 9H2v6h4l5 4V5z" />
+            <template v-if="isSoundPlaying">
+              <path d="M15.5 8.5a5 5 0 010 7" />
+              <path d="M18.5 5.5a9 9 0 010 13" />
+            </template>
+            <template v-else>
+              <path d="M22 9l-6 6" />
+              <path d="M16 9l6 6" />
+            </template>
+          </svg>
+        </button>
+        <button class="settings-button px-4 text-sm text-white" @click="emit('close')">
+          {{ pinned ? 'Got it' : 'Done' }}
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -283,12 +307,19 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 20;
   display: flex;
+  flex-direction: column;
+  background: rgba(0, 0, 0, 0.55);
+  animation: parent-in 0.25s ease-out;
+}
+
+.parent-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
   justify-content: center;
   overflow-y: auto;
-  background: rgba(0, 0, 0, 0.55);
   padding: max(1.5rem, env(safe-area-inset-top, 0px)) max(1.5rem, env(safe-area-inset-right, 0px))
-    max(5rem, env(safe-area-inset-bottom, 0px)) max(1.5rem, env(safe-area-inset-left, 0px));
-  animation: parent-in 0.25s ease-out;
+    0 max(1.5rem, env(safe-area-inset-left, 0px));
 }
 
 .parent-center {
@@ -297,6 +328,10 @@ onBeforeUnmount(() => {
   /* In the middle, but never above the top, where nothing could scroll to it. */
   margin-block: auto;
 }
+
+.eyebrow { @apply text-xs uppercase tracking-wide text-white/70 mb-1; }
+.monitor-line { @apply rounded-xl bg-black/40 px-4 py-3; }
+.monitor-line__button { @apply w-full rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors mt-3; min-height: 48px; }
 
 .legible {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.5);
@@ -359,19 +394,17 @@ onBeforeUnmount(() => {
   padding: 0.5rem 0.75rem;
 }
 
+/* Below the part that scrolls, never over it. */
+.corners {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  padding: 1rem max(1rem, env(safe-area-inset-right, 1rem)) max(1rem, env(safe-area-inset-bottom, 1rem)) max(1rem, env(safe-area-inset-left, 1rem));
+}
+
 .corner {
-  position: absolute;
   display: flex;
   gap: 0.75rem;
-  bottom: max(1rem, env(safe-area-inset-bottom, 1rem));
-}
-
-.corner--bottom-left {
-  left: max(1rem, env(safe-area-inset-left, 1rem));
-}
-
-.corner--bottom-right {
-  right: max(1rem, env(safe-area-inset-right, 1rem));
 }
 
 @keyframes parent-in {

@@ -320,7 +320,27 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     const redeem = (displayName: string) => call(claims, '/nursery-claims/redeem', owner, { claim, displayName })
     expect((await redeem('maya')).status).toBe(409)
     expect((await redeem('Leo')).status).toBe(202)
-    expect((await redeem('Leo')).status).toBe(410)
+    expect((await redeem('maya')).status).toBe(409)
+  })
+
+  it('hands the phone that used a code its own request again, and nobody anything else', async () => {
+    const { camera, owner } = await newFamily()
+    const admin = await addPhone(camera, 'admin')
+    const [ipad, other] = [await newNursery(), await newNursery()]
+    // An older one, from another iPad, for the same room.
+    await ask(other, owner, { replaceNurseryId: camera.monitorId })
+    const claim = await makeCode(ipad)
+    const redeem = (phone: Device, as: Body) => call(claims, '/nursery-claims/redeem', phone, { claim, ...as })
+    await pool.query("update pairing_invites set expires_at = now() where invite_hash = $1", [credentialHash(claim)])
+    expect((await redeem(owner, { replaceNurseryId: camera.monitorId })).status).toBe(410)
+    await pool.query("update pairing_invites set expires_at = now() + interval '1 minute' where invite_hash = $1", [credentialHash(claim)])
+
+    const first = await redeem(owner, { displayName: 'Leo' })
+    const again = await redeem(owner, { replaceNurseryId: camera.monitorId })
+    expect(again).toEqual({ status: 202, body: { ...first.body, nurseryName: 'Leo', replaces: false } })
+    expect((await redeem(admin, { displayName: 'Leo' })).status).toBe(410)
+    await decide(owner, first.body.requestId, 'reject')
+    expect((await redeem(owner, { displayName: 'Leo' })).status).toBe(410)
   })
 
   it('refuses to replace another family\'s nursery', async () => {
