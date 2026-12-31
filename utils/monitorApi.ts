@@ -1,6 +1,9 @@
 import { directIsOff } from './direct/grant'
 import { createPatience, inLimit, TOKEN_LIMIT_MS } from './inLimit'
 import type {
+  AccountConnected,
+  AccountState,
+  ConnectedWithLess,
   CreatedFamilyInvite,
   CreateFamilyInvite,
   DeviceCredential,
@@ -19,7 +22,10 @@ import type {
   NurseryList,
   PairingInvite,
   PairingRequest,
-  RemovedNursery
+  RemovedNursery,
+  SignedIn,
+  SignInProvider,
+  SignInStart
 } from '../types/monitor'
 import { Capacitor } from '@capacitor/core'
 
@@ -27,9 +33,11 @@ export class MonitorApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public reason?: InviteProblem | 'use_link' | 'nursery_removed',
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected',
     /** With 'nursery_removed': the name it had. */
-    public nurseryName?: string
+    public nurseryName?: string,
+    /** With 'connected_with_less': who has the account. */
+    public entry?: ConnectedWithLess
   ) {
     super(message)
   }
@@ -70,8 +78,8 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string }
-  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason, payload.nurseryName)
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string; entry?: ConnectedWithLess }
+  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason, payload.nurseryName, payload.entry)
   return payload as T
 }
 
@@ -185,6 +193,34 @@ export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Pr
   { method: 'DELETE' },
   credential
 )
+
+/** The ways to sign in that are set up. */
+export const getSignInProviders = async (): Promise<SignInProvider[]> =>
+  (await request<{ providers: SignInProvider[] }>('/account-sign-in')).providers
+
+/** With a credential: to connect an account to this device's person. */
+export const startSignIn = (
+  provider: SignInProvider, deviceSecret: string, credential: DeviceCredential | null, notListed = false
+): Promise<SignInStart> =>
+  request('/account-sign-in', { method: 'POST', body: JSON.stringify({ provider, deviceSecret, notListed }) }, credential)
+
+export interface ProvenSignIn { deviceSecret: string; completion: string }
+export const finishSignIn = ({ deviceSecret, completion }: ProvenSignIn, deviceName: string, householdId?: string): Promise<SignedIn> =>
+  request('/account-sign-in/finish', { method: 'POST', body: JSON.stringify({ deviceSecret, completion, deviceName, householdId }) })
+export const connectAccount = ({ deviceSecret, completion }: ProvenSignIn, credential: DeviceCredential, confirmMemberId?: string): Promise<AccountConnected> =>
+  request('/account-sign-in/finish', { method: 'POST', body: JSON.stringify({ deviceSecret, completion, confirmMemberId }) }, credential)
+
+export const getAccount = (credential: DeviceCredential): Promise<AccountState> => request('/account', {}, credential)
+const accountAction = <T>(body: Record<string, unknown>, credential: DeviceCredential, signal?: AbortSignal): Promise<T> =>
+  request('/account', { method: 'POST', body: JSON.stringify(body), signal }, credential)
+/** One's own, or that of somebody one manages. `accountDeleted`: false if another family still uses it; null about somebody else's. */
+export const disconnectAccount = (credential: DeviceCredential, memberId?: string): Promise<{ accountDeleted: boolean | null }> =>
+  accountAction({ action: 'disconnect', memberId }, credential)
+export const undoConnection = (connectionId: number, credential: DeviceCredential): Promise<{ disconnected: boolean }> =>
+  accountAction({ action: 'undo', connectionId }, credential)
+/** This device only. */
+export const signOutDevice = (credential: DeviceCredential, signal?: AbortSignal): Promise<unknown> =>
+  accountAction({ action: 'sign_out' }, credential, signal)
 
 export const getMediaToken = (
   credential: DeviceCredential,

@@ -140,6 +140,23 @@ everyone else reconnects within a few seconds and the revoked device cannot
 rejoin. If the room can't be closed at that moment, the app says so and
 `expire-sitters` closes it within 15 minutes.
 
+**Signing in** (optional) only ever links a device; watching never asks Google or
+Apple anything, and nobody is signed out when they can't be reached. An account
+gives access to nothing by itself: it is connected first on a phone that already
+shows the rooms (**•••**, **Account**), the one that can do the most before the
+others. After that, **Sign in with Google** on the "Link this phone" page links
+another browser as the same person. RiseLight stores the provider's ID for the
+account and never an email address. Nurseries and babysitters can't connect one,
+and in the iPhone app there are only codes for now.
+
+- A connection is told on that person's devices and to whoever manages them, and
+  can be undone there.
+- Removing a phone also disconnects the account, since a lost phone may still be
+  signed in to it. **Sign out this phone** affects that phone only.
+- **Disconnect and delete account** acts in the family it is tapped in. The
+  account is deleted once no family uses it.
+- Before the first use, apply the migrations. `/privacy/` says what is stored.
+
 On the nursery device, tap the light, then **Set up baby monitor** (also in
 Settings > Nurseries). It asks for the camera and microphone, then shows one
 code. A phone that already watches a room puts the device in one of its rooms.

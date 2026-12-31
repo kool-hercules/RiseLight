@@ -1,8 +1,16 @@
 import { query } from './db'
 import type { AuthContext } from './server'
-import type { NewConnection } from '../../../types/monitor'
+import type { NewConnection, SignInProvider } from '../../../types/monitor'
 
 const SHOWN_FOR_DAYS = 14
+
+/** How this device's person signs in, if they connected an account. Like the notices, never a reason to fail. */
+export const signsInWith = async ({ member }: AuthContext): Promise<SignInProvider | null> => {
+  if (!member) return null
+  const [row] = await query<{ provider: SignInProvider }>(
+    'select i.provider from members m join account_identities i on i.account_id = m.account_id where m.id = $1', [member.id]).catch(() => [])
+  return row?.provider ?? null
+}
 
 /**
  * Accounts connected lately that still are: to this person, or to someone they

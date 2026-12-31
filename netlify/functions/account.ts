@@ -5,6 +5,8 @@ import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
 import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, type AuthContext } from './_lib/server'
+import { can } from './_lib/permissions'
+import { providersFor } from './_lib/signIn'
 import { MEDIA_PURPOSES, mediaIdentity } from '../../utils/monitorIdentity'
 import type { AccountState, SignInProvider } from '../../types/monitor'
 
@@ -14,7 +16,7 @@ const RULES = {
   'not authorized': new HttpError(403, 'This device cannot do that')
 }
 
-const stateOf = async ({ device }: AuthContext): Promise<AccountState> => {
+const stateOf = async ({ device, actor }: AuthContext, providers: SignInProvider[]): Promise<AccountState> => {
   // Nothing about other families: having this phone is no proof of the account.
   const [[connected], devices] = await Promise.all([
     query<{ provider: SignInProvider; since: string }>(
@@ -30,6 +32,7 @@ const stateOf = async ({ device }: AuthContext): Promise<AccountState> => {
     )
   ])
   return {
+    providers: can(actor, 'invite.own_device') ? providers : [],
     connected: connected ?? null,
     devices: devices.map(({ id, display_name, last_seen_at }) => ({
       id, displayName: display_name, lastSeenAt: last_seen_at, current: id === device.id
@@ -91,7 +94,7 @@ const undoConnection = async ({ device }: AuthContext, eventId: number, context:
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST'])
   const auth = await authenticate(request)
-  if (request.method === 'GET') return json(await stateOf(auth))
+  if (request.method === 'GET') return json(await stateOf(auth, providersFor(request)))
 
   const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown }>(request)
   await enforceRateLimit(`account:${auth.device.id}`, 30)

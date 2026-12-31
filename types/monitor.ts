@@ -176,6 +176,8 @@ export interface NurseryList {
   canManage: boolean
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
+  /** This person's account, if they connected one. */
+  signsInWith?: SignInProvider
   /** Accounts connected lately, to this person or to someone they manage. Absent when there are none. */
   newConnections?: NewConnection[]
   nurseries: Nursery[]
@@ -230,6 +232,8 @@ export interface ConnectedWithLess extends FamilyEntry { canDisconnect: boolean 
 
 /** GET /account */
 export interface AccountState {
+  /** What this person may connect. */
+  providers: SignInProvider[]
   connected: { provider: SignInProvider; since: string } | null
   /** This person's own. */
   devices: { id: string; displayName: string; lastSeenAt: string | null; current: boolean }[]

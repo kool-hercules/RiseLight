@@ -1,0 +1,127 @@
+// @vitest-environment happy-dom
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const api = vi.hoisted(() => ({ getAccount: vi.fn(), disconnectAccount: vi.fn(), revokeFamilyDevice: vi.fn(), undoConnection: vi.fn() }))
+const begin = vi.hoisted(() => vi.fn())
+const list = vi.hoisted(() => ({ value: null as unknown }))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
+vi.mock('../composables/useAccountSignIn', () => ({ canSignInHere: () => true, useAccountSignIn: () => ({ begin }) }))
+vi.mock('../composables/useNurseries', () => ({ useNurseries: () => ({ list, refresh: vi.fn(async () => undefined) }) }))
+
+import AccountCard from '../components/family/AccountCard.vue'
+import NewConnectionNotice from '../components/family/NewConnectionNotice.vue'
+import { noteConnectedHere } from '../utils/newConnections'
+
+const credential = { deviceId: 'd1', secret: 's', role: 'owner' as const, monitorId: 'm', householdId: 'h', displayName: 'Phone' }
+const devices = [
+  { id: 'd1', displayName: 'Phone', lastSeenAt: null, current: true },
+  { id: 'd2', displayName: 'Old phone', lastSeenAt: null, current: false }
+]
+const connected = (provider: string) => ({ providers: ['google', 'apple'], connected: { provider, since: '2026-12-01T12:00:00Z' }, devices })
+const none = { providers: ['google'], connected: null, devices }
+const show = async (component: typeof AccountCard | typeof NewConnectionNotice) => {
+  const wrapper = mount(component as typeof AccountCard, { props: { credential }, global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+  await flushPromises()
+  const tap = async (label: string) => {
+    const button = wrapper.findAll('button').find(item => item.text() === label)
+    if (!button) throw new Error(`No button "${label}" in: ${wrapper.text()}`)
+    await button.trigger('click')
+    await flushPromises()
+  }
+  return { wrapper, tap }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
+  list.value = null
+})
+
+describe('the account of a linked phone', () => {
+  it('asks who somebody with more access is, and sends them to that phone', async () => {
+    api.getAccount.mockResolvedValue(none)
+    begin.mockResolvedValue([{ name: 'Alex', accessRole: 'owner', deviceNames: ['Alex’s iPhone'] }])
+    const { wrapper, tap } = await show(AccountCard)
+    await tap('Connect Google')
+    expect(wrapper.text()).toContain('Alex’s iPhone')
+    await tap('Yes, that’s me')
+    expect(wrapper.text()).toContain('Connect that phone first')
+    expect(begin).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes on once they say it is somebody else', async () => {
+    api.getAccount.mockResolvedValue(none)
+    begin.mockResolvedValueOnce([{ name: 'Alex', accessRole: 'owner' }]).mockResolvedValueOnce(null)
+    const { tap } = await show(AccountCard)
+    await tap('Connect Google')
+    await tap('No, that’s somebody else')
+    expect(begin).toHaveBeenLastCalledWith('google', true)
+  })
+
+  it('disconnects only after asking, and says where Apple still lists it', async () => {
+    api.getAccount.mockResolvedValueOnce(connected('apple')).mockResolvedValue(none)
+    api.disconnectAccount.mockResolvedValue({ accountDeleted: true })
+    const { wrapper, tap } = await show(AccountCard)
+    await tap('Disconnect and delete account')
+    expect(api.disconnectAccount).not.toHaveBeenCalled()
+    await tap('Disconnect and delete')
+    expect(wrapper.text()).toContain('Disconnected and deleted')
+    expect(wrapper.find('a[href="https://support.apple.com/102571"]').exists()).toBe(true)
+  })
+
+  it('says when another family keeps the account', async () => {
+    api.getAccount.mockResolvedValueOnce(connected('google')).mockResolvedValue(none)
+    api.disconnectAccount.mockResolvedValue({ accountDeleted: false })
+    const { wrapper, tap } = await show(AccountCard)
+    await tap('Disconnect and delete account')
+    await tap('Disconnect and delete')
+    expect(wrapper.text()).toContain('Another family still uses this account')
+    expect(wrapper.text()).not.toContain('Disconnected and deleted')
+  })
+
+  it('removes a lost phone of one’s own, never this one', async () => {
+    api.getAccount.mockResolvedValue(connected('google'))
+    const { wrapper, tap } = await show(AccountCard)
+    expect(wrapper.findAll('button').filter(button => button.text() === 'Remove')).toHaveLength(1)
+    await tap('Remove')
+    expect(wrapper.text()).toContain('disconnected too')
+    await tap('Yes, remove')
+    expect(api.revokeFamilyDevice).toHaveBeenCalledWith('d2', credential)
+  })
+})
+
+describe('an account was connected', () => {
+  const connection = { id: 7, provider: 'google', at: '2026-12-31T09:00:00Z', memberName: 'Alex', you: true, here: false }
+  it('is said until it is answered on this phone', async () => {
+    list.value = { newConnections: [connection] }
+    const { wrapper, tap } = await show(NewConnectionNotice)
+    expect(wrapper.text()).toContain('Google was connected to you')
+    await wrapper.find('button').trigger('click')
+    expect(wrapper.text()).toContain('It can link more phones')
+    await tap('That was me')
+    expect(wrapper.text()).toBe('')
+    expect((await show(NewConnectionNotice)).wrapper.text()).toBe('')
+  })
+
+  it('can be undone, and stays when that fails', async () => {
+    list.value = { newConnections: [{ ...connection, you: false }] }
+    const { wrapper, tap } = await show(NewConnectionNotice)
+    api.undoConnection.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined)
+    await wrapper.find('button').trigger('click')
+    await tap('Undo it')
+    expect(wrapper.find('[role="alert"]').text()).toContain('Couldn’t undo')
+    await tap('Undo it')
+    expect(api.undoConnection).toHaveBeenLastCalledWith(7, credential)
+    expect(wrapper.text()).toBe('')
+  })
+
+  it('waits for the next visit on the phone that just did it', async () => {
+    list.value = { newConnections: [{ ...connection, here: true }] }
+    noteConnectedHere()
+    expect((await show(NewConnectionNotice)).wrapper.text()).toBe('')
+    sessionStorage.clear()
+    expect((await show(NewConnectionNotice)).wrapper.text()).toContain('Google was connected')
+  })
+})

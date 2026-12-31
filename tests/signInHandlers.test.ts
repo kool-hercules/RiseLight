@@ -374,10 +374,10 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       const family = await newFamily()
       const owner = await addPerson(family, 'owner')
       const devices = [{ id: owner.deviceId, displayName: "owner's phone", lastSeenAt: expect.any(String), current: true }]
-      expect((await call(account, '/account', owner)).body).toEqual({ connected: null, devices })
+      expect((await call(account, '/account', owner)).body).toEqual({ providers: ['google', 'apple'], connected: null, devices })
       await connect(owner, 'state')
       const { body } = await call(account, '/account', owner)
-      expect(body).toEqual({ connected: { provider: 'google', since: expect.any(String) }, devices })
+      expect(body).toEqual({ connected: { provider: 'google', since: expect.any(String) }, providers: ['google', 'apple'], devices })
       expect((await call(account, '/account', owner, { action: 'disconnect' })).status).toBe(200)
       expect((await call(account, '/account', owner, { action: 'disconnect' })).body).toMatchObject({ reason: 'not_connected' })
       expect(await watches(owner)).toBe(true)

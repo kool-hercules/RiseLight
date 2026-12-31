@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import AccountCard from '../family/AccountCard.vue'
 
-// Help and reset today. Optional sign-in, leaving a family and deleting a
-// family land here with family access.
+// A parent's own account, help and reset. A nursery has no account.
 
 const emit = defineEmits<{ 'show-help': []; 'reset-settings': [] }>()
 
 // Confirmation gate so the destructive reset can't be triggered with one stray tap.
 const confirmingReset = ref(false)
+
+const { credential } = useMonitorCredential()
+const parent = computed(() => credential.value && credential.value.role !== 'monitor' ? credential.value : null)
 
 const confirmReset = () => {
   emit('reset-settings')
@@ -17,6 +21,10 @@ const confirmReset = () => {
 
 <template>
   <div class="settings-section">
+    <template v-if="parent">
+      <h3 class="settings-section__heading">Your account</h3>
+      <AccountCard :credential="parent" class="mb-8" />
+    </template>
     <h3 class="settings-section__heading">Help</h3>
     <button class="control-button w-full text-sm" @click="emit('show-help')">How it works</button>
 
