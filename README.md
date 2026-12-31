@@ -425,7 +425,8 @@ phone replaces the ended link, and the server is asked again just before that.
 
 A phone (not an iPad) that was set up as a nursery can become one to watch from:
 an invitation opened on it offers that, and so does Settings > Devices. It asks
-who still watches, names them, and changes only after a second, clear yes. With
+who can watch it, names them, and changes only after a second, clear yes. In a browser
+it first has to be closed in every other tab, which would go on sending. With
 the child lock on, the notice only says where the setting is. Without an answer
 from the server nothing changes. The invitation isn't spent and goes on
 afterwards. The server has no way for a nursery to remove its own room: phones

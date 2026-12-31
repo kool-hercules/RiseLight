@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useFamilyRooms } from '../../composables/useFamilyRooms'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useSettings } from '../../composables/useSettings'
@@ -18,6 +18,8 @@ const isNursery = computed(() => credential.value?.role === 'monitor')
 const isPhone = useStartPage().isPhoneHere()
 // Settings can't always be read at once. Until then, as if it were locked.
 const isLocked = computed(() => useSettings().settingsUnread.value || useSettings().settings.value.childLock)
+/** Being changed: no nursery any more, and nothing else to say yet. */
+const changing = ref(false)
 const rooms = useFamilyRooms()
 const router = useRouter()
 
@@ -35,12 +37,17 @@ const stay = (): void => {
   if (timer) clearTimeout(timer)
   timer = joinLinkNotice.value && isNursery.value ? setTimeout(dismiss, isPhone ? OFFERED_MS : SHOWN_MS) : null
 }
+const step = (now: boolean): void => {
+  changing.value = now
+  stay()
+}
 /** The invitation isn't wanted here. */
 const keep = (): void => {
   takeOfferedJoinInvite()
   dismiss()
 }
 watch(joinLinkNotice, shown => {
+  changing.value = false
   stay()
   if (shown && !isNursery.value) void rooms.load()
 }, { immediate: true })
@@ -53,14 +60,14 @@ const addNursery = (): void => {
 </script>
 
 <template>
-  <div v-if="joinLinkNotice && isNursery && isPhone" class="join-link-notice flex flex-col" :role="isLocked ? 'status' : undefined">
+  <div v-if="joinLinkNotice && isPhone && (isNursery || changing)" class="join-link-notice flex flex-col" :role="isLocked ? 'status' : undefined">
     <template v-if="isLocked">
       <p class="font-medium text-white">This phone is set up as a nursery camera</p>
       <p class="mt-1">The invitation hasn’t been used. To watch from this phone instead, hold the top-right corner for 2 seconds. Then open Settings, <b>Devices</b>.</p>
       <button class="join-link-notice__ok w-full mt-1" @click.stop="dismiss">OK</button>
     </template>
     <template v-else>
-      <NurseryToWatch closable @step="stay" @keep="keep">
+      <NurseryToWatch closable @step="step" @keep="keep">
         <p class="font-medium text-white">This phone is set up as a nursery camera</p>
         <p>The invitation hasn’t been used. Use this phone to watch instead?</p>
       </NurseryToWatch>

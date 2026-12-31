@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref } from 'vue'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
-import { useNurseryToWatch, type NurseryWatchers } from '../../composables/useNurseryToWatch'
+import { OtherTabError, useNurseryToWatch, type NurseryWatchers } from '../../composables/useNurseryToWatch'
 import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
 import { joinLinkNotice, offeredJoinInvite } from '../../utils/joinInvite'
 
@@ -11,7 +11,8 @@ import { joinLinkNotice, offeredJoinInvite } from '../../utils/joinInvite'
 
 /** `closable`: over the light, where it can be put away. */
 defineProps<{ closable?: boolean }>()
-const emit = defineEmits<{ keep: []; step: [] }>()
+/** `step`: true while the change is made. Keep this on screen then: it is no nursery any more before it is done. */
+const emit = defineEmits<{ keep: []; step: [changing: boolean] }>()
 const router = useRouter()
 const { name } = useNurseryIdentity()
 const { watchers, stopBeingNursery } = useNurseryToWatch()
@@ -25,18 +26,26 @@ onBeforeUnmount(() => { disposed = true })
 
 const show = async (next: typeof step.value): Promise<void> => {
   step.value = next
-  emit('step')
+  emit('step', next === 'stopping')
   await nextTick()
   title.value?.focus({ preventScroll: true })
 }
+
+const otherTab = (cause: OtherTabError): string => cause.known
+  ? 'RiseLight is open in another tab of this browser. Close it there first. Nothing has changed.'
+  : 'This browser can’t tell whether RiseLight is open in another tab, so nothing has changed. Update this phone, or use the app.'
 
 const ask = async (): Promise<void> => {
   if (step.value !== 'offer') return
   problem.value = null
   void show('checking')
-  found.value = await watchers()
+  let other: string | null = null
+  found.value = await watchers().catch(cause => {
+    if (cause instanceof OtherTabError) other = otherTab(cause)
+    return null
+  })
   if (disposed) return
-  if (!found.value) problem.value = 'Couldn’t reach RiseLight, so nothing has changed. Check your connection and try again.'
+  if (!found.value) problem.value = other ?? 'Couldn’t reach RiseLight, so nothing has changed. Check your connection and try again.'
   void show(found.value ? 'sure' : 'offer')
 }
 
@@ -47,7 +56,7 @@ const stop = async (): Promise<void> => {
     await stopBeingNursery(found.value.deviceId)
   } catch (cause) {
     if (disposed) return
-    problem.value = cause instanceof AlreadyInFamilyError
+    problem.value = cause instanceof OtherTabError ? otherTab(cause) : cause instanceof AlreadyInFamilyError
       ? 'This phone was set up again in another tab, so nothing has changed. Reload this page.'
       : 'Couldn’t remove the old setup, so nothing has changed. Try again.'
     void show('offer')
@@ -78,9 +87,9 @@ const keep = (): void => {
       <p ref="title" tabindex="-1" class="to-watch__title">Stop using this phone as a nursery?</p>
       <p>Nobody will see or hear {{ name ?? 'its room' }} through this phone any more. To use it there again, you’d have to set it up anew. The night light keeps its settings.</p>
       <p v-if="found?.phones.length" class="to-watch__warning">
-        Still watching it: {{ found.phones.join(', ') }}. The room stays in the list there, as off.
+        Can watch it: {{ found.phones.join(', ') }}. The room stays in the list there, as off.
       </p>
-      <p v-else>No other phone watches it.</p>
+      <p v-else>No other phone can watch it.</p>
       <button class="to-watch__main" :disabled="step === 'stopping'" @click.stop="keep">Keep it as a nursery</button>
       <button class="to-watch__stop" :disabled="step === 'stopping'" @click.stop="stop">{{ step === 'stopping' ? 'Changing…' : 'Stop, and watch from this phone' }}</button>
     </template>

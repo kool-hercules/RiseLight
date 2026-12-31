@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core'
+
 // Whether this device is a nursery: a sound there wakes the baby. Asked anew
 // each time, because another tab may have made it one after this page opened.
 
@@ -19,6 +21,24 @@ export const holdNursery = (): (() => void) => {
 
 const openInSomeTab = async (): Promise<boolean> =>
   (await navigator.locks?.query())?.held?.some(lock => lock.name === LOCK) ?? false
+
+/** Whether another tab has the nursery open: it would go on sending. Null if this browser can't tell. */
+export const isNurseryInOtherTab = async (): Promise<boolean | null> => {
+  // The app has no tabs.
+  if (Capacitor.isNativePlatform()) return false
+  try {
+    if (!navigator.locks) return null
+    // A lock of this page's own shows which of the holders is this page.
+    const own = `${LOCK}-${Date.now()}-${Math.random()}`
+    return await navigator.locks.request(own, async () => {
+      const held = (await navigator.locks.query()).held ?? []
+      const me = held.find(lock => lock.name === own)?.clientId
+      return held.some(lock => lock.name === LOCK && lock.clientId !== me)
+    })
+  } catch {
+    return null
+  }
+}
 
 /**
  * `isStoredAsNursery`: what this device is set up as, read from storage now.

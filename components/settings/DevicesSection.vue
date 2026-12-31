@@ -15,6 +15,8 @@ const emit = defineEmits<{ 'update-toggle': [key: 'childLock', enabled: boolean]
 const { credential } = useMonitorCredential()
 const { isPhoneHere } = useStartPage()
 const nursery = computed(() => credential.value?.role === 'monitor')
+/** Being changed: the rest shows once that is done. */
+const changing = ref(false)
 const linked = computed(() => credential.value !== null && !nursery.value)
 
 const storage = getBrowserStorage()
@@ -50,9 +52,9 @@ const checked = (event: Event): boolean => (event.target as HTMLInputElement).ch
     </label>
 
     <!-- An iPad set up as a nursery always stays on its light. -->
-    <template v-if="nursery && isPhoneHere()">
+    <template v-if="(nursery || changing) && isPhoneHere()">
       <h3 class="settings-section__heading mt-8">Watch from this device</h3>
-      <NurseryToWatch>
+      <NurseryToWatch @step="changing = $event">
         <p>This phone is set up as a nursery camera, so it always opens on this night light. Use it to watch instead?</p>
       </NurseryToWatch>
     </template>
