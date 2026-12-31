@@ -27,7 +27,7 @@ defineEmits<{ mute: [] }>()
 <style scoped>
 /* Where the buttons leave the name no room, they go on a line of their own. */
 .room-strip { @apply flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 px-3 py-1; container: room-strip / inline-size; }
-.room-strip__title { @apply min-w-0; flex: 1 1 6.5rem; }
+.room-strip__title { @apply min-w-0; flex: 1 1 7.5rem; }
 .room-strip__name { @apply truncate font-semibold leading-tight; }
 .room-strip__status { @apply text-xs leading-tight text-white/85; overflow-wrap: anywhere; }
 .room-strip__dot { @apply mr-1.5 inline-block h-2 w-2 rounded-full; }
