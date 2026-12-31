@@ -58,5 +58,5 @@ const { alertsNobody } = useLostSoundRing()
 /* More room between them on an iPad. On a phone, upright or on its side, that height is the pictures'. */
 @media (min-width: 600px) and (min-height: 600px) { .watch-notices { @apply gap-2 px-3 pt-2; padding-bottom: max(.5rem, env(safe-area-inset-bottom)); } }
 /* The smallest phones, and all but the largest on their side: larger letters grow only as far as every line stays in sight. */
-@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .watch-notices > p { @apply py-1; font-size: min(.75rem, 14px); line-height: 1.25; } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 380px) { .watch-notices > p { @apply py-1; font-size: min(.75rem, 14px); line-height: 1.25; } }
 </style>

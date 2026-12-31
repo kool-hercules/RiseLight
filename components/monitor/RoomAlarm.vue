@@ -75,5 +75,5 @@ whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flu
   .room-alarm__stop { @apply w-auto shrink-0; }
 }
 /* As in WatchNotices.vue. */
-@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .room-alarm { font-size: min(1rem, 16px); line-height: 1.25; } .room-alarm__title { font-size: min(1.125rem, 18px); } .room-alarm__stop { min-height: 44px; font-size: min(1rem, 16px); } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 380px) { .room-alarm { font-size: min(1rem, 16px); line-height: 1.25; } .room-alarm__title { font-size: min(1.125rem, 18px); } .room-alarm__stop { min-height: 44px; font-size: min(1rem, 16px); } }
 </style>

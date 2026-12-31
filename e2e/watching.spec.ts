@@ -11,7 +11,9 @@ const PHONES = [
   // What Safari leaves of an iPhone 390 points wide.
   { width: 390, height: 664 }, { width: 320, height: 568 },
   // On its side: Safari beside the notch, Chrome with its bars at one side and the foot, and a small one.
-  { width: 770, height: 340 }, { width: 670, height: 335 }, { width: 568, height: 320 }
+  { width: 770, height: 340 }, { width: 670, height: 335 }, { width: 568, height: 320 },
+  // And one as an app of its own, with nothing of the browser around it.
+  { width: 667, height: 375 }
 ]
 const GUEST = `${BLUE.slice(0, -1)}3`
 const LONG = ['Maximiliana-Alexandrina Montgomeryshire', 'Bartholomew Christopherson-Featherstone']
@@ -154,6 +156,24 @@ for (const viewport of PHONES) {
           for (const button of await stop.all()) await expect(button).toBeInViewport({ ratio: 1 })
           await seen(page, /^Start listening/, ...names.map(name => `No sound from ${name} since 10:07 PM`))
         })
+
+        // Only where it is tight, as it takes a while.
+        if (letters > 1) for (const ring of ['off', 'on'] as const) {
+          test(`keeps every warning in sight once all sound is lost and the screen may turn off, with the ring ${ring}`, async ({ page }) => {
+            // With the news about the ring the most lines there are.
+            await openWatching(page, { ...scene, ...(ring === 'on' ? { ring } : { news: true }), sleepy: true })
+            await page.getByTestId('room-name').first().click()
+            await page.clock.runFor(4_000)
+            await expect(live(page)).toHaveCount(both ? 2 : 1)
+            for (const id of both ? [BLUE, GREEN] : [BLUE]) await change(page, id, lose)
+            const names = LONG.slice(0, both ? 2 : 1)
+            for (const seconds of [35, 100]) {
+              await page.clock.runFor(seconds * 1_000)
+              await seen(page, ...names.map(name => `No sound from ${name} since 10:07 PM`), 'This screen may turn off, and the sound with it.',
+                ring === 'on' ? 'Rings after 2 min, only while this page is open' : 'Ring off. No alert while the phone is locked', /Sound was lost once|Sound was lost 2 times/, ...(ring === 'off' ? ['New: a lost sound no longer rings by itself'] : []))
+            }
+          })
+        }
 
         test('says that a room is muted, and never that a room that is off is live', async ({ page }) => {
           await openWatching(page, scene)

@@ -174,5 +174,5 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
 .lost-ring__losses li { @apply py-0.5; }
 @media (orientation: landscape) and (max-height: 500px) { .lost-ring__line, .lost-ring__nothing { flex-basis: 8rem; } }
 /* As in WatchNotices.vue. */
-@media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .lost-ring__line, .lost-ring__nothing { font-size: min(.75rem, 14px); line-height: 1.25; } .lost-ring__line, .lost-ring__nothing button { min-height: 44px; } }
+@media (max-width: 340px), (orientation: landscape) and (max-height: 380px) { .lost-ring__line, .lost-ring__nothing { font-size: min(.75rem, 14px); line-height: 1.25; } .lost-ring__line, .lost-ring__nothing button { min-height: 44px; } }
 </style>
