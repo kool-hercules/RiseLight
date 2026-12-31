@@ -229,3 +229,22 @@ describe('ParentControls lock-reset notice', () => {
     expect(wrapper.emitted('close')).toBeUndefined()
   })
 })
+
+describe('alerts from this room', () => {
+  const monitor = (alerts: 'on' | 'off' | null, alertsForgotten = false) => ({ name: 'Blue room', title: 'Ready', alerts, alertsForgotten })
+
+  it('are not mentioned while no phone wants any', () => {
+    expect(mountControls({ monitor: monitor(null) } as never).find('[data-testid="alerts-here"]').exists()).toBe(false)
+  })
+
+  it.each([['on', 'Turn off alerts', false], ['off', 'Turn on alerts', true]] as const)('have one button while they are %s', async (alerts, label, turnsOn) => {
+    const wrapper = mountControls({ monitor: monitor(alerts) } as never)
+    await buttonByText(wrapper, label)!.trigger('click')
+    expect(wrapper.emitted('turn-alerts')).toEqual([[turnsOn]])
+    expect(wrapper.text()).not.toContain('can’t remember')
+  })
+
+  it('say where they may come back by themselves', () => {
+    expect(mountControls({ monitor: monitor('off', true) } as never).text()).toContain('can’t remember that. After a reload they may be on again.')
+  })
+})

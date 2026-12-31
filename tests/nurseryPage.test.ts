@@ -14,9 +14,11 @@ const viewerCount = ref(0)
 const noticesHere = ref<NoticesHere>(works)
 const no = ref(false)
 const failed = ref(false)
+const noticeSwitch = ref<'on' | 'off' | null>(null)
+const turnNotices = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
   state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct: no, directSound: no, capture: ref('ready'),
-  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
@@ -26,6 +28,7 @@ vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({
 vi.mock('../composables/useNurserySetUp', () => ({ useNurserySetUp: () => ({ isOpen: computed(() => false), open: async () => undefined }) }))
 
 import NightLight from '../components/NightLight.vue'
+import ParentControls from '../components/ParentControls.vue'
 import Page from '../pages/index.vue'
 
 let page: VueWrapper
@@ -36,7 +39,7 @@ const plate = async (): Promise<string> => {
 
 beforeEach(() => {
   localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false } }))
-  page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
+  page = mount(Page, { global: { components: { NightLight, ParentControls }, stubs: { SettingsPanel: true, HelpPopover: true } } })
 })
 afterEach(() => {
   page.unmount()
@@ -60,4 +63,21 @@ it('the sign in the room knows whether somebody is watching, whether our server 
   const silent = await plate()
   expect(silent).toMatch(/Can’t hear the room.*No sound alerts right now\./s)
   expect(silent).not.toContain('Ready')
+})
+
+it('the controls turn alerts off and on here, and say nothing of them while no phone wants any', async () => {
+  noticesHere.value = works
+  await page.getComponent(NightLight).vm.$emit('reveal')
+  await flushPromises()
+  const alerts = () => page.find('[data-testid="alerts-here"]')
+  expect(page.find('[data-testid="monitor-line"]').text()).toContain('Ready')
+  expect(alerts().exists()).toBe(false)
+  noticeSwitch.value = 'on'
+  await flushPromises()
+  await alerts().get('button').trigger('click')
+  noticeSwitch.value = 'off'
+  noticesHere.value = { ...works, choice: 'off', offHere: true, microphone: false }
+  expect(await plate()).toMatch(/Camera and microphone are off\..*Alerts are turned off here\./s)
+  await alerts().get('button').trigger('click')
+  expect(turnNotices.mock.calls).toEqual([[false], [true]])
 })

@@ -1232,6 +1232,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     allowCapture,
     /** What phones want to be told of here, and what is on for it. */
     noticesHere: notices.here,
+    /** The button that turns that off here, for every phone, and on again. */
+    noticeSwitch: notices.switchHere,
+    noticeSwitchForgotten: notices.offForgotten,
+    turnNotices: notices.turnHere,
     /** This iPad's own sound started, stopped or changed. */
     ownSoundChanged: notices.relearn,
     connect,

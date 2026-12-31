@@ -86,6 +86,7 @@ vi.mock('../utils/roomNotice/roomNotice', () => ({
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))
 
 import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { OFF_HERE_STORAGE_KEY } from '../composables/useRoomNotices'
 import { ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
@@ -671,6 +672,99 @@ describe('an iPad that phones want to be told by', () => {
     expect(running()).toEqual([])
     await pass(60_000)
     expect(running()).toEqual([])
+  })
+
+  describe('turned off on the iPad', () => {
+    const on = async () => {
+      chosen('sound and movement')
+      const pad = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+      expect(pad.publisher.noticeSwitch.value).toBe('on')
+      return pad
+    }
+
+    it('has nothing on at once, also without internet, and says so', async () => {
+      const { publisher } = await on()
+      api.getMediaToken.mockRejectedValue(new Error('offline'))
+      room().state = 'disconnected'
+      room().emit('disconnected', 2)
+      await pass(5_000)
+      publisher.turnNotices(false)
+      expect([...Device.on]).toEqual([])
+      expect(notice.stopped).toBe(1)
+      expect(sign(publisher)).toBe('Alerts are turned off here.')
+      expect(publisher.noticeSwitch.value).toBe('off')
+      await pass(10 * 60_000)
+      expect(running()).toEqual([])
+    })
+
+    it('stays off through whatever phones choose, and leaves LiveKit as without alerts', async () => {
+      const { publisher, light } = await on()
+      publisher.turnNotices(false)
+      for (const choice of ['sound', undefined, 'sound and movement']) {
+        chosen(choice)
+        void publisher.connect()
+        await pass(1_000)
+        expect(running()).toEqual([])
+        expect(publisher.noticeSwitch.value).toBe('off')
+        expect(sign(publisher)).toBe(choice ? 'Alerts are turned off here.' : null)
+      }
+      await pass(UNSEEN_MS + 2 * TICK_MS)
+      expect(publisher.state.value).toBe('asleep')
+      expect(light()).toBe('Ready')
+    })
+
+    it('stays off after a reload, and is on again once somebody turns it on there', async () => {
+      const first = await on()
+      first.publisher.turnNotices(false)
+      first.settings.value.monitorEnabled = false
+      await pass(1_000)
+      microphone.mockClear()
+      const { publisher } = await nursery()
+      await pass(10_000)
+      expect(microphone).not.toHaveBeenCalled()
+      expect(publisher.noticeSwitch.value).toBe('off')
+      publisher.turnNotices(true)
+      await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+      expect(localStorage.getItem(OFF_HERE_STORAGE_KEY)).toBeNull()
+    })
+
+    it('goes off in another tab too', async () => {
+      const { publisher } = await on()
+      localStorage.setItem(OFF_HERE_STORAGE_KEY, '1')
+      window.dispatchEvent(new StorageEvent('storage', { key: OFF_HERE_STORAGE_KEY }))
+      expect(running()).toEqual([])
+      expect(publisher.noticeSwitch.value).toBe('off')
+    })
+
+    it('is off all the same where it can’t be stored, and says that a reload ends it', async () => {
+      const { publisher } = await on()
+      vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full') }, removeItem: () => undefined })
+      publisher.turnNotices(false)
+      expect(running()).toEqual([])
+      expect(publisher.noticeSwitchForgotten.value).toBe(true)
+    })
+
+    it('leaves a phone that watches its picture and sound', async () => {
+      const { publisher, light } = await on()
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      await pass(5_000)
+      expect(light()).toBe('Streaming')
+      publisher.turnNotices(false)
+      await pass(5_000)
+      expect(light()).toBe('Streaming')
+      expect(running()).toEqual(['audio', 'video'])
+      room().remoteParticipants.clear()
+      room().emit('leave', {}, 1)
+      await pass(5_000)
+      expect(running()).toEqual([])
+    })
+
+    it('has nothing to turn off while no phone chose it', async () => {
+      const { publisher } = await nursery()
+      expect(publisher.noticeSwitch.value).toBeNull()
+    })
   })
 
   it('goes on without internet', async () => {

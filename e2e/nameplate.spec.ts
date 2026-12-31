@@ -25,6 +25,7 @@ const STATUSES = ([
   { failed: true, viewerCount: 1, ...sign({ hears: false, sees: false }) }, { failed: true, cameraOnly: true, viewerCount: 1, ...sign({ sees: false }, true, true) },
   { capture: 'blocked', cameraRefused: true, viewerCount: 1, ...sign({ sees: false, camera: false }, true, true) },
   { failed: true, notice: noticeSign(both, false, false, true) },
+  ...[{}, { failed: true }, { connection: 'offline' }].map(change => ({ ...change, noticeOff: true, ...sign({ choice: 'off', offHere: true }) })),
   {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null },
   { capture: 'unsure', check: { state: 'checking', who: 'Safari', wouldAsk: [], left: 11 * 60_000 } },
   { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null } },
