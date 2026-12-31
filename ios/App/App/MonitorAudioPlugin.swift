@@ -24,6 +24,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "allowNotifications", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setLightSound", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCapturePermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelScheduled", returnType: CAPPluginReturnPromise)
     ]
@@ -71,6 +72,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let nurseryName = call.getString("nurseryName")
         let muted = call.getBool("muted")
         let account = MonitorAccount(apiBase: apiBase, deviceId: deviceId, secret: secret)
+        if call.getBool("readmitted") == true { onMain { [self] in sharedController().readmit(deviceId) } }
         guard call.getBool("alongside") == true else {
             onMain { [self] in
                 let controller = sharedController()
@@ -230,7 +232,24 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         onMain { [self] in
             sharedController().setCapturing(mode == .nursery)
             // The parent's playback session wins while it is listening.
-            if controller?.isActive != true { AudioSessionMode.apply(mode) }
+            if controller?.isActive != true {
+                // Only a microphone needs the session now. A light sound takes it when it plays.
+                if mode == .nursery { AudioSessionMode.apply(mode) } else { AudioSessionMode.prepare(mode) }
+                // After a nursery: other apps get it back once the microphone is off.
+                sharedController().giveSessionBack()
+            }
+            call.resolve()
+        }
+    }
+
+    /// A light sound or the chime plays from the page, which only the page knows.
+    @objc func setLightSound(_ call: CAPPluginCall) {
+        guard let playing = call.getBool("playing") else {
+            call.reject("playing is required")
+            return
+        }
+        onMain { [self] in
+            sharedController().setLightSound(playing)
             call.resolve()
         }
     }

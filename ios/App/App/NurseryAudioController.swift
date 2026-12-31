@@ -170,7 +170,7 @@ final class NurseryAudioController: NSObject {
         let previous = status
         guard !refusedDeviceIds.contains(account.deviceId) else {
             teardown()
-            setIdle(RoomStatus(muted: previous.muted, accessRemoved: true, notificationsAllowed: previous.notificationsAllowed))
+            setIdle(RoomStatus(muted: previous.muted, refusedDeviceId: account.deviceId, notificationsAllowed: previous.notificationsAllowed))
             return idle
         }
         teardown(restoreSession: false)
@@ -202,7 +202,7 @@ final class NurseryAudioController: NSObject {
     func startAlongside(_ account: MonitorAccount, nurseryId: String, nurseryName: String?, muted: Bool) -> RoomStatus {
         let allowed = rooms.first?.status.notificationsAllowed ?? idle.notificationsAllowed
         guard !refusedDeviceIds.contains(account.deviceId) else {
-            return RoomStatus(muted: muted, accessRemoved: true, notificationsAllowed: allowed, nurseryId: nurseryId, nurseryName: nurseryName, sound: .init())
+            return RoomStatus(muted: muted, refusedDeviceId: account.deviceId, notificationsAllowed: allowed, nurseryId: nurseryId, nurseryName: nurseryName, sound: .init())
         }
         if account != self.account || rooms.contains(where: { !$0.isAlongside }) {
             teardown(restoreSession: false)
@@ -280,11 +280,14 @@ final class NurseryAudioController: NSObject {
         rooms.first { $0.isAlongside && $0.nurseryId == nurseryId }
     }
 
-    /// Everything.
+    /// The server has let this device in again since it was refused.
+    func readmit(_ deviceId: String) { refusedDeviceIds.remove(deviceId) }
+
+    /// Everything, and what was said of it: the next link starts with none of it.
     func stop() {
         let last = status
         teardown()
-        setIdle(RoomStatus(muted: last.muted, accessRemoved: last.accessRemoved, notificationsAllowed: last.notificationsAllowed))
+        setIdle(RoomStatus(muted: last.muted, notificationsAllowed: last.notificationsAllowed))
     }
 
     /// One room that was started alongside; the others play on.
@@ -378,7 +381,38 @@ final class NurseryAudioController: NSObject {
         // While listening the session is the monitor's already, and mixes.
         if account == nil { AudioSessionMode.apply(.light) }
         samplePlayer = try? AVAudioPlayer(data: ToneClip.alarm())
-        return samplePlayer?.play() ?? false
+        guard let player = samplePlayer, player.play() else { return false }
+        if account == nil { giveBackSession(after: player) }
+        return true
+    }
+
+    /// The sample took the session from other apps: give it back once it is over.
+    private func giveBackSession(after player: AVAudioPlayer) {
+        let taken = generation
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((player.duration + 0.3) * 1_000_000_000))
+            guard let self, self.generation == taken, self.account == nil, !self.isCapturing, !self.lightSoundPlays, self.samplePlayer === player else { return }
+            player.stop()
+            AudioSessionMode.deactivate()
+        }
+    }
+
+    /// A light sound or the chime plays from the web view, in this same session.
+    private var lightSoundPlays = false
+
+    func setLightSound(_ playing: Bool) {
+        // Every page says so as it loads, for a sound that ended with the page before it.
+        let ended = lightSoundPlays && !playing
+        lightSoundPlays = playing
+        // What waited for it to end.
+        if ended { giveSessionBack() }
+    }
+
+    /// Nothing here may need the audio session any more: give it back, unless
+    /// something does after all, or it was never taken.
+    func giveSessionBack() {
+        guard account == nil, !isCapturing, !lightSoundPlays, !AudioSessionMode.isDeactivated else { return }
+        releaseSession(leaving: [], then: .light)
     }
 
     func setCapturing(_ capturing: Bool) {
@@ -457,9 +491,10 @@ final class NurseryAudioController: NSObject {
     /// Leaves the rooms, then gives the audio session back (other apps' audio
     /// resumes) and optionally switches to `mode`'s category without
     /// activating it. iOS refuses to deactivate while WebRTC's engine is still
-    /// running, so this waits for the rooms to finish leaving and retries a
-    /// few times. Abandoned if anything started, resumed or stopped since (the
-    /// generation moved on) or someone else took the session.
+    /// running, so this waits for the rooms to finish leaving and retries for
+    /// a minute. Abandoned if anything started, resumed or stopped since (the
+    /// generation moved on), the microphone took the session or a sound plays
+    /// in it. `giveSessionBack` tries again after a light sound.
     private func releaseSession(leaving old: [RoomSoundSource], then mode: AudioSessionMode?) {
         let released = generation
         // Finish even though the app may be about to suspend.
@@ -479,14 +514,15 @@ final class NurseryAudioController: NSObject {
     }
 
     private func deactivateSession(released: Int, then mode: AudioSessionMode?) async {
-        for _ in 0 ..< 5 {
-            guard generation == released, AudioSessionMode.intended == .parent else { return }
+        for attempt in 0 ..< 17 {
+            guard generation == released, !isCapturing, AudioSessionMode.intended != .nursery,
+                  !lightSoundPlays, samplePlayer?.isPlaying != true else { return }
             if AudioSessionMode.deactivate() {
                 // Inactive now, so a non-mixable category interrupts nothing.
                 if let mode { AudioSessionMode.prepare(mode) }
                 return
             }
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            try? await Task.sleep(nanoseconds: attempt < 5 ? 400_000_000 : 5_000_000_000)
         }
         // Still active: stay mixable rather than interrupt other apps.
         print("RiseLight: gave up deactivating the audio session")
@@ -1045,7 +1081,7 @@ extension NurseryAudioController: RoomMonitorHost {
         let last = status
         let ended = rooms
         teardown(reports: false)
-        let refused = RoomStatus(muted: last.muted, accessRemoved: true, notificationsAllowed: last.notificationsAllowed)
+        let refused = RoomStatus(muted: last.muted, refusedDeviceId: account.deviceId, notificationsAllowed: last.notificationsAllowed)
         if ended.contains(where: \.isAlongside) { idle = refused } else { setIdle(refused) }
         for room in ended where room.isAlongside {
             var status = refused

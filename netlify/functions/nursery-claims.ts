@@ -191,6 +191,20 @@ const redeem = async (request: Request, ip: string): Promise<Response> => {
     [credentialHash(body.claim), requestId, displayName, credentialHash(opaqueSecret()), requestFingerprint,
       PAIRING_REQUEST_LIFETIME_SECONDS, device.household_id, device.id, replaces]
   )
+  if (!created) {
+    // Used up by this very phone, whose answer got lost: that request, which may
+    // be for another room than the one named now. Nobody else is told of it.
+    const [mine] = await query<{ id: string; fingerprint: string; name: string; replaces: boolean }>(
+      `select r.id, r.fingerprint, coalesce(old.display_name, r.display_name) as name, r.replaces_monitor_id is not null as replaces
+         from pairing_invites i
+         join pairing_requests r on r.invite_id = i.id
+         left join monitors old on old.id = r.replaces_monitor_id
+        where i.invite_hash = $1 and i.purpose = 'nursery_claim' and r.claimed_by_device_id = $2
+          and r.status = 'pending' and r.expires_at > now()`,
+      [credentialHash(body.claim), device.id]
+    )
+    if (mine) return json({ requestId: mine.id, fingerprint: mine.fingerprint, status: 'pending', nurseryName: mine.name, replaces: mine.replaces }, 202)
+  }
   if (!created) throw new HttpError(410, 'That nursery code has expired or was already used. Make a new one on the nursery.')
   return json({ requestId, fingerprint: requestFingerprint, status: 'pending' }, 202)
 }

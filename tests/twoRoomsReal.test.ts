@@ -118,6 +118,7 @@ class BlockedContext {
 
 import MonitorPage from '../pages/monitor.vue'
 import { forgetRefusedDevicesForTests } from '../composables/useMonitorViewer'
+import type { DeviceCredential } from '../types/monitor'
 import { NURSERY_CHOICE_STORAGE_KEY, useNurseries } from '../composables/useNurseries'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { MonitorApiError } from '../utils/monitorApi'
@@ -248,13 +249,132 @@ describe('two rooms with real viewers', () => {
     video.moving = true
     await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
+    // The browser won't, before a tap.
+    const play = element.play
+    element.play = vi.fn(async () => { throw new Error('no') })
     video.paused = true
     await pass(1_500)
     expect(status(page, 'Maya')).toBe('Picture frozen')
+    element.play = play
     await tile(page, 'Maya').get('.room-picture__retry').trigger('click')
     expect(element.play).toHaveBeenCalled()
     await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
+  })
+
+  describe('one iPad is off, and another app takes the sound of the room that plays', () => {
+    /** One tap, and from then on the page may play. */
+    const listening = async () => {
+      const page = await openTwo()
+      const { video, element, audio } = await arrive(page, 'Maya')
+      const context = BlockedContext.last
+      context.resume = async () => context.allow()
+      await page.get('[data-testid=tap-to-listen]').trigger('click')
+      await pass(3_000)
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+      /** The system pauses the picture with it. */
+      const take = () => {
+        context.state = 'interrupted'
+        video.paused = true
+        context.onstatechange?.()
+      }
+      return { page, context, element, audio, take }
+    }
+
+    it('gets both back without a tap', async () => {
+      const { page, take } = await listening()
+      take()
+      await pass(100)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Another app or a call is using this device’s sound')
+      expect(page.get('[data-testid=tap-to-listen]').text()).not.toMatch(/tap/i)
+      expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Interrupted')
+      expect(page.get('.two-rooms__summary').text()).toBe('Sound is interrupted on this device')
+      await pass(6_000)
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+    })
+
+    it('never looks well while the sound keeps being taken, until it has stayed', async () => {
+      const { page, take } = await listening()
+      for (let i = 0; i < 6; i++) {
+        take()
+        await pass(1_000)
+        // From the second time on also while it plays for a moment.
+        for (let at = 0; at < 3_000 && i; at += 500) {
+          expect(page.get('[data-testid=tap-to-listen]').text()).toContain('The sound keeps stopping')
+          expect(status(page, 'Maya')).not.toBe('Live')
+          await pass(500)
+        }
+        if (!i) await pass(3_000)
+      }
+      await pass(9_000)
+      expect(status(page, 'Maya')).not.toBe('Live')
+      await pass(9_000)
+      expect(status(page, 'Maya')).toBe('Live')
+    })
+
+    it('lets a room be muted while it plays, however often the sound was stopped', async () => {
+      const { page, take } = await listening()
+      for (let i = 0; i < 2; i++) { take(); await pass(4_500) }
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('The sound keeps stopping')
+      expect(tile(page, 'Maya').get('.room-strip__sound').attributes('aria-label')).toContain('Mute Maya')
+      await mute(page, 'Maya')
+      expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Muted')
+    })
+
+    it.each([
+      ['only stops arriving', async () => undefined],
+      ['is taken once as well', async (take: () => void) => { take(); await pass(6_000) }],
+      ['is taken again and again as well', async (take: () => void) => { for (let i = 0; i < 4; i++) { take(); await pass(8_000) } }]
+    ])('tells of a loss at 33 s and rings at 123 s when the sound %s', async (_, also) => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      const { page, audio, take } = await listening()
+      const from = Date.now()
+      audio.getReceiverStats = async () => ({ bytesReceived: audio.bytes })
+      const first: Record<string, number> = {}
+      const look = () => {
+        const at = (Date.now() - from) / 1_000
+        if (/No sound from Maya since/.test(alertOf(page, 'Maya')?.text() ?? '')) first.message ??= at
+        if (page.find('[aria-label="Stop Maya alarm"]').exists()) first.ring ??= at
+      }
+      const timer = setInterval(look, 100)
+      await also(take)
+      while (Date.now() - from < 130_000) await pass(1_000)
+      clearInterval(timer)
+      // What arrived last came up to a second before; then 3 s in which a pause means nothing.
+      expect(first.message).toBeGreaterThan(28)
+      expect(first.message).toBeLessThanOrEqual(33.5)
+      expect(first.ring).toBeGreaterThan(118)
+      expect(first.ring).toBeLessThanOrEqual(123.5)
+    })
+
+    it('asks for a tap only once it can’t get it back, and goes on trying', async () => {
+      const { page, context, take } = await listening()
+      let asked = 0
+      context.resume = async () => { asked++ }
+      take()
+      await pass(3_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).not.toMatch(/tap/i)
+      await pass(4_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to try again')
+      const before = asked
+      await pass(60_000)
+      expect(asked).toBeGreaterThan(before)
+      expect(asked - before).toBeLessThan(10)
+    })
+
+    it('says that a room’s sound no longer arrives at 30 s all the same', async () => {
+      const { page, context, audio, take } = await listening()
+      context.resume = async () => undefined
+      take()
+      audio.getReceiverStats = async () => ({ bytesReceived: audio.bytes })
+      await pass(27_000)
+      expect(alertOf(page, 'Maya')?.text()).not.toContain('since')
+      await pass(6_000)
+      expect(alertOf(page, 'Maya')!.text()).toContain('No sound from Maya since')
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Another app or a call')
+    })
   })
 
   it('says in its own tile why an iPad sends nothing, until it does', async () => {
@@ -340,6 +460,9 @@ describe('two rooms with real viewers', () => {
     api.token.mockRejectedValue(new MonitorApiError(401, 'no'))
     roomOf('leo').emit('disconnected', 5)
     await pass(1_500)
+    // Once may be a passing fault.
+    expect(page.findAll('.room-tile')).toHaveLength(2)
+    await pass(5_000)
     expect(page.find('.room-tile').exists()).toBe(false)
     expect(rooms()).toHaveLength(0)
     expect(page.text()).toContain('This phone was signed out')
@@ -382,6 +505,18 @@ describe('two rooms with real viewers', () => {
       expect(api.list.mock.calls.length).toBe(asked)
       await pass(125_000)
       expect(rooms()).toEqual(watched)
+      expect(page.findAll('.room-tile')).toHaveLength(2)
+      expect(page.text()).not.toContain(lost)
+    })
+
+    it('counts from the start again after an answer in between', async () => {
+      const page = await openTwo()
+      api.list.mockRejectedValueOnce(no())
+      await pass(60_500)
+      // Somebody's own tap, answered before the second look, which is refused then.
+      await useNurseries().refreshNow(phone as DeviceCredential)
+      api.list.mockRejectedValueOnce(no())
+      await pass(59_000)
       expect(page.findAll('.room-tile')).toHaveLength(2)
       expect(page.text()).not.toContain(lost)
     })
@@ -1430,7 +1565,7 @@ describe('two rooms with real viewers', () => {
     it.each(views)('is not asked again after a clear refusal, with %s', async (_, both) => {
       answers = (_room, n) => n === 1 ? 'never' : 'refused'
       const page = await start(both)
-      await pass(20 * SECOND)
+      await pass(30 * SECOND)
       expect(page.text()).toContain('Signed out')
       const asked = asks.length
       await pass(3_600 * SECOND)

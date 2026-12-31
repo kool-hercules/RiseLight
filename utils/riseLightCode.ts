@@ -29,3 +29,10 @@ export const readCode = (payload: string): RiseLightCode | null => {
   }
   return code.claim || code.invite || code.join ? code : null
 }
+
+/** One link with both of a nursery device's codes: `invite` links a phone, `claim` adds the device to that phone's family. */
+export const combineCodes = (inviteLink: string, claim: string): string => {
+  const link = new URL(inviteLink)
+  link.searchParams.set('claim', claim)
+  return link.toString()
+}

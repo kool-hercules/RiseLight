@@ -89,7 +89,7 @@ const status = computed(() => roomStatus({
   picture: viewer.picture.value,
   sound: arriving.value,
   microphone: roomWatch.microphone.value,
-  speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? 'blocked' : 'playing',
+  speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? viewer.soundHold.value ? 'interrupted' : 'blocked' : 'playing',
   heardBefore: roomWatch.everReceived.value
 }))
 // Over the home Wi-Fi at once, on LiveKit once its sound is or was here and may play,
@@ -100,7 +100,7 @@ watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBl
   if (!viewer.nativeAudio && (home || ((received || (state === 'connected' && sound)) && (!held || !chosen)))) alarmOn.value = true
 }, { immediate: true })
 const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
-const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, everReal: roomWatch.everReal, ended, place: props.place })
+const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, everReal: roomWatch.everReal, ended, silentHere: roomWatch.silentHere, place: props.place })
 const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? viewer.audioBlocked.value && props.chosen ? 'blocked' : 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
@@ -120,12 +120,15 @@ const noPicture = useNoPictureReason(viewer, {
 // from a microphone known to work.
 const blocked = computed(() => stopped.value || (props.chosen && viewer.audioBlocked.value))
 const playing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
+/** Not to be relied on, but it does play, so it can be muted. */
+const playsUnsteadily = computed(() => props.chosen && arriving.value && viewer.soundHold.value?.plays === true)
 const checked = computed(() => roomWatch.microphone.value === 'live')
 const sound = computed(() => {
   if (gone.value) return null
   if (stopped.value) return 'blocked'
   if (!props.chosen) return 'muted'
-  if (blocked.value) return 'blocked'
+  if (playsUnsteadily.value) return 'unsteady'
+  if (blocked.value) return viewer.soundHold.value ? 'interrupted' : 'blocked'
   // Nothing of this room has come yet: nothing to mute, and nothing is missing.
   if (!playing.value) return roomWatch.everReceived.value || viewer.videoAvailable.value ? 'none' : null
   return checked.value ? 'on' : 'unchecked'
@@ -137,8 +140,8 @@ const notifications = computed(() => stopped.value || gone.value ? undefined : n
 const { quiet: ringQuiet } = useLostSoundRing()
 const locked = computed(() => !viewer.nativeAudio ? undefined : stopped.value || gone.value ? 'unsure' : lockedPhone(viewer.nativeStatus.value, ringQuiet.value === null))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap, loud], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value, loud: loud.value
+watch([playing, checked, blocked, viewer.soundHold, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap, loud], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, hold: viewer.soundHold.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value, loud: loud.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
@@ -158,7 +161,7 @@ const enableAudio = (): Promise<void> => {
 defineExpose({ enableAudio })
 // Never a mute for a room that isn't heard: whoever taps then wants to hear it.
 const tapSound = (): void => {
-  if (props.chosen && playing.value && !stopped.value) return emit('choose', false)
+  if (props.chosen && (playing.value || playsUnsteadily.value) && !stopped.value) return emit('choose', false)
   if (!props.chosen) emit('choose', true)
   if (!viewer.nativeAudio || stopped.value) void enableAudio()
 }

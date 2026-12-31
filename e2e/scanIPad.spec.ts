@@ -195,6 +195,8 @@ for (const viewport of [{ width: 390, height: 664 }, { width: 320, height: 568 }
 }
 
 test('a lost room still says so, and rings, over the scanner', async ({ page }) => {
+  // Two minutes of the page's clock, with the scanner at work: over 20 s in WebKit.
+  test.setTimeout(90_000)
   await page.setViewportSize({ width: 390, height: 664 })
   await open(page, { both: true, ring: 'on', off: [BLUE], facts: { [BLUE]: off } })
   await page.getByTestId('room-name').first().click()

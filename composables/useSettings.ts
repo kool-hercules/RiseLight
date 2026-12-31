@@ -21,7 +21,7 @@ import {
   serializeSettings,
   SETTINGS_STORAGE_KEY
 } from '../utils/settings'
-import { canRead, getBrowserStorage } from '../utils/safeStorage'
+import { canRead, getBrowserStorage, type StorageLike } from '../utils/safeStorage'
 
 // RiseLight is client-only, so a module singleton is the smallest shared store.
 // Every consumer receives this same ref and mutations stay behind this API.
@@ -40,39 +40,70 @@ const newerSettingsStored = ref(false)
 // missing: this session runs on defaults, saves nothing, and keeps asking. The
 // answer replaces the defaults, but nothing that was changed here meanwhile.
 const settingsUnread = ref(false)
-/** Each single value, as `brightness.night` or `schedule.3.bedtime`. */
-const changedUnread = new Set<string>()
-let unreadBefore: Settings | null = null
+/** What was changed here and isn't saved yet: each single value, as `brightness.night` or `schedule.3.bedtime`. */
+const changedHere = new Set<string>()
+/** The settings as the last change left them, to tell what the next one changes. */
+let before = createDefaultSettings()
 /** Somebody switched the monitor off here, as opposed to nothing readable being stored about it. */
 const monitorSwitchedOff = ref(false)
 let hasInitialized = false
+/** What storage held when this page last read or wrote it. */
+let lastRaw: string | null = null
+/**
+ * Whether the monitor is on according to that. Another tab's choice is kept in
+ * storage, but never switches the monitor of this page: not off, as it may be
+ * the one that runs, and not on, as two would push each other out of the room.
+ */
+let storedMonitor: boolean | null = null
+/** Something here isn't stored: a change, or what loading made of it. */
+let unsaved = false
+/** Reset or import: whatever is stored goes. */
+let replacing = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
 const SAVE_DEBOUNCE_MS = 150
 const READ_AGAIN_MS = 1_000
+const SAVE_AGAIN_MS = 5_000
 
 const saveSettings = (): boolean => {
   if (newerSettingsStored.value) {
     return false
   }
 
-  const storage = getBrowserStorage()
-  if (!storage) {
-    return false
-  }
+  // Not read yet: loadSettings() saves what was changed here once it is.
   if (settingsUnread.value) {
     saveFailed.value = true
     return false
   }
+  if (!unsaved) return true
 
-  const ok = saveSettingsToStorage(storage, settingsState.value)
+  const storage = getBrowserStorage()
+  // Other tabs save too, and this page may not have heard of it.
+  const found = replacing ? 'same' : takeInOthers(storage)
+  if (found === 'newer') return false
+  const settings = copyOf(settingsState.value)
+  if (!changedHere.has('monitorEnabled')) {
+    settings.monitorEnabled = found === 'gone'
+      // Nothing says that somebody switched it off.
+      ? settings.monitorEnabled || storedMonitor === true
+      : storedMonitor ?? settings.monitorEnabled
+  }
+  const ok = found !== 'unreadable' && saveSettingsToStorage(storage, settings)
+  if (ok) {
+    lastRaw = serializeSettings(settings)
+    storedMonitor = settings.monitorEnabled
+    changedHere.clear()
+    unsaved = replacing = false
+  }
   saveFailed.value = !ok
+  // Storage may come back, and nobody may be here to change anything again.
+  if (!ok) scheduleSave(SAVE_AGAIN_MS)
   return ok
 }
 
 // Slider drags emit a burst of mutations; debounce so we serialize and hit
 // localStorage once the value settles instead of on every intermediate step.
-const scheduleSave = (): void => {
+const scheduleSave = (after = SAVE_DEBOUNCE_MS): void => {
   if (saveTimer) {
     clearTimeout(saveTimer)
   }
@@ -80,7 +111,7 @@ const scheduleSave = (): void => {
   saveTimer = setTimeout(() => {
     saveTimer = null
     saveSettings()
-  }, SAVE_DEBOUNCE_MS)
+  }, after)
 }
 
 // Write a pending debounced save now. Called when the page is hidden or torn
@@ -101,6 +132,16 @@ const handleVisibilityChange = (): void => {
   }
 }
 
+// Another tab has saved. What it says is read from storage, as this page may
+// have saved again since.
+const handleStorage = (event: StorageEvent): void => {
+  if (event.key !== SETTINGS_STORAGE_KEY || settingsUnread.value || newerSettingsStored.value || replacing) return
+  // What was stored got lost, and a tab opened since has saved defaults in its
+  // place. This page still has the settings: they go back.
+  if (lastRaw !== null && event.newValue !== null && (event.oldValue === null || parseSettingsJson(event.oldValue) === null)) return keepChosen(settingsState.value)
+  takeInOthers(getBrowserStorage())
+}
+
 let lifecycleListenersAttached = false
 
 const attachLifecycleListeners = (): void => {
@@ -109,6 +150,7 @@ const attachLifecycleListeners = (): void => {
   }
   lifecycleListenersAttached = true
   window.addEventListener('pagehide', flushPendingSave)
+  window.addEventListener('storage', handleStorage)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 }
 
@@ -124,9 +166,46 @@ const withValue = (value: unknown, [key, ...rest]: string[], next: unknown): unk
   copy[key] = withValue(copy[key], rest, next)
   return copy
 }
-/** Chosen here, also where that is what the defaults say already. */
+const withChanges = (found: Settings): Settings => valuesIn(settingsState.value).filter(([path]) => changedHere.has(path))
+  .reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
+/** Chosen here, also where that is what this page has already. */
 const keepChosen = (part: Partial<Settings>): void => {
-  if (settingsUnread.value) for (const [path] of valuesIn(part)) changedUnread.add(path)
+  for (const [path] of valuesIn(part)) changedHere.add(path)
+  unsaved = true
+  scheduleSave()
+}
+/** Not a change made here. */
+const put = (settings: Settings): void => {
+  before = copyOf(settings)
+  settingsState.value = settings
+}
+
+/** Undefined if it gives no answer. */
+const rawIn = (storage: StorageLike | null): string | null | undefined => {
+  try {
+    return storage?.getItem(SETTINGS_STORAGE_KEY)
+  } catch {
+    return undefined
+  }
+}
+/** Takes what another tab has saved since, with what was changed here on top. Without anything usable, this page keeps what it has. */
+const takeInOthers = (storage: StorageLike | null): 'same' | 'taken' | 'gone' | 'newer' | 'unreadable' => {
+  const raw = rawIn(storage)
+  if (raw === undefined) return 'unreadable'
+  if (raw === lastRaw) return 'same'
+  const { settings: found, status, monitorOff } = readStoredSettings(storage)
+  if (status === 'unavailable') return 'unreadable'
+  if (status === 'newer') {
+    newerSettingsStored.value = true
+    saveFailed.value = false
+    return 'newer'
+  }
+  if (status !== 'stored') return 'gone'
+  if (!changedHere.has('monitorEnabled')) monitorSwitchedOff.value = monitorOff
+  lastRaw = raw
+  storedMonitor = found.monitorEnabled
+  put({ ...withChanges(found), monitorEnabled: settingsState.value.monitorEnabled })
+  return 'taken'
 }
 
 const readAgain = (): void => {
@@ -143,8 +222,7 @@ const loadSettings = (): void => {
   if (status === 'unavailable') {
     // Only the first time: what is here since then may have been changed by somebody.
     if (!hasInitialized) {
-      settingsState.value = found
-      unreadBefore = copyOf(found)
+      put(found)
       settingsUnread.value = true
     }
     if (settingsUnread.value) readAgain()
@@ -153,25 +231,27 @@ const loadSettings = (): void => {
     if (newerSettingsStored.value) {
       console.warn('RiseLight: stored settings are from a newer version; using defaults without saving over them.')
     }
-    const here = settingsState.value
-    const merged = valuesIn(here).filter(([path]) => changedUnread.has(path))
-      .reduce((all, [path, value]) => withValue(all, path.split('.'), value) as Settings, found)
-    monitorSwitchedOff.value = changedUnread.has('monitorEnabled') ? !here.monitorEnabled : monitorOff
-    unreadBefore = null
-    changedUnread.clear()
-    settingsState.value = merged
+    const merged = withChanges(found)
+    monitorSwitchedOff.value = changedHere.has('monitorEnabled') ? !merged.monitorEnabled : monitorOff
+    put(merged)
     settingsUnread.value = false
+    lastRaw = rawIn(storage) ?? null
+    storedMonitor = status === 'stored' ? found.monitorEnabled : null
+    unsaved = true
   }
   hasInitialized = true
   attachLifecycleListeners()
 }
 
-watch(settingsState, scheduleSave, { deep: true })
+watch(settingsState, () => scheduleSave(), { deep: true })
 watch(settingsState, now => {
-  if (!unreadBefore) return
-  const before = new Map(valuesIn(unreadBefore))
-  for (const [path, value] of valuesIn(now)) if (value !== before.get(path)) changedUnread.add(path)
-  unreadBefore = copyOf(now)
+  const was = new Map(valuesIn(before))
+  for (const [path, value] of valuesIn(now)) {
+    if (value === was.get(path)) continue
+    changedHere.add(path)
+    unsaved = true
+  }
+  before = copyOf(now)
 }, { deep: true, flush: 'sync' })
 
 // Edit one day's okay-to-get-up time or bedtime. Out-of-range values are ignored so the
@@ -223,6 +303,13 @@ type ToggleKey = 'autoSchedule' | 'ambientAutoStart' | 'childLock' | 'sceneEnabl
 
 const updateToggle = (key: ToggleKey, enabled: boolean): void => {
   settingsState.value[key] = Boolean(enabled)
+}
+
+/** Saved at once and in any case: another tab may have saved the other one. */
+const switchMonitor = (on: boolean): void => {
+  settingsState.value.monitorEnabled = on
+  keepChosen({ monitorEnabled: on })
+  saveSettings()
 }
 
 // Off keeps the saved style, so turning the picture back on brings back the
@@ -286,6 +373,7 @@ const toggleSettings = (): void => {
 // may also replace settings a newer version stored.
 const replaceSettings = (settings: Settings): void => {
   newerSettingsStored.value = false
+  replacing = true
   settingsState.value = settings
   keepChosen(settings)
 }
@@ -324,6 +412,7 @@ const settingsApi = {
   updateAwakeHoldMinutes,
   updateLastNapMinutes,
   updateToggle,
+  switchMonitor,
   updatePicture,
   updateBrightness,
   updateColor,

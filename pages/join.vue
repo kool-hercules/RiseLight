@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useJoinFamily, type JoinProblem } from '../composables/useJoinFamily'
+import { Capacitor } from '@capacitor/core'
+import { isPhoneHere } from '../composables/useStartPage'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
-import { addNurseryWanted, ipadCodeUnused, joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite } from '../utils/joinInvite'
+import { addNurseryWanted, ipadCodeUnused, joinInviteFromHash, offeredJoinInvite, parseJoinPayload, takeOfferedJoinInvite, type JoinInvite } from '../utils/joinInvite'
 
 // Where an invited adult lands: from the link in a message (web, or the iOS app
 // through a universal link), or by typing the short code. Nothing is sent, and
@@ -11,6 +13,13 @@ import { addNurseryWanted, ipadCodeUnused, joinInviteFromHash, offeredJoinInvite
 const join = useJoinFamily()
 const rooms = useFamilyRooms()
 const router = useRouter()
+
+// An iPhone's app, each of its browsers and a Home Screen icon are linked apart.
+const besideApp = !Capacitor.isNativePlatform() && isPhoneHere() && !/Android/.test(navigator.userAgent)
+
+const homeScreenIcon = !Capacitor.isNativePlatform() && (navigator as { standalone?: boolean }).standalone === true
+const here = homeScreenIcon ? 'Home Screen icon' : 'browser'
+const elsewhere = `The RiseLight app and ${homeScreenIcon ? 'Safari' : 'a Home Screen icon'} each need a link of their own.`
 
 const name = ref('')
 const typed = ref('')
@@ -54,16 +63,19 @@ onMounted(async () => {
 })
 
 // A link opened while this screen is already up.
-const useOffered = (): void => {
-  if (!offeredJoinInvite.value || !['enter', 'ready', 'problem'].includes(join.step.value)) return
-  join.showInvite(takeOfferedJoinInvite())
+const canOpen = (): boolean => ['member', 'checking', 'unchecked', 'enter', 'ready', 'problem'].includes(join.step.value)
+const open = (invite: JoinInvite | null): void => {
+  // This phone's own link may have ended since, or that isn't known yet.
+  if (['member', 'checking', 'unchecked'].includes(join.step.value)) void join.start(invite)
+  else join.showInvite(invite)
 }
+const useOffered = (): void => { if (offeredJoinInvite.value && canOpen()) open(takeOfferedJoinInvite()) }
 watch(offeredJoinInvite, useOffered)
 const onHashChange = async (hash: string): Promise<void> => {
   if (!hash) return
   const linked = joinInviteFromHash(hash)
   await router.replace({ path: '/join/', hash: '' })
-  if (linked && ['enter', 'ready', 'problem'].includes(join.step.value)) join.showInvite(linked)
+  if (linked && canOpen()) open(linked)
 }
 watch(() => router.currentRoute.value.hash, hash => { void onHashChange(hash) })
 
@@ -85,6 +97,19 @@ watch(join.step, async () => {
   <main class="join-page">
     <div class="join-card" :data-step="join.step.value">
       <p v-if="join.step.value === 'loading'" role="status">Loading…</p>
+
+      <template v-else-if="join.step.value === 'checking'">
+        <h1 ref="heading" tabindex="-1" class="join-title">Checking this phone’s access…</h1>
+        <p class="join-text" role="status">This takes a few seconds.</p>
+        <NuxtLink to="/monitor/" class="join-secondary">Not now</NuxtLink>
+      </template>
+
+      <template v-else-if="join.step.value === 'unchecked'">
+        <h1 ref="heading" tabindex="-1" class="join-title">Couldn’t check this phone’s access</h1>
+        <p class="join-text">The invitation hasn’t been used. Check your connection, then try again.</p>
+        <button class="join-primary" @click="join.tryAgain">Try again</button>
+        <NuxtLink to="/monitor/" class="join-secondary">Not now</NuxtLink>
+      </template>
 
       <template v-else-if="join.step.value === 'nursery'">
         <h1 ref="heading" tabindex="-1" class="join-title">This is the nursery device</h1>
@@ -120,6 +145,7 @@ watch(join.step, async () => {
             ? 'Name this phone, then approve it on the one that showed the code.'
             : 'Tell the family who you are. Once they approve you, you can see and hear the nursery from this phone.' }}
         </p>
+        <p v-if="join.replacesEnded.value" class="join-text">This phone’s old link has ended. The new one replaces it.</p>
         <form @submit.prevent="ask">
           <label class="join-label" for="join-name">{{ join.forOwnPhone.value ? 'Name for this phone' : 'Your name' }}</label>
           <input
@@ -131,6 +157,7 @@ watch(join.step, async () => {
             :placeholder="join.forOwnPhone.value ? 'My iPad' : 'Grandma'"
           >
           <p v-if="join.error.value" class="join-error" role="alert">{{ join.error.value }}</p>
+          <p v-if="besideApp" class="join-text mt-3">This links only this {{ here }}. {{ elsewhere }} To use this invitation there instead, {{ join.byCode.value ? 'type its code there.' : 'copy the link from the message and paste it there.' }}</p>
           <button type="submit" class="join-primary" :disabled="join.asking.value || !name.trim()">
             {{ join.asking.value ? 'Asking…' : join.forOwnPhone.value ? 'Add this phone' : 'Ask to join' }}
           </button>
@@ -154,7 +181,8 @@ watch(join.step, async () => {
 
       <template v-else-if="join.step.value === 'joined'">
         <h1 ref="heading" tabindex="-1" class="join-title">You’re in</h1>
-        <p class="join-text">This phone can now see and hear the nursery.</p>
+        <p class="join-text">{{ besideApp ? `This ${here} can now see and hear the nursery.` : 'This phone can now see and hear the nursery.' }}</p>
+        <p v-if="besideApp" class="join-text">{{ elsewhere }} To link one, tap <b>•••</b>, <b>People and invitations</b>, <b>Add another phone of mine</b> here, and type the code there. If that isn’t offered, ask the family for another invitation.</p>
         <NuxtLink to="/monitor/" class="join-primary">Watch the nursery</NuxtLink>
       </template>
 

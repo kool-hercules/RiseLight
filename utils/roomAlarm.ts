@@ -89,6 +89,71 @@ export const ring = (context: AudioContext, room: number): (() => void) => {
   }
 }
 
+/** The same as a sound file (16-bit WAV, one loop), for a player that isn't Web Audio. */
+export const alarmFile = (room: number): Blob => {
+  const rate = 22_050
+  const wave = alarmWave(rate, PITCHES_HZ[room % PITCHES_HZ.length]!)
+  const file = new DataView(new ArrayBuffer(44 + wave.length * 2))
+  const text = (at: number, letters: string): void => { for (let i = 0; i < letters.length; i++) file.setUint8(at + i, letters.charCodeAt(i)) }
+  text(0, 'RIFF'); file.setUint32(4, 36 + wave.length * 2, true); text(8, 'WAVEfmt ')
+  file.setUint32(16, 16, true); file.setUint16(20, 1, true); file.setUint16(22, 1, true)
+  file.setUint32(24, rate, true); file.setUint32(28, rate * 2, true); file.setUint16(32, 2, true); file.setUint16(34, 16, true)
+  text(36, 'data'); file.setUint32(40, wave.length * 2, true)
+  wave.forEach((sample, index) => file.setInt16(44 + index * 2, Math.max(-1, Math.min(1, sample)) * 32767, true))
+  return new Blob([file.buffer], { type: 'audio/wav' })
+}
+
+/**
+ * The ring through a media element: another way to the speaker, for a device
+ * whose Web Audio may be what gives no sound. `start` may be refused before a tap.
+ */
+export const createElementRing = (room: number) => {
+  let element: HTMLAudioElement | null = null
+  let address: string | null = null
+  let wanted = false
+  const open = (): HTMLAudioElement => {
+    if (element) return element
+    address = URL.createObjectURL(alarmFile(room))
+    element = new Audio(address)
+    element.loop = true
+    return element
+  }
+  return {
+    /** Whether it plays now, as far as the browser says. */
+    sounds: (): boolean => wanted && element !== null && !element.paused && !element.muted,
+    /** Once a second while it rings: starts it, asks again where it was refused, and makes it louder at first. */
+    start: async (): Promise<void> => {
+      try {
+        const own = open()
+        own.volume = wanted ? Math.min(FULL_LEVEL, own.volume + (FULL_LEVEL - START_LEVEL) / FULL_AFTER_S) : START_LEVEL
+        wanted = true
+        own.muted = false
+        if (own.paused) await own.play()
+      } catch { /* Refused: `sounds` says so. */ }
+    },
+    /** From a tap, before it is needed: Safari then lets this element play later. */
+    allow: async (): Promise<void> => {
+      if (wanted || element) return
+      try {
+        const own = open()
+        own.muted = true
+        await own.play()
+        if (!wanted) own.pause()
+      } catch { /* Then a later tap may. */ }
+    },
+    stop: (): void => {
+      wanted = false
+      element?.pause()
+    },
+    close: (): void => {
+      wanted = false
+      element?.pause()
+      if (address) URL.revokeObjectURL(address)
+      element = address = null
+    }
+  }
+}
+
 /** The same three beeps once. Resolves when they are over. */
 export const ringOnce = (context: AudioContext): Promise<void> => {
   const silence = ring(context, 0)

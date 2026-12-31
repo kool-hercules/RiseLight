@@ -125,8 +125,9 @@ export const contentSecurityPolicy = ({ scriptHashes, connectOrigins, frameOrigi
   // data: is the family invitation QR code (rendered with qrcode.toDataURL).
   "img-src 'self' data:",
   // Camera/mic and LiveKit tracks play through srcObject (a MediaStream),
-  // which media-src does not govern.
-  "media-src 'self'",
+  // which media-src does not govern. blob: is the ring's own sound, made on the
+  // page (utils/roomAlarm.ts), for a device whose Web Audio may give nothing.
+  "media-src 'self' blob:",
   `connect-src 'self' ${connectOrigins.join(' ')}`,
   "font-src 'self'",
   "worker-src 'self'",

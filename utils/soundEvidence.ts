@@ -14,6 +14,8 @@ export const WARN_AFTER_MS = 30_000
 export const RING_AFTER_MS = 120_000
 /** How long real sound must last to end a loss. The same number as the iOS app's (DropAlertTimer.swift). */
 export const STEADY_MS = 10_000
+/** What the iPad says of its microphone may still be about a sound that was just played. */
+export const LEVEL_LAG_MS = 5_000
 /** Looks further apart than this: the phone had stopped the page. */
 export const STOPPED_AFTER_MS = 10_000
 /**
@@ -40,6 +42,13 @@ export interface SoundReceived {
   bytes: number
   /** The loudest just now, before any volume or mute on this device; null if it can't be measured. */
   peak: number | null
+  /**
+   * What this device makes of it, where that can be told. `plays`: real sound
+   * came out just now. `silent`: for sure none does, although it arrives.
+   * `quiet` and `loud`: what the iPad says of its room; a nearly silent one may
+   * come out as nothing, a loud one can't. `zeros`: that is what was measured just now.
+   */
+  speaker?: { plays: boolean; silent: boolean; quiet?: boolean; loud?: boolean; zeros?: boolean }
 }
 
 export type Microphone = 'live' | 'dead' | 'unknown'
@@ -116,30 +125,51 @@ export const createLossCount = (begin: number) => {
   /** This stretch of sound ends the loss before it, however short it is. */
   let ends = false
   return {
-    look(real: boolean, now: number): void {
+    /** Returns whether there is no loss any more: sound has stayed, or the first came. */
+    look(real: boolean, now: number): boolean {
       const passed = now - looked
       looked = now
       if (passed >= STOPPED_AFTER_MS) fresh = true
       const paused = lastReal === null || now - lastReal > ARRIVAL_WINDOW_MS
       if (!real) {
         if (paused) gone += passed
-        return
+        return false
       }
       if (paused) {
         stretchFrom = now
         ends = fresh
         fresh = false
       }
-      if (ends || now - stretchFrom >= STEADY_MS) {
+      const over = ends || now - stretchFrom >= STEADY_MS
+      if (over) {
         from = now
         gone = 0
       }
       lastReal = now
+      return over
     },
     /** Null while there is sound, or when most of the time there was. */
     since(now: number): number | null {
       if (lastReal !== null && now - lastReal <= ARRIVAL_WINDOW_MS) return null
       return gone * 2 >= now - from - ARRIVAL_WINDOW_MS ? from : null
     }
+  }
+}
+
+/**
+ * From when a sound may have been missed. That can be long after the last one
+ * was played: a nearly silent room has nothing to miss.
+ */
+export const createMissed = (begin: number) => {
+  let fine = begin
+  let from: number | null = null
+  return {
+    /** `fine`: nothing was missed up to `now`. `unsure`: the next looks say. `over`: what was missed before is no longer told. */
+    look(found: 'fine' | 'missed' | 'unsure', now: number, over: boolean): void {
+      if (over) from = null
+      if (found === 'missed') from ??= fine
+      else if (found === 'fine' && from === null) fine = now
+    },
+    since: (): number => from ?? fine
   }
 }

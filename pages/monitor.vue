@@ -51,6 +51,7 @@ import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import type { Heard } from '../composables/useRoomWatch'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { provideWatchPlaces } from '../composables/useWatchPlaces'
+import { isDeaf } from '../utils/soundHold'
 import { useWakeLock } from '../composables/useWakeLock'
 import { useNotchSide } from '../composables/useNotchSide'
 
@@ -113,7 +114,8 @@ watch([() => viewer.nurseryId.value, () => (viewer.nativeAudio ? sounding.value 
 const soundBlocked = computed(() => viewer.audioBlocked.value && !viewer.muted.value)
 const { ring: ringOn, quiet: noRing } = useLostSoundRing()
 /** The ring is turned on here, and could not sound before a tap. */
-const tapToRing = computed(() => alarmBlocked.value || (!viewer.nativeAudio && soundBlocked.value && noRing.value === null))
+const tapToRing = computed(() => alarmBlocked.value || (!viewer.nativeAudio && soundBlocked.value && !isDeaf(viewer.soundHold.value) && noRing.value === null))
+const mayNotRing = computed(() => soundBlocked.value && isDeaf(viewer.soundHold.value) && noRing.value === null)
 const mustTap = computed(() => !viewer.nativeAudio && viewer.state.value !== 'error' && viewer.state.value !== 'disabled' && (soundBlocked.value || alarmBlocked.value))
 // Straight from the tap, while the browser still counts it as one.
 const tapToListen = (): void => {
@@ -251,6 +253,11 @@ const checkClaimAccess = async (credential: DeviceCredential): Promise<void> => 
  * a family asks first: somebody who watches a room elsewhere would end up with two.
  */
 const ipadCode = ref<'ask' | 'notLinked' | null>(null)
+/** Somebody said this is their first room, also for the next code if this one has run out. */
+const startsFamily = ref(false)
+const codeRanOut = ref(false)
+/** The same code is tried with the same secret, so a request whose answer got lost is found again. */
+let lastTry: { invite: string; secret: string } | null = null
 const inApp = Capacitor.isNativePlatform()
 /** A first iPad that still has the name it gave itself. Nothing connects before this is answered, so no warning is behind it. */
 const naming = ref<NurseryChoice | null>(null)
@@ -393,7 +400,7 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && sounding.value !== 'live') {
     return {
       silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: heardBefore.value || viewer.nativeStatus.value?.alerting ? 'Connected · no sound' : 'Connected · no sound yet',
-      muted: 'Muted', blocked: 'Picture only, no sound yet'
+      muted: 'Muted', blocked: viewer.soundHold.value ? 'Sound interrupted' : 'Picture only, no sound yet'
     }[sounding.value]
   }
   const { state } = viewer
@@ -408,7 +415,7 @@ const loudNow = computed(() => {
 const { on: loudAlerts } = useLoudAlerts()
 const statusTone = computed(() => {
   if (statusLabel.value === 'Live') return 'good'
-  if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent') return 'bad'
+  if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent' || (sounding.value === 'blocked' && viewer.soundHold.value)) return 'bad'
   return heardBefore.value && sounding.value === 'none' ? 'bad' : 'waiting'
 })
 const lockedHere = computed(() => {
@@ -430,11 +437,11 @@ const soundButton = computed(() => {
   if (viewer.muted.value) return 'muted'
   // Nothing of this room has come yet: nothing to mute, and nothing is missing.
   if (sounding.value === 'none' && !heardBefore.value && !viewer.videoAvailable.value) return null
-  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: 'blocked', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
+  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: !viewer.soundHold.value ? 'blocked' : viewer.soundHold.value.plays && heard.value !== 'none' ? 'unsteady' : 'interrupted', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
 })
 // Never a mute for a room that isn't heard: whoever taps then wants to hear it.
 const tapSound = (): void => {
-  if (soundButton.value === 'on' || soundButton.value === 'unchecked') return viewer.setMuted(true)
+  if (['on', 'unchecked', 'unsteady'].includes(soundButton.value ?? '')) return viewer.setMuted(true)
   viewer.setMuted(false)
   if (!viewer.nativeAudio || viewer.nativeAudioStopped.value) tapToListen()
 }
@@ -539,6 +546,9 @@ const useCode = async (payload: string): Promise<void> => {
   pairingError.value = null
   const { invite, claim } = code
   // A bare secret doesn't say which it is, and has only ever been typed to link a phone.
+  codeRanOut.value = false
+  // Said already, for the code before this one.
+  if (invite && startsFamily.value) return pair(invite)
   ipadCode.value = !invite ? 'notLinked' : claim && claim !== invite ? 'ask' : null
   // It says which nursery it is from: ask before linking, by name.
   if (!invite || code.name || ipadCode.value) {
@@ -556,7 +566,8 @@ const pair = async (invite: string): Promise<void> => {
   const attempt = pairingAttempt
   pairing.value = true
   pairingError.value = null
-  const secret = randomSecret()
+  const secret = lastTry?.invite === invite ? lastTry.secret : randomSecret()
+  lastTry = { invite, secret }
   try {
     // Another tab may have linked this phone since: find out before the invitation is spent.
     const taken = await useMonitorCredential().recheck()
@@ -603,7 +614,17 @@ const pair = async (invite: string): Promise<void> => {
     })
     pairingPoll.start()
   } catch (cause) {
-    if (attempt === pairingAttempt) handlePairingError(cause)
+    if (attempt !== pairingAttempt) return
+    const first = startsFamily.value
+    if (cause instanceof MonitorApiError && cause.status === 410) {
+      startOver()
+      startsFamily.value = first
+      codeRanOut.value = true
+      return
+    }
+    handlePairingError(cause)
+    // Back to the question, with what went wrong beside it.
+    if (first && linkInvite.value) ipadCode.value = 'ask'
   }
 }
 
@@ -618,11 +639,18 @@ const startOver = (): void => {
   linkInvite.value = null
   invitedBy.value = null
   ipadCode.value = null
+  startsFamily.value = codeRanOut.value = false
+}
+/** No, this is our first room. */
+const startFamily = async (invite: string): Promise<void> => {
+  startsFamily.value = true
+  linkInvite.value = invite
+  await pair(invite)
 }
 
 /** From the card for a phone that isn't linked. The code in hand can start the new family. */
 const goOn = async (next: string): Promise<void> => {
-  if (next === '/link/#first' && linkInvite.value) await pair(linkInvite.value)
+  if (next === '/link/#first' && linkInvite.value) await startFamily(linkInvite.value)
   else await navigateTo(next)
 }
 
@@ -653,6 +681,10 @@ const startScan = async (): Promise<void> => {
   }
 }
 
+/** The server lets this phone in after all. */
+const letIn = async (): Promise<void> => {
+  if (viewer.error.value === viewer.accessRemovedMessage) await viewer.readmit()
+}
 /** From a sheet that lies over the page. What went wrong is said where it can be tried again. */
 const leaveFromSheet = async (next: string): Promise<void> => {
   await leaveFamily(next)
@@ -796,8 +828,19 @@ onBeforeUnmount(() => {
           <h1 class="join-title">Do you already watch a room with RiseLight?</h1>
           <p class="join-text">{{ inApp ? 'In a browser on this phone, or on another phone.' : 'In this phone’s RiseLight app, in another browser, or on another phone.' }}</p>
           <button class="join-primary" @click="ipadCode = 'notLinked'">Yes, I already use it</button>
-          <button class="join-primary join-primary--other" @click="pair(linkInvite)">No, this is our first room</button>
+          <button class="join-primary join-primary--other" @click="startFamily(linkInvite)">No, this is our first room</button>
           <p class="join-text mt-3 mb-0">Choosing No starts a new family. Phones that watch your other rooms won’t see it.</p>
+          <p v-if="pairingError" class="join-error" role="alert">{{ pairingError }}</p>
+        </div>
+
+        <div v-else-if="codeRanOut" data-testid="code-ran-out">
+          <h1 class="join-title">That code ran out</h1>
+          <p class="join-text">The iPad is showing a new one. If its screen went back to the light, tap <b>Set up baby monitor</b> again. In an older version, make a new code there.</p>
+          <video v-if="scanning" ref="scanVideo" class="scan-preview" muted playsinline aria-label="QR scanner preview" />
+          <button v-if="!scanning" class="join-primary" @click="startScan">Scan the new code</button>
+          <button v-else class="join-secondary" @click="stopScan">Stop scanning</button>
+          <button v-if="!scanning" class="join-secondary" @click="startOver">Not now</button>
+          <p v-if="pairingError" class="join-error" role="alert">{{ pairingError }}</p>
         </div>
 
         <template v-else>
@@ -857,7 +900,7 @@ onBeforeUnmount(() => {
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
-          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :rings="roomAlarm?.waitsForTap" :sleepy="screenMaySleep" @tap="tapToListen" />
+          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="roomAlarm?.waitsForTap" :hold="viewer.soundHold.value" :sleepy="screenMaySleep" @tap="tapToListen" />
           <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
         </template>
       </div>
@@ -907,7 +950,7 @@ onBeforeUnmount(() => {
               <p>{{ waitingReason.detail }}</p>
               <button v-if="waitingReason.reconnect && familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary" @click="reconnectIPad(waitingReason.reconnect)">Reconnect its iPad</button>
             </template>
-            <SignedOut v-if="viewer.error.value === viewer.accessRemovedMessage" @leave="leaveFamily" />
+            <SignedOut v-if="viewer.error.value === viewer.accessRemovedMessage" :credential="viewer.credential.value" :leave="leaveFamily" @allowed="viewer.readmit" />
             <p v-else-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
           </div>
@@ -923,6 +966,8 @@ onBeforeUnmount(() => {
             :listens-to-none="notListening"
             :screen-may-sleep="screenMaySleep"
             :tap-first="tapToRing"
+            :interrupted="Boolean(viewer.soundHold.value)"
+            :may-not-ring="mayNotRing"
             :no-ring-for="alarmOn || viewer.nativeAudio ? undefined : viewer.nurseryName.value ?? 'the nursery'"
             :rooms="viewer.nurseryId.value ? [{ id: viewer.nurseryId.value, name: viewer.nurseryName.value ?? 'the nursery' }] : []"
           />
@@ -1000,7 +1045,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">Add or reconnect an iPad</h2>
           <button class="min-h-[44px] px-2" @click="closeAdding">Done</button>
         </div>
-        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" @leave="leaveFromSheet" />
+        <NurseryAdd :credential="viewer.credential.value" start-open :room="roomToReconnect" @closed="closeAdding" @see="seeRoom" @leave="leaveFromSheet" @allowed="letIn" />
       </aside>
 
       <aside v-if="showFamily" class="family-sheet">
@@ -1008,7 +1053,7 @@ onBeforeUnmount(() => {
           <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
           <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
-        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" />
+        <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" @allowed="letIn" />
         <template v-else>
           <FamilyInvites @changed="family.refresh" />
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>

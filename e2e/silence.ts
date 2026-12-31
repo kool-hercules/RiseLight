@@ -29,6 +29,17 @@ export const silence = (page: Page): Promise<unknown> => page.addInitScript(() =
     connect.call(this, meterOf(target.context))
     return target
   } as AudioNode['connect']
+  // The ring may also play a sound of its own through a media element.
+  const play = HTMLMediaElement.prototype.play
+  const volume = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume')!
+  HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+    if (this instanceof HTMLAudioElement && !Object.hasOwn(this, 'volume')) {
+      let wanted = this.volume
+      volume.set!.call(this, 0)
+      Object.defineProperty(this, 'volume', { get: () => wanted, set: value => { wanted = value } })
+    }
+    return play.call(this)
+  }
   own.loudness = () => Math.max(0, ...[...meters].filter(([context]) => context.state === 'running').map(([, meter]) => {
     const samples = new Float32Array(meter.fftSize)
     meter.getFloatTimeDomainData(samples)

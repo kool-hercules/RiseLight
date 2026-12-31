@@ -1,5 +1,5 @@
 import { computed, readonly, ref } from 'vue'
-import { holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
+import { holdListenContext, listenContextRuns, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { noteRingNewsTold, readRingChoice, storeRingChoice, wasToldRingNews } from '../utils/lostSoundRing'
 import { MonitorAudio, usesNativeMonitorAudio, type NotificationsHere } from '../utils/nativeMonitorAudio'
 import { isNurseryHere } from '../utils/nurseryHere'
@@ -80,7 +80,7 @@ const playSample = async (current: number): Promise<void> => {
     // Never next to the baby: another tab may have made this a nursery.
     await recheck().catch(() => undefined)
     if (!wanted()) return
-    if (!context || !listenContextPlays()) {
+    if (!context || !listenContextRuns()) {
       sample.value = 'blocked'
       return
     }

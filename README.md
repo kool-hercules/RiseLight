@@ -131,12 +131,16 @@ everyone else reconnects within a few seconds and the revoked device cannot
 rejoin. If the room can't be closed at that moment, the app says so and
 `expire-sitters` closes it within 15 minutes.
 
-The nursery device enables **Baby monitor** in Settings > Nurseries, says
-whether it is a new nursery or one the family already has, allows the camera and
-microphone, then invites and approves parents in Settings > People & invites. The first approved
-parent becomes the family owner and can approve or revoke other devices. A
-parent device chooses **Watch a room**, scans the five-minute QR invitation, and
-waits for the displayed fingerprint to be approved.
+On the nursery device, tap the light, then **Set up baby monitor** (also in
+Settings > Nurseries). It asks for the camera and microphone, then shows one
+code. A phone that already watches a room puts the device in one of its rooms.
+A phone that watches none starts a new family with it, and becomes its owner.
+Either way somebody at the nursery approves, if both screens show the same
+number. The code renews itself every five minutes; untouched for 15 minutes, the
+light comes back. Unless a phone finished it, the monitor is then as it was
+before, also after a reload in between: one that was on, on a device that lost its
+setup, goes on warning that nobody can watch until it is set up or switched off.
+More phones are invited in Settings > People & invites.
 
 ### What a device opens on
 
@@ -193,8 +197,8 @@ iPad, best first:
   nobody makes. The phone then says "... needs someone to tap Allow". (From
   WebKit's and Chrome's source, December 2026; not tested on every version.)
 
-Each browser on an iPad keeps its own setup. When moving to another one, choose
-**Yes, reconnect it** there; a new nursery starts a separate family.
+Each browser on an iPad keeps its own setup. When moving to another one, set it
+up there and choose the same room on the phone. The old one then stops.
 
 A microphone the system has silenced (a call, for example) is opened again by
 itself only where the browser is sure not to ask. Otherwise it is left as it is,
@@ -204,17 +208,19 @@ A browser that can't report its permissions never says Ready.
 
 A family can have several nurseries, each with its own device:
 
-- **Add one.** On the new nursery device, Settings > Nurseries > **Add to an
-  existing family** shows a five-minute code. On an owner's or admin's phone,
-  open the monitor, tap **•••** > **Scan an iPad's code**, scan it, choose
-  **A new room** and name it.
+- **Add one.** On the new device, **Set up baby monitor** shows its code. On an
+  owner's or admin's phone, open the monitor, tap **•••** > **Scan an iPad's
+  code**, scan it, choose **A new room** and name it.
   Approve on the nursery device if both show the same number, then confirm on
   the phone. Only that confirmation lets the device in, because a nursery
   device can add and remove people. It then moves to the family by itself and
   says whether its camera connected. Codes work only by scanning, not as links.
-- **Not a second family by accident.** Setting up a new nursery asks once more
-  whether your phones already watch another room, because a new one starts a
-  separate family that those phones can't see. A phone is in one family at a
+  Until a phone has confirmed, or started a family, the device counts as not set
+  up. If the phone's answer to a scan gets lost, the same code gives that phone
+  its own request back.
+- **Not a second family by accident.** The code itself starts nothing: the
+  phone that scans it is asked whether it already watches a room somewhere else,
+  and the nursery device asks before it starts a new family. A phone is in one family at a
   time. Leaving names the rooms it will stop showing, and a link opened while in
   a family is left unused, says the same, and offers an owner or admin to add
   that iPad to the family instead. Each browser, and the app, keeps its own
@@ -262,12 +268,35 @@ A family can have several nurseries, each with its own device:
 - **What "Live" means.** New frames are arriving, the microphone was really
   heard, and this phone is playing it. After 5 seconds without a frame, the
   monitor says **Picture frozen**. While the browser blocks sound (before the
-  first tap, or after a call or a lock), a yellow **Tap to listen**
+  first tap), a yellow **Tap to listen**
   stands at the top, and a tap anywhere turns on the sound, and the ring if it is on. A room the parent
   muted says **Muted**. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
+- **When something else takes the sound** after it has played (another app, a call), the page
+  says so, never **Live** or **Tap to listen**, and asks for the sound again by itself while it is
+  on the screen: after 1 second, then less and less often, down to every 15 seconds. After 5 seconds
+  it offers a tap as well. Sound that keeps being taken says **The sound keeps stopping** until it has
+  stayed for 15 seconds (`utils/soundHold.ts`), and the room can be muted while it plays. Sound that
+  stopped because the page was left doesn't count. The loss and the ring count on meanwhile. The iPhone app and
+  the page may both play: neither is meant to silence the other. The app takes the phone's sound only while it plays or listens.
+- **When a browser gives only silence** for a room whose iPad says that it hears something, on the home
+  Wi-Fi, the page says that the sound stopped, never **Live**, and tries by itself: a new Web Audio
+  graph, then the audio element (without the Volume boost), then LiveKit, where it stays until the page is
+  opened again. If none gives sound it says **This device can't play the sound**, and goes on trying
+  every 30 seconds (`utils/deafSound.ts`). Where the browser stops the audio element for want of a tap,
+  it offers one. If the sound recovers before LiveKit has it, the room stays on the home Wi-Fi.
+  Once the page is sure of the silence (the iPad has said 8 times, a second apart, that it hears something), it counts as lost from the
+  last sound really played: the message after 30 seconds, and the ring after 2 minutes if it is on. Pauses between
+  cries don't start those 8 over. A nursery that is only quiet never gets there. A moment of sound doesn't end the
+  loss: while the room is nearly silent it waits, and 3 loud seconds that come out as nothing go on with it. It ends
+  after 10 seconds of sound, or when a loud second is played after that wait (`utils/silentLoss.ts`).
+  `tests/deafPhone.test.ts` checks it against simulated nights that know what was really played. Where the last sound is already long ago
+  (after a call, a sleep or a silent stretch), the first repairs get 10 seconds before it is told or rings, and
+  the message names the time from which a sound can have been missed. The ring then plays through Web Audio and through an audio element, as
+  one of them may still be heard. The page can't know that, so it says that you may not hear it, and
+  that the alarm can't ring if the browser refuses both.
 - **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
   times. It stays in its own frame, never zooms the page, and ends when another room
   is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for
@@ -320,8 +349,8 @@ A family can have several nurseries, each with its own device:
   refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
   **•••** > **Rooms** or in Settings > Nurseries on their phone, and confirms. Its device
-  loses access, its camera and microphone stop, and it offers **Set up this
-  device again**. The room disappears for everyone, and its name can be used
+  loses access, its camera and microphone stop, and its Settings > Nurseries
+  says so and can set it up again. The room disappears for everyone, and its name can be used
   again. Anyone watching or listening is told it was removed and picks another
   room themselves; the app never picks one for them. Someone who could only
   see that room has no nursery until they are invited again, and unused
@@ -383,7 +412,13 @@ view in whichever room they are in and leaves the others alone, and it also ends
 a view of a nursery that is not on that person's list.
 
 **Add another phone of mine** does the same for your own second device, with a
-15-minute invitation.
+15-minute invitation. The app, each browser and a Home Screen icon on the same
+phone are linked apart.
+
+A phone whose access has ended says "This phone was signed out". **Link this phone
+again** first asks the server: a link that is good after all is kept and the rooms
+open, and without an answer nothing is given up. An invitation opened on such a
+phone replaces the ended link, and the server is asked again just before that.
 
 Monitor credentials are stored in the iOS Keychain. The web fallback uses
 local storage for development and foreground-only viewing, so production family

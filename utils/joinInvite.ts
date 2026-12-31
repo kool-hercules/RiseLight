@@ -52,8 +52,11 @@ export const takeOfferedJoinInvite = (): JoinInvite | null => {
   return invite
 }
 
-/** Set when a link was opened on a device that is already in a family, which stays where it is. */
-export const joinLinkNotice = ref(false)
+/**
+ * Set when a link was opened on a device that is already in a family, which stays
+ * where it is. 'checking': whether it still is. 'unchecked': there was no answer.
+ */
+export const joinLinkNotice = ref<boolean | 'checking' | 'unchecked'>(false)
 
 /** Set when an iPad's code was opened on a phone that still waits to be let into a family: the waiting screen says it wasn't used. */
 export const ipadCodeUnused = ref(false)
