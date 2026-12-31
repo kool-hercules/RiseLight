@@ -150,7 +150,7 @@ export const MIX_CLIP_KNEE = 0.955
 export const MIX_MAKEUP_UNDONE = dbToGain(0.6 * MIX_LIMITER.threshold * (1 - 1 / MIX_LIMITER.ratio))
 
 type ChainContext = Pick<BaseAudioContext, 'createGain' | 'createDynamicsCompressor' | 'createWaveShaper' | 'currentTime'>
-type GraphContext = ChainContext & Pick<AudioContext, 'createMediaStreamSource' | 'createAnalyser' | 'destination'>
+type GraphContext = ChainContext & Pick<AudioContext, 'createMediaStreamSource' | 'createAnalyser' | 'destination' | 'sampleRate'>
 
 export interface BoostChain {
   /** Boost gain: the first node; connect the source to it. */
@@ -163,8 +163,8 @@ export interface BoostChain {
 export interface ListenGraph {
   setBoost(boost: ListenBoost): void
   setMuted(muted: boolean): void
-  /** The loudest of the last half second as it arrived, before boost and mute (1 is full scale). */
-  peak(): number
+  /** The loudest of the last half second, or of the last `ms` of it, as it arrived, before boost and mute (1 is full scale). */
+  peak(ms?: number): number
   disconnect(): void
 }
 
@@ -258,7 +258,7 @@ export const createListenGraph = (
   })
   let analyser: AnalyserNode | null = null
   return {
-    peak: () => {
+    peak: ms => {
       if (!analyser) {
         analyser = context.createAnalyser()
         analyser.fftSize = 32768
@@ -266,7 +266,8 @@ export const createListenGraph = (
       }
       const samples = new Float32Array(analyser.fftSize)
       analyser.getFloatTimeDomainData(samples)
-      return samples.reduce((loudest, sample) => Math.max(loudest, Math.abs(sample)), 0)
+      const latest = ms === undefined ? samples : samples.subarray(-Math.ceil(ms / 1_000 * context.sampleRate))
+      return latest.reduce((loudest, sample) => Math.max(loudest, Math.abs(sample)), 0)
     },
     setBoost: next => setParam(chain.input.gain, dbToGain(LISTEN_BOOST_DB[next]), context),
     setMuted: next => setParam(chain.output.gain, next ? 0 : 1, context),

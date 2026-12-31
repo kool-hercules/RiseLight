@@ -2,6 +2,7 @@ import { computed, reactive, ref } from 'vue'
 import type { useMonitorViewer as RealViewer, MonitorViewerOptions } from '../../composables/useMonitorViewer'
 import { readListenBoost, type ListenBoost } from '../../utils/listenBoost'
 import type { SoundHold } from '../../utils/soundHold'
+import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 
@@ -90,13 +91,13 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     audioBlocked: computed(() => facts.value.blocked),
     soundHold: computed(() => facts.value.hold),
     homeStreaming: ref(false),
-    nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
+    nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
     accessRemovedMessage: 'This device no longer has access to the monitor',
     connect: async () => { on.value = true },
     disconnect: () => { on.value = false },
     leave: async () => { on.value = false },
-    switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = false; on.value = true },
-    setMuted: (value: boolean) => { muted.value = value },
+    switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
+    setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
     setListenBoost: (next: ListenBoost) => { boost.value = next },
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
@@ -107,6 +108,8 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     resumePicture: () => undefined,
     retryPicture: () => { facts.value.picture = 'moving' },
     enableAudio: async () => { facts.value.blocked = false },
+    // As loud as somebody talking, now more, now less; exact zeros while nothing arrives.
+    soundLevel: async () => muted.value || facts.value.blocked ? null : facts.value.arriving ? .004 + .02 * Math.abs(Math.sin(Date.now() / 300)) : 0,
     soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere } })
   }
   return viewer as unknown as ReturnType<typeof RealViewer>

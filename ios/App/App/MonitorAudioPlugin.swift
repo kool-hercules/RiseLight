@@ -22,6 +22,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "startDetectorTest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "detectorTestResult", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "allowNotifications", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getLevel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAudioMode", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLightSound", returnType: CAPPluginReturnPromise),
@@ -149,6 +150,12 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             sharedController().setBoost(gain, for: nurseryId)
             call.resolve()
         }
+    }
+
+    /// For the moving level on the page, which asks several times a second.
+    @objc func getLevel(_ call: CAPPluginCall) {
+        let nurseryId = call.getString("nurseryId")
+        onMain { [self] in call.resolve(controller?.level(of: nurseryId).map { ["level": $0] } ?? [:]) }
     }
 
     @objc func getStatus(_ call: CAPPluginCall) {

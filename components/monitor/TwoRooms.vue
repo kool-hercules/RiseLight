@@ -9,8 +9,12 @@ import type { ListenBoost } from '../../utils/listenBoost'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { isDeaf } from '../../utils/soundHold'
+import { mutedRooms as muted, setRoomMuted } from '../../utils/mutedRooms'
+import ListeningLine from './ListeningLine.vue'
+import { LEVEL_MISSES } from '../../utils/soundLevel'
 import RoomTile from './RoomTile.vue'
 import TapToListen from './TapToListen.vue'
+import TryAgain from './TryAgain.vue'
 import WatchNotices from './WatchNotices.vue'
 
 // Two rooms at once: stacked in portrait, side by side in landscape. Each tile
@@ -45,10 +49,9 @@ const nameOf = (room: NurseryChoice): string => listed(room)?.displayName ?? roo
 const large = ref<string | null>(null)
 const sizeOf = (room: NurseryChoice) => !large.value ? 'half' : large.value === room.id ? 'large' : 'small'
 
-// Not kept across reloads: a room silenced yesterday must not look quiet today.
-const muted = reactive(new Set<string>())
 const heard = reactive<Record<string, RoomReport>>({})
 const report = computed(() => props.rooms.map(room => ({
+  id: room.id,
   name: nameOf(room),
   chosen: !muted.has(room.id),
   playing: heard[room.id]?.playing ?? false,
@@ -56,9 +59,7 @@ const report = computed(() => props.rooms.map(room => ({
   blocked: heard[room.id]?.blocked ?? false,
   hold: heard[room.id]?.hold
 })))
-/** Both wait for the same tap. */
-const bothBlocked = computed(() => report.value.every(room => room.chosen && room.blocked))
-const blocked = computed(() => report.value.some(room => room.chosen && room.blocked) || Object.values(heard).some(room => room.stopped))
+const blocked = computed(() => report.value.some(room => room.chosen && room.blocked))
 const notificationsOff = computed(() => Object.values(heard).some(room => room.notificationsOff))
 const localNetworkOff = computed(() => Object.values(heard).some(room => room.localNetworkOff))
 /** One answer for the device, so any room that knows it will do. */
@@ -86,8 +87,29 @@ const summary = computed(() => hearingSummary(report.value))
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
 // Straight from the tap, while the browser still counts it as one.
 const enableAudio = (): void => { for (const tile of tiles.value) void tile.enableAudio() }
-/** A tap anywhere on the page. In the iPhone app one room can stop while the other plays, so there each has its own button. */
-const tapped = (): void => { if (!props.nativeAudio && (blocked.value || alarmBlocked.value)) enableAudio() }
+/** iPhone app: only what couldn't start, so that a room that plays goes on. */
+const startAgain = (): void => { for (const tile of tiles.value) if (tile.cantStart) void tile.enableAudio() }
+/** The browser holds the sound back until a tap. The iPhone app needs none. */
+const mustTap = computed(() => !props.nativeAudio && (blocked.value || alarmBlocked.value))
+/** A tap anywhere on the page. */
+const tapped = (): void => { if (mustTap.value) enableAudio() }
+/** It never played: the first touch is only for that. */
+const waits = computed(() => !props.nativeAudio && blocked.value && !hold.value)
+/** Sound and alarm share one output: while the alarm waits for a tap, nothing is said to be heard. */
+const heardNow = computed(() => alarmBlocked.value ? [] : report.value.filter(room => room.chosen && room.playing && room.checked && !room.blocked))
+/** iPhone app: looks in a row without a level, by room. During a call, say, its page still counts a room as heard. */
+const misses = reactive<Record<string, number>>({})
+const named = computed(() => props.nativeAudio ? heardNow.value.filter(room => (misses[room.id] ?? LEVEL_MISSES) < LEVEL_MISSES) : heardNow.value)
+// Without any level the line hides itself, but goes on looking for one.
+const listening = computed(() => !heardNow.value.length ? null : !named.value.length ? 'Listening' : named.value.length === report.value.length ? 'Listening to both rooms' : `Listening to ${named.value[0]!.name} only`)
+const level = async (): Promise<number | null> => {
+  const levels = (await Promise.all(tiles.value.map(async tile => {
+    const [id, peak] = [tile.roomId, await tile.soundLevel()]
+    misses[id] = peak === null ? (misses[id] ?? LEVEL_MISSES) + 1 : 0
+    return peak
+  }))).filter(peak => peak !== null)
+  return levels.length ? Math.max(...levels) : null
+}
 const loud = computed(() => props.rooms.filter(room => heard[room.id]?.loud).map(nameOf))
 /** For the dim screen. A loud room is said brightly there: the open app sends no notification. */
 const night = computed(() => ({
@@ -96,12 +118,11 @@ const night = computed(() => ({
   gone: Object.values(heard).some(room => room.gone),
   locked: worstLocked(props.rooms.map(room => heard[room.id]?.locked ?? 'unsure'))
 }))
-defineExpose({ listenAgain: enableAudio, tapped, night })
-const choose = (id: string, hear: boolean): void => { if (hear) muted.delete(id); else muted.add(id) }
+const hears = computed(() => heardNow.value.length > 0)
+defineExpose({ listenAgain: enableAudio, tapped, waits, hears, night })
 
 watch(() => props.rooms.map(room => room.id), ids => {
   if (large.value && !ids.includes(large.value)) large.value = null
-  for (const id of [...muted]) if (!ids.includes(id)) muted.delete(id)
   for (const id of Object.keys(heard)) if (!ids.includes(id)) delete heard[id]
 })
 
@@ -117,9 +138,10 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :hold="hold" :room="heldRoom" :sleepy="screenMaySleep" @tap="enableAudio" />
-      <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
+      <TapToListen v-if="mustTap" :sound="blocked" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="Object.values(heard).some(room => room.ringsOnTap)" :hold="hold" :room="heldRoom" :sleepy="screenMaySleep" @tap="enableAudio" />
+      <TryAgain v-if="tiles.some(tile => tile.cantStart)" @tap="startAgain" />
     </Teleport>
+    <ListeningLine :words="listening" :muted="report.every(room => !room.chosen)" :level="level" :needs-level="nativeAudio" />
     <p class="two-rooms__summary" role="status">{{ summary }}</p>
     <div class="two-rooms__tiles">
       <RoomTile
@@ -141,7 +163,7 @@ useNurseriesRefresh(() => props.credential)
         @dismiss="dismiss(room)"
         @refused="emit('refused')"
         @report="value => { heard[room.id] = value }"
-        @choose="hear => choose(room.id, hear)"
+        @choose="hear => setRoomMuted(room.id, !hear)"
       />
     </div>
     <WatchNotices
@@ -170,7 +192,5 @@ useNurseriesRefresh(() => props.credential)
 .two-rooms__tiles { @apply flex w-full flex-col gap-1; flex: 1 0 auto; }
 /* The rooms show it themselves; this is for a screen reader. */
 .two-rooms__summary { @apply sr-only; }
-.two-rooms__unblock { @apply min-h-[2.75rem] w-full max-w-md shrink-0 rounded-2xl bg-amber-400 px-4 text-lg font-bold text-gray-900; }
 @media (orientation: landscape) { .two-rooms__tiles { @apply flex-row; } }
-@media (orientation: landscape) and (max-height: 500px) { .two-rooms__unblock { @apply max-w-none rounded-xl text-base; } }
 </style>

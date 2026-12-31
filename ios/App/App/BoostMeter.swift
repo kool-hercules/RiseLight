@@ -31,6 +31,7 @@ final class BoostMeter: NSObject, AudioRenderer, @unchecked Sendable {
     }
 
     func takeLevel() -> Double? { locked { meter.takeLevel() } }
+    func currentPeak() -> Double? { locked { meter.currentPeak(now: ProcessInfo.processInfo.systemUptime) } }
     func setListensForLoud(_ listens: Bool) { locked { meter.setListensForLoud(listens) } }
     func setTest(_ test: AppleDetectorTest?) { locked { self.test = test } }
     func takeMoments() -> [SoundMoment] { locked { meter.takeMoments() } }

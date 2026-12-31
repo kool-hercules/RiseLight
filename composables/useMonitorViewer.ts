@@ -12,6 +12,8 @@ import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
+import { leavingFamily } from '../utils/leavingFamily'
+import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
 import { MICROPHONE_FLOOR, roomPeak, type SoundReceived } from '../utils/soundEvidence'
 import {
   createListenGraph,
@@ -61,6 +63,9 @@ export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 /** Between two looks at whether frames arrive for a picture that shows nothing. */
 const BLANK_LOOK_MS = 1_000
 
+/** What one look at the level covers: a little more than the time between two. */
+const LEVEL_MS = 200
+
 /** Three of the nursery's repeats (WAITING_MS). */
 const CAPTURE_REPORT_LASTS_MS = 10_000
 
@@ -88,6 +93,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const nativeAudio = usesNativeMonitorAudio()
   const nativeStatus = ref<NativeMonitorAudioStatus | null>(null)
   const nativeError = ref<string | null>(null)
+  /** Stays while it is tried again, until it does start. */
+  const nativeCantStart = ref(false)
   // Next to another room, native keeps this one apart by its ID. On its own,
   // calls name no room, and mean everything that plays.
   const onlyThis = fixed ? { nurseryId: fixed.id } : undefined
@@ -121,13 +128,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     captureTimer = nurseryCapture.value ? setTimeout(() => heardCapture(null), CAPTURE_REPORT_LASTS_MS) : null
   }
   let nativeListener: Promise<PluginListenerHandle> | null = null
-  // Started once per visit; after that only the Listen button restarts it, so
-  // a stop from native (revocation, teardown) is not undone by the video
-  // connection's own retries.
+  // Started once per visit; after that the video connection's own retries leave
+  // it alone. If it stops, or fails to start, `restartNativeAudio` sees to it.
   let nativeStarted = false
-  // Set by a switch: the next native start begins unmuted. Unmuting before that
-  // start would let the old room be heard for a moment.
-  let nativeUnmute = false
+  // Set by a switch: whether the next native start begins muted. Unmuting before
+  // that start would let the old room be heard for a moment.
+  let nativeMuted: boolean | null = null
   // Set by readmit: native has refused this device before, too.
   let nativeReadmit = false
   // Bumped by every native start and stop, so a start still waiting on the
@@ -427,7 +433,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeStatus.value = status
     // Of two rooms, the page alone decides which is heard: a report from before
     // the last tap must not undo it.
-    if (!fixed) muted.value = status.muted
+    if (!fixed) {
+      muted.value = status.muted
+      if (status.nurseryId) setRoomMuted(status.nurseryId, status.muted)
+    }
     if (status.accessRemoved && state.value !== 'error') accessRemoved()
     // Not a late word about a room that has been switched away from.
     if (status.nurseryRemoved && !removedNursery.value && state.value !== 'disabled' &&
@@ -471,27 +480,61 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (current !== nativeAttempt || disposed || isRefused(credential.deviceId) ||
       credentials.credential.value?.deviceId !== credential.deviceId) return
     try {
-      applyNativeStatus(await MonitorAudio.start({
+      const started = await MonitorAudio.start({
         apiBase: monitorApiBase(),
         deviceId: credential.deviceId,
         secret: credential.secret,
         nurseryId: chosen,
         nurseryName: alertName.value ?? undefined,
-        muted: fixed ? muted.value : nativeUnmute ? false : undefined,
+        muted: fixed ? muted.value : nativeMuted ?? undefined,
         ...(nativeReadmit ? { readmitted: true } : {}),
         ...(fixed ? { alongside: true } : {})
-      }))
-      if (current === nativeAttempt) nativeUnmute = nativeReadmit = false
+      })
+      if (current === nativeAttempt) {
+        nativeMuted = null
+        nativeReadmit = false
+        nativeCantStart.value = started.state === 'stopped' && !started.accessRemoved && !started.nurseryRemoved
+      }
+      applyNativeStatus(started)
     } catch (cause) {
       // A session for the room before a switch may still be playing: silence
       // it rather than leave the wrong room's sound under this one's name.
       if (current === nativeAttempt) void MonitorAudio.stop(onlyThis).catch(() => undefined)
-      // Show the failure (and the Listen button to retry) instead of leaving
-      // the parent watching silent video.
+      // Show the failure instead of leaving the parent watching silent video.
       nativeStarted = false
+      if (current === nativeAttempt) nativeCantStart.value = true
       nativeStatus.value = { state: 'stopped', muted: muted.value, nurseryPresent: false, alerting: false, accessRemoved: false }
       nativeError.value = cause instanceof Error ? cause.message : 'Nursery audio could not start'
     }
+  }
+
+  // iPhone app: sound needs no tap there, so whatever stopped it, it is started
+  // again by itself while this room is watched. Not once the family has ended it:
+  // the state is 'error' then, or the status says that the room was removed.
+  let restartTimer: ReturnType<typeof setTimeout> | null = null
+  let restarts = 0
+  const restartNativeAudio = (): void => {
+    const status = nativeStatus.value
+    if (status?.state === 'connected') restarts = 0
+    const wanted = nativeAudio && status?.state === 'stopped' && !status.accessRemoved && !status.nurseryRemoved && !disposed && !leavingFamily.value && !['disabled', 'error'].includes(state.value)
+    if (!wanted) {
+      if (restartTimer) clearTimeout(restartTimer)
+      restartTimer = null
+      return
+    }
+    restartTimer ??= setTimeout(() => {
+      restartTimer = null
+      const credential = credentials.credential.value
+      if (credential && credential.role !== 'monitor') void startNativeAudio(credential)
+    }, Math.min(30_000, 1_000 * 2 ** restarts++))
+  }
+  watch([nativeStatus, state, leavingFamily], restartNativeAudio, { flush: 'sync' })
+  /** Somebody asks for it: now, and then at short intervals again. */
+  const startNativeNow = (credential: { deviceId: string; secret: string }): Promise<void> => {
+    if (restartTimer) clearTimeout(restartTimer)
+    restartTimer = null
+    restarts = 0
+    return startNativeAudio(credential)
   }
 
   const nurseryId = computed(() => removedNursery.value ? null : live.value?.id ?? target.value?.id ?? nurseries.list.value?.homeNurseryId ?? null)
@@ -659,13 +702,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     connectionError.value = null
     audioBlocked.value = false
     attempt = 0
-    // Choosing a room is choosing to hear it. Mute carried over from the last
-    // one would make a crying baby look like a quiet room.
+    // Mute carried over from the last room would make a crying baby look like a
+    // quiet room. Only one the parent muted itself stays so, and says it.
+    const quiet = mutedRooms.has(next.id)
     if (nativeAudio) {
-      muted.value = false
-      nativeUnmute = true
+      muted.value = quiet
+      nativeMuted = quiet
     } else {
-      setMuted(false)
+      applyMuted(quiet)
     }
     nativeStarted = false
     nativeStatus.value = null
@@ -689,6 +733,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // stay refused: a new pairing issues a new device ID.
   const leave = async (): Promise<void> => {
     const wasWatching = state.value !== 'disabled'
+    leavingFamily.value = true
     disconnect()
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
     let moved: AlreadyInFamilyError | null = null
@@ -696,6 +741,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       await credentials.clear()
     } catch (cause) {
       if (cause instanceof AlreadyInFamilyError) moved = cause
+      leavingFamily.value = false
       // The secret is still stored, so this device is still in the family:
       // go back to watching (native audio included) if it was, and let the
       // caller say that leaving failed.
@@ -707,6 +753,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         throw cause
       }
     }
+    leavingFamily.value = false
     state.value = 'disabled'
     connectionError.value = null
     videoAvailable.value = false
@@ -717,7 +764,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeError.value = null
     nativeStarted = false
     attempt = 0
-    nativeUnmute = nativeReadmit = false
+    nativeMuted = null
+    nativeReadmit = false
+    mutedRooms.clear()
     target.value = null
     nurseryCount.value = 1
     nurseryUnavailable.value = false
@@ -919,6 +968,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   const setMuted = (value: boolean): void => {
+    if (nurseryId.value) setRoomMuted(nurseryId.value, value)
+    applyMuted(value)
+  }
+  const applyMuted = (value: boolean): void => {
     muted.value = value
     if (nativeAudio) {
       void MonitorAudio.setMuted({ muted: value, ...onlyThis }).catch(() => undefined)
@@ -947,7 +1000,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (nativeAudio) {
       const credential = credentials.credential.value
       if (removedNursery.value) return
-      if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
+      if (credential && credential.role !== 'monitor') await startNativeNow(credential)
       return
     }
     deafWatch.tap()
@@ -986,6 +1039,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
   onBeforeUnmount(() => {
     disposed = true
+    if (restartTimer) clearTimeout(restartTimer)
     if (blankTimer) clearTimeout(blankTimer)
     document.removeEventListener('visibilitychange', handleVisibility)
     window.removeEventListener('online', handleOnline)
@@ -1017,6 +1071,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     nativeStatus: readonly(nativeStatus),
     /** Why native audio failed to start, if it did. */
     nativeError: readonly(nativeError),
+    /** Native audio could not start at all. A tap tries at once (enableAudio). */
+    nativeCantStart: computed(() => nativeCantStart.value && nativeStatus.value?.state === 'stopped' && !['disabled', 'error'].includes(state.value) && !leavingFamily.value),
     /** Native audio exists but is not playing (it stopped, or failed to start). */
     nativeAudioStopped: computed(() => nativeAudio && state.value !== 'error' && nativeStatus.value?.state === 'stopped'),
     readmit,
@@ -1042,6 +1098,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     listenBoost: readonly(listenBoost),
     setListenBoost,
     enableAudio,
+    /** How loud the room is just now as it plays here, before volume; null while nothing does. For show: `soundReceived` is the proof. */
+    soundLevel: async (): Promise<number | null> => {
+      if (muted.value) return null
+      if (nativeAudio) return (await MonitorAudio.getLevel({ nurseryId: nurseryId.value ?? undefined }).catch(() => null))?.level ?? null
+      return listenGraph && soundAvailable.value && listenContextPlays() ? listenGraph.peak(LEVEL_MS) : null
+    },
     /** What has arrived of the room's sound, whether or not it is being heard. Null while there is none. */
     soundReceived: async (): Promise<SoundReceived | null> => {
       checkSound()

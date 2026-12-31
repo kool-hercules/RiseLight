@@ -256,8 +256,8 @@ A family can have several nurseries, each with its own device:
 - **See two at once.** In a browser or the iPhone app, the tab **Both** (or **Two**, with a
   choice of which; rooms that are on come first) shows two pictures together: stacked in portrait, side
   by side in landscape. Tap one to enlarge it, and drag it to see the edges. You
-  hear both unless you mute one with the button above its picture, which also says
-  whether it is really being heard. Each room has its own connection and is checked every second, heard or
+  hear both unless you mute one with the switch above its picture. A room you muted stays muted, also
+  when you open it on its own, until you unmute it or reload the page. Each room has its own connection and is checked every second, heard or
   not; after 30 seconds without sound it is outlined in red with its name. A room
   with no picture says why: it needs permission, its camera failed, or it is off
   and when it was last seen. In a browser each room also has the page's ring,
@@ -266,16 +266,19 @@ A family can have several nurseries, each with its own device:
   Android app doesn't offer this, because nothing there would watch the rooms
   with the screen off (`TWO_ROOMS_IN_APPS` in `composables/useTwoRooms.ts`).
 - **What "Live" means.** New frames are arriving, the microphone was really
-  heard, and this phone is playing it. After 5 seconds without a frame, the
+  heard, and this phone is playing it. One line, **Listening**, says so with a small level that only real
+  sound moves (`components/monitor/ListeningLine.vue`). After 5 seconds without a frame, the
   monitor says **Picture frozen**. While the browser blocks sound (before the
-  first tap), a yellow **Tap to listen**
-  stands at the top, and a tap anywhere turns on the sound, and the ring if it is on. A room the parent
-  muted says **Muted**. Where a browser can't measure sound (without Web Audio),
+  first tap), one large yellow **Start listening**
+  stands at the top. A touch anywhere turns on the sound, and the ring if it is on, and that first touch
+  does nothing else. The iPhone app needs no tap: it starts by itself, and again whenever it stopped. Only where
+  its sound can't start at all does it offer **Try again**. With two rooms, the line names only those
+  that really give a level. A room the parent muted says **Muted**, and its tab has a small sign. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
 - **When something else takes the sound** after it has played (another app, a call), the page
-  says so, never **Live** or **Tap to listen**, and asks for the sound again by itself while it is
+  says so, never **Live** or **Start listening**, and asks for the sound again by itself while it is
   on the screen: after 1 second, then less and less often, down to every 15 seconds. After 5 seconds
   it offers a tap as well. Sound that keeps being taken says **The sound keeps stopping** until it has
   stayed for 15 seconds (`utils/soundHold.ts`), and the room can be muted while it plays. Sound that
@@ -310,14 +313,14 @@ A family can have several nurseries, each with its own device:
   connection and a picture that moves. Where the button would make the picture smaller, as with
   larger letters, it stands under **•••** instead (`components/monitor/SnapshotButton.vue`).
 - **Dim the screen for the night**, under **•••**, makes the page almost black while it
-  stays open and the sound goes on. Any tap brings it back. A lost sound, **Tap to listen**, **Stop**
+  stays open and the sound goes on. Any tap brings it back. A lost sound, **Start listening**, **Stop**
   and a phone that won't keep its screen on stay as bright as ever, and it is never
   dark while a room is gone. It isn't the same as locking the phone, which stops a web page and its
   warnings. The iPhone app goes on when locked, and says what a lost sound would do then: ring, notify,
   or nothing at all (`utils/lockedPhone.ts`), and that a phone call stops the sound. A page can't turn down the backlight, so screens that
   aren't OLED still glow a little (`components/monitor/DimScreen.vue`).
 - **The watching page** has nothing over a picture but the sign of a zoom and, for a moment, whether a picture was saved. Above it stand the room, whether
-  it is live and whether it is heard. Warnings of lost sound, and **Tap to listen**,
+  it is live and whether it is heard. Warnings of lost sound, and **Start listening**,
   have a place at the top that no sheet covers and nothing scrolls away. What to know
   before the night stays at the foot, a line each: whether this device rings, that a
   page can't alert a locked phone, a screen that may turn off, a ring that can't
@@ -330,7 +333,7 @@ A family can have several nurseries, each with its own device:
   plays the beeps once, so they know that they can hear them.
 - **Before the first tap** a browser plays nothing, so it can't ring, and the page
   says so. A room that was received is watched all the same, through every retry: its loss
-  shows at 30 seconds, next to **Tap to listen**, and is in the list. A tap during a loss
+  shows at 30 seconds, next to **Start listening**, and is in the list. A tap during a loss
   turns the ring on, counted from the moment of the loss. If the 2 minutes are already
   over, the page says that the tap will sound the alarm, and it does, except that a room
   gets 8 seconds to be heard again when the phone was just asleep. A room that was never
