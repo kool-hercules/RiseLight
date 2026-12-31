@@ -66,7 +66,7 @@ const urlOf = room => `ws://${host}:${portOf[room]}`
 
 // The phone's way to anything over TCP, for the checks about reception: what goes over
 // UDP is lost in the shim. iOS isn't told, as when a phone shows a network that carries nothing.
-const WEAK = check === 'quick-reconnect'
+const WEAK = ['quick-reconnect', 'direct-reception', 'direct-reception-background'].includes(check)
 const wires = new Set()
 /** Since when the phone has had no reception; null while it has. */
 let goneSince = null
@@ -121,6 +121,7 @@ let removed = null
 /** Streaming over the home Wi-Fi, for the checks about it. */
 const direct = check.startsWith('direct') ? await import('./direct.mjs').then(({ openDirect }) => openDirect({ app: check !== 'direct-off' })) : null
 if (direct) cleanup.push(direct.close)
+const servicePort = direct && WEAK ? await wayTo(direct.port) : null
 /** What the phone asked our server for, by path and purpose. */
 const calls = []
 const asked = (path, from = 0) => calls.filter(call => call.at >= from && call.path === path).length
@@ -143,8 +144,9 @@ const server = createServer(async (request, response) => {
   }
   const asking = direct?.answer(request.url, request.headers, body ? JSON.parse(body) : {})
   if (request.headers.authorization?.startsWith('Device phone.')) {
-    calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined })
+    calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined, lost: goneSince !== null })
     if (goneSince !== null) return
+    if (asking?.url && servicePort) asking.url = asking.url.replace(`:${direct.port}/`, `:${servicePort}/`)
   }
   if (asking) return json(asking)
   switch (request.url) {
@@ -1891,6 +1893,97 @@ const CHECKS = {
     await wait(5000)
     await reconnect()
     await soundOnly('after joining afresh and a quick reconnect')
+  },
+  // Away from home, with reception that goes and comes back while iOS says nothing of it.
+  async 'direct-reception'() {
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(20_000)
+    const tokens = from => calls.filter(({ at, path, lost }) => at >= from && path === '/media-token' && !lost).length
+    const heardWithin = async (what, limit) => {
+      const back = Date.now()
+      const at = await until(status => status.nurseryPresent && !status.alerting, 120_000)
+      expect(`${what}: heard within ${limit} s`, at !== null && at - back <= limit * 1000, at === null ? JSON.stringify(latest()) : `after ${seconds(at - back)}, ${tokens(back)} tokens`)
+    }
+    for (const [gone, limit] of [[10, 12], [60, 22], [600, 12]]) {
+      const from = Date.now()
+      reception(false)
+      log(`no reception for ${gone} s`)
+      if (gone > 30) {
+        await alarms(`${gone} s`, from, 28, 38)
+        await wait(1000)
+        expect(`${gone} s: one notification`, notifications()['riselight-monitor-drop']?.level === 1, JSON.stringify(notifications()['riselight-monitor-drop']))
+      }
+      await wait(from + gone * 1000 - Date.now())
+      const tries = calls.filter(({ at, path }) => at >= from && path === '/media-token').map(({ at }) => at)
+      log('asked for a token after', JSON.stringify(tries.map(at => Math.round((at - from) / 1000))))
+      // The worst moment for it to return: a try has just failed.
+      if (gone === 600) for (let last = 0; Date.now() - last < 15_500 || Date.now() - last > 16_500; last = calls.findLast(({ path }) => path === '/media-token').at) await wait(100)
+      reception(true)
+      await heardWithin(`${gone} s`, limit)
+      await wait(2000)
+      expect(`${gone} s: no notification left, no ring`, !notifications()['riselight-monitor-drop'] && !alarmSounds())
+      await wait(20_000)
+    }
+    log('reception comes and goes')
+    let from = Date.now()
+    for (let time = 0; time < 6; time++) {
+      reception(false)
+      await wait(20_000)
+      reception(true)
+      await wait(20_000)
+    }
+    expect('comes and goes: no more than a token each time', tokens(from) <= 7, `${tokens(from)}`)
+    await heardWithin('and then stays', 22)
+    await wait(20_000)
+
+    log('back at home while it still tries')
+    reception(false)
+    await wait(90_000)
+    leaveHome(false)
+    reception(true)
+    from = Date.now()
+    await onDirect('back at home')
+    log(`after ${seconds(Date.now() - from)}`)
+    await quiet('back at home', 30_000)
+  },
+  // The nearest thing to a locked phone here: another app is open. Its page is frozen, so
+  // only the notifications tell.
+  async 'direct-reception-background'() {
+    command('setBackgroundAudio', { enabled: true })
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(20_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(10_000)
+    for (const [gone, limit] of [[10, 0], [60, 25]]) {
+      const from = Date.now()
+      const before = events().length
+      const drops = key => events().slice(before).find(event => event[key] === 'riselight-monitor-drop')
+      reception(false)
+      log(`no reception for ${gone} s, in the background`)
+      await wait(gone * 1000)
+      reception(true)
+      const back = Date.now()
+      if (!limit) {
+        await wait(25_000)
+        expect(`${gone} s: no notification`, !drops('posted'))
+        continue
+      }
+      const told = drops('posted')
+      const took = told && (told.at - from) / 1000
+      expect(`${gone} s: a notification after 28 to 38 s, and no ring`, took >= 28 && took <= 38 && !alarmSounds(), told ? `after ${took.toFixed(1)} s: ${told.title} | ${told.body}` : 'none')
+      while (!drops('removed') && Date.now() - back < 120_000) await wait(100)
+      const gave = drops('removed')
+      expect(`${gone} s: which goes within ${limit} s of reception`, gave && gave.at >= back && gave.at - back <= limit * 1000, gave ? `after ${seconds(gave.at - back)}` : 'stays')
+      await wait(20_000)
+    }
   },
   // The network goes away and comes back. WebRTC then often reports a healthy
   // connection on which nothing arrives, so the app has to rejoin. DTX=1 too.

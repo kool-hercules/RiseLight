@@ -206,7 +206,7 @@ final class HomePathTests: XCTestCase {
         }
         XCTAssertTrue(home.path.isMoving)
         XCTAssertGreaterThan(home.times(.joinLiveKit), 5)
-        XCTAssertLessThan(home.times(.joinLiveKit), 20)
+        XCTAssertLessThan(home.times(.joinLiveKit), 25)
         home.forget()
         home.directUp = true
         home.take(home.path.networkChanged(now: home.now))
@@ -267,7 +267,7 @@ final class HomePathTests: XCTestCase {
             home.run(3)
             home.take(home.path.liveKitLost(now: home.now))
         }
-        XCTAssertLessThan(home.times(.joinLiveKit), 12)
+        XCTAssertLessThan(home.times(.joinLiveKit), 15)
         home.run(120)
         XCTAssertEqual(home.path.playing, .liveKit)
         XCTAssertFalse(home.path.isMoving)
@@ -339,5 +339,190 @@ final class HomePathTests: XCTestCase {
         home.start()
         home.take(home.path.presence(direct: false, now: home.now))
         XCTAssertEqual(home.times(.joinLiveKit), 1)
+    }
+}
+
+/// Away from home, where LiveKit alone plays. Without reception a try to join either
+/// fails at once or hangs until its request runs out of time, and one that was begun
+/// then never succeeds. Nothing tells the app that reception is back, unless a test does.
+private struct Away {
+    static let requestLimit: TimeInterval = 15
+
+    var path = HomePath()
+    var now: TimeInterval = 100
+    var hasReception = true
+    /// How long a try takes to fail without reception.
+    var failsAfter: TimeInterval = Away.requestLimit
+    var joinTakes: TimeInterval = 1.5
+    /// Our server answers, but LiveKit can't be joined.
+    var isLiveKitDown = false
+    var isAtHome = false
+    private(set) var actions: [HomePath.Action] = []
+    /// Tries that reached our server, each of which costs it a call.
+    private(set) var tokens = 0
+    private(set) var tries = 0
+    private var joining: (since: TimeInterval, reached: Bool)?
+    private var isJoined = false
+    private var lostAt: TimeInterval?
+    private var directSince: TimeInterval?
+    private var bytes: UInt64 = 0
+    private var packets: UInt64 = 0
+
+    init() {
+        take(path.start(liveKitNow: true, now: now))
+        run(60)
+    }
+
+    var isHeard: Bool { !path.isMoving && (path.playing == .direct ? isAtHome : isJoined && hasReception) }
+
+    mutating func take(_ new: [HomePath.Action]) {
+        actions += new
+        for action in new {
+            switch action {
+            case .joinLiveKit:
+                tries += 1
+                if hasReception { tokens += 1 }
+                joining = (now, hasReception)
+            case .leaveLiveKit: (joining, isJoined, lostAt) = (nil, false, nil)
+            case .openDirect: directSince = now; packets = 0
+            case .closeDirect: directSince = nil
+            default: break
+            }
+        }
+    }
+
+    mutating func run(_ seconds: TimeInterval) { for _ in 0 ..< Int(seconds * 4) { step() } }
+
+    /// Seconds until it is heard, at most `limit`.
+    mutating func untilHeard(limit: TimeInterval = 300) -> TimeInterval {
+        let from = now
+        while !isHeard, now - from < limit { step() }
+        return now - from
+    }
+
+    private mutating func step() {
+        now += 0.25
+        if let (since, reached) = joining {
+            if reached, hasReception, !isLiveKitDown, now - since >= joinTakes {
+                (joining, isJoined, bytes) = (nil, true, 0)
+                take(path.liveKitJoined(now: now))
+            } else if now - since >= (reached ? joinTakes : failsAfter), !(reached && hasReception && !isLiveKitDown) {
+                joining = nil
+                take(path.liveKitFailed(reached: reached, now: now))
+            }
+        }
+        if isJoined, hasReception {
+            bytes += 100
+            lostAt = nil
+        } else if isJoined {
+            // LiveKit tries to resume for a while, then gives up.
+            lostAt = lostAt ?? now
+            if now - lostAt! >= 20 { take(path.liveKitLost(now: now)) }
+        }
+        if let directSince, isAtHome, now - directSince >= 0.5 { packets += 12 }
+        take(path.look(
+            direct: directSince == nil ? nil : .init(packets: packets, samples: packets * 1000),
+            liveKit: isJoined ? bytes : nil, isLineOpen: hasReception, now: now
+        ))
+    }
+
+    /// Without reception for so long.
+    mutating func lose(for seconds: TimeInterval) {
+        hasReception = false
+        run(seconds)
+        hasReception = true
+    }
+}
+
+final class ReceptionTests: XCTestCase {
+    /// iOS doesn't say when reception is back if the phone showed a network all along.
+    func testTheSoundIsBackSoonAfterReceptionWithoutAHint() {
+        for gone in [10.0, 60, 600] {
+            for failsAfter in [0.5, Away.requestLimit] {
+                // Whatever moment of the retries it falls on.
+                for more in stride(from: 0, to: 24, by: 1.5) {
+                    var phone = Away()
+                    phone.failsAfter = failsAfter
+                    phone.lose(for: gone + more)
+                    let took = phone.untilHeard()
+                    XCTAssertLessThanOrEqual(took, failsAfter + ReconnectBackoff.unreachedMaximum + 2, "\(gone + more) s, failing after \(failsAfter) s")
+                }
+            }
+        }
+    }
+
+    func testTheSoundIsBackAtOnceWhenIOSSaysSo() {
+        for gone in [10.0, 60, 600] {
+            var phone = Away()
+            phone.failsAfter = 0.5
+            phone.lose(for: gone)
+            phone.take(phone.path.networkChanged(now: phone.now))
+            XCTAssertLessThanOrEqual(phone.untilHeard(), 3, "\(gone) s")
+        }
+    }
+
+    func testTenMinutesWithoutReceptionAreFewTries() {
+        var phone = Away()
+        let before = phone.tries
+        phone.lose(for: 600)
+        XCTAssertLessThanOrEqual(phone.tries - before, 32)
+        XCTAssertGreaterThan(phone.tries - before, 20)
+    }
+
+    func testReceptionThatFlapsAsksForFewTokensAndIsUsedWhenItStays() {
+        for (on, off) in [(20.0, 20.0), (5, 5), (3, 25), (40, 90)] {
+            for failsAfter in [0.5, Away.requestLimit] {
+                var phone = Away()
+                phone.failsAfter = failsAfter
+                let before = phone.tokens
+                for _ in 0 ..< Int(3600 / (on + off)) {
+                    phone.lose(for: off)
+                    phone.run(on)
+                }
+                let what = "\(on) s on, \(off) s off, failing after \(failsAfter) s"
+                // One each time it comes back, or fewer.
+                XCTAssertLessThanOrEqual(Double(phone.tokens - before), 3600 / (on + off) + 1, what)
+                phone.lose(for: off)
+                XCTAssertLessThanOrEqual(phone.untilHeard(), failsAfter + ReconnectBackoff.unreachedMaximum + 2, what)
+            }
+        }
+    }
+
+    func testALiveKitThatIsDownIsLeftAloneMoreAndMore() {
+        var phone = Away()
+        phone.isLiveKitDown = true
+        phone.take(phone.path.liveKitLost(now: phone.now))
+        let before = phone.tokens
+        phone.run(3600)
+        XCTAssertLessThanOrEqual(phone.tokens - before, 125)
+        phone.isLiveKitDown = false
+        XCTAssertLessThanOrEqual(phone.untilHeard(), HomePath.longestLiveKitRetry + 2)
+    }
+
+    /// iOS may not let the app run for a while with the phone locked.
+    func testAPhoneThatSleptTriesAsSoonAsItRunsAgain() {
+        var phone = Away()
+        phone.failsAfter = 0.5
+        phone.hasReception = false
+        phone.run(120)
+        phone.now += 300
+        phone.hasReception = true
+        XCTAssertLessThanOrEqual(phone.untilHeard(), 3)
+    }
+
+    func testBackOnTheHomeWiFiDuringARetryItPlaysDirectly() {
+        for more in stride(from: 0, to: 24, by: 1.5) {
+            var phone = Away()
+            phone.lose(for: 600 + more)
+            phone.isAtHome = true
+            phone.take(phone.path.networkChanged(now: phone.now))
+            XCTAssertLessThanOrEqual(phone.untilHeard(), 3)
+            phone.run(60)
+            XCTAssertEqual(phone.path.playing, .direct)
+            XCTAssertFalse(phone.path.isLiveKitInUse)
+            let tries = phone.tries
+            phone.run(3600)
+            XCTAssertEqual(phone.tries, tries)
+        }
     }
 }

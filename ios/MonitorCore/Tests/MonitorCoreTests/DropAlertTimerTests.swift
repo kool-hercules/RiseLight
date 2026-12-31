@@ -192,6 +192,23 @@ final class ReconnectBackoffTests: XCTestCase {
         backoff.reset()
         XCTAssertEqual(backoff.nextDelay(), 1)
     }
+
+    func testShortWaitsWhileNothingIsReached() {
+        var backoff = ReconnectBackoff()
+        XCTAssertEqual((0 ..< 6).map { _ in backoff.nextDelay(reached: false) }, [1, 2, 4, 5, 5, 5])
+        XCTAssertEqual((0 ..< 6).map { _ in backoff.nextDelay() }, [1, 2, 4, 8, 16, 30])
+    }
+
+    func testTriesThatGetThroughStayApartWhateverIsBetweenThem() {
+        var backoff = ReconnectBackoff()
+        for _ in 0 ..< 10 { _ = backoff.nextDelay() }
+        for _ in 0 ..< 10 {
+            XCTAssertLessThanOrEqual(backoff.nextDelay(reached: false), 1)
+            XCTAssertEqual(backoff.nextDelay(), 4)
+        }
+        backoff.reset()
+        XCTAssertEqual(backoff.nextDelay(), 1)
+    }
 }
 
 final class MediaTokenResultTests: XCTestCase {
