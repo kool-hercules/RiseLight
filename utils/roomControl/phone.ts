@@ -1,0 +1,151 @@
+import { computed, ref, shallowRef } from 'vue'
+import { newUuid } from '../uuid'
+import { LOWEST_LEVEL, MOST_AT_ONCE, readRoom, type LightChange, type PhoneSays, type Refusal, type RoomNow } from './messages'
+
+// The phone's side: it shows only what the iPad has said, and asks for one
+// change at a time. Whatever the iPad doesn't confirm hasn't happened.
+
+export const ANSWER_LIMIT_MS = 6_000
+const ASK_EVERY_MS = 15_000
+const ASK_AGAIN_MS = 3_000
+/** So many questions without a word: its page is from before this. */
+const ASKS_UNANSWERED = 4
+/** What it said this long ago may no longer be so. */
+const STALE_MS = 25_000
+
+/** 'none': nothing to show. 'waiting': not known yet, or no longer. 'old': its page doesn't know this. */
+export type RemoteState = 'none' | 'waiting' | 'ready' | 'old' | 'unsure'
+export type Problem = Refusal | 'no-answer' | 'lost'
+
+export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean; now?: () => number }) => {
+  const now = options.now ?? (() => performance.now())
+  const room = shallowRef<RoomNow | null>(null)
+  const state = ref<RemoteState>('none')
+  const problem = ref<Problem | null>(null)
+  /** Asked for, and not confirmed. */
+  const pending = shallowRef<{ id: string; set: LightChange; at: number } | null>(null)
+  /** What the parent has asked for since. Only the latest counts. */
+  const wanted = shallowRef<LightChange | null>(null)
+  let allowed = false
+  let connected = false
+  let heardAt = -Infinity
+  let askedAt = -Infinity
+  let unanswered = 0
+
+  const drop = (why: Problem | null): void => {
+    if (why && (pending.value || wanted.value)) problem.value = why
+    pending.value = wanted.value = null
+  }
+
+  const ask = (): void => {
+    askedAt = now()
+    // Not there yet, for example still on its way: that says nothing about its page.
+    if (options.say({ type: 'control', ask: 'state' })) unanswered++
+  }
+
+  const sendNext = (): void => {
+    const next = wanted.value
+    if (!next || pending.value || !room.value) return
+    const { epoch, light } = room.value
+    let set = next
+    if (next.level !== undefined) {
+      if (light.level === null) return drop('not-now')
+      if (light.level === next.level) { wanted.value = null; return }
+      set = { level: light.level + Math.max(-MOST_AT_ONCE, Math.min(MOST_AT_ONCE, next.level - light.level)) }
+    }
+    if (set.level === undefined || set.level === next.level) wanted.value = null
+    const id = newUuid()
+    pending.value = { id, set, at: now() }
+    if (!options.say({ type: 'control', id, epoch, rev: light.rev, part: 'light', set })) {
+      drop('lost')
+      state.value = 'waiting'
+    }
+  }
+
+  const heard = (message: unknown): void => {
+    const said = readRoom(message)
+    if (!said || !allowed) return
+    unanswered = 0
+    if ('refused' in said) {
+      room.value = null
+      drop(said.refused)
+      state.value = said.refused === 'unsure' ? 'unsure' : 'none'
+      return
+    }
+    // On its way since before something this phone knows already.
+    const late = room.value?.epoch === said.now.epoch && said.now.seq < room.value.seq
+    if (!late) {
+      room.value = said.now
+      heardAt = now()
+      state.value = 'ready'
+    }
+    if (!said.answer || said.answer.id !== pending.value?.id) return
+    if (said.answer.refused) return drop(said.answer.refused)
+    pending.value = null
+    sendNext()
+  }
+
+  /** Once a second. */
+  const look = (): void => {
+    if (!allowed || !connected) return
+    if (pending.value && now() - pending.value.at > ANSWER_LIMIT_MS) {
+      drop('no-answer')
+      state.value = 'waiting'
+      askedAt = -Infinity
+    }
+    if (state.value === 'ready' && now() - heardAt > STALE_MS) {
+      state.value = 'waiting'
+      drop('lost')
+    }
+    if (now() - askedAt >= (state.value === 'waiting' ? ASK_AGAIN_MS : ASK_EVERY_MS)) {
+      if (state.value === 'waiting' && unanswered >= ASKS_UNANSWERED) state.value = 'old'
+      ask()
+    }
+  }
+
+  return {
+    room, state, problem,
+    /** What it is changing to, for "Changing…". */
+    changing: computed<LightChange | null>(() => wanted.value ?? pending.value?.set ?? null),
+    heard,
+    look,
+    /** Whether this phone may at all, and is connected to this room now. */
+    use: (may: boolean, isConnected: boolean): void => {
+      if (may === allowed && isConnected === connected) return
+      allowed = may
+      connected = isConnected
+      unanswered = 0
+      if (!may) {
+        room.value = null
+        drop(null)
+        problem.value = null
+        state.value = 'none'
+        return
+      }
+      if (!connected) drop('lost')
+      state.value = 'waiting'
+      if (connected) ask()
+    },
+    /** Another room, of which nothing is known. */
+    forget: (): void => {
+      room.value = null
+      drop(null)
+      problem.value = null
+      unanswered = 0
+      askedAt = -Infinity
+      if (allowed) state.value = 'waiting'
+    },
+    change: (set: LightChange): void => {
+      if (state.value !== 'ready') return
+      problem.value = null
+      wanted.value = set
+      sendNext()
+    },
+    /** One step up or down from what is there, or from what was asked for a moment ago. */
+    step: (by: number): number | null => {
+      const from = wanted.value?.level ?? pending.value?.set.level ?? room.value?.light.level ?? null
+      return from === null ? null : Math.min(100, Math.max(Math.min(LOWEST_LEVEL, from), from + by))
+    }
+  }
+}
+export type RoomRemote = ReturnType<typeof createRoomRemote>

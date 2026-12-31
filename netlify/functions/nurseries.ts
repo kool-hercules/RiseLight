@@ -5,6 +5,7 @@ import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type A
 import { accessChanged, idleService, wakeNursery } from './_lib/connection'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
+import { controlIsOn } from './_lib/roomControl'
 import { nurseryPresence } from './_lib/presence'
 import { DEFAULT_NURSERY_NAME } from '../../utils/nurseryNames'
 import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type RemovedNursery } from '../../types/monitor'
@@ -158,6 +159,7 @@ export default endpoint(async (request, context) => {
     // Null once it was removed, or is no longer theirs to watch.
     homeNurseryId: nurseries.find(nursery => nursery.home)?.id ?? null,
     canManage: can(auth.actor, 'nursery.manage'),
+    ...(controlIsOn(auth.device.household_id) && can(auth.actor, 'room.control') && { canControl: true }),
     // A duration, because the phone's clock may be wrong. Never 0: it would ask again at once.
     accessEndsInSeconds: auth.member?.access_expires_at
       ? Math.max(1, Math.ceil((Date.parse(auth.member.access_expires_at) - Date.now()) / 1000))

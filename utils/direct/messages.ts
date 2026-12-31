@@ -1,5 +1,6 @@
 import type { CaptureKind } from '../nurseryCapture'
 import type { CaptureReport } from '../nurseryStatus'
+import type { PhoneSays, RoomSays } from '../roomControl/messages'
 import type { NurseryMessage as ToService, PhoneServiceMessage } from '../connectionProtocol'
 
 // What a phone and a nursery iPad say to each other to set up a direct
@@ -40,6 +41,9 @@ export type LinkMessage =
   | { type: 'picture'; sent: boolean }
   /** Why the picture or sound is missing, as phones in the LiveKit room are told. */
   | { type: 'capture'; capture: CaptureReport }
+  /** About the room's light: see utils/roomControl/messages.ts. */
+  | PhoneSays
+  | RoomSays
   /** The iPad ends the stream: don't wait to miss the sound. */
   | { type: 'bye' }
 

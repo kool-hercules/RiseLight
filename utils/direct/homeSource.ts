@@ -205,6 +205,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
         arrived('direct', directTrack(track))
       },
       nurserySays: report => events.nurserySays(report),
+      controlSays: message => events.controlSays?.(message),
       ended: linkEnded
     })
   }
@@ -328,6 +329,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
         },
         lost: () => { if (current()) liveKitLost() },
         nurserySays: report => { if (current()) events.nurserySays(report) },
+        controlSays: message => { if (current()) events.controlSays?.(message) },
         someoneLeft: () => { if (current()) events.someoneLeft() },
         renamed: name => { if (current()) events.renamed(name) }
       })
@@ -497,6 +499,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       link?.pictureChanged()
       liveKit?.setPictureWanted(wanted)
     },
+    tell: message => (playing === 'direct' ? link?.tell(message) : liveKit?.tell?.(message)) ?? false,
     microphoneLevel: () => playing === 'direct' ? link?.microphoneLevel() ?? null : null,
     direct: () => playing === 'direct',
     soundEnergy: async () => playing === 'direct' ? await link?.soundEnergy() ?? null : null,

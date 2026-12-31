@@ -3,6 +3,7 @@ import { captureReport, type CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import { isApart, LINK_CHANNEL, parseMessage, withoutApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
+import type { PhoneSays } from '../roomControl/messages'
 import { gathered } from './nursery'
 import { arrivedOn, type Arrived } from './soundPath'
 
@@ -32,6 +33,8 @@ export interface DirectLinkOptions {
   track: (track: MediaStreamTrack) => void
   /** Why the iPad sends no picture or sound. */
   nurserySays?: (report: CaptureReport) => void
+  /** What it says about the room's light. */
+  controlSays?: (message: unknown) => void
   /** At most once, and not after close(). */
   ended: (why: LinkEnd, cause?: unknown) => void
 }
@@ -46,6 +49,8 @@ export interface DirectLink {
   /** WebRTC's total of the loudness it has played; null where the browser has none. */
   soundEnergy(): Promise<number | null>
   pictureChanged(): void
+  /** Asks the iPad something about the room's light. False if it can't be sent now. */
+  tell(message: PhoneSays): boolean
   close(): void
 }
 
@@ -66,14 +71,17 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   const probe = new Audio()
   probe.muted = true
 
-  const say = (message: LinkMessage): void => {
+  const say = (message: LinkMessage): boolean => {
     try {
-      if (link?.readyState === 'open') link.send(JSON.stringify(message))
+      if (link?.readyState !== 'open') return false
+      link.send(JSON.stringify(message))
+      return true
     } catch {
       // Closing; whoever watches the sound will notice.
+      return false
     }
   }
-  const sayHere = (): void => say({ type: 'here', picture: options.pictureWanted() })
+  const sayHere = (): void => { say({ type: 'here', picture: options.pictureWanted() }) }
 
   const close = (tell = true): void => {
     if (over) return
@@ -131,6 +139,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       if (message?.type === 'bye') end('ended')
       const report = message?.type === 'capture' ? captureReport(message.capture) : null
       if (report && !over) options.nurserySays?.(report)
+      if (message?.type === 'control' && !over) options.controlSays?.(message)
       if (message?.type === 'picture' && message.sent === false) saysNone++
       if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }
     }
@@ -189,6 +198,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     pictureBytes: () => bytesOf(picture),
     microphoneLevel: () => said && performance.now() - said.at < LEVEL_HOLDS_MS ? said.level : null,
     pictureChanged: sayHere,
+    tell: message => !over && say(message),
     close: () => close()
   }
 }

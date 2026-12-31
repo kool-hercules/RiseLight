@@ -1,7 +1,7 @@
 import { readonly, ref } from 'vue'
 import type { DeviceCredential } from '../types/monitor'
 import { createIdentity } from '../utils/direct/grant'
-import { createDirectNursery, type DirectNursery } from '../utils/direct/nursery'
+import { createDirectNursery, type DirectNursery, type DirectNurseryOptions } from '../utils/direct/nursery'
 import { openNurserySignal, type NurserySignal, type NurserySignalEvents } from '../utils/direct/signal'
 import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { CaptureReport } from '../utils/nurseryStatus'
@@ -23,6 +23,7 @@ export const useDirectStreams = (options: {
   inLiveKit: () => boolean
   openMedia: (kind: CaptureKind, gone: () => void) => Promise<Copy>
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
+  control?: DirectNurseryOptions['control']
   /** What utils/connection/idleRest.ts needs to know of the line. */
   line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'>
 }) => {
@@ -107,6 +108,7 @@ export const useDirectStreams = (options: {
       wanted: () => options.wanted() && running?.nursery === own,
       openMedia,
       mayAskAgain: options.mayAskAgain,
+      control: options.control,
       allowed: async () => (await getDirectAccess(credential)).devices,
       onPhones: (devices, both, hearing) => {
         if (running?.nursery !== own) return

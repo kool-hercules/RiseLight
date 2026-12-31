@@ -10,6 +10,7 @@ import {
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
 import { parseNurseryNews } from './nurseryNews'
+import { CONTROL_TOPIC, decodeControl, encodeControl, roleOf, type PhoneSays } from './roomControl/messages'
 import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from './nurseryStatus'
 
 // Where one nursery's picture and sound come from. A viewer knows nothing else
@@ -37,6 +38,8 @@ export interface RoomSourceEvents {
   /** Some device left the room, perhaps the nursery's own. */
   someoneLeft(): void
   renamed(name: string): void
+  /** The iPad's word about the room's light (utils/roomControl). */
+  controlSays?(message: unknown): void
 }
 
 export interface RoomSource {
@@ -45,6 +48,8 @@ export interface RoomSource {
   leave(): void
   /** Whether the picture is wanted (not while the page is hidden). */
   setPictureWanted(wanted: boolean): void
+  /** Asks the iPad something about the room's light. False if it isn't there or this phone may not. */
+  tell?(message: PhoneSays): boolean
   /** Bytes of encoded sound received so far; null while no sound track is there. */
   soundBytes(): Promise<number | null>
   /** The same for the picture, whether or not it is shown. */
@@ -119,9 +124,11 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   room.on(RoomEvent.Disconnected, own(reason => {
     if (reason !== DisconnectReason.CLIENT_INITIATED) events.lost()
   }))
-  // Only a nursery device may send data (media-token.ts).
-  room.on(RoomEvent.DataReceived, own((payload, _participant, _kind, topic) => {
-    if (topic === CAPTURE_TOPIC) events.nurserySays(decodeCapture(payload))
+  // Phones may send data too, to the iPad (media-token.ts): what the room says comes from the iPad alone.
+  room.on(RoomEvent.DataReceived, own((payload, participant, _kind, topic) => {
+    const role = roleOf(participant)
+    if (topic === CAPTURE_TOPIC && (role === null || role === 'monitor')) events.nurserySays(decodeCapture(payload))
+    if (topic === CONTROL_TOPIC && role === 'monitor') events.controlSays?.(decodeControl(payload))
   }))
   room.on(RoomEvent.ParticipantDisconnected, own(() => events.someoneLeft()))
   room.on(RoomEvent.RoomMetadataChanged, own(metadata => {
@@ -154,6 +161,12 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       for (const publication of publications()) {
         if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
       }
+    },
+    tell: message => {
+      const pads = [...room.remoteParticipants.values()].filter(participant => roleOf(participant) === 'monitor').map(({ identity }) => identity)
+      if (left || !pads.length || room.state !== 'connected' || !room.localParticipant.permissions?.canPublishData) return false
+      void room.localParticipant.publishData(encodeControl(message), { reliable: true, topic: CONTROL_TOPIC, destinationIdentities: pads }).catch(() => undefined)
+      return true
     },
     soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null,
     pictureBytes: async () => (await picture?.getReceiverStats())?.bytesReceived ?? null

@@ -28,6 +28,8 @@ export const useRoutineAudio = (options: {
   isArmed: Readonly<Ref<boolean>>
   chime: RoutineChime
   ambient: RoutineAmbient
+  /** False while the light is off by a phone's word alone: a light that is off says nothing in the morning either. */
+  mayChime?: () => boolean
 }) => {
   const { currentState, settings, isArmed, chime, ambient } = options
 
@@ -104,7 +106,7 @@ export const useRoutineAudio = (options: {
 
     // Sound the chime only when the routine crosses into "okay to get up" from
     // an earlier lit phase. Reloads into an already-green morning don't chime.
-    if (state === 'awake' && (previous === 'night' || previous === 'wake')) {
+    if (state === 'awake' && (previous === 'night' || previous === 'wake') && options.mayChime?.() !== false) {
       void chime.play().then(played => {
         if (!played) {
           needsAudioUnlock.value = true

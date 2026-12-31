@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { computed, ref } from 'vue'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { computed, ref, type DefineComponent } from 'vue'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { MonitorConnectionState } from '../types/monitor'
 import type { NoticesHere } from '../utils/roomNotice/noticeSign'
+import type { RoomNow, RoomSays } from '../utils/roomControl/messages'
+import type { PhoneLine } from '../utils/roomControl/nursery'
 
 // The page itself, with a made-up camera and microphone: that it passes on what the sign needs to know.
 // The words are in noticeSign.test.ts.
@@ -16,10 +18,11 @@ const no = ref(false)
 const direct = ref(false)
 const capture = ref('ready')
 const phones = ref<object[]>([])
+let say: (line: PhoneLine, message: unknown) => void = () => undefined
 const failed = ref(false)
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
   state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct, directSound: no, capture,
-  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined, listenToPhones: (heard: typeof say) => { say = heard }
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
@@ -27,6 +30,9 @@ vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({
   loaded: ref(true), devices: phones, refresh: async () => undefined, forget: () => undefined
 }) }))
 vi.mock('../composables/useNurserySetUp', () => ({ useNurserySetUp: () => ({ isOpen: computed(() => false), open: async () => undefined }) }))
+
+const devices = vi.hoisted(() => ({ list: ['phone'] }))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<object>(), getRoomControl: async () => ({ devices: devices.list }) }))
 
 import NightLight from '../components/NightLight.vue'
 import Page from '../pages/index.vue'
@@ -83,4 +89,34 @@ it.each<[string, () => void]>([
   expect(sign).toContain(title)
   expect(sign).toContain('No alerts without a connection. Mic is on.')
   expect(sign).not.toContain('until it’s back')
+})
+
+it('a phone that may changes the light, the slider here shows it, and whoever uses that takes over', async () => {
+  const said: RoomSays[] = []
+  const from = async (device: string, message: object): Promise<RoomSays> => {
+    say({ id: device, device, say: reply => { said.push(reply); return true } }, { type: 'control', ...message })
+    await flushPromises()
+    return said.at(-1)!
+  }
+  page.unmount()
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 16, 22) })
+  onTestFinished(() => { vi.useRealTimers() })
+  page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
+  const { now } = await from('phone', { ask: 'state' }) as { now: RoomNow }
+  expect(now.light).toMatchObject({ phase: 'night', level: 20 })
+  const change = { id: '1', epoch: now.epoch, rev: now.light.rev, part: 'light', set: { level: 30 } }
+  expect(await from('sitter', change)).toEqual({ type: 'control', refused: 'access', id: '1' })
+  expect(await from('phone', change)).toMatchObject({ now: { light: { level: 30 } }, answer: { id: '1' } })
+
+  page.getComponent(NightLight).vm.$emit('reveal')
+  await flushPromises()
+  const controls = page.getComponent<DefineComponent>('parent-controls-stub')
+  expect(controls.attributes('brightness')).toBe('30')
+  controls.vm.$emit('update-brightness', 45)
+  await flushPromises()
+  expect(said.at(-1)).toMatchObject({ now: { light: { level: 45 } } })
+  expect(page.getComponent(NightLight).props('brightness')).toBe(.45)
+  controls.vm.$emit('toggle-light')
+  await flushPromises()
+  expect(said.at(-1)).toMatchObject({ now: { light: { phase: 'inactive', level: null } } })
 })

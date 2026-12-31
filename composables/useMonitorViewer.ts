@@ -11,6 +11,7 @@ import { holdListenContext, listenContextPlays, listenHold, lookAtListenContext,
 import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
+import type { PhoneSays } from '../utils/roomControl/messages'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
 import { leavingFamily } from '../utils/leavingFamily'
 import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
@@ -775,6 +776,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (moved) throw moved
   }
 
+  /** What the iPad says about its light (useRoomRemote.ts). */
+  let controlSays = (_message: unknown): void => undefined
+
   const pictureWanted = (): boolean => document.visibilityState === 'visible'
 
   const connect = async (): Promise<void> => {
@@ -839,6 +843,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         // It may be the nursery that left, and what it said with it. One still
         // here says it again within seconds.
         someoneLeft: () => heardCapture(null),
+        controlSays: (message: unknown) => controlSays(message),
         renamed: (name: string) => {
           if (!live.value || name === live.value.displayName) return
           live.value = { ...live.value, displayName: name }
@@ -1077,6 +1082,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     saveCredential: credentials.save,
     connect,
     disconnect,
+    /** Asks the iPad something about its light, on the connection that brings the picture. False if it can't be asked now. */
+    tellRoom: (message: PhoneSays): boolean => state.value === 'connected' && (source?.tell?.(message) ?? false),
+    /** Its answers go to this one listener. */
+    listenToRoom: (heard: typeof controlSays): void => { controlSays = heard },
     /** The room playing now, or being connected to. */
     nurseryId,
     nurseryName,

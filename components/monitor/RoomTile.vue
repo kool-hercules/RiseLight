@@ -16,6 +16,7 @@ import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
 import { loudLabel, roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
+import RoomControl from './RoomControl.vue'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
 import SnapshotButton from './SnapshotButton.vue'
@@ -202,6 +203,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
           <button v-if="noPicture.reconnect && canAdd" class="room-tile__button" :aria-label="`Reconnect the iPad of ${name}`" @click="reconnectIPad(noPicture.reconnect)">Reconnect its iPad</button>
         </template>
       </div>
+      <RoomControl :viewer="viewer" :name="name" />
     </template>
   </section>
 </template>

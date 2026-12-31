@@ -1,0 +1,103 @@
+import { expect, test, type Page } from './fixtures'
+import { BLUE, change, openWatching, type Scene } from './watching/open'
+import { outOfReach } from './watching/sight'
+
+// The light of a room, changed from the phone that watches it, on the real
+// watching page. The iPad's rules are the real ones, its light is made up
+// (watching/viewer.ts). With SHOTS=<folder>, it saves pictures there.
+
+const PHONES = [{ width: 390, height: 664 }, { width: 320, height: 568 }, { width: 770, height: 340 }, { width: 568, height: 320 }]
+const SHOTS = process.env.SHOTS
+const shot = async (page: Page, name: string): Promise<void> => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }) }
+
+const light = (page: Page, name = 'Blue room') => page.getByRole('region', { name: `Light in ${name}` })
+const opener = (page: Page, name = 'Blue room') => light(page, name).getByRole('button', { name: `Light in ${name}` })
+const now = (page: Page, name = 'Blue room') => light(page, name).getByTestId('light-now')
+const words = (page: Page, name = 'Blue room') => light(page, name).getByRole('status')
+const start = (page: Page, scene: Scene = {}): Promise<void> => openWatching(page, { names: ['Blue room'], canControl: true, ...scene })
+/** Pictures and warnings that the light's bar lies on. The page scrolls under the notices at its foot, never over them. */
+const onTop = (page: Page): Promise<string[]> => page.evaluate(() => [...document.querySelectorAll('.room-picture, .room-strip, .watch-notices > p, [data-testid=room-alert], .room-alarm')].flatMap(element => {
+  const { left, right, top, bottom } = element.getBoundingClientRect()
+  return [.05, .5, .95].some(part => document.elementFromPoint((left + right) / 2, top + (bottom - top) * part)?.closest('.room-control')) ? [element.className] : []
+}))
+
+test.use({ hasTouch: true })
+
+test('shows how the light is, and a change only once the iPad made it', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await start(page)
+  await expect(now(page)).toHaveText('On, 35%')
+  await opener(page).click()
+  await light(page).getByRole('button', { name: 'Brighter' }).click()
+  await expect(words(page)).toHaveText('Changing to 40%…')
+  await expect(now(page)).toHaveText('On, 35%')
+  await page.clock.runFor(500)
+  await expect(now(page)).toHaveText('On, 40%')
+  await light(page).getByRole('button', { name: 'Red', exact: true }).click()
+  await page.clock.runFor(500)
+  await expect(light(page).getByRole('button', { name: 'Red', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await light(page).getByRole('switch').click()
+  await page.clock.runFor(500)
+  await expect(now(page)).toHaveText('Off')
+  await expect(light(page).getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+  await expect(light(page).getByRole('button', { name: 'Brighter' })).toHaveCount(0)
+})
+
+test('follows somebody else’s change, and says when a change was not made', async ({ page }) => {
+  await page.setViewportSize(PHONES[0]!)
+  await start(page)
+  await opener(page).click()
+  await page.evaluate(id => { (window as unknown as { room: (id: string) => { light: { level: number } } }).room(id).light.level = 60 }, BLUE)
+  await page.clock.runFor(500)
+  await expect(now(page)).toHaveText('On, 60%')
+  await change(page, BLUE, { control: 'slow' })
+  await light(page).getByRole('button', { name: 'Darker' }).click()
+  await page.clock.runFor(7_000)
+  await expect(words(page)).toContainText('No answer from the iPad')
+  await expect(page.getByText('Live', { exact: true })).toBeVisible()
+})
+
+test('isn’t there unless our server offers it, and an older iPad page only gets a line', async ({ page }) => {
+  await start(page, { canControl: false })
+  await expect(page.locator('.room-control')).toHaveCount(0)
+  await start(page, { facts: { [BLUE]: { control: 'old' } } })
+  await page.clock.runFor(30_000)
+  await expect(light(page)).toHaveText('To change the light from here, reload RiseLight on the iPad.')
+  await expect(page.getByText('Live', { exact: true })).toBeVisible()
+  await shot(page, 'old-ipad')
+})
+
+for (const size of PHONES) {
+  test(`is easy to reach and covers nothing at ${size.width} by ${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size)
+    for (const letters of [1, 1.3]) {
+      await start(page, { letters })
+      await expect(now(page)).toHaveText('On, 35%')
+      if (letters === 1) await shot(page, `closed-${size.width}`)
+      await opener(page).click()
+      if (letters === 1) await shot(page, `open-${size.width}`)
+      await expect(light(page).getByRole('switch')).toBeInViewport({ ratio: 1 })
+      expect(await onTop(page)).toEqual([])
+      expect(await outOfReach(page, '.room-control__panel')).toEqual([])
+    }
+    await start(page, { facts: { [BLUE]: { state: 'reconnecting', arriving: false } } })
+    await page.clock.runFor(60_000)
+    await shot(page, `lost-${size.width}`)
+    expect(await onTop(page)).toEqual([])
+  })
+
+  test(`changes each of two rooms by itself at ${size.width} by ${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size)
+    await start(page, { names: ['Blue room', 'Green room'], both: true })
+    await expect(now(page, 'Green room')).toHaveText('On, 35%')
+    await shot(page, `two-closed-${size.width}`)
+    await opener(page, 'Green room').click()
+    await shot(page, `two-open-${size.width}`)
+    expect(await onTop(page)).toEqual([])
+    expect(await outOfReach(page, '.room-control__panel')).toEqual([])
+    await light(page, 'Green room').getByRole('button', { name: 'Darker' }).click()
+    await page.clock.runFor(500)
+    await expect(now(page, 'Green room')).toHaveText('On, 30%')
+    await expect(now(page)).toHaveText('On, 35%')
+  })
+}

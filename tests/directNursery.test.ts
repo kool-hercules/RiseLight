@@ -5,6 +5,7 @@ import { describeAs, FakePeer, print } from './helpers/fakePeer'
 import { signGrant } from './helpers/signGrant'
 import { CONNECT_LIMIT_MS, createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD_AFTER_MS } from '../utils/direct/nursery'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import type { PhoneLine } from '../utils/roomControl/nursery'
 import type { CaptureKind } from '../utils/nurseryCapture'
 
 // The iPad's rules for who is streamed to, with connections that always work.
@@ -25,6 +26,7 @@ const nursery = () => {
     /** Devices that won't open, and why. */
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
+    control: vi.fn((_line: PhoneLine, _message: unknown): void => undefined),
     asking: () => {},
     openMedia: vi.fn(async (kind: CaptureKind, gone: () => void) => {
       if (options.broken[kind]) throw options.broken[kind]
@@ -42,6 +44,7 @@ const nursery = () => {
     identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() }),
     wanted: () => options.on,
     openMedia: options.openMedia,
+    control: (line, message) => options.control(line, message),
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
     onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing }
@@ -86,6 +89,18 @@ describe('who a nursery streams to directly', () => {
     maya.bye('one', 'one-1')
     expect(maya.phones()).toEqual([])
     expect(maya.devices()).toBe(0)
+  })
+
+  it('passes on what a phone asks to change, as the device our server vouched for, and answers only while it is there', async () => {
+    const peer = await maya.join('one')
+    peer.channel.hear({ type: 'control', ask: 'state', device: 'two' })
+    const [line, message] = maya.options.control.mock.calls[0]!
+    expect(line).toMatchObject({ id: 'one-1', device: 'one' })
+    expect(message).toMatchObject({ ask: 'state' })
+    expect(line.say({ type: 'control', refused: 'access' })).toBe(true)
+    expect(peer.channel.sent).toContainEqual({ type: 'control', refused: 'access' })
+    maya.bye('one', 'one-1')
+    expect(line.say({ type: 'control', refused: 'access' })).toBe(false)
   })
 
   it('refuses, with the camera off, a grant that is not for this phone, room, end or certificate', async () => {
