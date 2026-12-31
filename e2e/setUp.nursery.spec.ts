@@ -12,6 +12,8 @@ const IPAD = { deviceId: 'ipad', secret: 's'.repeat(43), role: 'monitor', monito
 const SCREENS = { 'iPad': [820, 1180], 'iPad on its side': [1180, 820], 'phone': [390, 664], 'small phone': [320, 568], 'small phone on its side': [568, 320] } as const
 
 test.describe.configure({ timeout: 90_000 })
+/** For 16 minutes of the page's time, on a busy computer. */
+const LONG_RUN_MS = 300_000
 
 const open = async (page: Page, { room = 'Blue room', ...scene }: Parameters<typeof openNursery>[1] & { room?: string } = {}) => {
   await openNursery(page, { fresh: true, ...scene })
@@ -110,6 +112,7 @@ test('the very first iPad starts a family, with an approval here', async ({ page
 })
 
 test('the code renews itself, the screen goes after 15 minutes, and the light is as it was', async ({ page }) => {
+  test.setTimeout(LONG_RUN_MS)
   const { api } = await open(page, { justOpened: true })
   await start(page)
   await until(page, 'Scan this with the phone you watch on')
@@ -169,6 +172,7 @@ test('neither does Cancel while the iPad’s identity is still on its way', asyn
 })
 
 test('a nursery that lost its setup goes on warning until somebody switches it off', async ({ page }) => {
+  test.setTimeout(LONG_RUN_MS)
   await open(page, { justOpened: true })
   await page.evaluate(() => {
     localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, childLock: false } }))
@@ -269,6 +273,7 @@ test.describe('a tab from before another one finished setting this iPad up', () 
     '15 minutes': (page: Page) => page.clock.runFor(16 * 60_000)
   })) {
     test(`leaves the nursery on after a set-up of its own: ${how}`, async ({ page }) => {
+      test.setTimeout(LONG_RUN_MS)
       const other = await both(page)
       await page.getByRole('button', { name: 'Set up baby monitor' }).click()
       await until(page, 'Scan this with the phone you watch on')
@@ -291,6 +296,41 @@ test.describe('a tab from before another one finished setting this iPad up', () 
     await staysOn(page, other)
   })
 })
+
+for (const [what, lose] of Object.entries({
+  'the settings are erased': () => localStorage.removeItem('nightlight-settings'),
+  'everything is erased': () => localStorage.clear(),
+  'the settings are damaged': () => localStorage.setItem('nightlight-settings', '{')
+})) {
+  test(`a running nursery keeps its light when ${what} and another tab is opened`, async ({ page, context }) => {
+    await openNursery(page, { justOpened: true })
+    await page.evaluate(() => {
+      const all = JSON.parse(localStorage.getItem('nightlight-settings')!)
+      all.settings.schedule = Array.from({ length: 7 }, () => ({ okayTime: '05:30', bedtime: '19:15' }))
+      localStorage.setItem('nightlight-settings', JSON.stringify(all))
+    })
+    await page.reload()
+    await expect(page.getByTestId('nameplate')).toContainText('Checking the camera permission')
+    await page.clock.runFor(1_000)
+
+    await page.evaluate(lose)
+    const second = await context.newPage()
+    await second.addInitScript(() => sessionStorage.setItem('seeded', '1'))
+    await openNursery(second, { fresh: true })
+    // It saves its defaults, and the nursery hears of that.
+    const now = () => page.evaluate(() => JSON.parse(localStorage.getItem('nightlight-settings')!).settings)
+    await second.clock.runFor(1_000)
+    await second.waitForTimeout(500)
+    await page.bringToFront()
+    await page.clock.runFor(1_000)
+
+    expect(await now()).toMatchObject({ monitorEnabled: true, schedule: Array.from({ length: 7 }, () => ({ okayTime: '05:30', bedtime: '19:15' })) })
+    await expect(page.getByTestId('nameplate')).toContainText('Checking the camera permission')
+    await reveal(page)
+    await expect(page.locator('.night-light')).toContainText('5:30')
+    await expect(page.locator('.night-light')).not.toContainText('7:00')
+  })
+}
 
 test('an older Safari, without locks or random IDs, gets to the code too', async ({ page }) => {
   await page.addInitScript(() => {

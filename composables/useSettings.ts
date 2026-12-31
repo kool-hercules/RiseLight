@@ -136,6 +136,9 @@ const handleVisibilityChange = (): void => {
 // have saved again since.
 const handleStorage = (event: StorageEvent): void => {
   if (event.key !== SETTINGS_STORAGE_KEY || settingsUnread.value || newerSettingsStored.value || replacing) return
+  // What was stored got lost, and a tab opened since has saved defaults in its
+  // place. This page still has the settings: they go back.
+  if (lastRaw !== null && event.newValue !== null && (event.oldValue === null || parseSettingsJson(event.oldValue) === null)) return keepChosen(settingsState.value)
   takeInOthers(getBrowserStorage())
 }
 
