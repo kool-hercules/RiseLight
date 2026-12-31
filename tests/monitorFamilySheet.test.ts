@@ -42,7 +42,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     state: ref('connected'),
     error: ref(null),
     muted: ref(false),
-    audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01,
+    audioBlocked: ref(false), talkLine: () => null, hush: () => undefined, soundHold: ref(null), soundLevel: async () => .01,
     videoAvailable: ref(true), homeStreaming: ref(false), picture: ref('moving'), resumePicture: vi.fn(),
     soundAvailable: viewing.audio,
     nurseryCapture: viewing.capture,
