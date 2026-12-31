@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { nurseryStatus, type NurseryStatusInput } from '../utils/nurseryStatus'
-import { noticeSign, type NoticesHere } from '../utils/roomNotice/noticeSign'
+import { noticeSign, reachesServer, type NoticesHere } from '../utils/roomNotice/noticeSign'
 
 const sound: NoticesHere = { choice: 'sound', hears: true, sees: null, microphone: true, camera: false, waits: false }
 const both: NoticesHere = { choice: 'sound and movement', hears: true, sees: true, microphone: true, camera: true, waits: false }
@@ -27,6 +27,17 @@ describe('the sign in the room', () => {
 
   it('doesn’t claim that phones are told without internet, and still says what is on', () => {
     expect(noticeSign(both, false)).toBe('Phones can’t be told of sound and movement without internet. The microphone and camera are on.')
+  })
+
+  it('blames the internet only when our server can’t be reached, not when the microphone fails', () => {
+    expect((['connected', 'asleep', 'error', 'offline', 'reconnecting', 'connecting'] as const).map(reachesServer)).toEqual([true, true, true, false, false, false])
+  })
+
+  it('doesn’t claim that phones are told while somebody watches, and still says what is on and what doesn’t work', () => {
+    for (const here of [both, { ...both, sees: 'dark' as const }, { ...both, sees: false }, { ...both, hears: false }]) {
+      expect(noticeSign(here, true, true)).toBe('Somebody is watching, so phones aren’t told. The microphone and camera are on.')
+    }
+    expect(noticeSign({ ...sound, hears: false, microphone: false }, true, true)).toBe('Not working: phones aren’t told of sound.')
   })
 
   it('takes the place of "Camera and microphone are off", and is added to everything else but Streaming', () => {

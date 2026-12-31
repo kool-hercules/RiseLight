@@ -157,7 +157,7 @@ import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { useNurserySetUp } from '../composables/useNurserySetUp'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
-import { noticeSign } from '../utils/roomNotice/noticeSign'
+import { noticeSign, reachesServer } from '../utils/roomNotice/noticeSign'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import NurserySetUp from '../components/NurserySetUp.vue'
 import KidScene from '../components/KidScene.vue'
@@ -222,7 +222,7 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     asking: monitorPublisher.asking.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
     error: monitorPublisher.error.value,
-    notice: noticeSign(monitorPublisher.noticesHere.value, ['connected', 'asleep'].includes(monitorPublisher.state.value))
+    notice: noticeSign(monitorPublisher.noticesHere.value, reachesServer(monitorPublisher.state.value), monitorPublisher.viewerCount.value > 0)
   })
   : null)
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&

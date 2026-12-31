@@ -1,3 +1,5 @@
+import type { MonitorConnectionState } from '../../types/monitor'
+
 // What the nursery iPad says on its own screen while phones want to be told of sound
 // or movement here. Whoever is in the room must be able to read what is on.
 
@@ -17,13 +19,18 @@ export interface NoticesHere {
   waits: boolean
 }
 
-export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reachesServer: boolean): string | null => {
+/** Whether our server could be told. 'error': in the room, but the camera or microphone won't open. */
+export const reachesServer = (state: MonitorConnectionState): boolean => ['connected', 'asleep', 'error'].includes(state)
+
+export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false): string | null => {
   if (choice === 'off') return null
   const on = microphone && camera ? ' The microphone and camera are on.' : microphone ? ' The microphone is on.' : camera ? ' The camera is on.' : ''
   if (waits) return `Phones aren’t told of ${choice} until this screen says Ready.`
   const moves = choice === 'sound and movement'
-  if (!reachesServer) return `Phones can’t be told of ${choice} without internet.${on}`
+  if (!reaches) return `Phones can’t be told of ${choice} without internet.${on}`
   if (hears === false && (!moves || !sees || sees === 'dark')) return `Not working: phones aren’t told of ${choice}.${on}`
+  // Nobody is told meanwhile, also where the parent has no picture or sound yet.
+  if (watched) return `Somebody is watching, so phones aren’t told.${on}`
   if (hears === false) return `Can’t hear: phones are told of movement only.${on}`
   if (hears === null || (moves && sees === null)) return `Starting to look out for ${choice}.${on}`
   if (moves && sees === 'dark') return `Too dark to see movement: phones are told of sound only.${on}`

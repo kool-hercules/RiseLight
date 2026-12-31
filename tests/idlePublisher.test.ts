@@ -49,8 +49,10 @@ const liveKit = vi.hoisted(() => {
 })
 vi.mock('livekit-client', () => liveKit.module)
 vi.mock('../utils/nativeMonitorAudio', () => ({ setNativeAudioMode: vi.fn(async () => undefined), usesNativeMonitorAudio: () => false }))
+const NURSERY = { deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'N' }
+const stored = ref<typeof NURSERY | null>(NURSERY)
 vi.mock('../composables/useMonitorCredential', () => ({
-  useMonitorCredential: () => ({ credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'N' }), load: async () => undefined })
+  useMonitorCredential: () => ({ credential: stored, load: async () => undefined })
 }))
 vi.mock('../composables/useMonitorDevices', () => ({
   useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
@@ -68,12 +70,12 @@ vi.mock('../utils/direct/nursery', () => ({
 }))
 
 // Listening itself is tested in roomNotice*.test.ts and e2e/roomNotice.spec.ts.
-const notice = vi.hoisted(() => ({ made: 0, used: { audio: null, video: null } as Record<string, { readyState: string } | null>, state: (_state: object): void => undefined }))
+const notice = vi.hoisted(() => ({ made: 0, stopped: 0, used: { audio: null, video: null } as Record<string, { readyState: string } | null>, state: (_state: object): void => undefined }))
 vi.mock('../utils/roomNotice/roomNotice', () => ({
   createRoomNotice: ({ onState }: { onState: (state: object) => void }) => {
     notice.made++
     notice.state = onState
-    return { use: (kind: string, track: { readyState: string } | null) => { notice.used[kind] = track }, relearn: vi.fn(), stop: vi.fn() }
+    return { use: (kind: string, track: { readyState: string } | null) => { notice.used[kind] = track }, relearn: vi.fn(), stop: () => { notice.stopped++ } }
   }
 }))
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))
@@ -143,6 +145,7 @@ beforeEach(() => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('AppleWebKit/605.1.15 Chrome/143.0.0.0 Safari/604.1')
   vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'granted' } as PermissionStatus)
   localStorage.clear()
+  stored.value = NURSERY
   forgetCaptureMemoryForTests()
   Service.all = []
   Object.assign(liveKit.FakeRoom, { all: [], fails: false, hold: null })
@@ -431,7 +434,7 @@ describe('an iPad that phones want to be told by', () => {
 
   beforeEach(() => {
     Device.on.clear()
-    Object.assign(notice, { made: 0, used: { audio: null, video: null } })
+    Object.assign(notice, { made: 0, stopped: 0, used: { audio: null, video: null } })
     microphone.mockClear().mockImplementation(open('audio') as never)
     camera.mockClear().mockImplementation(open('video') as never)
     onTestFinished(() => {
@@ -524,6 +527,9 @@ describe('an iPad that phones want to be told by', () => {
   it.each<[string, (pad: Awaited<ReturnType<typeof nursery>>) => void]>([
     ['Monitor is switched off', ({ settings }) => { settings.value.monitorEnabled = false }],
     ['the page is hidden', () => visible(false)],
+    ['its setup is cleared', () => { stored.value = null }],
+    ['its setup is cleared, and then it connects', ({ publisher }) => { stored.value = null; void publisher.connect() }],
+    ['its setup is cleared while our server answers', ({ publisher }) => { void publisher.connect(); void Promise.resolve().then(() => { stored.value = null }) }],
     ['the last phone chooses Off', ({ publisher }) => { chosen(); void publisher.connect() }],
     ['the iPad is removed from the family', ({ publisher }) => { api.getMediaToken.mockRejectedValue(new MonitorApiError(401, 'no')); void publisher.connect() }]
   ])('turns everything off when %s', async (_what, change) => {
@@ -548,6 +554,33 @@ describe('an iPad that phones want to be told by', () => {
     expect(publisher.state.value).not.toBe('connected')
     expect(running()).toEqual(['audio'])
     expect(noticeSign(publisher.noticesHere.value, false)).toMatch('without internet')
+  })
+
+  it('stops listening for good once Monitor is switched off', async () => {
+    chosen('sound')
+    const { publisher, settings } = await nursery()
+    await vi.waitFor(() => expect(running()).toEqual(['audio']))
+    settings.value.monitorEnabled = false
+    await pass(0)
+    expect(publisher.noticesHere.value.choice).toBe('off')
+    expect(notice.stopped).toBe(1)
+  })
+
+  it('never asks for the camera twice at once, when the preview opens while it is being opened', async () => {
+    chosen('sound and movement')
+    let let_in = (): void => undefined
+    const held = new Promise<void>(resolve => { let_in = resolve })
+    camera.mockImplementationOnce((async () => { await held; return open('video')() }) as never)
+    const { publisher } = await nursery()
+    await vi.waitFor(() => expect(camera).toHaveBeenCalledTimes(1))
+    let before: unknown[] | null = null
+    camera.mockImplementation((async () => { before = running(); return open('video')() }) as never)
+    const preview = publisher.previewCamera(document.createElement('video'))
+    await pass(1_000)
+    expect(camera).toHaveBeenCalledTimes(1)
+    let_in()
+    await preview
+    expect(before).toEqual([])
   })
 
   it('lets go of the camera for the preview on this screen', async () => {

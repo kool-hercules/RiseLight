@@ -157,6 +157,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
 
   // Tells phones of sound and movement while nobody watches.
   const mayNotice = (): boolean => wantsDirect() && document.visibilityState === 'visible' && !previewElement
+  /** One being opened for that, until it is lent or closed again. */
+  let borrowing: Promise<unknown> | null = null
   const notices = useRoomNotices({
     mayRun: mayNotice,
     mayOpen: kind => canOpenQuietly(kind),
@@ -164,7 +166,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // What LiveKit opened for itself is closed first: Safari won't open a microphone beside it.
       await queue
       if (!mayNotice()) throw new Error('Monitoring is off')
-      const copy = await owner.borrow(kind, gone)
+      const taking = owner.borrow(kind, gone).then(copy => {
+        if (mayNotice()) return copy
+        copy.giveBack()
+        throw new Error('No longer wanted')
+      })
+      borrowing = taking
+      const copy = await taking
       // Nobody is here at night to tap Allow after a refusal that was only a passing one.
       if (refusedHere && refused.size === 0) {
         refusedHere = false
@@ -892,7 +900,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         silenced.clear()
         owner.closeAll()
       }
-      notices.choose(choice)
+      // Its setup may have been cleared while our server answered.
+      notices.choose(credentials.credential.value?.role === 'monitor' ? choice : 'off')
       if (media.nursery) identity.heard(media.nursery)
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
@@ -999,6 +1008,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => credentials.credential.value?.role === 'monitor', nursery => {
     letGo?.()
     letGo = nursery ? holdNursery() : null
+    // Set up no longer: nobody may be told of this room, and nothing stays on for it.
+    if (!nursery) notices.choose('off')
     // The iPhone app rings by itself, and has to know at once.
     void useLostSoundRing().recheck().catch(() => undefined)
   }, { immediate: true })
@@ -1026,6 +1037,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // This one is opened beside the shared camera, so nothing else may keep that on.
       previewElement = element
       notices.look()
+      await borrowing?.catch(() => undefined)
       await setAudioMode('nursery')
       previewTrack = await openPreview(() => withFrameRateFallback(VideoPresets.h720.resolution, createLocalVideoTrack))
       previewTrack.attach(element)

@@ -12,17 +12,17 @@ const working: NurseryStatusInput = {
 }
 // What it adds while phones want to be told of sound and movement, each the longest of its kind.
 const both: NoticesHere = { choice: 'sound and movement', hears: true, sees: true, microphone: true, camera: true, waits: false }
-const sign = (change: Partial<NoticesHere> = {}, reachesServer = true) => ({ notice: noticeSign({ ...both, ...change }, reachesServer) })
+const sign = (change: Partial<NoticesHere> = {}, reachesServer = true, watched = false) => ({ notice: noticeSign({ ...both, ...change }, reachesServer, watched) })
 const waits = sign({ microphone: false, camera: false, waits: true })
 // One of each thing it can say.
 const STATUSES = ([
-  sign(), sign({ sees: 'dark' }), sign({ sees: null }), { capture: 'unsure', ...waits }, { phones: 0, ...sign() }, { viewerCount: 1, ...sign() },
+  sign(), sign({ sees: 'dark' }), sign({ sees: null }), { capture: 'unsure', ...waits }, { phones: 0, ...sign() }, { viewerCount: 1, ...sign({}, true, true) },
   { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null }, ...waits },
   { capture: 'unsure', check: { state: 'asks', who: 'This browser', wouldAsk: [], left: null }, ...waits },
   { connection: 'offline', ...sign({}, false) }, { connection: 'reconnecting', ...sign({}, false) }, { capture: 'ask', ...waits }, { capture: 'blocked', ...waits },
   { asking: true, ...sign({ hears: false, microphone: false }) }, { failed: true, ...sign({ hears: false, sees: false }) },
-  { failed: true, viewerCount: 1, ...sign({ hears: false, sees: false }) }, { failed: true, cameraOnly: true, viewerCount: 1, ...sign({ sees: false }) },
-  { capture: 'blocked', cameraRefused: true, viewerCount: 1, ...sign({ sees: false, camera: false }) },
+  { failed: true, viewerCount: 1, ...sign({ hears: false, sees: false }) }, { failed: true, cameraOnly: true, viewerCount: 1, ...sign({ sees: false }, true, true) },
+  { capture: 'blocked', cameraRefused: true, viewerCount: 1, ...sign({ sees: false, camera: false }, true, true) },
   {}, { publishing: true, viewerCount: 2 }, { capture: 'unsure' }, { phones: null },
   { capture: 'unsure', check: { state: 'checking', who: 'Safari', wouldAsk: [], left: 11 * 60_000 } },
   { capture: 'unsure', check: { state: 'checking', who: 'The iPad', wouldAsk: [], left: null } },
