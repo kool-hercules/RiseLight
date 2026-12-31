@@ -184,9 +184,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return copy
     },
     watched: () => watching.value > 0,
-    tell: notice => void tellPhones(notice)
+    tell: notice => void phones.tell(notice)
   })
-  const tellPhones = createNoticeSender({
+  const phones = createNoticeSender({
     to: () => credentials.credential.value,
     // Tried again only while a phone still wants it, none is watching, and this is still the same room.
     wanted: (notice, from) => {
@@ -222,7 +222,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     },
     join: () => { void connect() }
   })
-  watch(watching, count => { if (count > 0) rest.stirred() }, { flush: 'sync' })
+  watch(watching, count => {
+    if (count === 0) return
+    rest.stirred()
+    // Whoever watches sees for themselves, however short the look is.
+    phones.drop()
+  }, { flush: 'sync' })
+  // Off ends it for good, also if alerts are on again a moment later.
+  watch(notices.choice, choice => { if (choice === 'off') phones.drop() }, { flush: 'sync' })
 
   const liveKit = () => import('livekit-client')
 

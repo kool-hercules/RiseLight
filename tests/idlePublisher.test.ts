@@ -707,6 +707,49 @@ describe('an iPad that phones want to be told by', () => {
       expect(sent()).toEqual(['sound'])
     })
 
+    it.each<[string, (pad: Awaited<ReturnType<typeof nursery>>) => Promise<void>]>([
+      ['somebody looks in for 3 seconds between two tries', async () => {
+        room().remoteParticipants.set('phone:video', {})
+        room().emit('join')
+        await pass(3_000)
+        room().remoteParticipants.clear()
+        room().emit('leave', {}, 1)
+      }],
+      ['alerts are off for a moment', async ({ publisher }) => {
+        chosen()
+        void publisher.connect()
+        await pass(500)
+        chosen('sound')
+        void publisher.connect()
+      }]
+    ])('nothing old after %s', async (_what, change) => {
+      chosen('sound')
+      const pad = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      api.sendRoomNotice.mockRejectedValue(new Error('offline'))
+      notice.tell('sound')
+      // The second try was after 2 seconds, and the third would be after 7.
+      await pass(3_000)
+      expect(sent()).toHaveLength(2)
+      await change(pad)
+      await pass(60_000)
+      expect(sent()).toHaveLength(2)
+    })
+
+    it('ends a request on its way as soon as somebody watches', async () => {
+      chosen('sound')
+      await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      api.sendRoomNotice.mockImplementation(() => new Promise(() => undefined))
+      notice.tell('sound')
+      await pass(0)
+      const signal = api.sendRoomNotice.mock.calls[0][2] as AbortSignal
+      expect(signal.aborted).toBe(false)
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      expect(signal.aborted).toBe(true)
+    })
+
     it('nothing more of movement once phones want only sound', async () => {
       chosen('sound and movement')
       const { publisher } = await nursery()

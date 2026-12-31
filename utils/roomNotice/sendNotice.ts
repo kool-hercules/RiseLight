@@ -25,15 +25,25 @@ export const createNoticeSender = <To>(options: {
   send: (to: To, notice: SentNotice, signal: AbortSignal) => Promise<unknown>
 }) => {
   let latest = 0
-  return async (notice: Notice): Promise<void> => {
+  let asking: AbortController | null = null
+  /** Ends whatever is still being told, for good. */
+  const drop = (): void => {
+    latest++
+    asking?.abort()
+    asking = null
+  }
+  const tell = async (notice: Notice): Promise<void> => {
     // Only the newest: a sound just after a movement says more.
-    const mine = ++latest
-    const [from, to, id] = [Date.now(), options.to(), newUuid()]
-    const left = (): number => from + TOO_OLD_MS - Date.now()
+    drop()
+    const mine = latest
+    const [to, id] = [options.to(), newUuid()]
+    // By both clocks: one can be set back, and the other stands still while the iPad sleeps.
+    const [date, steady] = [Date.now(), performance.now()]
+    const left = (): number => TOO_OLD_MS - Math.max(Date.now() - date, performance.now() - steady)
     for (let tries = 0; mine === latest && left() > 0 && options.wanted(notice, to); tries++) {
-      const asking = new AbortController()
+      const own = asking = new AbortController()
       try {
-        await inLimit(options.send(to, { id, notice }, asking.signal), Math.min(ANSWER_LIMIT_MS, left()), () => asking.abort())
+        await inLimit(options.send(to, { id, notice }, own.signal), Math.min(ANSWER_LIMIT_MS, left()), () => own.abort())
         return
       } catch (cause) {
         if (isRefusal(cause)) return
@@ -41,4 +51,5 @@ export const createNoticeSender = <To>(options: {
       await new Promise(resolve => setTimeout(resolve, RETRY_AFTER_MS[Math.min(tries, RETRY_AFTER_MS.length - 1)]))
     }
   }
+  return { tell, drop }
 }
