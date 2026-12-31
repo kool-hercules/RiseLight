@@ -157,6 +157,7 @@ import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { useNurserySetUp } from '../composables/useNurserySetUp'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
+import { noticeSign } from '../utils/roomNotice/noticeSign'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import NurserySetUp from '../components/NurserySetUp.vue'
 import KidScene from '../components/KidScene.vue'
@@ -220,7 +221,8 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     directSound: monitorPublisher.directSound.value,
     asking: monitorPublisher.asking.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
-    error: monitorPublisher.error.value
+    error: monitorPublisher.error.value,
+    notice: noticeSign(monitorPublisher.noticesHere.value, ['connected', 'asleep'].includes(monitorPublisher.state.value))
   })
   : null)
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&
@@ -345,6 +347,8 @@ const chime = useChime(computed(() => settings.value.chimeEnabled))
 const ambient = useAmbient()
 const activeSoundId = ambient.activeSoundId
 const isSoundPlaying = ambient.isPlaying
+// Its own sound would otherwise count as sound in the room.
+watch([isSoundPlaying, activeSoundId, () => settings.value.ambientVolume], () => monitorPublisher.ownSoundChanged())
 const playingSoundIcon = computed(() =>
   AMBIENT_SOUNDS.find(sound => sound.id === activeSoundId.value)?.icon ?? null
 )

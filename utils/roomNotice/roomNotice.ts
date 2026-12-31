@@ -1,6 +1,6 @@
 import { createFrameCount } from '../frameCount'
 import { createHearing, MOMENT_MS } from './hearing'
-import { soundMoment } from './loudRule'
+import { soundMoment, type LoudSound } from './loudRule'
 import { createMotionRule, LOOK_MS, MOTION_HEIGHT, MOTION_WIDTH } from './motionRule'
 import { createNoticeLimits, type Notice } from './noticeLimits'
 import { createPace, LOST_MS } from './pace'
@@ -32,16 +32,14 @@ export const splitSound = (context: BaseAudioContext, source: AudioNode): { forL
   return { forLevel: without(400), forPitch: without(200) }
 }
 
+/** Whether each gives anything. Null for the first few seconds of a new track. */
 export interface NoticeState {
-  hears: boolean
+  hears: boolean | null
   /** 'dark': the camera works, but there is too little light to see anything move. */
-  sees: boolean | 'dark'
+  sees: boolean | 'dark' | null
 }
 
 export interface RoomNoticeOptions {
-  /** Copies of the microphone and camera. Whoever lent them stops them. Null: not wanted. */
-  audio: MediaStreamTrack | null
-  video: MediaStreamTrack | null
   /** A phone is watching or listening. */
   watched: () => boolean
   tell: (notice: Notice) => void
@@ -49,22 +47,32 @@ export interface RoomNoticeOptions {
   onState: (state: NoticeState) => void
 }
 
+type Kind = 'audio' | 'video'
+
 export interface RoomNotice {
+  /**
+   * A copy of the microphone or camera, in place of the last one; null for none. Whoever lent it
+   * stops it. What is known of the room, and what was told, outlives the track.
+   */
+  use: (kind: Kind, track: MediaStreamTrack | null) => void
   /** This iPad's own sound started, stopped or changed: gets to know the room afresh, or it would tell of itself. */
   relearn: () => void
   stop: () => void
 }
 
-export const startRoomNotice = ({ audio, video, watched, tell, onState }: RoomNoticeOptions): RoomNotice => {
+export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions): RoomNotice => {
   const hearing = createHearing()
   const motion = createMotionRule()
   const limits = createNoticeLimits()
   const now = (): number => performance.now()
   const looked = createPace(LOOK_MS)
   let seenAt = -Infinity
+  /** Since when each is in use. */
+  const usedFrom: Record<Kind, number | null> = { audio: null, video: null }
+  const stops: Partial<Record<Kind, () => void>> = {}
   let said = ''
 
-  const works = (track: MediaStreamTrack | null): boolean => track?.readyState === 'live' && !track.muted
+  const works = (track: MediaStreamTrack): boolean => track.readyState === 'live' && !track.muted
 
   const listen = (track: MediaStreamTrack): (() => void) => {
     const context = new AudioContext()
@@ -140,26 +148,43 @@ export const startRoomNotice = ({ audio, video, watched, tell, onState }: RoomNo
     }
   }
 
-  const stops = [audio && listen(audio), video && see(video)]
-  const decide = (): void => {
-    const { hears, sound } = hearing.look(now())
-    const sees = looked.keepsUp(now())
+  const gives = (kind: Kind, works: boolean): boolean | null => {
+    const from = usedFrom[kind]
+    if (from === null) return false
+    return works || (now() - from <= LOST_MS + 1_000 ? null : false)
+  }
+  const say = (): NoticeState & { sound: LoudSound | null } => {
+    const { hears: isHeard, sound } = hearing.look(now())
+    const [hears, sees] = [gives('audio', isHeard), gives('video', looked.keepsUp(now()))]
     const state: NoticeState = { hears, sees: sees && motion.dark() ? 'dark' : sees }
     if (JSON.stringify(state) !== said) {
       said = JSON.stringify(state)
       onState(state)
     }
+    return { ...state, sound }
+  }
+  const decide = (): void => {
+    const { hears, sees, sound } = say()
     if (watched()) return limits.startAfresh()
-    const notice = limits.look(sound, sees && motion.moves(), now() / 1_000)
+    const notice = limits.look(hears ? sound : null, sees === true && motion.moves(), now() / 1_000)
     if (notice) tell(notice)
   }
   const timer = setInterval(decide, 1_000)
 
+  const use = (kind: Kind, track: MediaStreamTrack | null): void => {
+    stops[kind]?.()
+    stops[kind] = undefined
+    usedFrom[kind] = track && now()
+    if (track) stops[kind] = kind === 'audio' ? listen(track) : see(track)
+    say()
+  }
   return {
+    use,
     relearn: hearing.relearn,
     stop: () => {
       clearInterval(timer)
-      for (const stop of stops) stop?.()
+      use('audio', null)
+      use('video', null)
     }
   }
 }
