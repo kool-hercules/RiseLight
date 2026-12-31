@@ -418,6 +418,64 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
     })
   })
 
+  describe('sign-ins somebody never finished', () => {
+    const left = async (who: string) => (await sql('select 1 from account_sign_ins where subject = $1', [who])).length
+    const revoke = (by: Device, path: string) => familyDevices(new Request(`${SITE}/family-devices${path}`, {
+      method: 'DELETE', headers: { authorization: `Device ${by.deviceId}.${by.secret}` }
+    }), context)
+
+    it('go with the account, on this phone and elsewhere, and nobody else’s do', async () => {
+      const owner = await addPerson(await newFamily(), 'owner')
+      await connect(owner, 'leftover')
+      await prove('leftover')
+      await prove('leftover', owner)
+      await prove('somebody-else')
+      expect(await left('leftover')).toBe(2)
+      expect((await call(account, '/account', owner, { action: 'disconnect' })).body).toEqual({ done: true, accountDeleted: true })
+      expect(await left('leftover')).toBe(0)
+      expect(await left('somebody-else')).toBe(1)
+    })
+
+    it('go however else the account is disconnected', async () => {
+      const family = await newFamily()
+      const owner = await addPerson(family, 'owner')
+      const ways: Record<string, (person: Person) => Promise<{ status: number }>> = {
+        'lost phone': person => revoke(owner, `/${person.deviceId}`),
+        'removed person': person => revoke(owner, `?member=${person.memberId}`),
+        'on no phone': async person => {
+          expect((await revoke(owner, `/${person.deviceId}?keep=1`)).status).toBe(200)
+          expect(await left('on no phone')).toBe(1)
+          return revoke(owner, `/${person.memberId}`)
+        },
+        undone: async () => {
+          const { body } = await call(nurseries, '/nurseries', owner)
+          return call(account, '/account', owner, { action: 'undo', connectionId: body.newConnections.find((item: any) => item.memberName === 'undone').id })
+        }
+      }
+      for (const [who, disconnect] of Object.entries(ways)) {
+        const person = await addPerson(family, 'caregiver', who)
+        await connect(person, who)
+        await prove(who)
+        expect((await disconnect(person)).status, who).toBe(200)
+        expect(await left(who), who).toBe(0)
+      }
+    })
+
+    it('stay when nothing was disconnected, or another family still uses the account', async () => {
+      const family = await newFamily()
+      const [owner, caregiver] = [await addPerson(family, 'owner'), await addPerson(family, 'caregiver')]
+      const elsewhere = await addPerson(await newFamily(), 'owner')
+      for (const person of [owner, elsewhere]) await connect(person, 'shared-leftover')
+      await prove('shared-leftover')
+      expect((await call(account, '/account', caregiver, { action: 'disconnect', memberId: owner.memberId })).status).toBe(403)
+      expect(await left('shared-leftover')).toBe(1)
+      expect((await call(account, '/account', owner, { action: 'disconnect' })).body).toMatchObject({ accountDeleted: false })
+      expect(await left('shared-leftover')).toBe(1)
+      expect((await call(account, '/account', elsewhere, { action: 'disconnect' })).body).toMatchObject({ accountDeleted: true })
+      expect(await left('shared-leftover')).toBe(0)
+    })
+  })
+
   describe('the family’s list of phones', () => {
     const listOn = async (device: Device) => (await call(familyDevices, '/family-devices', device)).body.devices as any[]
     const remove = async (device: Device, id: string, query = '') => {
@@ -536,8 +594,10 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
 
   it('clears sign-ins nobody finished once a day', async () => {
     await prove('left-behind')
+    await prove('under-way')
     await sql("update account_sign_ins set expires_at = now() - interval '1 minute' where subject = 'left-behind'")
     await runScheduled(new Date('2030-01-01T09:01:00Z'))
     expect(await sql("select 1 from account_sign_ins where subject = 'left-behind'")).toEqual([])
+    expect(await sql("select 1 from account_sign_ins where subject = 'under-way'")).toHaveLength(1)
   })
 })

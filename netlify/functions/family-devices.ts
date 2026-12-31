@@ -5,6 +5,7 @@ import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { waitingRequests } from './_lib/invites'
+import { forgettingSignInsOf } from './_lib/signIn'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND, type SignInProvider } from '../../types/monitor'
 
@@ -19,7 +20,7 @@ const endWayBack = async (current: { id: string; household_id: string }, memberI
   const [away] = await query(`select 1 from members m where m.id = $1 and m.household_id = $2 and ${AWAY}`, [memberId, current.household_id])
   if (!away) return false
   try {
-    await query('select disconnect_account($1, $2)', [current.id, memberId])
+    await query(`${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2)`, [current.id, memberId])
   } catch (error) {
     return databaseRule(error, { 'not authorized': new HttpError(403, 'This device cannot remove that person') })
   }
@@ -44,10 +45,10 @@ export default endpoint(async (request, context) => {
     try {
       const [row] = await query<{ result: { previousRooms: string[] } }>(
         memberId !== null
-          ? 'select remove_member($1, $2) as result'
+          ? `${forgettingSignInsOf('$2::uuid')} select remove_member($1, $2) as result`
           : searchParams.get('keep') === '1'
             ? 'select revoke_device_keep_member($1, $2) as result'
-            : 'select revoke_lost_device($1, $2) as result',
+            : `${forgettingSignInsOf('(select member_id from devices where id = $2::uuid)')} select revoke_lost_device($1, $2) as result`,
         [current.id, targetId]
       )
       previousRooms = row.result.previousRooms

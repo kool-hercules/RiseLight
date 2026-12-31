@@ -141,3 +141,19 @@ export const provenSubject = async (name: SignInProvider, state: string, code: s
   if (!payload.sub || payload.sub.length > 255) throw new Error('No usable user ID')
   return payload.sub
 }
+
+/**
+ * Goes before a statement that disconnects somebody's account, whose first
+ * parameter is the acting device: sign-ins they never finished hold the
+ * provider's user ID too. One statement, so both happen or neither, and it
+ * still sees the account the function is about to disconnect. An account another
+ * family uses stays, and so do these; they run out by themselves. The acting
+ * device's own is kept while it takes the account from another entry, because
+ * it connects with that same sign-in next.
+ */
+export const forgettingSignInsOf = (memberId: string): string => `with forgotten as (
+  delete from account_sign_ins s using members m, account_identities i
+   where m.id = ${memberId} and i.account_id = m.account_id and s.provider = i.provider and s.subject = i.subject
+     and not exists (select 1 from members other where other.account_id = m.account_id and other.id <> m.id)
+     and (s.connecting_device_id is distinct from $1::uuid or m.id = (select member_id from devices where id = $1::uuid))
+)`

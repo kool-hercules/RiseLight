@@ -6,7 +6,7 @@ import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, type AuthContext } from './_lib/server'
 import { can } from './_lib/permissions'
-import { providersFor } from './_lib/signIn'
+import { forgettingSignInsOf, providersFor } from './_lib/signIn'
 import { MEDIA_PURPOSES, mediaIdentity } from '../../utils/monitorIdentity'
 import type { AccountState, SignInProvider } from '../../types/monitor'
 
@@ -76,7 +76,7 @@ const undoConnection = async ({ device }: AuthContext, eventId: number, context:
                         and e.kind in ('device_signed_in', 'entries_merged'))`,
     [device.id, event.member_id, eventId]],
     // Last: it also ends someone who has no device left.
-    ['select disconnect_account($1, $2)', [device.id, event.member_id]]
+    [`${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2)`, [device.id, event.member_id]]
   ]) as [unknown, { result: { previousRooms: string[] } }[], unknown]
   if (!revoked.length) return true
   const closed = await Promise.all([
@@ -108,7 +108,7 @@ export default endpoint(async (request, context) => {
         const memberId = body.memberId ?? auth.device.member_id
         if (!isUuid(memberId)) throw new HttpError(400, 'Member ID required')
         const [{ result }] = await query<{ result: { accountDeleted: boolean | null } }>(
-          'select disconnect_account($1, $2) as result', [auth.device.id, memberId])
+          `${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2) as result`, [auth.device.id, memberId])
         return json({ done: true, ...result })
       }
       case 'undo':
