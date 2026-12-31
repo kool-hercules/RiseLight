@@ -271,30 +271,6 @@ const onWakeDuration = (event: Event) => {
 </template>
 
 <style scoped>
-.timer-chip {
-  min-height: 44px;
-}
-
-.slider {
-  height: 44px;
-  background: transparent;
-}
-
-.slider::-webkit-slider-runnable-track {
-  height: 8px;
-  border-radius: 9999px;
-  background: #374151;
-}
-
-.slider::-webkit-slider-thumb {
-  margin-top: -8px;
-}
-
-.slider::-moz-range-track {
-  height: 8px;
-  border-radius: 9999px;
-  background: #374151;
-}
 
 .okay-label {
   @apply flex items-center gap-1.5 text-xs text-gray-400;

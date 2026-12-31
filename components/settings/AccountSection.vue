@@ -28,14 +28,14 @@ const confirmReset = () => {
       <button
         v-if="!confirmingReset"
         @click="confirmingReset = true"
-        class="flex-1 bg-red-600/80 hover:bg-red-500 text-white py-3 px-4 rounded-lg transition-colors text-sm"
+        class="flex-1 control-button bg-red-600/80 hover:bg-red-500 px-4 text-sm"
       >
         Reset to Default
       </button>
       <template v-else>
         <button
           @click="confirmReset"
-          class="flex-1 bg-red-600 hover:bg-red-500 text-white py-3 px-4 rounded-lg transition-colors text-sm"
+          class="flex-1 control-button bg-red-600 hover:bg-red-500 px-4 text-sm"
         >
           Confirm reset
         </button>

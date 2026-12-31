@@ -72,11 +72,24 @@
   }
   
   .slider {
-    @apply w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer;
+    @apply w-full appearance-none cursor-pointer;
+    height: 44px;
+    background: transparent;
   }
   
+  .slider::-webkit-slider-runnable-track {
+    @apply bg-gray-700 rounded-full;
+    height: 8px;
+  }
+
+  .slider::-moz-range-track {
+    @apply bg-gray-700 rounded-full;
+    height: 8px;
+  }
+
   .slider::-webkit-slider-thumb {
     @apply appearance-none w-6 h-6 bg-white rounded-full cursor-pointer shadow-lg;
+    margin-top: calc(4px - 0.75rem);
   }
   
   .slider::-moz-range-thumb {
@@ -135,7 +148,7 @@
   .timer-chip {
     @apply bg-gray-800/60 hover:bg-gray-700 text-gray-200 text-sm rounded-lg transition-colors;
     min-width: 44px;
-    min-height: 40px;
+    min-height: 44px;
     padding: 0 0.6rem;
     touch-action: manipulation;
   }

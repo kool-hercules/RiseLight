@@ -123,30 +123,6 @@ const updateColor = (state: LightMode, event: Event) => {
 </template>
 
 <style scoped>
-.timer-chip {
-  min-height: 44px;
-}
-
-.slider {
-  height: 44px;
-  background: transparent;
-}
-
-.slider::-webkit-slider-runnable-track {
-  height: 8px;
-  border-radius: 9999px;
-  background: #374151;
-}
-
-.slider::-webkit-slider-thumb {
-  margin-top: -8px;
-}
-
-.slider::-moz-range-track {
-  height: 8px;
-  border-radius: 9999px;
-  background: #374151;
-}
 
 /* Touch-friendly color swatch (>= 44px hit area) */
 .color-swatch {
