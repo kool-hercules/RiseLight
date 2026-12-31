@@ -28,7 +28,7 @@ export interface Facts {
   silentHere: boolean
   capture: string | null
   gone: boolean
-  /** Of what a phone asks about the light: an iPad that answers, one whose page is from before, one that can't check the phone, one that is slow. */
+  /** Of what a phone asks about the light: an iPad that answers, one whose page is from before, one that can't check the phone, one that is slow: until this says otherwise. */
   control: 'answers' | 'old' | 'unsure' | 'slow'
   light: LightNow
 }
@@ -114,8 +114,15 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
       // As it is on the way: bytes, and never at once.
       const say = (answer: Parameters<typeof encodeControl>[0]): void => { const sent = encodeControl(answer); setTimeout(() => { if (id.value === asked) controlSays(decodeControl(sent)) }, 20) }
       if (facts.value.control === 'old') return true
-      const later = facts.value.control === 'slow' ? 60_000 : 20
-      setTimeout(() => (iPads[asked] ??= iPadOf(asked)).heard({ id: 'phone', device: 'phone', say: answer => { say(answer); return true } }, decodeControl(encodeControl(message))), later)
+      const ask = (): void => (iPads[asked] ??= iPadOf(asked)).heard({ id: 'phone', device: 'phone', say: answer => { say(answer); return true } }, decodeControl(encodeControl(message)))
+      if (facts.value.control !== 'slow') setTimeout(ask, 20)
+      else {
+        const stop = watch(() => room(asked).control, now => {
+          if (now === 'slow') return
+          stop()
+          ask()
+        })
+      }
       return true
     },
     listenToRoom: (heard: typeof controlSays) => { controlSays = heard },
