@@ -182,7 +182,7 @@ describe('an account was connected', () => {
     const { wrapper, tap } = await open()
     const nurseries = () => wrapper.find('[data-testid="undo-nurseries"]')
     expect(nurseries().text()).toContain('can let phones in and remove yours')
-    expect(nurseries().findAll('label').map(label => label.text())).toEqual(['Remove “Attic”', 'Unlink the device in “Blue room” (the room stays)'])
+    expect(nurseries().findAll('label').map(label => label.text())).toEqual(['Remove “Attic”', 'Unlink the device that is in “Blue room” now (the room stays)'])
     expect(nurseries().findAll('input').map(input => (input.element as HTMLInputElement).checked)).toEqual([false, false])
     api.undoConnection.mockResolvedValueOnce({ ...undone, nurseries: [attic] })
     refresh.mockImplementationOnce(async () => tell({ ...connection, connected: false, nurseries: [attic] }))
@@ -197,6 +197,24 @@ describe('an account was connected', () => {
     await tap('Undo it')
     expect(api.undoConnection).toHaveBeenLastCalledWith(7, ['attic'], credential)
     expect(wrapper.text()).toContain('Undone. Check')
+  })
+
+  it('says that another device took the place of an iPad, and to link that again', async () => {
+    const taken = { ...connection, nurseries: [{ ...attic, name: 'Blue room', added: false }], changes: [{ kind: 'nursery_replaced', name: 'Blue room', to: null }] }
+    tell(taken)
+    const { wrapper, tap } = await open()
+    expect(wrapper.find('[data-testid="undo-nurseries"]').text()).toContain('Another device took the place of the iPad in “Blue room”. That iPad is no longer linked.')
+    expect(wrapper.find('[data-testid="undo-changes"]').exists()).toBe(false)
+    // Not while that device is still there: it may be the family's own after all.
+    api.undoConnection.mockResolvedValueOnce({ ...undone, nurseries: taken.nurseries })
+    refresh.mockImplementationOnce(async () => tell({ ...taken, connected: false }))
+    await tap('Undo it')
+    expect(wrapper.find('[data-testid="undo-relink"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="undo-nurseries"] input').setValue(true)
+    api.undoConnection.mockResolvedValueOnce(undone)
+    refresh.mockImplementationOnce(async () => tell())
+    await tap('Undo it')
+    expect(wrapper.find('[data-testid="undo-relink"]').text()).toContain('“Blue room” has no iPad now. Link it again')
   })
 
   it('names whom it made owner or admin, and what else was done', async () => {

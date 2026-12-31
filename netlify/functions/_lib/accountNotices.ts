@@ -106,30 +106,39 @@ const ROLES = (root: string): string => `(select coalesce(jsonb_agg(jsonb_build_
 
 /**
  * What else those devices did, and undoing can't take back. It gives nobody
- * access, so it keeps no notice. Not what they did to each other.
+ * access, so it keeps no notice. Not what they did to each other. There is room
+ * for 20, the worst first: a room can be renamed any number of times.
  */
 const CHANGES = (root: string): string => `(select coalesce(jsonb_agg(y.change order by y.id), '[]') from (
-  select distinct e.id, jsonb_build_object('kind', e.kind, 'to', case when e.kind = 'nursery_renamed' then e.detail->>'to' end,
-           'name', case e.kind when 'device_revoked' then d.display_name when 'nursery_removed' then e.detail->>'name'
+  select distinct e.id, case when e.kind in ('member_removed', 'nursery_removed', 'nursery_replaced') then 1
+                             when e.kind = 'device_revoked' then 2 when e.kind = 'nursery_renamed' then 4 else 3 end as rank, jsonb_build_object('kind', e.kind, 'to', case when e.kind = 'nursery_renamed' then e.detail->>'to' end,
+           'name', case e.kind when 'device_revoked' then d.display_name when 'nursery_removed' then e.detail->>'name' when 'nursery_replaced' then r.display_name
                      when 'nursery_renamed' then e.detail->>'from' when 'invite_cancelled' then e.detail->>'label'
                      when 'join_rejected' then e.detail->>'displayName' else m.display_name end) as change
     from came_in b
     join family_events e on e.actor_device_id = b.device_id and e.id > b.event_id
     left join members m on m.id = e.subject_member_id
     left join devices d on d.id = e.subject_device_id
+    left join monitors r on e.kind = 'nursery_replaced' and r.id::text = e.detail->>'nurseryId' and r.removed_at is null
    where b.root = ${root} and not b.is_account and case
      when e.kind = 'member_removed' then not exists (select 1 from came_in s join family_events j on j.id = s.event_id
             where s.root = b.root and j.kind = 'member_joined' and s.member_id = e.subject_member_id)
      when e.kind = 'device_revoked' then not exists (select 1 from came_in s where s.root = b.root and s.device_id = e.subject_device_id)
      when e.kind = 'account_disconnected' then not exists (select 1 from came_in s where s.root = b.root and s.is_account and s.ended = e.id)
-     when e.kind in ('nursery_removed', 'nursery_renamed') then not exists (select 1 from came_in s join family_events j on j.id = s.event_id
+     -- Once a room, and not once the family has a device of its own there again.
+     when e.kind = 'nursery_replaced' and (r.id is null
+       or exists (select 1 from came_in s join family_events j on j.id = s.event_id
+                   where s.root = b.root and j.kind = 'nursery_replaced' and j.detail->>'nurseryId' = e.detail->>'nurseryId' and j.id > e.id)
+       or exists (select 1 from devices o where o.monitor_id = r.id and o.kind = 'nursery' and o.revoked_at is null
+                   and not exists (select 1 from came_in s where s.root = b.root and s.device_id = o.id))) then false
+     when e.kind in ('nursery_removed', 'nursery_renamed', 'nursery_replaced') then not exists (select 1 from came_in s join family_events j on j.id = s.event_id
             where s.root = b.root and j.kind = 'nursery_added' and j.detail->>'nurseryId' = e.detail->>'nurseryId')
      when e.kind = 'invite_cancelled' then not exists (select 1 from pairing_invites i join came_in s on s.root = b.root and s.device_id = i.created_by_device_id
             where i.id::text = e.detail->>'inviteId')
      when e.kind = 'join_rejected' then not exists (select 1 from pairing_requests r join pairing_invites i on i.id = r.invite_id
             join came_in s on s.root = b.root and s.device_id = i.created_by_device_id where r.id::text = e.detail->>'requestId')
      else false end
-   order by e.id desc limit 20) y)`
+   order by rank, e.id desc limit 20) y)`
 
 /** This person said it was them, or that it's fine: see confirmConnection. */
 const CONFIRMED = `exists (select 1 from family_events f where f.household_id = me.household_id and f.kind = 'connection_confirmed'
@@ -138,9 +147,10 @@ const CONFIRMED = `exists (select 1 from family_events f where f.household_id = 
 /**
  * Accounts connected to this person, or to someone they manage: lately, or
  * longer ago while somebody they let in still has access, a nursery device or a
- * role somebody got that way included, also once the account itself is disconnected. Whoever connects one to a phone that isn't theirs
- * could come back with it, so its owner hears of it on every device, the one it
- * was done on included. Not on a device that came in that way: it can't undo it.
+ * role somebody got that way included, also once the account itself is
+ * disconnected. Whoever connects one to a phone that isn't theirs could come
+ * back with it, so its owner hears of it on every device, the one it was done on
+ * included. Not on a device that came in that way: it can't undo it.
  * Comes with the list of nurseries, which must never fail for it.
  */
 export const newConnections = async ({ device, member }: AuthContext): Promise<NewConnection[]> => {

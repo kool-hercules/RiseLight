@@ -218,7 +218,7 @@ export interface LetInNursery {
 }
 export interface RaisedRole { name: string; role: MemberRole }
 export interface ConnectionChange {
-  kind: 'member_removed' | 'device_revoked' | 'account_disconnected' | 'nursery_removed' | 'nursery_renamed' | 'invite_cancelled' | 'join_rejected'
+  kind: 'member_removed' | 'device_revoked' | 'account_disconnected' | 'nursery_removed' | 'nursery_replaced' | 'nursery_renamed' | 'invite_cancelled' | 'join_rejected'
   name: string | null
   /** A room's new name. */
   to: string | null

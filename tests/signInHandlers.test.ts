@@ -810,7 +810,10 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
 
       it('unlinks a device that took the place of another, and keeps the room', async () => {
         const { family, owner, intruder, id } = await borrowed('took-its-place')
+        await addNursery(family, intruder, 'Nursery', family.monitorId)
         const theirs = await addNursery(family, intruder, 'Nursery', family.monitorId)
+        const lost = [{ kind: 'nursery_replaced', name: 'Nursery', to: null }]
+        expect((await noticesOn(owner))[0].changes).toEqual(lost)
         expect((await undoOn(owner, id)).body.nurseries).toEqual([listed(theirs, 'Nursery', false)])
         const [{ room_name: before }] = await sql('select room_name from monitors where id = $1', [family.monitorId])
         expect((await undoOn(owner, id, [theirs.deviceId])).body).toEqual(undone)
@@ -819,6 +822,24 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
         expect(room.removed_at).toBeNull()
         expect(room.room_name).not.toBe(before)
         expect(liveKit.deleteRoom).toHaveBeenCalledWith(before)
+      })
+
+      it('doesn’t call an iPad lost that the family linked again', async () => {
+        const { family, owner, intruder } = await borrowed('linked-again')
+        await addNursery(family, intruder, 'Nursery', family.monitorId)
+        await addNursery(family, owner, 'Nursery', family.monitorId)
+        expect(await noticesOn(owner)).toEqual([expect.objectContaining({ nurseries: [], changes: [] })])
+      })
+
+      it('names who was removed, however often a room was renamed after', async () => {
+        const { family, owner, intruder } = await borrowed('renames')
+        const nana = await addPerson(family, 'caregiver', 'Nana')
+        await sql('select remove_member($1, $2)', [intruder.deviceId, nana.memberId])
+        for (let time = 0; time < 21; time++) await sql('select rename_nursery($1, $2, $3)', [intruder.deviceId, family.monitorId, `Room ${time}`])
+        const [{ changes }] = await noticesOn(owner)
+        expect(changes).toHaveLength(20)
+        expect(changes[0]).toEqual({ kind: 'member_removed', name: 'Nana', to: null })
+        expect(changes[19]).toMatchObject({ kind: 'nursery_renamed', to: 'Room 20' })
       })
 
       it('unlinks the device of the family’s last room too', async () => {
