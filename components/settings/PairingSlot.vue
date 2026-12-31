@@ -250,6 +250,8 @@ onBeforeUnmount(() => {
 .pairing-slot__link {
   @apply text-xs underline;
   min-height: 44px;
+  /* Reaches past its line, so the box needn't grow for it. */
+  margin-block: -6px;
 }
 
 .pairing-slot__fingerprint {

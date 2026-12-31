@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.set-up-primary { @apply w-full bg-blue-600 hover:bg-blue-500 text-sm disabled:opacity-50; min-height: 48px; }
+.set-up-primary { @apply w-full px-4 bg-blue-600 hover:bg-blue-500 text-sm disabled:opacity-50; min-height: 48px; }
 /* Two lines kept for the status or an error, whichever is showing. */
 .monitor-status {
   @apply text-xs mt-1;

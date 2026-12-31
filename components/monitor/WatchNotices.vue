@@ -50,11 +50,13 @@ const { alertsNobody } = useLostSoundRing()
 
 <style scoped>
 /* In sight wherever the rest is scrolled to. */
-.watch-notices { @apply sticky bottom-0 z-[5] mt-auto flex w-full shrink-0 flex-wrap justify-center gap-2 bg-[#05070d] px-3 pt-2; padding-bottom: max(.5rem, env(safe-area-inset-bottom)); }
+.watch-notices { @apply sticky bottom-0 z-[5] mt-auto flex w-full shrink-0 flex-wrap justify-center gap-1 bg-[#05070d] px-2 pt-1; padding-bottom: max(.25rem, env(safe-area-inset-bottom)); }
 .watch-notices > p { @apply flex items-center justify-center rounded-xl px-3 py-1.5 text-center text-xs font-medium; flex: 1 1 15rem; }
 .watch-notices__warning { @apply bg-amber-400 text-gray-900; }
 .watch-notices__line { @apply bg-white/10 text-white/85; }
-@media (orientation: landscape) and (max-height: 500px) { .watch-notices { @apply gap-1 px-0 pt-1; padding-bottom: max(.25rem, env(safe-area-inset-bottom)); } .watch-notices > p { flex-basis: 8rem; } }
+@media (orientation: landscape) and (max-height: 500px) { .watch-notices { @apply px-0; } .watch-notices > p { flex-basis: 8rem; } }
+/* More room between them on an iPad. On a phone, upright or on its side, that height is the pictures'. */
+@media (min-width: 600px) and (min-height: 600px) { .watch-notices { @apply gap-2 px-3 pt-2; padding-bottom: max(.5rem, env(safe-area-inset-bottom)); } }
 /* The smallest phones, and all but the largest on their side: larger letters grow only as far as every line stays in sight. */
 @media (max-width: 340px), (orientation: landscape) and (max-height: 360px) { .watch-notices > p { @apply py-1; font-size: min(.75rem, 14px); line-height: 1.25; } }
 </style>
