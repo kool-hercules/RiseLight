@@ -247,6 +247,20 @@ deploy being live, with no reload. **In a hurry,** open the room on a phone, or
 reload RiseLight on the iPad: either puts it back in LiveKit for at least 15
 minutes.
 
+## Telling phones of sound and movement (not switched on yet)
+
+Nothing can be switched on for this yet. When it can, the order matters. An iPad may
+then be out of LiveKit with a microphone that doesn't work, and it is our server that
+tells phones so:
+
+1. Update this service first, then the site, and only then let phones choose it.
+2. Before the **site** goes back to a version from before iPads could report trouble,
+   switch off [leaving LiveKit](#letting-its-ipads-leave-livekit) and wait until the
+   iPads are back in LiveKit. An iPad with the newer page and this service would go on
+   reporting, but the older site ignores it, and phones would read **Ready** for a room
+   that can't be heard. In LiveKit even an older site reads it.
+3. The **service** may go back alone: an iPad with trouble then goes back to LiveKit.
+
 ## Switching a family off
 
 If its iPads may leave LiveKit, switch that off first, as above, and wait until
@@ -281,8 +295,9 @@ Wi-Fi off on the phone: it uses LiveKit over mobile data at once.
 ## Going back to an earlier version
 
 **The site:** switch every family off first, as above, then go back. An earlier
-version may not tell the service when someone loses access. If it can't wait, go
-back at once and then reload RiseLight on every iPad.
+version may not tell the service when someone loses access, or phones that an iPad out
+of LiveKit [can't hear its room](#telling-phones-of-sound-and-movement-not-switched-on-yet).
+If it can't wait, go back at once and then reload RiseLight on every iPad.
 
 **The service:** switch every family off first too, check out the earlier commit
 and run `npm run wrangler -- deploy` from it. Don't use `wrangler rollback`: a

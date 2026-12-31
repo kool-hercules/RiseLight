@@ -10,6 +10,8 @@ export const createPace = (everyMs: number) => {
   let came: { at: number; count: number }[] = []
   return {
     came: (count: number, now: number): void => { came = [...came.filter(({ at }) => now - at < LOST_MS), { at: now, count }] },
+    /** What came before is from another track, and proves nothing of the next. */
+    startOver: (): void => { came = [] },
     keepsUp: (now: number): boolean =>
       came.reduce((sum, { at, count }) => now - at < LOST_MS ? sum + count : sum, 0) >= SHARE * LOST_MS / everyMs
   }

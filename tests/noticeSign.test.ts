@@ -62,6 +62,12 @@ describe('the sign in the room', () => {
     expect(nurseryStatus({ ...ready, failed: true, ...own })).toEqual({ ...nurseryStatus({ ...ready, failed: true }), notice })
   })
 
+  it('asks for a tap where that would help, and not where the microphone is broken', () => {
+    expect(noticeTrouble({ ...both, sees: false, needsTap: 'camera' })).toBe('ask')
+    expect(noticeTrouble({ ...both, hears: false, needsTap: 'microphone' })).toBe('ask')
+    expect(noticeTrouble({ ...both, hears: false, sees: false, needsTap: 'camera' })).toBe('failed')
+  })
+
   it('stays Ready while it works, is too dark, only begins or is off', () => {
     for (const here of [sound, both, { ...both, sees: 'dark' as const }, { ...both, hears: null, sees: null }, { ...both, choice: 'off' as const, hears: false, sees: false }]) {
       expect(noticeTrouble(here)).toBeNull()

@@ -182,6 +182,14 @@ describe('whether the room is heard', () => {
     expect(said.slice(5).every(({ hears, sound }) => !hears && sound === null)).toBe(true)
   })
 
+  it('waits to hear another microphone before it says that it does', () => {
+    const hearing = createHearing()
+    expect(listen(hearing, 0, 20, 10).at(-1)!.hears).toBe(true)
+    hearing.startOver()
+    expect(hearing.look(20_000).hears).toBe(false)
+    expect(listen(hearing, 20, 30, 10).at(-1)!.hears).toBe(true)
+  })
+
   it('forgets what it just heard after ten seconds without sound, as the iPhone does, and not before', () => {
     for (const [away, sound] of [[7, 'crying'], [20, null]] as const) {
       const hearing = createHearing()

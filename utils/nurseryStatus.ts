@@ -77,7 +77,7 @@ export interface NurseryStatusInput {
   /** What is on to tell phones of sound or movement here (noticeSign()); null for nothing. */
   notice?: string | null
   /** What of that gives nothing (noticeTrouble()). */
-  noticeTrouble?: 'failed' | 'camera' | null
+  noticeTrouble?: 'failed' | 'camera' | 'ask' | null
 }
 
 export interface NurseryStatus {
@@ -149,7 +149,9 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
   const status = streamStatus(input)
   if (!input.notice || status.tone === 'live') return status
   // Never Ready for a room that can't be heard or seen: phones are told the same.
-  if (status.tone === 'ready' && input.noticeTrouble) return attention(input.noticeTrouble === 'camera' ? 'Can’t see the room' : 'Can’t hear the room', input.notice)
+  if (status.tone === 'ready' && input.noticeTrouble) {
+    return attention({ failed: 'Can’t hear the room', camera: 'Can’t see the room', ask: 'Camera or microphone not allowed yet' }[input.noticeTrouble], input.notice)
+  }
   // "Camera and microphone are off" would not be true.
   return status.tone === 'ready' ? { ...status, detail: input.notice } : { ...status, notice: input.notice }
 }

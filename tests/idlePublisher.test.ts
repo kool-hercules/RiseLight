@@ -74,8 +74,13 @@ const notice = vi.hoisted(() => ({ made: 0, stopped: 0, used: { audio: null, vid
 vi.mock('../utils/roomNotice/roomNotice', () => ({
   createRoomNotice: ({ onState }: { onState: (state: object) => void }) => {
     notice.made++
-    notice.state = onState
-    return { use: (kind: string, track: { readyState: string } | null) => { notice.used[kind] = track }, relearn: vi.fn(), stop: () => { notice.stopped++ } }
+    let last: object = { hears: false, sees: false }
+    notice.state = state => { last = state; onState(state) }
+    return { use: (kind: string, track: { readyState: string } | null) => {
+      notice.used[kind] = track
+      // As the real one: none gives nothing, and nothing is known of a new one.
+      notice.state({ ...last, [kind === 'audio' ? 'hears' : 'sees']: track ? null : false })
+    }, relearn: vi.fn(), stop: () => { notice.stopped++ } }
   }
 }))
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))
@@ -86,7 +91,7 @@ import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
 import { nurseryStatus } from '../utils/nurseryStatus'
 import { MonitorApiError } from '../utils/monitorApi'
-import { noticeSign } from '../utils/roomNotice/noticeSign'
+import { noticeSign, noticeTrouble } from '../utils/roomNotice/noticeSign'
 
 enableAutoUnmount(afterEach)
 
@@ -128,7 +133,8 @@ const nursery = async () => {
   expect(room().state).toBe('connected')
   const light = () => nurseryStatus({
     setUp: true, phones: 1, connection: publisher.state.value, viewerCount: publisher.viewerCount.value, publishing: publisher.publishing.value,
-    capture: publisher.capture.value, asking: publisher.asking.value, failed: publisher.failed.value, error: publisher.error.value
+    capture: publisher.capture.value, asking: publisher.asking.value, failed: publisher.failed.value, error: publisher.error.value,
+    notice: noticeSign(publisher.noticesHere.value, true), noticeTrouble: noticeTrouble(publisher.noticesHere.value)
   }).title
   return { publisher, settings, light }
 }
@@ -419,7 +425,7 @@ describe('an iPad that phones want to be told by', () => {
     muted = false
     readyState = 'live'
     constructor(readonly kind: string) { super(); Device.on.add(this) }
-    clone() { return new Device(this.kind) }
+    clone() { return Object.assign(new Device(this.kind), { muted: this.muted }) }
     stop() { this.readyState = 'ended'; Device.on.delete(this) }
   }
   const running = () => [...new Set([...Device.on].map(({ kind }) => kind))].sort()
@@ -500,6 +506,9 @@ describe('an iPad that phones want to be told by', () => {
     microphone.mockImplementation(open('audio') as never)
     await pass(11 * 60_000)
     expect(running()).toEqual(['audio'])
+    // Open proves nothing yet.
+    expect(light()).toBe('Can’t hear the room')
+    notice.state({ hears: true, sees: false })
     expect(light()).toBe('Ready')
     await pass(2 * TICK_MS)
     expect(Service.last.said.at(-1)).toEqual({ type: 'sleep' })
@@ -521,6 +530,102 @@ describe('an iPad that phones want to be told by', () => {
     notice.state({ hears: true, sees: false })
     await pass(2 * TICK_MS)
     expect(Service.last.said.at(-1)).toEqual({ type: 'sleep' })
+  })
+
+  it.each([['sound', 'audio', 'failed'], ['sound and movement', 'video', 'camera']] as const)('never reads Ready between the attempts of one that opens and stops again: %s, %s', async (choice, kind, word) => {
+    chosen(choice)
+    const { light } = await sleeping()
+    notice.state({ hears: true, sees: true })
+    expect(light()).toBe('Ready')
+    const heardOf = () => Service.last.said.filter(({ type }) => type === 'sleep').at(-1)!.capture
+    const stop = () => { for (const device of [...Device.on]) if (device.kind === kind) { device.stop(); device.dispatchEvent(new Event('ended')) } }
+    stop()
+    await pass(2 * TICK_MS)
+    let opened = 0
+    for (let second = 0; second < 2 * 60 * 60; second += 5) {
+      await pass(5_000)
+      expect(heardOf(), `after ${second} s`).toBe(word)
+      expect(light(), `after ${second} s`).not.toBe('Ready')
+      if (!running().includes(kind)) continue
+      // Just open: nothing has been heard or seen yet.
+      opened++
+      stop()
+    }
+    expect(opened).toBeGreaterThan(5)
+  })
+
+  it('never reads Ready while the microphone stays muted and is opened afresh again and again', async () => {
+    chosen('sound')
+    const muted = async () => { const track = await open('audio')(); track.mediaStreamTrack.muted = true; return track }
+    const { light } = await sleeping()
+    notice.state({ hears: true, sees: null })
+    microphone.mockClear().mockImplementation(muted as never)
+    const [source] = [...Device.on].filter(device => device.kind === 'audio')
+    source.muted = true
+    source.dispatchEvent(new Event('mute'))
+    notice.state({ hears: false, sees: false })
+    await pass(2 * TICK_MS)
+    let used = notice.used.audio
+    let replaced = 0
+    for (let second = 0; second < 2 * 60 * 60; second++) {
+      await pass(1_000)
+      if (notice.used.audio !== used) {
+        used = notice.used.audio
+        replaced++
+      }
+      expect(light(), `after ${second} s`).not.toBe('Ready')
+      expect(Service.last.said.filter(({ type }) => type === 'sleep').at(-1)!.capture, `after ${second} s`).toBe('failed')
+    }
+    expect(replaced).toBeGreaterThan(5)
+  })
+
+  it('tells phones that a tap is needed, not that the camera failed, when only the camera still has to be allowed', async () => {
+    chosen('sound and movement')
+    vi.mocked(navigator.permissions.query).mockImplementation(async ({ name }) => ({ state: (name as string) === 'camera' ? 'prompt' : 'granted' }) as PermissionStatus)
+    const { publisher } = await nursery()
+    await pass(10_000)
+    notice.state({ hears: true, sees: false })
+    await pass(0)
+    expect(running()).toEqual(['audio'])
+    expect(sign(publisher)).toBe('Can’t see: phones are told of sound only. The microphone is on.')
+    expect(room().localParticipant.setAttributes.mock.calls.at(-1)).toEqual([{ capture: 'ask' }])
+  })
+
+  it('has no trouble left from choosing another camera, a phone that watches, a hidden page, or Off', async () => {
+    chosen('sound and movement')
+    const { publisher, light } = await nursery()
+    await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+    notice.state({ hears: true, sees: true })
+    await publisher.flipCamera()
+    expect(light()).toBe('Ready')
+    await pass(30_000)
+    expect(running()).toEqual(['audio', 'video'])
+    notice.state({ hears: true, sees: true })
+    room().remoteParticipants.set('phone:video', {})
+    room().emit('join')
+    await pass(5_000)
+    room().remoteParticipants.clear()
+    room().emit('leave', {}, 1)
+    await pass(5_000)
+    expect(light()).toBe('Ready')
+    notice.state({ hears: false, sees: false })
+    expect(light()).toBe('Can’t hear the room')
+    notice.state({ hears: true, sees: true })
+    visible(false)
+    await pass(1_000)
+    expect(running()).toEqual([])
+    visible(true)
+    await pass(1_000)
+    expect(light()).toBe('Ready')
+    notice.state({ hears: false, sees: false })
+    chosen()
+    void publisher.connect()
+    await pass(1_000)
+    expect(light()).toBe('Ready')
+    chosen('sound')
+    void publisher.connect()
+    await pass(1_000)
+    expect(light()).toBe('Ready')
   })
 
   it('opens nothing where the browser could ask, and says when it will', async () => {
