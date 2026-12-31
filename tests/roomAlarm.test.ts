@@ -6,7 +6,7 @@ import { useRoomAlarm } from '../composables/useRoomAlarm'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
 import { LOST_SOUND_RING_KEY } from '../utils/lostSoundRing'
 import { holdNursery } from '../utils/nurseryHere'
-import { alarmWave, createAlarmRule, GRACE_MS } from '../utils/roomAlarm'
+import { alarmFile, alarmWave, createAlarmRule, GRACE_MS } from '../utils/roomAlarm'
 import { RING_AFTER_MS } from '../utils/soundEvidence'
 
 const web = vi.hoisted(() => {
@@ -266,17 +266,15 @@ describe("a room's alarm on the page", () => {
     expect(alarm.blocked.value).toBe(true)
   })
 
-  it('is blocked when the phone calls it running but its clock stands still, until a tap restarts it', async () => {
+  it('is blocked when the phone calls it running but its clock stands still, and restarts it by itself', async () => {
     const { alarm } = room()
     await vi.advanceTimersByTimeAsync(3_000)
     expect(alarm.blocked.value).toBe(false)
-    context().frozenAt = context().currentTime
-    await vi.advanceTimersByTimeAsync(3_000)
-    expect(alarm.blocked.value).toBe(true)
     // Resuming what says it is running does nothing.
     const suspend = vi.spyOn(context(), 'suspend')
-    alarm.unlock()
-    await vi.advanceTimersByTimeAsync(2_000)
+    context().frozenAt = context().currentTime
+    await vi.waitUntil(async () => { await vi.advanceTimersByTimeAsync(100); return alarm.blocked.value })
+    await vi.advanceTimersByTimeAsync(3_000)
     expect(suspend).toHaveBeenCalledTimes(1)
     expect(alarm.blocked.value).toBe(false)
   })
@@ -464,4 +462,16 @@ describe('where no alarm may ring', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(ringing()).toBe(1)
   })
+})
+
+it('has the same beeps as a sound file, for a player that isn’t Web Audio', async () => {
+  const file = new DataView(await alarmFile(0).arrayBuffer())
+  const text = (at: number) => String.fromCharCode(...[0, 1, 2, 3].map(i => file.getUint8(at + i)))
+  expect([text(0), text(8), text(12), text(36)]).toEqual(['RIFF', 'WAVE', 'fmt ', 'data'])
+  const wave = alarmWave(file.getUint32(24, true), 880)
+  expect(file.getUint32(40, true)).toBe(wave.length * 2)
+  expect(file.byteLength).toBe(44 + wave.length * 2)
+  const samples = Array.from(wave, (_, i) => file.getInt16(44 + i * 2, true) / 32767)
+  expect(Math.max(...samples)).toBeGreaterThan(0.5)
+  expect(samples[1_000]).toBeCloseTo(wave[1_000]!, 3)
 })

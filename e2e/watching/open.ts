@@ -58,6 +58,26 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
       Object.assign(window, { takeScreenBack: () => { scene.sleepy = true; lock.dispatchEvent(new Event('release')) } })
       return lock
     } } })
+    // Playwright's own commands count as a touch, and now and then WebKit starts the sound with one. Only a real one may:
+    // until then the sound is stopped as soon as it is made, and asking for it waits.
+    let touched = false
+    const waiting: (() => void)[] = []
+    const touch = (event: Event): void => {
+      if (!event.isTrusted) return
+      touched = true
+      for (const go of waiting.splice(0)) go()
+    }
+    for (const type of ['mousedown', 'pointerup', 'touchend', 'click', 'keydown']) window.addEventListener(type, touch, true)
+    window.AudioContext = class extends AudioContext {
+      constructor(options?: AudioContextOptions) {
+        super(options)
+        if (!touched) void super.suspend()
+      }
+
+      override resume(): Promise<void> {
+        return touched ? super.resume() : new Promise((done, fail) => { waiting.push(() => { super.resume().then(done, fail) }) })
+      }
+    }
     if (sessionStorage.getItem('seeded')) return
     sessionStorage.setItem('seeded', '1')
     localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify({ deviceId: 'phone', secret: 's', role: 'owner', monitorId: 'm', householdId: 'h', displayName: 'Phone' }))

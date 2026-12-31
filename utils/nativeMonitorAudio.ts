@@ -127,6 +127,8 @@ export interface MonitorAudioPlugin {
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */
   setAudioMode(options: { mode: 'light' | 'nursery' }): Promise<void>
+  /** Whether a light sound or the chime plays from the page: until it is over, the app doesn't give the phone's sound back. */
+  setLightSound(options: { playing: boolean }): Promise<void>
   /** The system's own answer, which never prompts. 'prompt': not asked yet. */
   getCapturePermission(): Promise<Record<'camera' | 'microphone', 'granted' | 'denied' | 'prompt'>>
   /** Takes scheduled local notifications back, like LocalNotifications.cancel, but without holding up any other plugin call. */

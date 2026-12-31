@@ -268,12 +268,35 @@ A family can have several nurseries, each with its own device:
 - **What "Live" means.** New frames are arriving, the microphone was really
   heard, and this phone is playing it. After 5 seconds without a frame, the
   monitor says **Picture frozen**. While the browser blocks sound (before the
-  first tap, or after a call or a lock), a yellow **Tap to listen**
+  first tap), a yellow **Tap to listen**
   stands at the top, and a tap anywhere turns on the sound, and the ring if it is on. A room the parent
   muted says **Muted**. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
+- **When something else takes the sound** after it has played (another app, a call), the page
+  says so, never **Live** or **Tap to listen**, and asks for the sound again by itself while it is
+  on the screen: after 1 second, then less and less often, down to every 15 seconds. After 5 seconds
+  it offers a tap as well. Sound that keeps being taken says **The sound keeps stopping** until it has
+  stayed for 15 seconds (`utils/soundHold.ts`), and the room can be muted while it plays. Sound that
+  stopped because the page was left doesn't count. The loss and the ring count on meanwhile. The iPhone app and
+  the page may both play: neither is meant to silence the other. The app takes the phone's sound only while it plays or listens.
+- **When a browser gives only silence** for a room whose iPad says that it hears something, on the home
+  Wi-Fi, the page says that the sound stopped, never **Live**, and tries by itself: a new Web Audio
+  graph, then the audio element (without the Volume boost), then LiveKit, where it stays until the page is
+  opened again. If none gives sound it says **This device can't play the sound**, and goes on trying
+  every 30 seconds (`utils/deafSound.ts`). Where the browser stops the audio element for want of a tap,
+  it offers one. If the sound recovers before LiveKit has it, the room stays on the home Wi-Fi.
+  Once the page is sure of the silence (the iPad has said 8 times, a second apart, that it hears something), it counts as lost from the
+  last sound really played: the message after 30 seconds, and the ring after 2 minutes if it is on. Pauses between
+  cries don't start those 8 over. A nursery that is only quiet never gets there. A moment of sound doesn't end the
+  loss: while the room is nearly silent it waits, and 3 loud seconds that come out as nothing go on with it. It ends
+  after 10 seconds of sound, or when a loud second is played after that wait (`utils/silentLoss.ts`).
+  `tests/deafPhone.test.ts` checks it against simulated nights that know what was really played. Where the last sound is already long ago
+  (after a call, a sleep or a silent stretch), the first repairs get 10 seconds before it is told or rings, and
+  the message names the time from which a sound can have been missed. The ring then plays through Web Audio and through an audio element, as
+  one of them may still be heard. The page can't know that, so it says that you may not hear it, and
+  that the alarm can't ring if the browser refuses both.
 - **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
   times. It stays in its own frame, never zooms the page, and ends when another room
   is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for

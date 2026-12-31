@@ -719,11 +719,15 @@ describe('parent viewer on the web: listening boost', () => {
     static startState: AudioContextState = 'running'
     static loudness = 0.1
     state: AudioContextState = FakeContext.startState
-    currentTime = 0
+    /** Set it to hold the clock still. */
+    clock: number | null = null
+    get currentTime() { return this.clock ?? performance.now() / 1_000 }
+    set currentTime(at: number) { this.clock = at }
     destination = new FakeNode()
     onstatechange: (() => void) | null = null
     gains: FakeGain[] = []
     sources: FakeNode[] = []
+    suspend = vi.fn(async () => undefined)
     resume = vi.fn(async () => { if (FakeContext.startState === 'running') this.state = 'running' })
     close = vi.fn(async () => { this.state = 'closed' })
     constructor() { FakeContext.created.push(this) }
@@ -823,13 +827,79 @@ describe('parent viewer on the web: listening boost', () => {
     await viewer.soundReceived()
     expect(viewer.audioBlocked.value).toBe(true)
     context.state = 'running'
-    await viewer.soundReceived()
-    expect(viewer.audioBlocked.value).toBe(false)
+    // Its clock has to be seen moving first.
+    await vi.waitFor(async () => { await viewer.soundReceived(); expect(viewer.audioBlocked.value).toBe(false) }, { timeout: 3_000, interval: 100 })
     context.state = 'interrupted' as AudioContextState
     context.resume.mockClear()
     document.dispatchEvent(new Event('visibilitychange'))
     expect(viewer.audioBlocked.value).toBe(true)
     expect(context.resume).toHaveBeenCalled()
+  })
+
+  it('gets sound back by itself after something took it, without another tap', async () => {
+    vi.useFakeTimers()
+    try {
+      const { viewer, context } = await listen()
+      await vi.advanceTimersByTimeAsync(1_000)
+      context.state = 'interrupted' as AudioContextState
+      context.onstatechange?.()
+      expect(viewer.audioBlocked.value).toBe(true)
+      expect(viewer.soundHold.value).toEqual({ taken: true, again: false, tap: false })
+      FakeContext.startState = 'suspended'
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(viewer.soundHold.value).toEqual({ taken: true, again: false, tap: true })
+      expect(context.resume.mock.calls.length).toBeLessThan(6)
+      FakeContext.startState = 'running'
+      await vi.advanceTimersByTimeAsync(17_000)
+      expect(context.state).toBe('running')
+      expect(viewer.audioBlocked.value).toBe(false)
+      expect(viewer.soundHold.value).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves the sound alone while nobody sees the page, and asks for it on the return', async () => {
+    vi.useFakeTimers()
+    const visible = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      const { viewer, context } = await listen()
+      await vi.advanceTimersByTimeAsync(1_000)
+      visible.mockReturnValue('hidden')
+      context.state = 'interrupted' as AudioContextState
+      context.onstatechange?.()
+      context.resume.mockClear()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(context.resume).not.toHaveBeenCalled()
+      visible.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(viewer.audioBlocked.value).toBe(false)
+    } finally {
+      visible.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('plays the element again by itself where nothing else plays', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('AudioContext', undefined)
+      const { viewer, audio } = await listen()
+      let paused = false
+      Object.defineProperty(audio, 'paused', { get: () => paused })
+      const look = async (times: number) => { for (let i = 0; i < times; i++) { await viewer.soundReceived(); await vi.advanceTimersByTimeAsync(1_000) } }
+      await look(2)
+      audio.play = vi.fn(async () => { paused = false })
+      paused = true
+      audio.dispatchEvent(new Event('pause'))
+      expect(viewer.audioBlocked.value).toBe(true)
+      await look(4)
+      expect(audio.play).toHaveBeenCalled()
+      expect(viewer.audioBlocked.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('takes the constant that zeros from the iPad decode to on LiveKit for a dead microphone, and a very quiet room for a live one', async () => {
@@ -852,6 +922,7 @@ describe('parent viewer on the web: listening boost', () => {
         await vi.advanceTimersByTimeAsync(1_000)
         expect(viewer.audioBlocked.value).toBe(false)
       }
+      await vi.advanceTimersByTimeAsync(1_000)
       await viewer.soundReceived()
       expect(viewer.audioBlocked.value).toBe(true)
     } finally {
@@ -896,8 +967,6 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.muted).toBe(true)
     expect(audio.volume).toBe(0)
 
-    const room = liveKit.FakeRoom.last!
-    room.startAudio.mockImplementationOnce(async () => { audio.muted = false })
     viewer.setMuted(true)
     await viewer.enableAudio()
     expect(audio.muted).toBe(true)
@@ -906,11 +975,17 @@ describe('parent viewer on the web: listening boost', () => {
 
   it('resumes the context first on Listen, while the tap still counts as a gesture', async () => {
     FakeContext.startState = 'suspended'
-    const { viewer, context } = await listen()
-    const room = liveKit.FakeRoom.last!
+    const { viewer, context, audio } = await listen()
     context.resume.mockClear()
-    await viewer.enableAudio()
-    expect(context.resume.mock.invocationCallOrder[0]).toBeLessThan(room.startAudio.mock.invocationCallOrder.at(-1)!)
+    const play = vi.mocked(audio.play)
+    play.mockClear()
+    const done = viewer.enableAudio()
+    // Both before anything is waited for.
+    expect(context.resume).toHaveBeenCalled()
+    expect(play).toHaveBeenCalled()
+    await done
+    // On an iPhone it would add a silent element, and stop that whenever the page is left.
+    expect(liveKit.FakeRoom.last!.startAudio).not.toHaveBeenCalled()
   })
 
   it('does not throw from Listen when resuming the context fails', async () => {

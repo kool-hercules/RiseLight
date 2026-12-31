@@ -56,6 +56,8 @@ const CHIME_NOTES = [523.25, 659.25, 783.99]
 const NOTE_SPACING = 0.18
 const NOTE_LENGTH = 0.9
 const PEAK_GAIN = 0.14
+/** From the first note until the last has faded, with a little to spare. */
+export const CHIME_MS = ((CHIME_NOTES.length - 1) * NOTE_SPACING + NOTE_LENGTH + 0.5) * 1_000
 
 const scheduleTone = (
   context: MinimalAudioContext,

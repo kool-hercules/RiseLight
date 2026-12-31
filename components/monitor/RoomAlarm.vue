@@ -23,7 +23,7 @@ const emit = defineEmits<{ sound: [heard: Heard]; received: []; blocked: [value:
 whenever(watch.heard, heard => emit('sound', heard), { immediate: true })
 whenever(watch.everReceived, () => emit('received'))
 const ended = computed(() => props.viewer.nurseryUnavailable.value || props.viewer.error.value === props.viewer.accessRemovedMessage)
-const alarm = useRoomAlarm({ on: computed(() => props.on), lostSince: watch.lostSince, goneSince: watch.goneSince, everReal: watch.everReal, ended, place: 0 })
+const alarm = useRoomAlarm({ on: computed(() => props.on), lostSince: watch.lostSince, goneSince: watch.goneSince, everReal: watch.everReal, ended, silentHere: watch.silentHere, place: 0 })
 whenever(() => alarm.blocked.value && !ended.value, value => emit('blocked', value), { immediate: true })
 defineExpose({ unlock: alarm.unlock, waitsForTap: alarm.waitsForTap })
 const name = computed(() => props.viewer.nurseryName.value ?? 'the nursery')

@@ -49,6 +49,7 @@ import { twoRoomsAvailable, useTwoRooms } from '../composables/useTwoRooms'
 import type { Heard } from '../composables/useRoomWatch'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { provideWatchPlaces } from '../composables/useWatchPlaces'
+import { isDeaf } from '../utils/soundHold'
 import { useWakeLock } from '../composables/useWakeLock'
 import { useNotchSide } from '../composables/useNotchSide'
 
@@ -111,7 +112,8 @@ watch([() => viewer.nurseryId.value, () => (viewer.nativeAudio ? sounding.value 
 const soundBlocked = computed(() => viewer.audioBlocked.value && !viewer.muted.value)
 const { ring: ringOn, quiet: noRing } = useLostSoundRing()
 /** The ring is turned on here, and could not sound before a tap. */
-const tapToRing = computed(() => alarmBlocked.value || (!viewer.nativeAudio && soundBlocked.value && noRing.value === null))
+const tapToRing = computed(() => alarmBlocked.value || (!viewer.nativeAudio && soundBlocked.value && !isDeaf(viewer.soundHold.value) && noRing.value === null))
+const mayNotRing = computed(() => soundBlocked.value && isDeaf(viewer.soundHold.value) && noRing.value === null)
 const mustTap = computed(() => !viewer.nativeAudio && viewer.state.value !== 'error' && viewer.state.value !== 'disabled' && (soundBlocked.value || alarmBlocked.value))
 // Straight from the tap, while the browser still counts it as one.
 const tapToListen = (): void => {
@@ -396,7 +398,7 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && sounding.value !== 'live') {
     return {
       silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: heardBefore.value || viewer.nativeStatus.value?.alerting ? 'Connected · no sound' : 'Connected · no sound yet',
-      muted: 'Muted', blocked: 'Picture only, no sound yet'
+      muted: 'Muted', blocked: viewer.soundHold.value ? 'Sound interrupted' : 'Picture only, no sound yet'
     }[sounding.value]
   }
   const { state } = viewer
@@ -404,7 +406,7 @@ const statusLabel = computed(() => {
 })
 const statusTone = computed(() => {
   if (statusLabel.value === 'Live') return 'good'
-  if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent') return 'bad'
+  if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent' || (sounding.value === 'blocked' && viewer.soundHold.value)) return 'bad'
   return heardBefore.value && sounding.value === 'none' ? 'bad' : 'waiting'
 })
 const lockedHere = computed(() => {
@@ -426,11 +428,11 @@ const soundButton = computed(() => {
   if (viewer.muted.value) return 'muted'
   // Nothing of this room has come yet: nothing to mute, and nothing is missing.
   if (sounding.value === 'none' && !heardBefore.value && !viewer.videoAvailable.value) return null
-  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: 'blocked', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
+  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: !viewer.soundHold.value ? 'blocked' : viewer.soundHold.value.plays && heard.value !== 'none' ? 'unsteady' : 'interrupted', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
 })
 // Never a mute for a room that isn't heard: whoever taps then wants to hear it.
 const tapSound = (): void => {
-  if (soundButton.value === 'on' || soundButton.value === 'unchecked') return viewer.setMuted(true)
+  if (['on', 'unchecked', 'unsteady'].includes(soundButton.value ?? '')) return viewer.setMuted(true)
   viewer.setMuted(false)
   if (!viewer.nativeAudio || viewer.nativeAudioStopped.value) tapToListen()
 }
@@ -889,7 +891,7 @@ onBeforeUnmount(() => {
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
-          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :rings="roomAlarm?.waitsForTap" :sleepy="screenMaySleep" @tap="tapToListen" />
+          <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="roomAlarm?.waitsForTap" :hold="viewer.soundHold.value" :sleepy="screenMaySleep" @tap="tapToListen" />
           <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
         </template>
       </div>
@@ -955,6 +957,8 @@ onBeforeUnmount(() => {
             :listens-to-none="notListening"
             :screen-may-sleep="screenMaySleep"
             :tap-first="tapToRing"
+            :interrupted="Boolean(viewer.soundHold.value)"
+            :may-not-ring="mayNotRing"
             :no-ring-for="alarmOn || viewer.nativeAudio ? undefined : viewer.nurseryName.value ?? 'the nursery'"
             :rooms="viewer.nurseryId.value ? [{ id: viewer.nurseryId.value, name: viewer.nurseryName.value ?? 'the nursery' }] : []"
           />

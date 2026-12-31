@@ -22,6 +22,7 @@ export const useNativeRoomWatch = (room: { nativeStatus: Readonly<{ value: Reado
     goneSince: ref<number | null>(null),
     everReceived,
     everReal: everReceived,
+    silentHere: ref(false),
     // Only the browser tells of short gaps, for a room on the home Wi-Fi.
     quietFor: ref<number | null>(null),
     wasQuietFor: ref<number | null>(null)

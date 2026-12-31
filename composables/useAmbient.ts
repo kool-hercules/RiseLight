@@ -1,6 +1,7 @@
 import { readonly, ref, watch } from 'vue'
 import type { AmbientSoundId } from '../types'
 import { createAmbientPlayer, isResumableState } from '../utils/ambient'
+import { noteLightSound } from '../utils/lightSound'
 import { useSettings } from './useSettings'
 
 // Stateful, module-singleton wrapper around the ambient engine — mirrors the
@@ -44,10 +45,18 @@ const fireSleepTimer = (): void => {
   sleepHandle = null
   sleepTimerEndsAt.value = null
   void player.fadeOutAndStop(SLEEP_FADE_SECONDS)
+  fadesFor(SLEEP_FADE_SECONDS)
   activeSoundId.value = null
   isPlaying.value = false
   interruptedSound.value = null
   // Keep the persisted selection so the picker still shows the user's choice.
+}
+
+let fading: ReturnType<typeof setTimeout> | null = null
+/** Once the fade of a sound that was stopped is over, unless another begins before. */
+const fadesFor = (seconds: number): void => {
+  if (fading) clearTimeout(fading)
+  fading = setTimeout(() => noteLightSound('ambient', false), seconds * 1_000 + 500)
 }
 
 const armSleepTimer = (minutes: number): void => {
@@ -132,6 +141,7 @@ export const useAmbient = () => {
       sound => {
         if (sound === null && (isPlaying.value || interruptedSound.value !== null)) {
           void player.stop()
+          fadesFor(0)
           activeSoundId.value = null
           isPlaying.value = false
           interruptedSound.value = null
@@ -186,9 +196,12 @@ export const useAmbient = () => {
     blockedResume = null
     settings.updateAmbientSound(id)
     interruptedSound.value = null
+    if (fading) clearTimeout(fading)
+    noteLightSound('ambient', true)
     const unlocked = await player.play(id)
     activeSoundId.value = id
     isPlaying.value = player.isPlaying()
+    if (!isPlaying.value) fadesFor(0)
     if (resumeEndsAt !== null) {
       // Blocked until a gesture: the retry must find the same deadline.
       if (!unlocked || !isPlaying.value) blockedResume = { id, endsAt: resumeEndsAt }
@@ -204,6 +217,7 @@ export const useAmbient = () => {
   const stopPlayback = (): void => {
     blockedResume = null
     void player.stop()
+    fadesFor(0)
     activeSoundId.value = null
     isPlaying.value = false
     interruptedSound.value = null

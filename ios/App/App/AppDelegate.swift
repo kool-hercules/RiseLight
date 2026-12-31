@@ -9,11 +9,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Playback by default: light sounds play on silent and keep playing
-        // when locked. The nursery switches to play-and-record only while it
-        // captures (MonitorAudio.setAudioMode), and the parent's native
-        // nursery audio switches to a mixable playback session while it runs
+        // when locked. Only prepared: taking the audio session here would stop
+        // whatever plays in another app, RiseLight in a browser too, only
+        // because this one was opened. WebKit takes it when a light sound plays.
+        // The nursery switches to play-and-record only while it captures
+        // (MonitorAudio.setAudioMode), and the parent's native nursery audio switches to a mixable playback session while it runs
         // (NurseryAudioController).
-        AudioSessionMode.apply(.light)
+        AudioSessionMode.prepare(.light)
         // A media-services reset drops the category: restore whichever mode
         // the app was in (the nursery keeps capturing; see also the
         // publisher, which recreates tracks the reset ended). A session that

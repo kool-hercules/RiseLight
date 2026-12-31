@@ -7,10 +7,12 @@ import { getMediaToken, monitorApiBase, MonitorApiError } from '../utils/monitor
 import { MonitorAudio, usesNativeMonitorAudio, type NativeMonitorAudioStatus } from '../utils/nativeMonitorAudio'
 import type { CaptureReport } from '../utils/nurseryStatus'
 import { getBrowserStorage } from '../utils/safeStorage'
-import { holdListenContext, listenContextPlays, quietListenContext, releaseListenContext, resumeListenContext } from '../utils/listenContext'
+import { holdListenContext, listenContextPlays, listenHold, lookAtListenContext, quietListenContext, releaseListenContext, resumeListenContext } from '../utils/listenContext'
+import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
+import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
-import { roomPeak, type SoundReceived } from '../utils/soundEvidence'
+import { MICROPHONE_FLOOR, roomPeak, type SoundReceived } from '../utils/soundEvidence'
 import {
   createListenGraph,
   nativeBoostGain,
@@ -196,6 +198,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     } else {
       audioTrack = track
       soundAvailable.value = true
+      if (source?.direct?.()) {
+        deafWatch.reopened()
+        if (onlyLiveKit) source.leaveDirect?.()
+      }
       if (audioElement) {
         audioTrack.attach(audioElement)
         connectListenGraph()
@@ -221,20 +227,63 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   // Without the graph the element is what plays, and a call or the browser can
-  // pause it: show Listen until it plays again.
-  const onElementPlayState = (event: Event): void => {
-    if (!listenGraph && audioTrack) audioBlocked.value = event.type === 'pause'
+  // pause it: say so until it plays again, and play it again.
+  const elementKeeper = createSoundHold({
+    plays: () => Boolean(audioElement && !audioElement.paused),
+    taken: () => false,
+    ask: () => { void audioElement?.play().catch(() => undefined) },
+    changed: () => checkSound()
+  })
+  /** Whether the graph plays the sound, for what the page says about it. */
+  const throughGraph = ref(false)
+  // What arrives straight from the iPad may come out of Web Audio as zeros (deafSound.ts).
+  /** Web Audio gave nothing of it, so the element plays what comes straight from the iPad. */
+  let elementOnly = false
+  /** Only LiveKit gave real sound here, so a new connection doesn't try the rest first. */
+  let onlyLiveKit = false
+  const deafWatch = createDeafWatch({
+    graph: () => {
+      elementOnly = false
+      if (audioElement) connectListenGraph()
+      applyElementOutput()
+    },
+    element: () => {
+      elementOnly = true
+      disconnectListenGraph()
+      deafWatch.fresh()
+      applyElementOutput()
+      void audioElement?.play().catch(() => undefined)
+    },
+    other: () => source?.leaveDirect?.() ?? false,
+    stay: () => source?.stayDirect?.(),
+    changed: () => checkSound()
+  })
+  let energyBefore: number | null = null
+  /** Real sound was measured on its way to the speaker since this room was opened. */
+  let playedOnce = false
+  /** One look at what comes out here. */
+  const noteOutput = (peak: number | null, energy: number | null, said: number | null): SoundReceived['speaker'] => {
+    const grew = energy !== null && energyBefore !== null ? energy > energyBefore : null
+    energyBefore = energy
+    if (peak !== null && peak > MICROPHONE_FLOOR && deafWatch.hold.value && !source?.direct?.()) onlyLiveKit = true
+    let output: Output | null = null
+    if (listenGraph) {
+      if (peak !== null && listenContextPlays()) output = peak > MICROPHONE_FLOOR ? 'sound' : 'zeros'
+    } else if (elementOnly && audioElement) {
+      output = audioElement.paused ? 'stopped' : grew === null ? 'unmeasured' : grew ? 'sound' : 'zeros'
+    }
+    if (output) deafWatch.look(output, said, muted.value)
+    // Silence the parent chose is no fault of this device.
+    if (muted.value) return { plays: true, silent: false }
+    playedOnce ||= output === 'sound'
+    // Where nothing was ever measured, only what arrives can count, until this device is known to be silent.
+    return { plays: output === 'sound' || (output === null && !playedOnce && !deafWatch.silent()), silent: deafWatch.silent(), zeros: output === 'zeros', loud: said !== null && said > CLEARLY_LOUD, quiet: said !== null && said > 0 && said <= CLEARLY_LOUD }
   }
-
-  // The iPad says its microphone gives real sound and it arrives here, yet what
-  // goes to the speaker is exact zeros: Web Audio has let go of the stream.
-  let zeros = 0
-  const DEAF_LOOKS = 8
-  /** Loud enough that even encoded it can't come out as zeros. */
-  const CLEARLY_LOUD = 8 / 32767
-  const noteOutput = (peak: number | null, said: number | null): void => {
-    zeros = peak === 0 && said !== null && said > CLEARLY_LOUD ? zeros + 1 : 0
-    if (zeros === DEAF_LOOKS) syncListenContextState()
+  const soundHold = computed(() => nativeAudio ? null : (throughGraph.value ? listenHold.value : elementKeeper.hold.value) ?? deafWatch.hold.value)
+  const elementBlocked = (paused: boolean): boolean => paused || elementKeeper.hold.value?.again === true || deafWatch.hold.value !== null
+  const onElementPlayState = (event: Event): void => {
+    if (listenGraph || !audioTrack) return
+    audioBlocked.value = elementBlocked(event.type === 'pause')
   }
 
   const syncListenContextState = (): void => {
@@ -246,13 +295,20 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     }
     // iOS suspends or interrupts the context (a call, Siri, autoplay rules):
     // show Listen so a tap can resume it.
-    audioBlocked.value = !listenContextPlays() || zeros >= DEAF_LOOKS
+    // Sound that keeps stopping doesn't count as playing between two stops.
+    audioBlocked.value = !listenContextPlays() || listenHold.value?.again === true || deafWatch.hold.value !== null
   }
   // Not every phone says so when it takes the sound away, or gives the page back.
   const checkSound = (): void => {
-    if (nativeAudio || !audioTrack) return
+    if (nativeAudio) return
+    // Whatever takes the sound can stop the picture with it.
+    if (videoElement?.paused && pictureWanted()) resumePicture()
+    if (!audioTrack) return
     if (listenGraph) syncListenContextState()
-    else if (audioElement) audioBlocked.value = audioElement.paused
+    else if (audioElement) {
+      elementKeeper.look()
+      audioBlocked.value = elementBlocked(audioElement.paused)
+    }
   }
 
   // Routes the nursery's audio through the boost graph. The element stays
@@ -261,8 +317,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // playing on its own, as before.
   const connectListenGraph = (): void => {
     disconnectListenGraph()
-    zeros = 0
+    deafWatch.fresh()
     if (!audioTrack) return
+    if (elementOnly && source?.direct?.()) return
+    elementOnly = false
     try {
       listenContext = holdListenContext(listenHolder, syncListenContextState)
       if (!listenContext) return
@@ -277,6 +335,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       quietListenContext(listenHolder)
       return
     }
+    throughGraph.value = true
     // Now as well as afterwards: until the first tap, Chrome's resume() never
     // settles, and the page would look as if the room could be heard.
     syncListenContextState()
@@ -286,6 +345,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const disconnectListenGraph = (): void => {
     listenGraph?.disconnect()
     listenGraph = null
+    throughGraph.value = false
   }
 
   const detachTrack = (track: RoomTrack): void => {
@@ -299,6 +359,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       audioTrack = null
       soundAvailable.value = false
       disconnectListenGraph()
+      elementKeeper.stop()
     }
   }
 
@@ -537,6 +598,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     audioTrack = null
     soundAvailable.value = false
     disconnectListenGraph()
+    elementKeeper.stop()
+    elementOnly = onlyLiveKit = playedOnce = false
+    deafWatch.stop()
     // No last frame of the old room behind the new one's name.
     if (videoElement) videoElement.srcObject = null
     videoAvailable.value = false
@@ -879,13 +943,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (credential && credential.role !== 'monitor') await startNativeAudio(credential)
       return
     }
-    if (zeros >= DEAF_LOOKS) connectListenGraph()
+    deafWatch.tap()
     // A tap is the user gesture iOS needs to start (or restart) Web Audio, so
     // resume before any await, while the gesture still counts.
     const resuming = listenContext && (listenGraph || !audioTrack) ? resumeListenContext() : null
     // Said as soon as it is so: with the connection down, the rest may fail or never answer.
     void resuming?.then(syncListenContextState)
-    await source?.startAudio()
+    // Never LiveKit's own startAudio(): the only element is this one, and on an
+    // iPhone it would add a silent one of its own and play and stop that with the page.
     // Without a track, play() would wait for one and never settle.
     if (audioElement && audioTrack) await audioElement.play()
     applyElementOutput()
@@ -894,7 +959,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       syncListenContextState()
       return
     }
-    audioBlocked.value = false
+    audioBlocked.value = audioTrack ? elementBlocked(audioElement?.paused === true) : false
   }
 
   const handleVisibility = (): void => {
@@ -904,6 +969,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     resumePicture()
     // Allowed without a tap only sometimes. If not, the page says so.
     if (listenGraph) void resumeListenContext().finally(syncListenContextState)
+    lookAtListenContext()
+    elementKeeper.seen()
     checkSound()
   }
   if (typeof document !== 'undefined') {
@@ -930,6 +997,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     error,
     muted: readonly(muted),
     audioBlocked: readonly(audioBlocked),
+    /** Something took the sound away after it had played here, and the page is getting it back. */
+    soundHold,
     videoAvailable: readonly(videoAvailable),
     /** Whether the picture on screen is moving; a track alone doesn't say so. */
     picture: pictureWatch.picture,
@@ -976,8 +1045,12 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null
       if (!homeStreaming.value) return { bytes, peak: roomPeak(peak, null) }
       const said = source?.microphoneLevel?.() ?? null
-      noteOutput(peak, said)
-      return { bytes, peak: roomPeak(peak, said) }
+      // Already before the element takes over, so that its first second can be told from none.
+      const speaker = noteOutput(roomPeak(peak, null), await source?.soundEnergy?.() ?? null, said)
+      const heard = roomPeak(peak, said)
+      // It arrives, but nothing of it was ever measured on its way to the speaker: not to be called heard.
+      const doubted = said !== null && said > 0 && (listenGraph !== null || elementOnly) && !deafWatch.proven()
+      return { bytes, peak: doubted ? null : heard, speaker }
     }
   }
 }
