@@ -17,7 +17,10 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLostSoundRing", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setLoudAlerts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "playRingSample", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startDetectorTest", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "detectorTestResult", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "allowNotifications", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getLevel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
@@ -172,8 +175,29 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// "Tell me when a room gets loud". Off until the page has turned it on.
+    @objc func setLoudAlerts(_ call: CAPPluginCall) {
+        guard let enabled = call.getBool("enabled") else {
+            call.reject("enabled is required")
+            return
+        }
+        onMain { [self] in
+            sharedController().setLoudAlerts(enabled)
+            call.resolve()
+        }
+    }
+
     @objc func playRingSample(_ call: CAPPluginCall) {
         onMain { [self] in call.resolve(["played": sharedController().playRingSample()]) }
+    }
+
+    /// Whether Apple's sound classifier works on a locked phone (AppleDetectorTest).
+    @objc func startDetectorTest(_ call: CAPPluginCall) {
+        onMain { [self] in call.resolve(["started": sharedController().startDetectorTest()]) }
+    }
+
+    @objc func detectorTestResult(_ call: CAPPluginCall) {
+        onMain { [self] in sharedController().detectorTestResult { call.resolve($0) } }
     }
 
     @objc func allowNotifications(_ call: CAPPluginCall) {

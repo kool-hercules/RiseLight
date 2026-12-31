@@ -599,6 +599,23 @@ describe('two rooms with real viewers', () => {
       expect(native.stop.mock.invocationCallOrder[0]).toBeLessThan(native.start.mock.invocationCallOrder.at(-2)!)
     })
 
+    it('says of each room by itself that it is loud, muted here or not, until it is lost', async () => {
+      const page = await openBoth()
+      native.emit(about('leo', { loud: true }))
+      await pass(100)
+      expect([status(page, 'Maya'), status(page, 'Leo')]).toEqual(['Live', 'Loud now'])
+      expect(alertOf(page, 'Leo')).toBeUndefined()
+      const night = () => (page.findComponent({ name: 'TwoRooms' }).vm as unknown as { night: { status: string; well: boolean } }).night
+      expect(night()).toMatchObject({ status: 'Loud now: Leo. Hearing Maya and Leo', well: false })
+      await tile(page, 'Leo').get('.room-strip__mute').trigger('click')
+      await pass(100)
+      expect(status(page, 'Leo')).toBe('Loud now · Muted')
+      native.emit(about('leo', { ...lost, loud: true }))
+      await pass(100)
+      expect(status(page, 'Leo')).toBe('No sound arriving')
+      expect(night().status).not.toContain('Loud')
+    })
+
     it('goes by what native says of each room, never by the other', async () => {
       const page = await openBoth()
       expect([status(page, 'Maya'), status(page, 'Leo')]).toEqual(['Live', 'Live'])

@@ -29,6 +29,15 @@ public struct MonitorAlertText: Equatable {
         return MonitorAlertText(title: room.map { "\($0): monitor lost" } ?? "Nursery monitor lost", body: body)
     }
 
+    /// The room is loud, or still is five minutes later. Says nothing about the
+    /// child: this can't tell crying from other noise for certain.
+    public static func loud(room: String?, _ alert: LoudAlerts.Alert) -> MonitorAlertText {
+        MonitorAlertText(
+            title: "\(room ?? "The nursery") is \(alert == .loud ? "loud" : "still loud")",
+            body: "Open RiseLight to look and listen."
+        )
+    }
+
     /// Background sound is off and the app left the foreground.
     public static func suspended(room: String?) -> MonitorAlertText {
         MonitorAlertText(

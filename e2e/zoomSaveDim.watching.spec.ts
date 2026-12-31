@@ -376,7 +376,9 @@ const tight = async (page: Page): Promise<void> => {
   for (let step = 0; step < 4; step++) {
     const spare = await page.locator('.room-strip').first().evaluate(strip => {
       const camera = strip.querySelector<HTMLElement>('.snapshot')!
-      return strip.querySelector('.room-strip__title')!.getBoundingClientRect().width - (camera.offsetWidth ? 0 : 52) - 110
+      const title = strip.querySelector('.room-strip__title')!
+      // A little more than the least the name keeps before the buttons leave its line.
+      return title.getBoundingClientRect().width - (camera.offsetWidth ? 0 : 52) - parseFloat(getComputedStyle(title).flexBasis) - 6
     })
     await page.setViewportSize({ width: Math.round(page.viewportSize()!.width - spare), height: 664 })
     await page.clock.runFor(8_000)

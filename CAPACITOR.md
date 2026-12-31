@@ -121,6 +121,42 @@ native apps are an additional target that reuses 100% of it.
   is remembered on the phone (`KnownRooms`), and later launches arm the alarm
   from the start: opening the monitor while that nursery is off alarms after
   30s, for families with one nursery too.
+  **A loud room** is one normal notification ("Blue room is loud"), and a second one if
+  it is still loud five minutes later. Then other noise says nothing until the room has
+  been calm for five minutes, and crying at most every half hour. Crying counts for
+  itself, so no other noise uses up its alerts (`LoudAlerts`). Off until the parent turns
+  it on for that device (`MonitorAudio.setLoudAlerts({ enabled })`, kept by the app);
+  never on a nursery, without sound on an iPad, and never a ring. In the open app only the
+  status says it (`loud`), and that uses up nothing: a room that is still loud when the
+  phone is locked, or when its sound is back after a loss, is told then, but never
+  within a minute of the last time.
+  `BoostMeter` already gets each room's decoded sound before volume and mute, on either
+  path. `SoundMoments` makes ten moments a second of it (how loud without the rumble, and
+  whether it has the clear pitch of a cry). `LoudRule` wants 6 seconds of crying within
+  20, or 30 of other noise within 45. Sound with pauses is compared with its own quietest
+  moments. Sound without any, such as a fan, is compared with the loudest steady level of
+  the last two hours: it is loud for the first minute, and then usual. What is steady when
+  listening starts is usual from the start, since there is nothing to compare it with.
+  After a loss or a call of over ten seconds the room's usual level still holds, and the
+  rest starts afresh, which takes ten seconds. A steady noise softer than one from the
+  last two hours isn't told. Lost sound comes first: a room that is lost, or not heard
+  during a call, is never loud (`LoudWatch`), its warning takes the loud one down, and
+  loud notifications have a queue and a stack of their own, so they can neither hold up
+  nor cover the warning. It is a help and misses crying; no text may say more.
+  The switch is in the sheet "Alerts on this phone" (`LostSoundRing.vue`), which says when
+  nothing would come: notifications off or unanswered, or Background sound off. It also
+  says how often it tells, that music can count as crying, and on an iPad that it makes no sound. The app's
+  own answer (`loudAlerts`) decides what it shows; builds without it keep the old sheet.
+  The room's status line says "Loud now", and so does the dimmed screen, brightly.
+  **Apple's sound classifier** tells crying better, but developers report that it fails
+  on a locked phone. `AppleDetectorTest` finds that out on a real iPhone: it counts the
+  classifier's answers while the app is open, in the background and locked, for up to
+  ten minutes, and decides nothing. To run it: play a room with crying from a file, open
+  "Alerts on this phone", hold "This is a help, not a safety device." for five seconds,
+  lock the phone (with a passcode) for a few minutes, then hold the words again for the
+  numbers. Answers while locked mean that it works there; seconds without answers, or
+  failures, mean that it doesn't. If it works, it can take the place of
+  `PitchDetector` (`CryDetector`).
   **Switching nurseries** is `start` with another `nurseryId`: the old room is
   silenced and left at once, a token for any other room is refused, and the
   drop alarm is armed from the start, so a room that never sends sound alarms
@@ -441,7 +477,7 @@ but it plays through the Mac, so locked audio and calls need a real phone.
 `ios/alarm-check` runs the real app in a simulator of its own against a local
 LiveKit server for each room and made-up nurseries (`brew install livekit`, and `npx
 playwright install chromium`; a VPN on the Mac is fine). The ring plays on the
-Mac's speakers.
+Mac's speakers, unless `SILENT=1` is set, which silences the rooms too.
 
 ```bash
 node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
@@ -474,6 +510,11 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `held-notifications` | iOS's notification service answers nothing while the app opens (it is stopped in the simulator): the monitor starts and rings on time, with the setting from before the app was closed, and the notification is there once the service is back. With the ring off, the page says that nothing may alert anyone until iOS answers. Needs `WEB` |
 | `held-stop` | The parent stops listening during an alarm while the notification service answers nothing: its warning doesn't stay. Needs `WEB` |
 | `held-website-check` | Safari's check for fraudulent websites answers nothing (stopped in the simulator as soon as it runs): the app still opens at once. Needs `WEB` |
+| `loud`, `direct-loud` | A loud room on either path: off by default, open, in the background, 3 s of crying, lost while loud (warning and ring on time, nothing about loud left, told again once the sound is back), locked while loud, a nursery |
+| `loud-noise` | 400 s of noise use up its two alerts, crying after it is told all the same, and a fan is told once |
+| `two-rooms-loud`, `direct-two-rooms-loud` | One room is lost and rings while the other cries for over five minutes |
+| `loud-page` | The real page: the switch, off at first and kept, what it says without notifications, "Loud now" on the right room, the notification once the app is left, and the hidden test. Needs `WEB` |
+| `apple-detector` | That the test of Apple's sound classifier counts. Says nothing about a locked iPhone |
 | `direct` | One room straight from the iPad: LiveKit unused, away from home and back, dead microphone, nothing sent |
 | `direct-calls` | Opening the app five times: what it asks of our server and LiveKit |
 | `direct-off`, `direct-switched-off` | On for the browser alone, and switched off for the app |
@@ -489,7 +530,7 @@ The `direct` checks also run the real connection service, so they need `npm ci` 
 ios/alarm-check/run.mjs ...`. Its measure of LiveKit is who is in the room, asked
 every second.
 
-`two-rooms-page`, `ring-page`, `direct-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
+`two-rooms-page`, `ring-page`, `loud-page`, `direct-page`, `sound-only`, `frames` and the `held-` checks need a web build that talks to the check's own server:
 
 ```bash
 NUXT_PUBLIC_MONITOR_API_BASE=http://localhost:18100 npm run generate

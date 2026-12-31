@@ -110,10 +110,11 @@ const level = async (): Promise<number | null> => {
   }))).filter(peak => peak !== null)
   return levels.length ? Math.max(...levels) : null
 }
-/** For the dim screen. */
+const loud = computed(() => props.rooms.filter(room => heard[room.id]?.loud).map(nameOf))
+/** For the dim screen. A loud room is said brightly there: the open app sends no notification. */
 const night = computed(() => ({
-  status: summary.value,
-  well: report.value.some(room => room.chosen) && report.value.every(room => !room.chosen || (room.playing && room.checked && !room.blocked)),
+  status: loud.value.length ? `Loud now: ${loud.value.join(' and ')}. ${summary.value}` : summary.value,
+  well: !loud.value.length && report.value.some(room => room.chosen) && report.value.every(room => !room.chosen || (room.playing && room.checked && !room.blocked)),
   gone: Object.values(heard).some(room => room.gone),
   locked: worstLocked(props.rooms.map(room => heard[room.id]?.locked ?? 'unsure'))
 }))

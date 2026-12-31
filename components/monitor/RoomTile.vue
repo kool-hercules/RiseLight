@@ -14,7 +14,7 @@ import { leavingFamily } from '../../utils/leavingFamily'
 import { lockedPhone } from '../../utils/lockedPhone'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
-import { roomStatus, type RoomReport } from '../../utils/roomStatus'
+import { loudLabel, roomStatus, type RoomReport } from '../../utils/roomStatus'
 import { formatClockTime } from '../../utils/time'
 import type { ListenBoost } from '../../utils/listenBoost'
 import RoomPicture from './RoomPicture.vue'
@@ -130,13 +130,14 @@ const muted = computed(() => {
   return playing.value || roomWatch.everReceived.value ? false : null
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
+const loud = computed(() => viewer.nativeStatus.value?.loud === true && arriving.value && !stopped.value && !gone.value)
 const localNetworkOff = computed(() => viewer.nativeStatus.value?.localNetworkBlocked === true && !stopped.value && !gone.value)
 const notifications = computed(() => stopped.value || gone.value ? undefined : notificationsHere(viewer.nativeStatus.value))
 const { quiet: ringQuiet } = useLostSoundRing()
 const locked = computed(() => !viewer.nativeAudio ? undefined : stopped.value || gone.value ? 'unsure' : lockedPhone(viewer.nativeStatus.value, ringQuiet.value === null))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, viewer.soundHold, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, hold: viewer.soundHold.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value
+watch([playing, checked, blocked, viewer.soundHold, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap, loud], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, hold: viewer.soundHold.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value, loud: loud.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })
@@ -179,7 +180,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
         <p>{{ name }}: sound is back after {{ soundBack }} s</p>
       </div>
     </Teleport>
-    <RoomStrip :name="name" :status="status.label" :tone="status.tone" :muted="muted" @mute="tapMute">
+    <RoomStrip :name="name" :status="loudLabel(status.label, loud)" :tone="status.tone" :muted="muted" @mute="tapMute">
       <!-- First, so that only the name gets wider when it leaves, and nothing else moves under a finger. -->
       <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
       <label v-if="others.length" class="room-tile__pick">

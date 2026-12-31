@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hearingSummary, roomStatus, type RoomFacts } from '../utils/roomStatus'
+import { hearingSummary, loudLabel, roomStatus, type RoomFacts } from '../utils/roomStatus'
 
 const facts = (extra: Partial<RoomFacts> = {}): RoomFacts =>
   ({ state: 'connected', off: false, picture: 'moving', sound: true, microphone: 'live', speaker: 'playing', heardBefore: true, ...extra })
@@ -38,6 +38,13 @@ describe('what a room says about itself', () => {
     ['Connecting', { state: 'connecting' }],
     ['Not monitoring', { state: 'error' }]
   ])('%s', (label, extra) => expect(roomStatus(facts(extra)).label).toBe(label))
+
+  it('says that a room is loud without hiding what is wrong with it', () => {
+    expect(loudLabel('Live', false)).toBe('Live')
+    expect(loudLabel('Live', true)).toBe('Loud now')
+    expect(loudLabel('Muted', true)).toBe('Loud now · Muted')
+    expect(loudLabel('Picture frozen', true)).toBe('Loud now · Picture frozen')
+  })
 
   it('is only ever good when the picture moves and a working microphone is heard from this phone', () => {
     for (const state of ['connected', 'connecting', 'reconnecting', 'offline', 'error', 'disabled'] as const) {
