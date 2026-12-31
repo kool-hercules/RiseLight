@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
-import { hasListenContext, holdListenContext, listenContextPlays, releaseListenContext, resumeListenContext } from '../utils/listenContext'
+import { hasListenContext, holdListenContext, listenContextRuns, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { createAlarmRule, GRACE_MS, ring } from '../utils/roomAlarm'
 import { RING_AFTER_MS } from '../utils/soundEvidence'
 import { useLostSoundRing } from './useLostSoundRing'
@@ -53,7 +53,7 @@ export const useRoomAlarm = (room: {
   const sync = (): void => {
     if (here.quiet.value) ringing.value = false
     const mayRing = room.on.value && !here.quiet.value
-    blocked.value = mayRing && context !== null && !listenContextPlays()
+    blocked.value = mayRing && context !== null && !listenContextRuns()
     unable.value = mayRing && context === null
     if (!ringing.value && silence) {
       silence()
@@ -74,14 +74,14 @@ export const useRoomAlarm = (room: {
   }
   watch(here.quiet, sync, { flush: 'sync' })
   const resume = async (): Promise<void> => {
-    if (!context || listenContextPlays()) return
+    if (!context || listenContextRuns()) return
     await resumeListenContext()
     sync()
   }
   /** Call it from a tap. What is due rings with it, not with the next look. */
   const unlock = (): void => {
-    if (!context || listenContextPlays()) return
-    void resume().then(() => { if (began !== null && listenContextPlays()) look() })
+    if (!context || listenContextRuns()) return
+    void resume().then(() => { if (began !== null && listenContextRuns()) look() })
   }
   const look = (): void => {
     const now = Date.now()
@@ -96,7 +96,7 @@ export const useRoomAlarm = (room: {
     ringing.value = rings
     // A call may have taken the sound away and given it back.
     sync()
-    ready ||= listenContextPlays()
+    ready ||= listenContextRuns()
     if (ringing.value) void resume()
     void askThenRing()
   }

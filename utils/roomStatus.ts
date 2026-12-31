@@ -105,15 +105,17 @@ export interface RoomHeard {
 export const hearingSummary = (rooms: readonly RoomHeard[]): string => {
   const chosen = rooms.filter(room => room.chosen)
   if (!chosen.length) return 'Every room is muted'
-  if (chosen.some(room => room.blocked && room.hold)) return 'Sound is interrupted on this device'
-  if (chosen.some(room => room.blocked)) return 'Sound is off until you tap'
+  const held = chosen.filter(room => room.blocked && room.hold)
+  if (held.length && (held.length === chosen.length || held.some(room => !room.hold!.oneRoom))) return 'Sound is interrupted on this device'
+  if (chosen.some(room => room.blocked && !room.hold)) return 'Sound is off until you tap'
   const names = (wanted: (room: RoomHeard) => boolean): string[] => chosen.filter(wanted).map(room => room.name)
-  const missing = names(room => !room.playing)
+  const missing = names(room => !room.playing && !held.includes(room))
   const heard = names(room => room.playing && room.checked)
   const unchecked = names(room => room.playing && !room.checked)
   if (missing.length === chosen.length) return `No sound from ${missing.join(' or ')} right now`
   const only = rooms.length > 1 && chosen.length === 1 ? ' only' : ''
   return [
+    held.length && `Sound from ${held.map(room => room.name).join(' and ')} is interrupted`,
     missing.length && `No sound from ${missing.join(' or ')}`,
     heard.length && `Hearing ${heard.join(' and ')}${only}`,
     unchecked.length && `Playing ${unchecked.join(' and ')}${only}, but this phone can't check the microphone${unchecked.length > 1 ? 's' : ''}`

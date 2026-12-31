@@ -71,7 +71,10 @@ const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? '
 const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
 /** One speaker for every room: what took one room's sound took them all. */
-const hold = computed(() => Object.values(heard).find(room => room.hold)?.hold ?? null)
+const held = computed(() => report.value.filter(room => room.chosen && room.blocked && room.hold))
+const hold = computed(() => held.value.find(room => !room.hold?.oneRoom || room.hold.broken)?.hold ?? held.value[0]?.hold ?? null)
+/** Unless only one room can't be played here. */
+const heldRoom = computed(() => held.value.length === 1 && hold.value?.oneRoom && report.value.filter(room => room.chosen).length > 1 ? held.value[0]!.name : null)
 const summary = computed(() => hearingSummary(report.value))
 
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
@@ -107,7 +110,7 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :hold="hold" :sleepy="screenMaySleep" @tap="enableAudio" />
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :hold="hold" :room="heldRoom" :sleepy="screenMaySleep" @tap="enableAudio" />
       <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
     </Teleport>
     <p class="two-rooms__summary" role="status">{{ summary }}</p>

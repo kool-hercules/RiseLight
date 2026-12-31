@@ -313,6 +313,41 @@ describe('two rooms with real viewers', () => {
       expect(status(page, 'Maya')).toBe('Live')
     })
 
+    it('lets a room be muted while it plays, however often the sound was stopped', async () => {
+      const { page, take } = await listening()
+      for (let i = 0; i < 2; i++) { take(); await pass(4_500) }
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('The sound keeps stopping')
+      expect(tile(page, 'Maya').get('.room-strip__sound').attributes('aria-label')).toContain('Mute Maya')
+      await mute(page, 'Maya')
+      expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Muted')
+    })
+
+    it.each([
+      ['only stops arriving', async () => undefined],
+      ['is taken once as well', async (take: () => void) => { take(); await pass(6_000) }],
+      ['is taken again and again as well', async (take: () => void) => { for (let i = 0; i < 4; i++) { take(); await pass(8_000) } }]
+    ])('tells of a loss at 33 s and rings at 123 s when the sound %s', async (_, also) => {
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      const { page, audio, take } = await listening()
+      const from = Date.now()
+      audio.getReceiverStats = async () => ({ bytesReceived: audio.bytes })
+      const first: Record<string, number> = {}
+      const look = () => {
+        const at = (Date.now() - from) / 1_000
+        if (/No sound from Maya since/.test(alertOf(page, 'Maya')?.text() ?? '')) first.message ??= at
+        if (page.find('[aria-label="Stop Maya alarm"]').exists()) first.ring ??= at
+      }
+      const timer = setInterval(look, 100)
+      await also(take)
+      while (Date.now() - from < 130_000) await pass(1_000)
+      clearInterval(timer)
+      // What arrived last came up to a second before; then 3 s in which a pause means nothing.
+      expect(first.message).toBeGreaterThan(28)
+      expect(first.message).toBeLessThanOrEqual(33.5)
+      expect(first.ring).toBeGreaterThan(118)
+      expect(first.ring).toBeLessThanOrEqual(123.5)
+    })
+
     it('asks for a tap only once it can’t get it back, and goes on trying', async () => {
       const { page, context, take } = await listening()
       let asked = 0

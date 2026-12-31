@@ -736,8 +736,8 @@ describe('parent viewer on the web: listening boost', () => {
     await viewer.soundReceived()
     expect(viewer.audioBlocked.value).toBe(true)
     context.state = 'running'
-    await viewer.soundReceived()
-    expect(viewer.audioBlocked.value).toBe(false)
+    // Its clock has to be seen moving first.
+    await vi.waitFor(async () => { await viewer.soundReceived(); expect(viewer.audioBlocked.value).toBe(false) }, { timeout: 3_000, interval: 100 })
     context.state = 'interrupted' as AudioContextState
     context.resume.mockClear()
     document.dispatchEvent(new Event('visibilitychange'))
@@ -876,8 +876,6 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.muted).toBe(true)
     expect(audio.volume).toBe(0)
 
-    const room = liveKit.FakeRoom.last!
-    room.startAudio.mockImplementationOnce(async () => { audio.muted = false })
     viewer.setMuted(true)
     await viewer.enableAudio()
     expect(audio.muted).toBe(true)
@@ -886,11 +884,17 @@ describe('parent viewer on the web: listening boost', () => {
 
   it('resumes the context first on Listen, while the tap still counts as a gesture', async () => {
     FakeContext.startState = 'suspended'
-    const { viewer, context } = await listen()
-    const room = liveKit.FakeRoom.last!
+    const { viewer, context, audio } = await listen()
     context.resume.mockClear()
-    await viewer.enableAudio()
-    expect(context.resume.mock.invocationCallOrder[0]).toBeLessThan(room.startAudio.mock.invocationCallOrder.at(-1)!)
+    const play = vi.mocked(audio.play)
+    play.mockClear()
+    const done = viewer.enableAudio()
+    // Both before anything is waited for.
+    expect(context.resume).toHaveBeenCalled()
+    expect(play).toHaveBeenCalled()
+    await done
+    // On an iPhone it would add a silent element, and stop that whenever the page is left.
+    expect(liveKit.FakeRoom.last!.startAudio).not.toHaveBeenCalled()
   })
 
   it('does not throw from Listen when resuming the context fails', async () => {

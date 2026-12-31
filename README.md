@@ -272,8 +272,14 @@ A family can have several nurseries, each with its own device:
   says so, never **Live** or **Tap to listen**, and asks for the sound again by itself while it is
   on the screen: after 1 second, then less and less often, down to every 15 seconds. After 5 seconds
   it offers a tap as well. Sound that keeps being taken says **The sound keeps stopping** until it has
-  stayed for 15 seconds (`utils/soundHold.ts`). The loss and the ring count on meanwhile. The iPhone app and
+  stayed for 15 seconds (`utils/soundHold.ts`), and the room can be muted while it plays. Sound that
+  stopped because the page was left doesn't count. The loss and the ring count on meanwhile. The iPhone app and
   the page may both play: neither is meant to silence the other. The app takes the phone's sound only while it plays or listens.
+- **When a browser gives only silence** for a room whose iPad says that it hears something, on the home
+  Wi-Fi, the page says that the sound stopped, never **Live**, and tries by itself: a new Web Audio
+  graph, then the audio element (without the Volume boost), then LiveKit, where it stays until the page is
+  opened again. If none gives sound it says **This device can't play the sound**, and goes on trying
+  every 30 seconds (`utils/deafSound.ts`).
 - **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
   times. It stays in its own frame, never zooms the page, and ends when another room
   is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for

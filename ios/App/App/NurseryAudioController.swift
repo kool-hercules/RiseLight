@@ -358,10 +358,26 @@ final class NurseryAudioController: NSObject {
         let taken = generation
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64((player.duration + 0.3) * 1_000_000_000))
-            guard let self, self.generation == taken, self.account == nil, !self.isCapturing, self.samplePlayer === player else { return }
+            guard let self, self.generation == taken, self.account == nil, !self.isCapturing, !self.lightSoundPlays, self.samplePlayer === player else { return }
             player.stop()
             AudioSessionMode.deactivate()
         }
+    }
+
+    /// A light sound or the chime plays from the web view, in this same session.
+    private var lightSoundPlays = false
+
+    func setLightSound(_ playing: Bool) {
+        lightSoundPlays = playing
+        // What waited for it to end.
+        if !playing { giveSessionBack() }
+    }
+
+    /// Nothing here may need the audio session any more: give it back, unless
+    /// something does after all, or it was never taken.
+    func giveSessionBack() {
+        guard account == nil, !isCapturing, !lightSoundPlays, !AudioSessionMode.isDeactivated else { return }
+        releaseSession(leaving: [], then: .light)
     }
 
     func setCapturing(_ capturing: Bool) {
@@ -438,7 +454,8 @@ final class NurseryAudioController: NSObject {
     /// activating it. iOS refuses to deactivate while WebRTC's engine is still
     /// running, so this waits for the rooms to finish leaving and retries for
     /// a minute. Abandoned if anything started, resumed or stopped since (the
-    /// generation moved on) or someone else took the session.
+    /// generation moved on), the microphone took the session or a sound plays
+    /// in it. `giveSessionBack` tries again after a light sound.
     private func releaseSession(leaving old: [RoomSoundSource], then mode: AudioSessionMode?) {
         let released = generation
         // Finish even though the app may be about to suspend.
@@ -459,7 +476,8 @@ final class NurseryAudioController: NSObject {
 
     private func deactivateSession(released: Int, then mode: AudioSessionMode?) async {
         for attempt in 0 ..< 17 {
-            guard generation == released, AudioSessionMode.intended == .parent else { return }
+            guard generation == released, !isCapturing, AudioSessionMode.intended != .nursery,
+                  !lightSoundPlays, samplePlayer?.isPlaying != true else { return }
             if AudioSessionMode.deactivate() {
                 // Inactive now, so a non-mixable category interrupts nothing.
                 if let mode { AudioSessionMode.prepare(mode) }

@@ -12,6 +12,12 @@ export interface SoundHold {
   again: boolean
   /** Asking for it back hasn't worked. A tap may. */
   tap: boolean
+  /** It plays at this moment, though it can't be relied on yet (`again`). */
+  plays?: boolean
+  /** It arrives, and no way of playing it here gives any sound. */
+  broken?: boolean
+  /** Only this room's sound: another room may play on the same speaker. */
+  oneRoom?: boolean
 }
 
 const LOOK_EVERY_MS = 1_000
@@ -23,6 +29,8 @@ export const TAP_AFTER_MS = 5_000
 export const AGAIN_WITHIN_MS = 60_000
 /** Sound that kept stopping has to stay for this long to count as back. */
 export const SOUND_STAYS_MS = 15_000
+/** What is missing this soon after the page is seen again was taken while nobody saw it. */
+const JUST_BACK_MS = 2_000
 
 export const createSoundHold = (sound: {
   plays(): boolean
@@ -43,10 +51,11 @@ export const createSoundHold = (sound: {
   let taken = false
   let tries = 0
   let nextTry = 0
+  let seenAt = -Infinity
 
   const set = (next: SoundHold | null): void => {
     const now = hold.value
-    if (now === next || (now && next && now.taken === next.taken && now.again === next.again && now.tap === next.tap)) return
+    if (now === next || (now && next && now.taken === next.taken && now.again === next.again && now.tap === next.tap && now.plays === next.plays)) return
     hold.value = next
     sound.changed()
   }
@@ -56,18 +65,25 @@ export const createSoundHold = (sound: {
       allowed = true
       if (lostAt !== null) playsSince = now
       lostAt = null
-      if (again && now - playsSince >= SOUND_STAYS_MS) again = false
-      return set(again ? { taken, again, tap: false } : null)
+      if (now - playsSince >= SOUND_STAYS_MS) {
+        again = false
+        tries = 0
+      }
+      return set(again ? { taken, again, tap: false, plays: true } : null)
     }
     // Before the first tap there is nothing to get back. A page nobody sees may not ask.
     if (!allowed || document.visibilityState === 'hidden') return
     if (lostAt === null) {
-      again ||= now - lastLoss < AGAIN_WITHIN_MS
-      lostAt = lastLoss = now
+      // Phones take the sound from every page that is left. That is no trouble with the sound.
+      if (now - seenAt >= JUST_BACK_MS) {
+        again ||= now - lastLoss < AGAIN_WITHIN_MS
+        lastLoss = now
+      }
+      lostAt = now
       taken = false
-      tries = 0
-      // A moment later: whatever takes the sound is still taking it.
-      nextTry = now + TRY_AFTER_MS[0]!
+      // A moment later: whatever takes the sound is still taking it. Longer each
+      // time, until sound has stayed: two apps must not go on taking it from each other.
+      nextTry = now + TRY_AFTER_MS[Math.min(tries, TRY_AFTER_MS.length - 1)]!
     }
     taken ||= sound.taken()
     if (now >= nextTry) {
@@ -87,10 +103,15 @@ export const createSoundHold = (sound: {
       timer = null
       allowed = again = false
       lostAt = null
-      lastLoss = -Infinity
+      lastLoss = seenAt = -Infinity
+      tries = 0
       hold.value = null
     },
-    /** The page is seen again, or the parent tapped: a wait from before says nothing now. */
-    hurry: (): void => { nextTry = 0; tries = 0 }
+    /** The page is seen again: a wait from before says nothing now. */
+    seen: (): void => {
+      seenAt = performance.now()
+      nextTry = 0
+      if (!again) tries = 0
+    }
   }
 }

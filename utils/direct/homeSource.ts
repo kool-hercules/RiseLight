@@ -163,6 +163,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   }
   // Whatever the reason, LiveKit is next; if this phone has lost its access, it hears so there.
   let off = false
+  /** The page can't play what direct brings: LiveKit takes over as soon as its sound is here. */
+  let unheard = false
   /** When the iPad showed it can't send them apart. Asking it again would only end the sound, whatever else hints that direct may work. */
   let apartAt = -Infinity
   const linkEnded = (why: LinkEnd, cause?: unknown): void => {
@@ -395,10 +397,20 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   }
 
   const decide = (at: number): void => {
+    if (unheard && !off) {
+      // Direct goes on until then: it still tells the page that the room is well.
+      if (playing === 'direct' && liveKitArrival.fresh(at)) play('livekit')
+      if (playing === 'livekit') {
+        off = true
+        closeLink()
+      } else {
+        needLiveKit()
+      }
+    }
     const directFresh = arrival.fresh(at)
     if (directFresh && arrival.steadyFor(at) >= trust.hold()) {
       if (playing !== 'direct' || moving) play('direct')
-      else if (liveKitWanted) leaveOtherAt ??= at + OVERLAP_MS
+      else if (liveKitWanted && !unheard) leaveOtherAt ??= at + OVERLAP_MS
       retryIn = FIRST_RETRY_MS
       trust.settle(at)
     } else if (playing === 'direct') {
@@ -429,7 +441,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       leaveOtherAt = null
       // Direct that isn't trusted yet plays only because LiveKit is silent. Left
       // now, LiveKit would need a new token at every gap.
-      if (playing === 'direct' && !moving && arrival.steadyFor(at) >= trust.hold()) closeLiveKit()
+      if (playing === 'direct' && !moving && !unheard && arrival.steadyFor(at) >= trust.hold()) closeLiveKit()
     }
     if (!playing && at - startedAt >= DIRECT_FIRST_MS) needLiveKit()
     if (liveKitWanted) needLiveKit()
@@ -481,13 +493,18 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       void run()
     }),
     leave,
-    // A direct track plays in the viewer's own element, which the viewer starts.
-    startAudio: async () => { await liveKit?.startAudio() },
     setPictureWanted: wanted => {
       link?.pictureChanged()
       liveKit?.setPictureWanted(wanted)
     },
     microphoneLevel: () => playing === 'direct' ? link?.microphoneLevel() ?? null : null,
+    direct: () => playing === 'direct',
+    soundEnergy: async () => playing === 'direct' ? await link?.soundEnergy() ?? null : null,
+    leaveDirect: () => {
+      if (left || pictureOnly || playing !== 'direct') return false
+      unheard = true
+      return true
+    },
     soundBytes: async () => await (playing === 'direct' ? link : liveKit)?.soundBytes() ?? null,
     pictureBytes: async () => await (playing === 'direct' ? link : liveKit)?.pictureBytes?.() ?? null
   }

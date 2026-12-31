@@ -43,8 +43,6 @@ export interface RoomSource {
   join(): Promise<void>
   /** Nothing but trackGone is reported afterwards. */
   leave(): void
-  /** Starts playback the browser held back; call it from a tap. */
-  startAudio(): Promise<void>
   /** Whether the picture is wanted (not while the page is hidden). */
   setPictureWanted(wanted: boolean): void
   /** Bytes of encoded sound received so far; null while no sound track is there. */
@@ -53,6 +51,12 @@ export interface RoomSource {
   pictureBytes?(): Promise<number | null>
   /** How loud the iPad says its microphone is, 0 being a dead one; null if it doesn't say. */
   microphoneLevel?(): number | null
+  /** The sound comes straight from the iPad now. */
+  direct?(): boolean
+  /** All the loudness the browser has played of it so far; null where it doesn't say. */
+  soundEnergy?(): Promise<number | null>
+  /** This device can't play what comes straight from the iPad: move to LiveKit for good, once its sound is here. False if that can't be. */
+  leaveDirect?(): boolean
 }
 
 export interface LiveKitOptions {
@@ -144,7 +148,6 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       sound = picture = null
       void room.disconnect()
     },
-    startAudio: () => room.startAudio(),
     setPictureWanted: wanted => {
       for (const publication of publications()) {
         if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)

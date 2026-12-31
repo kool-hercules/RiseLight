@@ -105,6 +105,40 @@ describe('a room that plays directly when it can', () => {
   beforeEach(() => { vi.useFakeTimers(); links.length = 0 })
   afterEach(() => { home.source.leave(); vi.useRealTimers() })
 
+  it('moves to LiveKit for good when the page can’t play what comes directly, and not before its sound is here', async () => {
+    home = room()
+    const link = directSound()
+    await pass(1_000)
+    expect(home.source.direct!()).toBe(true)
+    home.liveKit.sound = false
+    expect(home.source.leaveDirect!()).toBe(true)
+    await pass(20_000)
+    expect(home.playing.mock.lastCall).toEqual(['direct'])
+    expect(link.closed).toBe(false)
+    expect(home.liveKit.joined).toBe(1)
+    home.liveKit.sound = true
+    await pass(1_000)
+    expect(home.playing.mock.lastCall).toEqual(['livekit'])
+    expect(heard(home.events)).toBe('livekit')
+    expect(link.closed).toBe(true)
+    await pass(60 * 60_000)
+    expect(links).toHaveLength(1)
+    expect(home.liveKit.left).toBe(0)
+    expect(home.source.leaveDirect!()).toBe(false)
+  })
+
+  it('goes on directly where LiveKit can’t be reached', async () => {
+    home = room()
+    const link = directSound()
+    await pass(1_000)
+    home.liveKit.fails = new Error('no internet')
+    home.source.leaveDirect!()
+    await pass(120_000)
+    expect(link.closed).toBe(false)
+    expect(home.events.lost).not.toHaveBeenCalled()
+    expect(home.playing.mock.lastCall).toEqual(['direct'])
+  })
+
   it('plays directly without ever asking LiveKit', async () => {
     home = room()
     directSound()

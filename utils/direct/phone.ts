@@ -42,6 +42,8 @@ export interface DirectLink {
   pictureBytes(): Promise<number | null>
   /** What the iPad last said of its microphone; null if it hasn't lately. */
   microphoneLevel(): number | null
+  /** WebRTC's total of the loudness it has played; null where the browser has none. */
+  soundEnergy(): Promise<number | null>
   pictureChanged(): void
   close(): void
 }
@@ -169,7 +171,14 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     return null
   }
 
+  const energy = async (): Promise<number | null> => {
+    if (!sound || over) return null
+    for (const stat of (await sound.getStats()).values()) if (stat.type === 'inbound-rtp') return stat.totalAudioEnergy ?? null
+    return null
+  }
+
   return {
+    soundEnergy: energy,
     arrived: async () => {
       if (!options.pictureOnly) return arrivedOn(sound)
       const seen = await arrivedOn(picture)

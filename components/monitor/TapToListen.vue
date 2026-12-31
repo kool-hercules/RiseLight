@@ -16,18 +16,21 @@ const props = defineProps<{
   both?: boolean
   /** It did play, and something took it away. The page asks for it back by itself. */
   hold?: SoundHold | null
+  /** The only room it is about, when another one plays on. */
+  room?: string | null
   /** The screen may turn off too. The same tap asks the browser to keep it on. */
   sleepy?: boolean
 }>()
 defineEmits<{ tap: [] }>()
 const lost = computed(() => {
-  const { hold, sound, alarm, rings } = props
+  const { hold, sound, alarm, rings, room } = props
   if (!hold) return null
-  const cannot = [sound && (hold.again ? 'You may miss sounds' : 'You hear nothing now'), (alarm || rings) && 'the alarm can’t ring'].filter(Boolean).join(', and ')
+  const from = room ? ` from ${room}` : ''
+  const cannot = [sound && (hold.again && !hold.broken ? `You may miss sounds${from}` : `You hear nothing${from} now`), (alarm || rings) && 'the alarm can’t ring'].filter(Boolean).join(', and ')
   return {
-    title: hold.again ? 'The sound keeps stopping' : hold.taken ? 'Another app or a call is using this device’s sound' : 'The sound stopped on this device',
+    title: hold.broken ? `This device can’t play the sound${from}` : hold.again ? `The sound${from} keeps stopping` : hold.taken ? 'Another app or a call is using this device’s sound' : `The sound${from} stopped on this device`,
     detail: `${cannot.charAt(0).toUpperCase()}${cannot.slice(1)}. ${hold.tap ? 'Tap to try again.' : 'Getting it back…'}${
-      hold.tap || hold.again ? ' If the RiseLight app or another page is open here too, close it.' : ''}`
+      hold.broken ? ' If that doesn’t help, reload the page or listen on another device.' : hold.tap || hold.again ? ' If the RiseLight app or another page is open here too, close it.' : ''}`
   }
 })
 </script>

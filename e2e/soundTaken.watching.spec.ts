@@ -67,7 +67,8 @@ for (const viewport of [{ width: 390, height: 664 }, { width: 320, height: 568 }
     for (const [facts, said] of [
       [{ taken: true, again: false, tap: false }, 'Another app or a call is using this device’s sound'],
       [{ taken: true, again: false, tap: true }, 'Tap to try again. If the RiseLight app or another page is open here too, close it.'],
-      [{ taken: true, again: true, tap: false }, 'The sound keeps stopping']
+      [{ taken: true, again: true, tap: false }, 'The sound keeps stopping'],
+      [{ taken: false, again: false, tap: true, broken: true, oneRoom: true }, `This device can’t play the sound${both ? ' from ' : ''}`]
     ] as const) {
       await change(page, BLUE, { blocked: true, hold: facts })
       await page.clock.runFor(1_000)
@@ -78,7 +79,7 @@ for (const viewport of [{ width: 390, height: 664 }, { width: 320, height: 568 }
       const box = (await page.getByTestId('tap-to-listen').boundingBox())!
       expect(box.y).toBeGreaterThanOrEqual(-1)
       expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1)
-      if (process.env.SHOTS) await page.waitForTimeout(700).then(() => page.screenshot({ path: `${process.env.SHOTS}/${viewport.width}-${both ? 'both' : 'one'}-${facts.again ? 'again' : facts.tap ? 'tap' : 'taken'}.png` }))
+      if (process.env.SHOTS) await page.waitForTimeout(700).then(() => page.screenshot({ path: `${process.env.SHOTS}/${viewport.width}-${both ? 'both' : 'one'}-${'broken' in facts ? 'broken' : facts.again ? 'again' : facts.tap ? 'tap' : 'taken'}.png` }))
     }
     await change(page, BLUE, { blocked: false, hold: null })
     await page.clock.runFor(1_000)

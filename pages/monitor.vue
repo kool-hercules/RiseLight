@@ -421,11 +421,11 @@ const soundButton = computed(() => {
   if (viewer.muted.value) return 'muted'
   // Nothing of this room has come yet: nothing to mute, and nothing is missing.
   if (sounding.value === 'none' && !heardBefore.value && !viewer.videoAvailable.value) return null
-  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: viewer.soundHold.value ? 'interrupted' : 'blocked', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
+  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: !viewer.soundHold.value ? 'blocked' : viewer.soundHold.value.plays && heard.value !== 'none' ? 'unsteady' : 'interrupted', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
 })
 // Never a mute for a room that isn't heard: whoever taps then wants to hear it.
 const tapSound = (): void => {
-  if (soundButton.value === 'on' || soundButton.value === 'unchecked') return viewer.setMuted(true)
+  if (['on', 'unchecked', 'unsteady'].includes(soundButton.value ?? '')) return viewer.setMuted(true)
   viewer.setMuted(false)
   if (!viewer.nativeAudio || viewer.nativeAudioStopped.value) tapToListen()
 }

@@ -120,11 +120,14 @@ const noPicture = useNoPictureReason(viewer, {
 // from a microphone known to work.
 const blocked = computed(() => stopped.value || (props.chosen && viewer.audioBlocked.value))
 const playing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
+/** Not to be relied on, but it does play, so it can be muted. */
+const playsUnsteadily = computed(() => props.chosen && arriving.value && viewer.soundHold.value?.plays === true)
 const checked = computed(() => roomWatch.microphone.value === 'live')
 const sound = computed(() => {
   if (gone.value) return null
   if (stopped.value) return 'blocked'
   if (!props.chosen) return 'muted'
+  if (playsUnsteadily.value) return 'unsteady'
   if (blocked.value) return viewer.soundHold.value ? 'interrupted' : 'blocked'
   // Nothing of this room has come yet: nothing to mute, and nothing is missing.
   if (!playing.value) return roomWatch.everReceived.value || viewer.videoAvailable.value ? 'none' : null
@@ -157,7 +160,7 @@ const enableAudio = (): Promise<void> => {
 defineExpose({ enableAudio })
 // Never a mute for a room that isn't heard: whoever taps then wants to hear it.
 const tapSound = (): void => {
-  if (props.chosen && playing.value && !stopped.value) return emit('choose', false)
+  if (props.chosen && (playing.value || playsUnsteadily.value) && !stopped.value) return emit('choose', false)
   if (!props.chosen) emit('choose', true)
   if (!viewer.nativeAudio || stopped.value) void enableAudio()
 }
