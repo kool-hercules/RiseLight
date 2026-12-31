@@ -16,6 +16,7 @@ import NurseryManager from '../components/monitor/NurseryManager.vue'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseries } from '../composables/useNurseries'
+import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
 
 const credential: DeviceCredential = { deviceId: 'd', secret: 's', role: 'owner', monitorId: 'maya', householdId: 'h', displayName: 'Phone' }
 const maya = { id: 'maya', displayName: 'Maya', online: true }
@@ -45,6 +46,19 @@ describe('nursery switcher', () => {
     useNurseries().forget()
     api.getNurseries.mockResolvedValue({})
     expect((await mountSwitcher()).find('button').exists()).toBe(false)
+  })
+
+  it('marks each muted room on its tab, also for VoiceOver, until it is heard again', async () => {
+    const wrapper = await mountSwitcher({ two: 'offered' })
+    const marks = () => wrapper.findAll('button').map(button => button.find('[role=img][aria-label="Muted"]').exists())
+    expect(marks()).toEqual([false, false, false])
+    setRoomMuted('leo', true)
+    await flushPromises()
+    expect(marks()).toEqual([false, true, false])
+    setRoomMuted('leo', false)
+    await flushPromises()
+    expect(marks()).toEqual([false, false, false])
+    expect(mutedRooms.size).toBe(0)
   })
 
   it('marks the room on screen, says which other one is off, and switches on tap', async () => {

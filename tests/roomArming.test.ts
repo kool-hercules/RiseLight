@@ -16,8 +16,8 @@ vi.mock('../composables/useMonitorViewer', () => ({
       credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
       credentialReady: ref(true), nurseryId: ref('m'), nurseryName: ref('Maya'), severalNurseries: ref(false),
       nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: room.muted,
-      audioBlocked: room.blocked, soundHold: room.hold, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
-      nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true),
+      audioBlocked: room.blocked, soundHold: room.hold, soundLevel: async () => .01, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
+      nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed', listenBoost: ref('louder'),
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
       setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: () => room.enableAudio(), setListenBoost: nothing(),
@@ -246,7 +246,7 @@ describe('while this phone plays nothing', () => {
     for (let second = 0; second < 20; second++) {
       await pass(1_000)
       expect(view.text()).not.toContain('Live')
-      expect(over(view).text()).toContain('Tap to listenYou hear nothing until you tap')
+      expect(over(view).text()).toContain('Start listeningYou hear nothing until you tap')
     }
     expect(view.get('.room-strip').text()).toContain('no sound yet')
     expect(over(view).text()).toContain('the alarm can’t ring')
@@ -323,7 +323,7 @@ describe('while this phone plays nothing', () => {
     Context.allowed = false
     Context.last.set('interrupted')
     await nextTick()
-    expect(over(view).text()).toContain('Tap to listenYou hear nothing until you tap')
+    expect(over(view).text()).toContain('Start listeningYou hear nothing until you tap')
     expect(view.text()).not.toContain('Live')
   })
 
@@ -645,24 +645,29 @@ describe('what the watching page says of its ring', () => {
   })
 })
 
-describe.each([['on its own', page], ['as one of two', tile]] as const)('the sound button of a room %s', (_, show) => {
-  const button = (view: ReturnType<typeof page>) => { const found = view.find('.room-strip__sound'); return found.exists() ? found.text() : null }
+describe.each([['on its own', page], ['as one of two', tile]] as const)('what is said of the sound of a room %s', (_, show) => {
+  const live = (view: ReturnType<typeof page>) => view.get('.room-strip').text().includes('Live')
+  /** Null while there is no switch. */
+  const switchOf = (view: ReturnType<typeof page>) => { const found = view.find('.room-strip__mute'); return found.exists() ? found.text() : null }
+  const listening = (view: ReturnType<typeof page>) => view.find('[data-testid=listening]').exists()
   const NOT_CONNECTED = ['disabled', 'connecting', 'asleep', 'switching', 'reconnecting', 'offline', 'error']
 
-  it.each(NOT_CONNECTED)('never says Sound on, nor the page Live, while %s', async state => {
+  it.each(NOT_CONNECTED)('never says Live or Listening while %s', async state => {
     const view = show() as ReturnType<typeof page>
     room.state.value = state
     await nextTick()
-    expect(button(view)).not.toBe('Sound on')
+    expect(live(view) || listening(view)).toBe(false)
     await play(false)
     await pass(3_000)
-    expect(button(view)).toBe('Sound on')
+    expect(live(view)).toBe(true)
+    if (show === page) expect(listening(view)).toBe(true)
+    expect(switchOf(view)).toBe('Mute')
     room.state.value = state
     // At once, not with the next look.
     await nextTick()
     for (let second = 0; second < 5; second++) {
-      expect(button(view)).not.toBe('Sound on')
-      expect(view.get('.room-strip').text()).not.toContain('Live')
+      expect(live(view)).toBe(false)
+      expect(listening(view)).toBe(false)
       await pass(1_000)
     }
   })
@@ -677,26 +682,29 @@ describe.each([['on its own', page], ['as one of two', tile]] as const)('the sou
     for (const state of ['connecting', 'connected', 'offline', 'connected']) {
       room.state.value = state
       await nextTick()
-      expect(button(view)).not.toBe('Sound on')
+      expect(live(view) || listening(view)).toBe(false)
       await pass(6_000)
-      expect(button(view)).not.toBe('Sound on')
+      expect(live(view) || listening(view)).toBe(false)
     }
     room.arriving = true
     await pass(3_000)
-    expect(button(view)).toBe('Sound on')
+    expect(live(view)).toBe(true)
+    if (show === page) expect(listening(view)).toBe(true)
+    expect(switchOf(view)).toBe('Mute')
   })
 
-  it('never says Sound on without a sound track, muted, or held back by the browser', async () => {
+  it('never says Live or Listening without a sound track, or held back by the browser', async () => {
     const view = show() as ReturnType<typeof page>
     await play(false)
     await pass(3_000)
     room.sound.value = false
     await nextTick()
-    expect(button(view)).not.toBe('Sound on')
+    expect(live(view) || listening(view)).toBe(false)
     room.sound.value = true
     room.blocked.value = true
     await nextTick()
-    expect(button(view)).toBe('Tap to hear')
+    expect(live(view) || listening(view)).toBe(false)
+    expect(switchOf(view)).toBeNull()
   })
 })
 

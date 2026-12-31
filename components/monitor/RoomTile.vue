@@ -10,6 +10,7 @@ import { useRoomWatch } from '../../composables/useRoomWatch'
 import { reconnectIPad } from '../../utils/joinInvite'
 import { recordOpened, recordSoundLoss } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
+import { leavingFamily } from '../../utils/leavingFamily'
 import { lockedPhone } from '../../utils/lockedPhone'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { notificationsHere } from '../../utils/nativeMonitorAudio'
@@ -104,7 +105,7 @@ const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSi
 const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? viewer.audioBlocked.value && props.chosen ? 'blocked' : 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
-const warning = computed(() => stopped.value ? `${name.value}: not listening` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
+const warning = computed(() => stopped.value ? `${name.value}: not listening${leavingFamily.value ? '' : '. Starting it again…'}` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
   ? `${roomWatch.everReceived.value ? 'No sound' : 'Nothing heard'} from ${name.value} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : quiet.value !== null
     ? `No sound from ${name.value}`
@@ -120,18 +121,13 @@ const noPicture = useNoPictureReason(viewer, {
 // from a microphone known to work.
 const blocked = computed(() => stopped.value || (props.chosen && viewer.audioBlocked.value))
 const playing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
-/** Not to be relied on, but it does play, so it can be muted. */
-const playsUnsteadily = computed(() => props.chosen && arriving.value && viewer.soundHold.value?.plays === true)
 const checked = computed(() => roomWatch.microphone.value === 'live')
-const sound = computed(() => {
-  if (gone.value) return null
-  if (stopped.value) return 'blocked'
-  if (!props.chosen) return 'muted'
-  if (playsUnsteadily.value) return 'unsteady'
-  if (blocked.value) return viewer.soundHold.value ? 'interrupted' : 'blocked'
-  // Nothing of this room has come yet: nothing to mute, and nothing is missing.
-  if (!playing.value) return roomWatch.everReceived.value || viewer.videoAvailable.value ? 'none' : null
-  return checked.value ? 'on' : 'unchecked'
+/** For its mute switch, which stays once its sound has started here: nothing may move under a finger while it is lost. */
+const muted = computed(() => {
+  if (gone.value || stopped.value) return null
+  if (!props.chosen) return true
+  if (blocked.value && !viewer.soundHold.value) return null
+  return playing.value || roomWatch.everReceived.value ? false : null
 })
 const notificationsOff = computed(() => viewer.nativeStatus.value?.notificationsAllowed === false && !stopped.value && !gone.value)
 const loud = computed(() => viewer.nativeStatus.value?.loud === true && arriving.value && !stopped.value && !gone.value)
@@ -158,12 +154,13 @@ const enableAudio = (): Promise<void> => {
   alarm.unlock()
   return viewer.enableAudio().catch(() => undefined)
 }
-defineExpose({ enableAudio })
-// Never a mute for a room that isn't heard: whoever taps then wants to hear it.
-const tapSound = (): void => {
-  if (props.chosen && (playing.value || playsUnsteadily.value) && !stopped.value) return emit('choose', false)
-  if (!props.chosen) emit('choose', true)
-  if (!viewer.nativeAudio || stopped.value) void enableAudio()
+/** Of what is heard here. */
+const soundLevel = async (): Promise<number | null> => playing.value && checked.value && !stopped.value ? viewer.soundLevel() : null
+defineExpose({ enableAudio, soundLevel, roomId: computed(() => props.nursery.id), cantStart: viewer.nativeCantStart })
+const tapMute = (): void => {
+  if (props.chosen) return emit('choose', false)
+  emit('choose', true)
+  if (!viewer.nativeAudio) void enableAudio()
 }
 const { alerts } = useWatchPlaces()
 const { canAdd } = useFamilyRooms()
@@ -183,7 +180,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
         <p>{{ name }}: sound is back after {{ soundBack }} s</p>
       </div>
     </Teleport>
-    <RoomStrip :name="name" :status="loudLabel(status.label, loud)" :tone="status.tone" :sound="sound" @sound="tapSound">
+    <RoomStrip :name="name" :status="loudLabel(status.label, loud)" :tone="status.tone" :muted="muted" @mute="tapMute">
       <!-- First, so that only the name gets wider when it leaves, and nothing else moves under a finger. -->
       <SnapshotButton v-if="!gone" :viewer="viewer" :name="name" @save="picture?.save()" />
       <label v-if="others.length" class="room-tile__pick">

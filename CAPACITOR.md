@@ -52,6 +52,11 @@ native apps are an additional target that reuses 100% of it.
   hold them back; the "paused" notice for leaving with Background sound off is silent,
   since the parent chose it. The end of an interruption always skips the
   restart backoff; a route change may skip it once per steady run.
+  Sound needs no tap in the app: when the native side says it stopped, or could
+  not start, the page starts it again after 1 s, then less often, down to every
+  30 s, unless the room, the access or the family is gone (`restartNativeAudio`
+  in `composables/useMonitorViewer.ts`). The page's **Listening** line asks
+  `getLevel` for its moving level, and hides when there is none, as during a call.
   Every call to iOS's notification service goes through one queue of its own
   (`NurseryAudioController.notifications`), in order: just after the phone
   started the service can take over a minute to answer, and some calls wait for
@@ -378,6 +383,9 @@ for the alarm with the ring off (nothing may ring), and once each with it on.
   call, a few extra seconds of ringing after it are normal.
 - Restart the phone, open RiseLight at once, lock it, turn the nursery off: the
   ring comes on time.
+- Without touching the page: open the app, switch rooms, choose **Both**, and take
+  a short call. Each time every room is heard by itself, **Listening** comes back,
+  its level moves with the sound and lies still in silence. During the call it is gone.
 - Notifications allowed, ring off: restart the phone, unlock it, open the monitor
   at once and time it. If "iOS hasn't said yet whether notifications are allowed"
   shows after 10s, this phone has the delay simulators have; note when it goes

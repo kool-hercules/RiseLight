@@ -37,7 +37,9 @@ import NameRoom from '../components/monitor/NameRoom.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
 import RoomAlarm from '../components/monitor/RoomAlarm.vue'
+import ListeningLine from '../components/monitor/ListeningLine.vue'
 import TapToListen from '../components/monitor/TapToListen.vue'
+import TryAgain from '../components/monitor/TryAgain.vue'
 import RoomPicture from '../components/monitor/RoomPicture.vue'
 import RoomStrip from '../components/monitor/RoomStrip.vue'
 import DimScreen from '../components/monitor/DimScreen.vue'
@@ -347,17 +349,62 @@ const ringOffered = computed(() => !viewer.nurseryUnavailable.value && viewer.er
 const retryScreen = (): void => { void wakeLock.acquire() }
 const noteOpener = (event: Event): void => {
   // Whatever was tapped: the page is wanted again. The dark goes slowly enough to catch a second tap.
-  if (dimmed.value) return brighten()
+  if (dimmed.value) return firstTouch.value ? undefined : brighten()
   const button = event.target instanceof Element ? event.target.closest<HTMLElement>('button') : null
   if (button && !button.closest('.watch-sheet, .dim')) opener.value = button
 }
-/** Any tap turns on the sound the browser holds back, except one that does so itself. */
-const tapPage = (event: Event): void => {
+/** Any tap turns on the sound the browser holds back. */
+const startSound = (): void => {
   retryScreen()
-  if (event.target instanceof Element && event.target.closest('.nursery-switcher, .tap-to-listen, .room-strip__sound')) return
   if (twoRooms.rooms.value) twoRoomsView.value?.tapped()
   else if (mustTap.value) tapToListen()
 }
+const tapPage = (event: Event): void => {
+  // Those do it themselves.
+  if (event.target instanceof Element && event.target.closest('.nursery-switcher, .tap-to-listen, .room-strip__mute')) return retryScreen()
+  startSound()
+}
+// Until sound has played, the first touch is only for that: something lies over
+// the page and takes it, whole, so that it mutes, zooms or opens nothing. Only the
+// first, also if it didn't help: the page must never be out of reach. While sound
+// plays and only the alarm needs a tap, Mute and Stop do what they say.
+const waitsForTouch = computed(() => twoRooms.rooms.value ? twoRoomsView.value?.waits === true : mustTap.value && soundBlocked.value && !viewer.soundHold.value)
+const hasPlayed = computed(() => twoRooms.rooms.value ? twoRoomsView.value?.hears === true : sounding.value === 'live')
+const firstTouch = ref(false)
+let firstTouchOver = false
+let touchedAt: { x: number; y: number } | null = null
+let touchTimer: ReturnType<typeof setTimeout> | null = null
+/** What the browser still makes of a touch that has ended. */
+const TOUCH_LASTS_MS = 400
+const TOUCH_ENDS = ['pointerup', 'pointercancel'] as const
+const endFirstTouch = (): void => {
+  if (touchTimer) clearTimeout(touchTimer)
+  if (touchedAt) firstTouchOver = true
+  touchTimer = touchedAt = null
+  for (const type of TOUCH_ENDS) window.removeEventListener(type, touchEnds, true)
+  firstTouch.value = false
+}
+watch([waitsForTouch, hasPlayed], ([waits, played]) => {
+  firstTouchOver ||= played
+  if (waits && !firstTouchOver) firstTouch.value = true
+  else if (!touchedAt) endFirstTouch()
+}, { immediate: true })
+const touchBegins = (event: PointerEvent): void => {
+  touchedAt ??= { x: event.clientX, y: event.clientY }
+  // Of the whole page: a mouse may be let go anywhere else.
+  for (const type of TOUCH_ENDS) window.addEventListener(type, touchEnds, true)
+}
+function touchEnds (event: PointerEvent): void {
+  // Let go outside of what took it: no click comes that could end it, and the next one is a click like any other.
+  if (!(event.target instanceof Element && event.target.closest('.watch__first-touch'))) {
+    startSound()
+    return endFirstTouch()
+  }
+  // One that moved may never become a click.
+  if (touchedAt && Math.hypot(event.clientX - touchedAt.x, event.clientY - touchedAt.y) > 8) startSound()
+  touchTimer ??= setTimeout(endFirstTouch, TOUCH_LASTS_MS)
+}
+onBeforeUnmount(endFirstTouch)
 const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 const dim = (): void => {
   showMore.value = false
@@ -431,19 +478,16 @@ const night = computed(() => twoRooms.rooms.value
 const locked = computed(() => viewer.nativeAudio && viewer.backgroundSound.value ? night.value.locked : 'stops')
 // A room that is over has no alert at the top, so its words have to be seen: never dark with one.
 watch(() => dimmed.value && night.value.gone, hides => { if (hides) dimmed.value = false }, { flush: 'sync' })
-const soundButton = computed(() => {
-  if (viewer.nurseryUnavailable.value || viewer.state.value === 'error') return null
-  if (viewer.nativeAudioStopped.value) return 'blocked'
-  if (viewer.muted.value) return 'muted'
-  // Nothing of this room has come yet: nothing to mute, and nothing is missing.
-  if (sounding.value === 'none' && !heardBefore.value && !viewer.videoAvailable.value) return null
-  return ({ live: 'on', unknown: heard.value === 'none' && !viewer.nativeAudio ? 'none' : 'unchecked', blocked: !viewer.soundHold.value ? 'blocked' : viewer.soundHold.value.plays && heard.value !== 'none' ? 'unsteady' : 'interrupted', muted: 'muted', silent: 'none', none: 'none' } as const)[sounding.value]
+/** For the mute switch, which stays once this room's sound has started here: nothing may move under a finger while it is lost. */
+const muteSwitch = computed(() => {
+  if (viewer.nurseryUnavailable.value || viewer.state.value === 'error' || viewer.nativeAudioStopped.value) return null
+  if (viewer.muted.value) return true
+  if (sounding.value === 'blocked' && !viewer.soundHold.value) return null
+  return heardBefore.value || sounding.value === 'live' || (sounding.value === 'unknown' && (viewer.nativeAudio || heard.value !== 'none')) ? false : null
 })
-// Never a mute for a room that isn't heard: whoever taps then wants to hear it.
-const tapSound = (): void => {
-  if (['on', 'unchecked', 'unsteady'].includes(soundButton.value ?? '')) return viewer.setMuted(true)
-  viewer.setMuted(false)
-  if (!viewer.nativeAudio || viewer.nativeAudioStopped.value) tapToListen()
+const tapMute = (): void => {
+  viewer.setMuted(!viewer.muted.value)
+  if (!viewer.muted.value && !viewer.nativeAudio) tapToListen()
 }
 
 const waitingReason = useNoPictureReason(viewer, {
@@ -498,8 +542,8 @@ const nativeAudioNotice = computed(() => {
   // Should never last: the sound and the picture are from different rooms.
   if (room && status.nurseryId && status.nurseryId !== viewer.nurseryId.value) return `Audio is from ${status.nurseryName ?? 'another room'}`
   if (status.alerting) return room ? `${room}: audio lost` : 'Nursery audio lost'
-  if (viewer.nativeError.value) return 'Audio unavailable'
-  if (status.state === 'stopped') return 'Audio stopped'
+  if (viewer.nativeError.value) return 'Audio unavailable. Trying again…'
+  if (status.state === 'stopped') return 'Audio stopped. Starting it again…'
   if (status.state === 'paused') return 'Audio paused: Background sound is off'
   if (status.state !== 'connected') return 'Audio reconnecting'
   return null
@@ -901,7 +945,7 @@ onBeforeUnmount(() => {
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
           <TapToListen v-if="mustTap" :sound="!viewer.muted.value" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="roomAlarm?.waitsForTap" :hold="viewer.soundHold.value" :sleepy="screenMaySleep" @tap="tapToListen" />
-          <button v-if="viewer.nativeAudioStopped.value" class="watch__listen" @click="viewer.enableAudio">Sound has stopped. Tap to listen</button>
+          <TryAgain v-if="viewer.nativeCantStart.value" @tap="viewer.enableAudio" />
         </template>
       </div>
       <div ref="sheets" class="watch__rest">
@@ -939,7 +983,8 @@ onBeforeUnmount(() => {
         />
         <template v-else>
           <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay class="hidden" />
-          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : loudLabel(statusLabel, loudNow)" :tone="statusTone" :sound="soundButton" @sound="tapSound">
+          <ListeningLine :words="sounding === 'live' ? 'Listening' : null" :muted="muteSwitch === true" :level="viewer.soundLevel" :needs-level="viewer.nativeAudio" />
+          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : loudLabel(statusLabel, loudNow)" :tone="statusTone" :muted="muteSwitch" @mute="tapMute">
             <SnapshotButton :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" @save="picture?.save()" />
           </RoomStrip>
           <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
@@ -1061,6 +1106,7 @@ onBeforeUnmount(() => {
           <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
         </template>
       </aside>
+      <div v-if="firstTouch" class="watch__first-touch" aria-hidden="true" data-testid="first-touch" @pointerdown="touchBegins" @click="endFirstTouch" />
       </div>
       </div>
     </template>
@@ -1092,7 +1138,8 @@ onBeforeUnmount(() => {
 .watch__picture { aspect-ratio: var(--ratio); flex: 0 1 auto; min-height: 8rem; }
 .watch__picture--large { aspect-ratio: auto; flex: 1 1 8rem; }
 .watch__empty { @apply flex shrink-0 flex-col items-center justify-center gap-2 bg-black px-6 py-4 text-center text-white/85; min-height: 10rem; overflow-wrap: anywhere; }
-.watch__listen { @apply min-h-[3.5rem] w-full max-w-md rounded-2xl bg-amber-400 px-4 text-lg font-bold text-gray-900; }
+/* Over everything that isn't a warning. */
+.watch__first-touch { @apply absolute inset-0; z-index: 30; touch-action: none; }
 .monitor-audio-notice { @apply w-full max-w-md rounded-xl bg-red-600 px-4 py-1.5 text-center text-sm font-semibold; overflow-wrap: anywhere; }
 /* The alarm above it says so already, with the time. */
 :deep(.room-alarm) ~ .monitor-audio-notice--same { display: none; }
@@ -1119,7 +1166,7 @@ onBeforeUnmount(() => {
   .watch__more { @apply h-11 w-11 rounded-xl; }
   .watch__bar { @apply p-0; }
   /* One picture as high as the page, and beside it what is left of the width, or what its words need. */
-  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
+  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture listening' auto 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
   .watch__view--one > .watch__picture, .watch__view--one > .watch__empty { @apply sticky top-0; grid-area: picture; aspect-ratio: auto; height: 100cqh; min-height: 0; }
   /* Words longer than the page is high start at the top, and scroll. */
   .watch__view--one > .watch__empty { @apply overflow-y-auto; justify-content: safe center; }
@@ -1130,7 +1177,7 @@ onBeforeUnmount(() => {
   .watch__view--one > .watch__strip :deep(.room-strip__title) { flex-basis: 100%; }
   .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
   /* Two pictures side by side, with the other rooms and ••• in the line under them. */
-  .watch__view--two { @apply grid gap-x-1 gap-y-0.5; grid-template: 'tiles tiles' 1fr 'notices bar' auto / minmax(0, 1fr) minmax(0, max-content); }
+  .watch__view--two { @apply grid gap-x-1 gap-y-0.5; grid-template: 'tiles tiles' 1fr 'listening bar' auto 'notices bar' auto / minmax(0, 1fr) minmax(0, max-content); }
   .watch__view--two :deep(.two-rooms__tiles) { grid-area: tiles; }
   .watch__view--two :deep(.room-tile:first-child .room-strip) { padding-left: calc(.5rem + var(--corner-left)); }
   .watch__view--two :deep(.room-tile:last-child .room-strip) { padding-right: calc(.5rem + var(--corner-right)); }

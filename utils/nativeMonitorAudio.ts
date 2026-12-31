@@ -141,6 +141,11 @@ export interface MonitorAudioPlugin {
   detectorTestResult(): Promise<DetectorTestResult>
   /** Asks iOS's question about notifications, or once it is answered opens RiseLight's page in Settings. Not in older builds. */
   allowNotifications(): Promise<void>
+  /**
+   * How loud a room is just now, before volume (1 is full scale), for the level on
+   * the page. No `level` while nothing of it plays here: muted, lost, or during a call.
+   */
+  getLevel(options: { nurseryId?: string }): Promise<{ level?: number }>
   /** Of the only room; rooms next to each other are reported by `statusChange`. */
   getStatus(): Promise<NativeMonitorAudioStatus>
   /** 'nursery' allows microphone capture; 'light' is plain playback (plays on silent). */

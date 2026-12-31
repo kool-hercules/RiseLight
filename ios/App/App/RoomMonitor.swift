@@ -604,6 +604,13 @@ final class RoomMonitor {
         status = next
     }
 
+    /// How loud it is just now, for the page's level. Nil while nothing of it
+    /// plays here, whatever the reason.
+    var level: Double? {
+        guard !status.muted, status.nurseryPresent, host?.isInterrupted == false else { return nil }
+        return meter.currentPeak()
+    }
+
     // MARK: - Once a second
 
     func look() {
