@@ -1,0 +1,55 @@
+<script setup lang="ts">
+import type { Staleness } from '../../utils/nurseryStatus'
+import { NOTICE_CHOICES, noticeLine, type RoomToTellOf } from '../../utils/roomNotice/noticeSetting'
+import type { NoticeChoice } from '../../utils/roomNotice/noticeSign'
+
+// Which rooms this phone wants alerts from while no phone watches them. The inside
+// of a WatchSheet. Only shows and asks: whoever uses it saves the choice.
+defineProps<{
+  rooms: readonly RoomToTellOf[]
+  /** Whether this phone shows RiseLight's notifications. */
+  allowed: boolean
+  /** What is known of the iPads may be over. */
+  stale?: Staleness
+}>()
+const emit = defineEmits<{ choose: [roomId: string, choice: NoticeChoice]; allow: [] }>()
+</script>
+
+<template>
+  <div class="room-notices" data-testid="room-notices">
+    <p>Get an alert when there’s sound or motion in a room and no phone is watching it.</p>
+    <div v-if="!allowed" class="room-notices__blocked" role="alert">
+      <p>This phone doesn’t show RiseLight’s notifications yet.</p>
+      <button @click="emit('allow')">Allow notifications</button>
+    </div>
+    <fieldset v-for="room in rooms" :key="room.id" class="room-notices__room">
+      <legend>{{ room.displayName }}</legend>
+      <div class="room-notices__choices">
+        <label v-for="{ value, label } in NOTICE_CHOICES" :key="value" :class="{ 'is-chosen': room.choice === value }">
+          <input type="radio" :name="`notices-${room.id}`" :value="value" :checked="room.choice === value" :disabled="room.save === 'saving'" @change="emit('choose', room.id, value)">
+          {{ label }}
+        </label>
+      </div>
+      <p v-for="line in [noticeLine(room, allowed, stale)]" :key="room.id" role="status" :class="`room-notices__line room-notices__line--${line?.tone ?? 'plain'}`">{{ line?.text }}</p>
+    </fieldset>
+    <p><strong>No alert doesn’t mean all is well.</strong> This is a help, not a safety device. It can miss things.</p>
+    <p class="room-notices__more">Sleep or another Focus can hide alerts. Motion needs some light in the room. While alerts are on, the iPad shows a sign.</p>
+  </div>
+</template>
+
+<style scoped>
+.room-notices { @apply flex flex-col gap-3; }
+.room-notices__room legend { @apply mb-1 font-semibold; overflow-wrap: anywhere; }
+.room-notices__choices { @apply flex gap-1 rounded-2xl bg-white/10 p-1; }
+.room-notices__choices label { @apply relative flex min-h-[2.75rem] items-center justify-center rounded-xl px-2 text-center leading-tight; flex: 1 1 auto; touch-action: manipulation; }
+.room-notices__choices label.is-chosen { @apply bg-blue-600 font-semibold; }
+.room-notices__choices label:focus-within { outline: 2px solid #93c5fd; outline-offset: 1px; }
+/* The whole label is the button; the dot itself isn't shown. */
+.room-notices__choices input { @apply absolute inset-0 m-0 h-full w-full opacity-0; }
+.room-notices__line { @apply mt-1.5 min-h-[1.25rem] text-white/75; }
+.room-notices__line--on { @apply text-green-200; }
+.room-notices__line--problem { @apply text-amber-300; }
+.room-notices__blocked { @apply flex flex-col items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-center text-gray-900; }
+.room-notices__blocked button { @apply min-h-[2.75rem] w-full rounded-full bg-gray-900 px-4 font-semibold text-white; touch-action: manipulation; }
+.room-notices__more { @apply text-white/75; }
+</style>
