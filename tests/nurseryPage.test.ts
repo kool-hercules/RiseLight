@@ -13,15 +13,18 @@ const state = ref<MonitorConnectionState>('connected')
 const viewerCount = ref(0)
 const noticesHere = ref<NoticesHere>(works)
 const no = ref(false)
+const direct = ref(false)
+const capture = ref('ready')
+const phones = ref<object[]>([])
 const failed = ref(false)
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
-  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct: no, directSound: no, capture: ref('ready'),
+  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct, directSound: no, capture,
   captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({
-  loaded: ref(true), devices: ref([{ id: 'phone', displayName: 'Phone', role: 'owner', revokedAt: null }]), refresh: async () => undefined, forget: () => undefined
+  loaded: ref(true), devices: phones, refresh: async () => undefined, forget: () => undefined
 }) }))
 vi.mock('../composables/useNurserySetUp', () => ({ useNurserySetUp: () => ({ isOpen: computed(() => false), open: async () => undefined }) }))
 
@@ -35,6 +38,12 @@ const plate = async (): Promise<string> => {
 }
 
 beforeEach(() => {
+  phones.value = [{ id: 'phone', displayName: 'Phone', role: 'owner', revokedAt: null }]
+  direct.value = failed.value = false
+  state.value = 'connected'
+  viewerCount.value = 0
+  noticesHere.value = works
+  capture.value = 'ready'
   localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false } }))
   page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
 })
@@ -60,4 +69,18 @@ it('the sign in the room knows whether somebody is watching, whether our server 
   const silent = await plate()
   expect(silent).toMatch(/Can’t hear the room.*No sound alerts right now\./s)
   expect(silent).not.toContain('Ready')
+})
+
+it.each<[string, () => void]>([
+  ['Starting camera…', () => { viewerCount.value = 1 }],
+  ['Camera not allowed yet', () => { capture.value = 'ask' }],
+  ['No phone linked', () => { phones.value = [] }]
+])('without internet, while a phone watches over the home Wi-Fi, "%s" is no title for "it"', async (title, change) => {
+  direct.value = true
+  state.value = 'offline'
+  change()
+  const sign = await plate()
+  expect(sign).toContain(title)
+  expect(sign).toContain('No alerts without a connection. Mic is on.')
+  expect(sign).not.toContain('until it’s back')
 })

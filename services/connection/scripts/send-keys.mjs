@@ -15,13 +15,10 @@
 // Mac can read and which the tool includes in its usage reports. For the same
 // reason no error is ever printed as it came: it could repeat what was sent.
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeKeys } from './keys.mjs'
+import { netlifyApi, netlifySignIn, NO_SIGN_IN, said } from './netlify.mjs'
 
-const API = 'https://api.netlify.com/api/v1'
 const KEY = 'CONNECTION_SIGNING_KEY'
 const PUBLIC_KEY = 'CONNECTION_PUBLIC_KEY'
 const NEEDS_BUILDS = 'Limiting a value to Functions may need a paid Netlify plan. Adding --also-builds lets production builds (and what Netlify calls "runtime") read the key too: ask the owner first.'
@@ -39,37 +36,12 @@ if (!/^[a-z0-9-]+$/i.test(site ?? '') || (onlyCheck ? address : !/^https:\/\/[^/
   stop('Usage: npm run send-keys -- <Netlify site name> <service address, starting https:// and with no / at the end>\n   or: npm run send-keys -- --check <Netlify site name>')
 }
 
-/** Where Netlify's tool keeps its sign-in, if it was told not to use the Mac's keychain. */
-const netlifySignIn = () => {
-  try {
-    const { userId, users } = JSON.parse(readFileSync(join(homedir(), 'Library/Preferences/netlify/config.json'), 'utf8'))
-    const token = users[userId].auth.token
-    return typeof token === 'string' && token ? token : null
-  } catch {
-    return null
-  }
-}
 const token = netlifySignIn()
 if (!token) {
-  stop('No Netlify sign-in was found in its settings file on this Mac. Netlify now keeps it in the keychain, where this script can\'t read it. Run this, then try again:\n  NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login')
+  stop(NO_SIGN_IN)
 }
 
-/** Netlify's answer: its status, and its content if that could be read. Status 0 if there was no answer. */
-const netlify = async (method, path, body) => {
-  try {
-    const response = await fetch(API + path, {
-      method,
-      headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) },
-      body: body && JSON.stringify(body),
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000)
-    })
-    return { status: response.status, content: response.ok && response.status !== 204 ? await response.json().catch(() => null) : null }
-  } catch {
-    return { status: 0, content: null }
-  }
-}
-const said = status => status ? `Netlify answered ${status}` : 'Netlify could not be reached'
+const netlify = netlifyApi(token)
 
 const found = await netlify('GET', `/sites/${site}.netlify.app`)
 if (found.status === 404) stop(`There is no Netlify site called ${site} here.`)
