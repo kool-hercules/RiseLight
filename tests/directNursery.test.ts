@@ -25,6 +25,10 @@ const nursery = () => {
     /** Devices that won't open, and why. */
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
+    /** Null: parents can't talk to this room. */
+    talk: null as boolean | null,
+    talkHeard: vi.fn(),
+    talkGone: vi.fn(),
     asking: () => {},
     openMedia: vi.fn(async (kind: CaptureKind, gone: () => void) => {
       if (options.broken[kind]) throw options.broken[kind]
@@ -44,7 +48,8 @@ const nursery = () => {
     openMedia: options.openMedia,
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
-    onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing }
+    onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing },
+    talk: { busy: () => options.talk, hear: options.talkHeard, gone: options.talkGone }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
     const before = sent.length
@@ -95,6 +100,58 @@ describe('who a nursery streams to directly', () => {
     ]) expect(await maya.offer('one', crypto.randomUUID(), grant)).toMatchObject({ type: 'refused', reason: 'grant' })
     expect(maya.options.openMedia).not.toHaveBeenCalled()
     expect(FakePeer.all).toHaveLength(0)
+  })
+
+  describe('when a parent talks', () => {
+    const offer = { type: 'talk-offer', id: 't', sdp: 'x' }
+    it('passes on what a phone that is streamed to asks, and says when that is over', async () => {
+      const peer = await maya.join('one')
+      peer.channel.hear(offer)
+      expect(maya.options.talkHeard).toHaveBeenCalledWith({ session: 'one-1', say: expect.any(Function) }, offer)
+      maya.options.talkHeard.mock.calls[0][0].say({ type: 'talk-heard', id: 't', heard: true })
+      expect(peer.channel.sent).toContainEqual({ type: 'talk-heard', id: 't', heard: true })
+      maya.direct.allow([])
+      await vi.waitFor(() => expect(maya.options.talkGone).toHaveBeenCalledWith('one-1'))
+      maya.options.talkHeard.mockClear()
+      peer.channel.hear(offer)
+      expect(maya.options.talkHeard).not.toHaveBeenCalled()
+    })
+
+    it('ends it for a phone that hasn’t been heard from for 3 seconds, and streams on', async () => {
+      await maya.join('one')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(maya.options.talkGone).toHaveBeenCalledWith('one-1')
+      expect(maya.phones()).toEqual(['one'])
+    })
+
+    it('says that it can be talked to only where it can', async () => {
+      const peer = await maya.join('one')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peer.channel.sent).not.toContainEqual(expect.objectContaining({ type: 'talk-ready' }))
+      maya.options.talk = true
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peer.channel.sent).toContainEqual({ type: 'talk-ready', busy: true })
+    })
+
+    it('sends every phone something else instead of the microphone, also one that joins meanwhile, and then the microphone again', async () => {
+      const first = await maya.join('one')
+      const hiss = { hiss: true } as unknown as MediaStreamTrack
+      const audio = (peer: FakePeer) => peer.transceivers[0].sender.track
+      await maya.direct.muffle(hiss)
+      const second = await maya.join('two')
+      expect([audio(first), audio(second)]).toEqual([hiss, hiss])
+      expect(first.transceivers[1].sender.track).toEqual({ kind: 'video' })
+      await maya.direct.muffle(null)
+      expect([audio(first), audio(second)]).toEqual([{ kind: 'audio' }, { kind: 'audio' }])
+    })
+
+    it('lets a phone go that couldn’t be given the microphone back: it connects anew', async () => {
+      const peer = await maya.join('one')
+      await maya.direct.muffle({} as MediaStreamTrack)
+      peer.transceivers[0].sender.replaceTrack.mockRejectedValueOnce(new Error('no'))
+      await maya.direct.muffle(null)
+      expect(maya.phones()).toEqual([])
+    })
   })
 
   it('never answers a session that has ended', async () => {

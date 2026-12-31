@@ -3,6 +3,7 @@ import { checkGrant, type Identity } from './grant'
 import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import type { CaptureKind, Copy } from '../nurseryCapture'
+import type { DirectSpeaker } from '../../composables/useRoomSpeaker'
 import { kindsIn, LINK_CHANNEL, parseMessage, sayApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
 
 // The nursery's side of direct streaming: answers phones our server vouches
@@ -15,6 +16,8 @@ export const MAX_PHONES = 2
 export const CONNECT_LIMIT_MS = 10_000
 /** A phone says it is there every second. */
 export const GONE_AFTER_MS = 10_000
+/** Quiet this long, a phone doesn't talk to the room any more either. */
+const TALK_GONE_MS = 3_000
 /** Quiet this long, it makes room for another phone that is asking. */
 export const YIELD_AFTER_MS = 3_000
 /** An older permission may have been withdrawn since: our server is asked again, unless it was lately. */
@@ -50,6 +53,8 @@ export interface DirectNurseryOptions {
   allowed: () => Promise<string[]>
   /** The phones being streamed to, and whether each has all it asked for of the camera and the microphone. */
   onPhones: (devices: string[], complete: boolean, sound: boolean) => void
+  /** Plays a parent's voice, for phones that are streamed to. */
+  talk?: DirectSpeaker
 }
 
 interface Session {
@@ -79,6 +84,8 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   let closed = false
   /** Nobody has tapped Allow for the microphone yet. */
   let microphoneAsks = false
+  /** Sent in the microphone's place while a parent talks here (talkSpeaker.ts). */
+  let hiss: MediaStreamTrack | null = null
 
   const report = (): void => {
     const streamed = [...sessions.values()].filter(({ media }) => media.audio || media.video)
@@ -90,6 +97,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     if (sessions.get(session.id) !== session) return
     sessions.delete(session.id)
     ended.add(session.id)
+    options.talk?.gone(session.id)
     clearTimeout(session.timers.connect)
     clearTimeout(session.timers.grant)
     if (tell) {
@@ -122,7 +130,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   const sendTracks = async (session: Session): Promise<void> => {
     await Promise.all([
-      ...senders(session, 'audio').map(sender => sender.replaceTrack(session.media.audio?.track ?? null)),
+      ...senders(session, 'audio').map(sender => sender.replaceTrack(session.media.audio ? hiss ?? session.media.audio.track : null)),
       ...senders(session, 'video').map(sender => sender.replaceTrack(session.picture ? session.media.video?.track ?? null : null))
     ])
   }
@@ -196,6 +204,15 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       if (grant && sessions.get(session.id) === session) endWith(session, grant.exp, now())
     } else if (message?.type === 'bye') {
       drop(session, false)
+    } else if (message?.type === 'talk-offer' || message?.type === 'talk-end') {
+      if (session.connected && sessions.get(session.id) === session && options.wanted()) options.talk?.hear({ session: session.id, say: answer => sayTo(session, answer) }, message)
+    }
+  }
+  const sayTo = (session: Session, message: LinkMessage): void => {
+    try {
+      if (session.link?.readyState === 'open') session.link.send(JSON.stringify(message))
+    } catch {
+      // Closing.
     }
   }
   /** The certificate each session was allowed for. */
@@ -373,7 +390,12 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     const now = performance.now()
     for (const session of [...sessions.values()]) {
       if (session.connected && now - session.heardAt > GONE_AFTER_MS) drop(session)
-      else if (session.connected) void sayLevel(session).catch(() => undefined)
+      else if (session.connected) {
+        void sayLevel(session).catch(() => undefined)
+        const busy = options.talk?.busy() ?? null
+        if (busy !== null) sayTo(session, { type: 'talk-ready', busy })
+        if (now - session.heardAt > TALK_GONE_MS) options.talk?.gone(session.id)
+      }
     }
   }, 1_000)
 
@@ -384,6 +406,15 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     opened: (kind: CaptureKind): void => {
       timesOpened[kind]++
       for (const { wake } of [...sessions.values()]) wake[kind]?.()
+    },
+    /** While a parent talks here, every phone is sent this instead of the microphone. Null: the microphone again. */
+    muffle: async (instead: MediaStreamTrack | null): Promise<void> => {
+      hiss = instead
+      await Promise.all([...sessions.values()].map(session => sendTracks(session).catch(cause => {
+        // A phone must never be left with the hiss: it connects anew.
+        if (!instead) return drop(session)
+        throw cause
+      })))
     },
     recheck: (): void => { void recheck() },
     /** Our server named the phones that may watch now, without being asked. */

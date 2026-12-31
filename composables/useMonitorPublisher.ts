@@ -20,6 +20,7 @@ import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
 import { useNurseryIdentity } from './useNurseryIdentity'
 import { useRoomNotices } from './useRoomNotices'
+import { useRoomSpeaker } from './useRoomSpeaker'
 
 /** How often a waiting phone is told that the camera needs a tap here. */
 export const WAITING_MS = 3_000
@@ -139,7 +140,28 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const readySession = async (): Promise<void> => {
     if (!audioTrack && !owner.inUse('audio')) await setAudioMode('nursery')
   }
+  // A parent talks to the room from a phone. Everyone is sent a faint hiss
+  // meanwhile, or the microphone here would send the voice back (utils/talk).
+  let hiss: MediaStreamTrack | null = null
+  const muffleLiveKit = async (): Promise<void> => {
+    await audioTrack?.sender?.replaceTrack(hiss ?? audioTrack.mediaStreamTrack)
+  }
+  const talk = useRoomSpeaker({
+    muffle: async instead => {
+      hiss = instead
+      await Promise.all([streams.muffle(instead), muffleLiveKit().catch(cause => {
+        if (instead) throw cause
+        // Phones must never be left with the hiss: the microphone is sent afresh.
+        void serial(async () => {
+          await stopPublishingNow(false, 'audio')
+          await syncPublishingNow()
+        }).catch(() => undefined)
+      })])
+    },
+    ownSound: () => notices.relearn()
+  })
   const streams = useDirectStreams({
+    talk: talk.direct,
     wanted: () => wantsDirect(),
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
@@ -755,6 +777,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await target.localParticipant.publishTrack(created, kind === 'video'
         ? { source: Track.Source.Camera, simulcast: true }
         : { source: Track.Source.Microphone, dtx: false })
+      if (kind === 'audio' && hiss) await muffleLiveKit().catch(() => undefined)
     }
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     // Without the microphone nothing is monitored: syncPublishingNow says so.
@@ -844,6 +867,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     forgetRequests()
     rest.stop()
     streams.stop()
+    talk.off()
     notices.choose('off')
     // Whoever still has a copy, or is about to get one.
     owner.closeAll()
@@ -898,6 +922,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const choice = (media.nursery && media.notices) ?? 'off'
       shared = direct || choice !== 'off'
       const idle = media.idle === true
+      talk.permit(media.talk === true)
       if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle })
       else streams.stop()
       if (!shared || !media.nursery) {
@@ -954,6 +979,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         streams.recheck()
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
       }))
+      talk.follow(opened, RoomEvent)
       // LiveKit prepares a peer connection before it reaches the server, and
       // leaves it open if it never does. Each retry would add one.
       const { engine } = opened
@@ -972,6 +998,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       state.value = 'connected'
       streams.arrived()
       streams.online()
+      talk.joined()
       updateViewers()
       rest.joined(idle)
     } catch (cause) {
@@ -983,6 +1010,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
         rest.stop()
         streams.stop()
+        talk.off()
         notices.choose('off')
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'

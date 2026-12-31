@@ -5,6 +5,7 @@ import { createDirectNursery, type DirectNursery } from '../utils/direct/nursery
 import { openNurserySignal, type NurserySignal, type NurserySignalEvents } from '../utils/direct/signal'
 import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { CaptureReport } from '../utils/nurseryStatus'
+import type { DirectSpeaker } from './useRoomSpeaker'
 import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
 
 /**
@@ -25,6 +26,7 @@ export const useDirectStreams = (options: {
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
   /** What utils/connection/idleRest.ts needs to know of the line. */
   line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'>
+  talk?: DirectSpeaker
 }) => {
   /** The phones being streamed to, by device ID. */
   const phones = ref<string[]>([])
@@ -107,6 +109,7 @@ export const useDirectStreams = (options: {
       wanted: () => options.wanted() && running?.nursery === own,
       openMedia,
       mayAskAgain: options.mayAskAgain,
+      talk: options.talk,
       allowed: async () => (await getDirectAccess(credential)).devices,
       onPhones: (devices, both, hearing) => {
         if (running?.nursery !== own) return
@@ -131,6 +134,8 @@ export const useDirectStreams = (options: {
     asking: (now: boolean): void => { running?.nursery?.asking(now) },
     start,
     stop,
+    /** Sent to every phone in the microphone's place while a parent talks here; null: the microphone again. */
+    muffle: async (hiss: MediaStreamTrack | null): Promise<void> => { await running?.nursery?.muffle(hiss) },
     /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */
     captureWorks,
     /** A device opened, for whoever asked. */
