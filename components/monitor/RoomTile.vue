@@ -89,7 +89,7 @@ const status = computed(() => roomStatus({
   picture: viewer.picture.value,
   sound: arriving.value,
   microphone: roomWatch.microphone.value,
-  speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? 'blocked' : 'playing',
+  speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? viewer.soundHold.value ? 'interrupted' : 'blocked' : 'playing',
   heardBefore: roomWatch.everReceived.value
 }))
 // Over the home Wi-Fi at once, on LiveKit once its sound is or was here and may play,
@@ -125,7 +125,7 @@ const sound = computed(() => {
   if (gone.value) return null
   if (stopped.value) return 'blocked'
   if (!props.chosen) return 'muted'
-  if (blocked.value) return 'blocked'
+  if (blocked.value) return viewer.soundHold.value ? 'interrupted' : 'blocked'
   // Nothing of this room has come yet: nothing to mute, and nothing is missing.
   if (!playing.value) return roomWatch.everReceived.value || viewer.videoAvailable.value ? 'none' : null
   return checked.value ? 'on' : 'unchecked'
@@ -136,8 +136,8 @@ const notifications = computed(() => stopped.value || gone.value ? undefined : n
 const { quiet: ringQuiet } = useLostSoundRing()
 const locked = computed(() => !viewer.nativeAudio ? undefined : stopped.value || gone.value ? 'unsure' : lockedPhone(viewer.nativeStatus.value, ringQuiet.value === null))
 const ringSetting = computed(() => viewer.nativeStatus.value?.lostSoundRing !== undefined)
-watch([playing, checked, blocked, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap], () => emit('report', {
-  playing: playing.value, checked: checked.value, blocked: blocked.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value
+watch([playing, checked, blocked, viewer.soundHold, stopped, gone, notificationsOff, localNetworkOff, alarmReport, ringSetting, notifications, locked, alarm.waitsForTap], () => emit('report', {
+  playing: playing.value, checked: checked.value, blocked: blocked.value, hold: viewer.soundHold.value, stopped: stopped.value, gone: gone.value, notificationsOff: notificationsOff.value, localNetworkOff: localNetworkOff.value, alarm: alarmReport.value, ringSetting: ringSetting.value, notifications: notifications.value, locked: locked.value, ringsOnTap: alarm.waitsForTap.value
 }), { immediate: true })
 
 watch(() => viewer.error.value === viewer.accessRemovedMessage, refused => { if (refused) emit('refused') })

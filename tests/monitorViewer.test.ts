@@ -628,11 +628,15 @@ describe('parent viewer on the web: listening boost', () => {
     static startState: AudioContextState = 'running'
     static loudness = 0.1
     state: AudioContextState = FakeContext.startState
-    currentTime = 0
+    /** Set it to hold the clock still. */
+    clock: number | null = null
+    get currentTime() { return this.clock ?? performance.now() / 1_000 }
+    set currentTime(at: number) { this.clock = at }
     destination = new FakeNode()
     onstatechange: (() => void) | null = null
     gains: FakeGain[] = []
     sources: FakeNode[] = []
+    suspend = vi.fn(async () => undefined)
     resume = vi.fn(async () => { if (FakeContext.startState === 'running') this.state = 'running' })
     close = vi.fn(async () => { this.state = 'closed' })
     constructor() { FakeContext.created.push(this) }
@@ -741,6 +745,72 @@ describe('parent viewer on the web: listening boost', () => {
     expect(context.resume).toHaveBeenCalled()
   })
 
+  it('gets sound back by itself after something took it, without another tap', async () => {
+    vi.useFakeTimers()
+    try {
+      const { viewer, context } = await listen()
+      await vi.advanceTimersByTimeAsync(1_000)
+      context.state = 'interrupted' as AudioContextState
+      context.onstatechange?.()
+      expect(viewer.audioBlocked.value).toBe(true)
+      expect(viewer.soundHold.value).toEqual({ taken: true, again: false, tap: false })
+      FakeContext.startState = 'suspended'
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(viewer.soundHold.value).toEqual({ taken: true, again: false, tap: true })
+      expect(context.resume.mock.calls.length).toBeLessThan(6)
+      FakeContext.startState = 'running'
+      await vi.advanceTimersByTimeAsync(17_000)
+      expect(context.state).toBe('running')
+      expect(viewer.audioBlocked.value).toBe(false)
+      expect(viewer.soundHold.value).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves the sound alone while nobody sees the page, and asks for it on the return', async () => {
+    vi.useFakeTimers()
+    const visible = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      const { viewer, context } = await listen()
+      await vi.advanceTimersByTimeAsync(1_000)
+      visible.mockReturnValue('hidden')
+      context.state = 'interrupted' as AudioContextState
+      context.onstatechange?.()
+      context.resume.mockClear()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(context.resume).not.toHaveBeenCalled()
+      visible.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(viewer.audioBlocked.value).toBe(false)
+    } finally {
+      visible.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('plays the element again by itself where nothing else plays', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('AudioContext', undefined)
+      const { viewer, audio } = await listen()
+      let paused = false
+      Object.defineProperty(audio, 'paused', { get: () => paused })
+      const look = async (times: number) => { for (let i = 0; i < times; i++) { await viewer.soundReceived(); await vi.advanceTimersByTimeAsync(1_000) } }
+      await look(2)
+      audio.play = vi.fn(async () => { paused = false })
+      paused = true
+      audio.dispatchEvent(new Event('pause'))
+      expect(viewer.audioBlocked.value).toBe(true)
+      await look(4)
+      expect(audio.play).toHaveBeenCalled()
+      expect(viewer.audioBlocked.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('takes the constant that zeros from the iPad decode to on LiveKit for a dead microphone, and a very quiet room for a live one', async () => {
     const { viewer } = await listen()
     for (const [steps, silent] of [[0, true], [1, true], [2, false]] as const) {
@@ -761,6 +831,7 @@ describe('parent viewer on the web: listening boost', () => {
         await vi.advanceTimersByTimeAsync(1_000)
         expect(viewer.audioBlocked.value).toBe(false)
       }
+      await vi.advanceTimersByTimeAsync(1_000)
       await viewer.soundReceived()
       expect(viewer.audioBlocked.value).toBe(true)
     } finally {

@@ -262,12 +262,18 @@ A family can have several nurseries, each with its own device:
 - **What "Live" means.** New frames are arriving, the microphone was really
   heard, and this phone is playing it. After 5 seconds without a frame, the
   monitor says **Picture frozen**. While the browser blocks sound (before the
-  first tap, or after a call or a lock), a yellow **Tap to listen**
+  first tap), a yellow **Tap to listen**
   stands at the top, and a tap anywhere turns on the sound, and the ring if it is on. A room the parent
   muted says **Muted**. Where a browser can't measure sound (without Web Audio),
   it says **microphone not checked**, and one that doesn't count frames gets
   **picture not checked**. No web page can see the phone's volume or an iPhone's
   silent switch.
+- **When something else takes the sound** after it has played (another app, a call), the page
+  says so, never **Live** or **Tap to listen**, and asks for the sound again by itself while it is
+  on the screen: after 1 second, then less and less often, down to every 15 seconds. After 5 seconds
+  it offers a tap as well. Sound that keeps being taken says **The sound keeps stopping** until it has
+  stayed for 15 seconds (`utils/soundHold.ts`). The loss and the ring count on meanwhile. The iPhone app and
+  the page may both play: neither is meant to silence the other. The app takes the phone's sound only while it plays or listens.
 - **Zoom.** Pinch a picture, or tap it twice, and drag to move around in it, up to 4
   times. It stays in its own frame, never zooms the page, and ends when another room
   is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for

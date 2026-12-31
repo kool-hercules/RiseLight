@@ -348,7 +348,20 @@ final class NurseryAudioController: NSObject {
         // While listening the session is the monitor's already, and mixes.
         if account == nil { AudioSessionMode.apply(.light) }
         samplePlayer = try? AVAudioPlayer(data: ToneClip.alarm())
-        return samplePlayer?.play() ?? false
+        guard let player = samplePlayer, player.play() else { return false }
+        if account == nil { giveBackSession(after: player) }
+        return true
+    }
+
+    /// The sample took the session from other apps: give it back once it is over.
+    private func giveBackSession(after player: AVAudioPlayer) {
+        let taken = generation
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((player.duration + 0.3) * 1_000_000_000))
+            guard let self, self.generation == taken, self.account == nil, !self.isCapturing, self.samplePlayer === player else { return }
+            player.stop()
+            AudioSessionMode.deactivate()
+        }
     }
 
     func setCapturing(_ capturing: Bool) {
@@ -423,8 +436,8 @@ final class NurseryAudioController: NSObject {
     /// Leaves the rooms, then gives the audio session back (other apps' audio
     /// resumes) and optionally switches to `mode`'s category without
     /// activating it. iOS refuses to deactivate while WebRTC's engine is still
-    /// running, so this waits for the rooms to finish leaving and retries a
-    /// few times. Abandoned if anything started, resumed or stopped since (the
+    /// running, so this waits for the rooms to finish leaving and retries for
+    /// a minute. Abandoned if anything started, resumed or stopped since (the
     /// generation moved on) or someone else took the session.
     private func releaseSession(leaving old: [RoomSoundSource], then mode: AudioSessionMode?) {
         let released = generation
@@ -445,14 +458,14 @@ final class NurseryAudioController: NSObject {
     }
 
     private func deactivateSession(released: Int, then mode: AudioSessionMode?) async {
-        for _ in 0 ..< 5 {
+        for attempt in 0 ..< 17 {
             guard generation == released, AudioSessionMode.intended == .parent else { return }
             if AudioSessionMode.deactivate() {
                 // Inactive now, so a non-mixable category interrupts nothing.
                 if let mode { AudioSessionMode.prepare(mode) }
                 return
             }
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            try? await Task.sleep(nanoseconds: attempt < 5 ? 400_000_000 : 5_000_000_000)
         }
         // Still active: stay mixable rather than interrupt other apps.
         print("RiseLight: gave up deactivating the audio session")

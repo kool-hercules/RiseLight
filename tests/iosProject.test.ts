@@ -196,3 +196,14 @@ describe('sound straight from the iPad over the home Wi-Fi', () => {
     expect(read('ios/MonitorCore/Sources/MonitorCore/DirectMessages.swift')).toContain(`"${sayApart('').trim()}"`)
   })
 })
+
+describe('the sound of other apps on the same iPhone', () => {
+  it('is not taken by opening the app, only by what plays or listens in it', () => {
+    const launch = read('ios/App/App/AppDelegate.swift')
+    expect(launch).toContain('AudioSessionMode.prepare(.light)')
+    expect(launch).not.toMatch(/AudioSessionMode\.apply|setActive\(true/)
+    // A media-services reset leaves a session alone that was never taken.
+    expect(read('ios/App/App/AudioSessionMode.swift')).toContain('static var isDeactivated = true')
+    expect(read('ios/App/App/MonitorAudioPlugin.swift')).toContain('if mode == .nursery { AudioSessionMode.apply(mode) } else { AudioSessionMode.prepare(mode) }')
+  })
+})

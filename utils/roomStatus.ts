@@ -4,6 +4,7 @@ import type { NotificationsHere } from './nativeMonitorAudio'
 import { timeAgo, type CaptureReport } from './nurseryStatus'
 import type { PictureState } from './pictureEvidence'
 import type { Microphone } from './soundEvidence'
+import type { SoundHold } from './soundHold'
 
 export interface RoomFacts {
   state: MonitorConnectionState
@@ -18,7 +19,7 @@ export interface RoomFacts {
   sound: boolean
   microphone: Microphone
   /** What this phone does with it. */
-  speaker: 'playing' | 'muted' | 'blocked'
+  speaker: 'playing' | 'muted' | 'blocked' | 'interrupted'
   /** Sound has arrived since this view opened. */
   heardBefore: boolean
 }
@@ -51,6 +52,7 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
       return { label: facts.microphone === 'live' ? 'Picture not checked' : 'Picture and microphone not checked', tone: 'waiting' }
     }
     if (facts.picture !== 'moving') return { label: 'Sound only, no picture', tone: 'waiting' }
+    if (facts.speaker === 'interrupted') return { label: 'Sound interrupted', tone: 'bad' }
     if (facts.speaker === 'blocked') return { label: 'Picture only, no sound yet', tone: 'waiting' }
     if (facts.speaker === 'muted') return { label: facts.microphone === 'live' ? 'Muted' : 'Muted, microphone not checked', tone: 'waiting' }
     return facts.microphone === 'live' ? { label: 'Live', tone: 'good' } : { label: 'Microphone not checked', tone: 'waiting' }
@@ -67,6 +69,8 @@ export interface RoomReport {
   checked: boolean
   /** A tap is needed before it can be heard. */
   blocked: boolean
+  /** `blocked`, though it did play: something took the sound away. */
+  hold?: SoundHold | null
   /** iPhone app: native audio isn't listening to it at all. */
   stopped: boolean
   gone: boolean
@@ -94,12 +98,14 @@ export interface RoomHeard {
   /** And is known to come from a working microphone. */
   checked: boolean
   blocked: boolean
+  hold?: SoundHold | null
 }
 
 /** One line that is only ever about sound really playing. The silent room comes first. */
 export const hearingSummary = (rooms: readonly RoomHeard[]): string => {
   const chosen = rooms.filter(room => room.chosen)
   if (!chosen.length) return 'Every room is muted'
+  if (chosen.some(room => room.blocked && room.hold)) return 'Sound is interrupted on this device'
   if (chosen.some(room => room.blocked)) return 'Sound is off until you tap'
   const names = (wanted: (room: RoomHeard) => boolean): string[] => chosen.filter(wanted).map(room => room.name)
   const missing = names(room => !room.playing)

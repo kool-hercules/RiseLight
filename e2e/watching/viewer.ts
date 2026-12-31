@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import type { useMonitorViewer as RealViewer, MonitorViewerOptions } from '../../composables/useMonitorViewer'
 import { readListenBoost, type ListenBoost } from '../../utils/listenBoost'
+import type { SoundHold } from '../../utils/soundHold'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 
@@ -18,6 +19,8 @@ export interface Facts {
   arriving: boolean
   /** The browser holds the sound back until a tap. */
   blocked: boolean
+  /** With `blocked`: something took the sound away after it had played. */
+  hold: SoundHold | null
   capture: string | null
   gone: boolean
 }
@@ -25,7 +28,7 @@ const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -83,6 +86,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     picture: computed(() => seen.value ? facts.value.picture : 'none'),
     soundAvailable: computed(() => state.value === 'connected' && facts.value.picture !== 'none'),
     audioBlocked: computed(() => facts.value.blocked),
+    soundHold: computed(() => facts.value.hold),
     homeStreaming: ref(false),
     nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
     accessRemovedMessage: 'This device no longer has access to the monitor',

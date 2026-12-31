@@ -29,9 +29,10 @@ enum AudioSessionMode: String {
     /// The mode the app last asked for: what a media-services reset restores.
     private(set) static var intended: AudioSessionMode = .light
 
-    /// True after a successful `deactivate()` until the next `apply`: nothing
-    /// should reactivate the session (a media-services reset, say) meanwhile.
-    private(set) static var isDeactivated = false
+    /// True until the first `apply`, and after a successful `deactivate()` until
+    /// the next: nothing should activate the session (a media-services reset,
+    /// say) meanwhile.
+    private(set) static var isDeactivated = true
 
     /// Applies the mode unless the session is already in it. Compares the live
     /// session (not a cached value), since iOS, WebKit and media-services
@@ -60,8 +61,10 @@ enum AudioSessionMode: String {
     /// for a light sound). Leaves `isDeactivated` as it is.
     static func prepare(_ mode: AudioSessionMode) {
         intended = mode
+        let session = AVAudioSession.sharedInstance()
+        guard session.category != mode.category || session.categoryOptions != mode.options else { return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(mode.category, mode: .default, options: mode.options)
+            try session.setCategory(mode.category, mode: .default, options: mode.options)
         } catch {
             print("RiseLight: failed to set audio category for \(mode): \(error)")
         }

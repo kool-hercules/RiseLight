@@ -51,7 +51,8 @@ const report = computed(() => props.rooms.map(room => ({
   chosen: !muted.has(room.id),
   playing: heard[room.id]?.playing ?? false,
   checked: heard[room.id]?.checked ?? false,
-  blocked: heard[room.id]?.blocked ?? false
+  blocked: heard[room.id]?.blocked ?? false,
+  hold: heard[room.id]?.hold
 })))
 /** Both wait for the same tap. */
 const bothBlocked = computed(() => report.value.every(room => room.chosen && room.blocked))
@@ -69,6 +70,8 @@ const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? '
 /** iPhone app: false for a build that always rings, about which the page says what it always did. */
 const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
+/** One speaker for every room: what took one room's sound took them all. */
+const hold = computed(() => Object.values(heard).find(room => room.hold)?.hold ?? null)
 const summary = computed(() => hearingSummary(report.value))
 
 const tiles = ref<InstanceType<typeof RoomTile>[]>([])
@@ -104,7 +107,7 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :sleepy="screenMaySleep" @tap="enableAudio" />
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :hold="hold" :sleepy="screenMaySleep" @tap="enableAudio" />
       <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
     </Teleport>
     <p class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -143,6 +146,7 @@ useNurseriesRefresh(() => props.credential)
       :screen-may-sleep="screenMaySleep"
       :no-ring-for="nativeAudio ? undefined : report.filter((_, place) => alarms[place] === 'waiting').map(room => room.name).join(' or ') || undefined"
       :tap-first="alarmBlocked"
+      :interrupted="Boolean(hold)"
       :unable="alarms.includes('unable')"
       :rooms="rooms.map(room => ({ id: room.id, name: nameOf(room) }))"
     />

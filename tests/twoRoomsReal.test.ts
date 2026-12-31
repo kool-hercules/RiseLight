@@ -248,13 +248,97 @@ describe('two rooms with real viewers', () => {
     video.moving = true
     await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
+    // The browser won't, before a tap.
+    const play = element.play
+    element.play = vi.fn(async () => { throw new Error('no') })
     video.paused = true
     await pass(1_500)
     expect(status(page, 'Maya')).toBe('Picture frozen')
+    element.play = play
     await tile(page, 'Maya').get('.room-picture__retry').trigger('click')
     expect(element.play).toHaveBeenCalled()
     await pass(3_500)
     expect(status(page, 'Maya')).toBe('Live')
+  })
+
+  describe('one iPad is off, and another app takes the sound of the room that plays', () => {
+    /** One tap, and from then on the page may play. */
+    const listening = async () => {
+      const page = await openTwo()
+      const { video, element, audio } = await arrive(page, 'Maya')
+      const context = BlockedContext.last
+      context.resume = async () => context.allow()
+      await page.get('[data-testid=tap-to-listen]').trigger('click')
+      await pass(3_000)
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+      /** The system pauses the picture with it. */
+      const take = () => {
+        context.state = 'interrupted'
+        video.paused = true
+        context.onstatechange?.()
+      }
+      return { page, context, element, audio, take }
+    }
+
+    it('gets both back without a tap', async () => {
+      const { page, take } = await listening()
+      take()
+      await pass(100)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Another app or a call is using this device’s sound')
+      expect(page.get('[data-testid=tap-to-listen]').text()).not.toMatch(/tap/i)
+      expect(tile(page, 'Maya').get('.room-strip__label').text()).toBe('Interrupted')
+      expect(page.get('.two-rooms__summary').text()).toBe('Sound is interrupted on this device')
+      await pass(6_000)
+      expect(status(page, 'Maya')).toBe('Live')
+      expect(page.find('[data-testid=tap-to-listen]').exists()).toBe(false)
+    })
+
+    it('never looks well while the sound keeps being taken, until it has stayed', async () => {
+      const { page, take } = await listening()
+      for (let i = 0; i < 6; i++) {
+        take()
+        await pass(1_000)
+        // From the second time on also while it plays for a moment.
+        for (let at = 0; at < 3_000 && i; at += 500) {
+          expect(page.get('[data-testid=tap-to-listen]').text()).toContain('The sound keeps stopping')
+          expect(status(page, 'Maya')).not.toBe('Live')
+          await pass(500)
+        }
+        if (!i) await pass(3_000)
+      }
+      await pass(9_000)
+      expect(status(page, 'Maya')).not.toBe('Live')
+      await pass(9_000)
+      expect(status(page, 'Maya')).toBe('Live')
+    })
+
+    it('asks for a tap only once it can’t get it back, and goes on trying', async () => {
+      const { page, context, take } = await listening()
+      let asked = 0
+      context.resume = async () => { asked++ }
+      take()
+      await pass(3_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).not.toMatch(/tap/i)
+      await pass(4_000)
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Tap to try again')
+      const before = asked
+      await pass(60_000)
+      expect(asked).toBeGreaterThan(before)
+      expect(asked - before).toBeLessThan(10)
+    })
+
+    it('says that a room’s sound no longer arrives at 30 s all the same', async () => {
+      const { page, context, audio, take } = await listening()
+      context.resume = async () => undefined
+      take()
+      audio.getReceiverStats = async () => ({ bytesReceived: audio.bytes })
+      await pass(27_000)
+      expect(alertOf(page, 'Maya')?.text()).not.toContain('since')
+      await pass(6_000)
+      expect(alertOf(page, 'Maya')!.text()).toContain('No sound from Maya since')
+      expect(page.get('[data-testid=tap-to-listen]').text()).toContain('Another app or a call')
+    })
   })
 
   it('says in its own tile why an iPad sends nothing, until it does', async () => {

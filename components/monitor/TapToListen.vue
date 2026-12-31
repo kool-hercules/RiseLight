@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import type { SoundHold } from '../../utils/soundHold'
+
 // Next to the picture, never over it: the browser plays nothing until somebody
 // taps, and a moving picture looks as if all were well. The same tap lets the
 // alarm sound.
-defineProps<{
+const props = defineProps<{
   /** The parent wants to hear the room, and doesn't. */
   sound: boolean
   /** The alarm couldn't ring now. */
@@ -11,15 +14,32 @@ defineProps<{
   rings?: boolean
   /** One tap turns on two rooms. */
   both?: boolean
+  /** It did play, and something took it away. The page asks for it back by itself. */
+  hold?: SoundHold | null
   /** The screen may turn off too. The same tap asks the browser to keep it on. */
   sleepy?: boolean
 }>()
 defineEmits<{ tap: [] }>()
+const lost = computed(() => {
+  const { hold, sound, alarm, rings } = props
+  if (!hold) return null
+  const cannot = [sound && (hold.again ? 'You may miss sounds' : 'You hear nothing now'), (alarm || rings) && 'the alarm can’t ring'].filter(Boolean).join(', and ')
+  return {
+    title: hold.again ? 'The sound keeps stopping' : hold.taken ? 'Another app or a call is using this device’s sound' : 'The sound stopped on this device',
+    detail: `${cannot.charAt(0).toUpperCase()}${cannot.slice(1)}. ${hold.tap ? 'Tap to try again.' : 'Getting it back…'}${
+      hold.tap || hold.again ? ' If the RiseLight app or another page is open here too, close it.' : ''}`
+  }
+})
 </script>
 
 <template>
   <button class="tap-to-listen" data-testid="tap-to-listen" @click="$emit('tap')">
-    <span role="alert">
+    <span v-if="lost" role="alert" data-testid="sound-taken">
+      <span class="tap-to-listen__title">{{ lost.title }}</span>
+      <span class="tap-to-listen__detail">{{ lost.detail }}</span>
+      <span v-if="sleepy" class="tap-to-listen__detail tap-to-listen__sleepy">This screen may turn off.</span>
+    </span>
+    <span v-else role="alert">
       <span class="tap-to-listen__title">{{ sound ? both ? 'Tap to listen to both rooms' : 'Tap to listen' : rings ? 'Tap to sound the alarm' : 'The alarm can’t ring yet. Tap to turn it on' }}</span>
       <span v-if="sound" class="tap-to-listen__detail">You hear nothing until you tap{{ rings ? '. The alarm will then sound' : alarm ? ', and the alarm can’t ring' : '' }}.</span>
       <span v-if="sleepy" class="tap-to-listen__detail tap-to-listen__sleepy">This screen may turn off.</span>

@@ -266,17 +266,15 @@ describe("a room's alarm on the page", () => {
     expect(alarm.blocked.value).toBe(true)
   })
 
-  it('is blocked when the phone calls it running but its clock stands still, until a tap restarts it', async () => {
+  it('is blocked when the phone calls it running but its clock stands still, and restarts it by itself', async () => {
     const { alarm } = room()
     await vi.advanceTimersByTimeAsync(3_000)
     expect(alarm.blocked.value).toBe(false)
-    context().frozenAt = context().currentTime
-    await vi.advanceTimersByTimeAsync(3_000)
-    expect(alarm.blocked.value).toBe(true)
     // Resuming what says it is running does nothing.
     const suspend = vi.spyOn(context(), 'suspend')
-    alarm.unlock()
-    await vi.advanceTimersByTimeAsync(2_000)
+    context().frozenAt = context().currentTime
+    await vi.waitUntil(async () => { await vi.advanceTimersByTimeAsync(100); return alarm.blocked.value })
+    await vi.advanceTimersByTimeAsync(3_000)
     expect(suspend).toHaveBeenCalledTimes(1)
     expect(alarm.blocked.value).toBe(false)
   })

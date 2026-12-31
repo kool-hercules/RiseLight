@@ -206,7 +206,10 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         onMain { [self] in
             sharedController().setCapturing(mode == .nursery)
             // The parent's playback session wins while it is listening.
-            if controller?.isActive != true { AudioSessionMode.apply(mode) }
+            if controller?.isActive != true {
+                // Only a microphone needs the session now. A light sound takes it when it plays.
+                if mode == .nursery { AudioSessionMode.apply(mode) } else { AudioSessionMode.prepare(mode) }
+            }
             call.resolve()
         }
     }
