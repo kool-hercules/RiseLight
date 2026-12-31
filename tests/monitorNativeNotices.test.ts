@@ -108,6 +108,24 @@ describe('monitor page native audio notices', () => {
     wrapper.unmount()
   })
 
+  it('says that the room is loud on its status line, and nowhere else', () => {
+    const said = (overrides: Partial<NativeMonitorAudioStatus>) => {
+      viewer.status = status(overrides)
+      const wrapper = mountPage()
+      const label = wrapper.get('.room-strip__status').text()
+      const elsewhere = wrapper.text().replace(label, '')
+      expect(notice(wrapper).exists()).toBe(Boolean(overrides.alerting))
+      expect(elsewhere).not.toMatch(/loud/i)
+      wrapper.unmount()
+      return label
+    }
+    expect(said({ loud: true, loudAlerts: true })).toBe('Loud now')
+    expect(said({ loudAlerts: true })).toBe('Live')
+    // Still another room's, and a room that is lost.
+    expect(said({ loud: true, nurseryId: 'other' })).not.toContain('Loud')
+    expect(said({ loud: true, alerting: true })).not.toContain('Loud')
+  })
+
   it('says why audio is paused instead of calling it reconnecting', () => {
     viewer.status = status({ state: 'paused', nurseryPresent: false })
     const wrapper = mountPage()

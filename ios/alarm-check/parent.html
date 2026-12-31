@@ -43,6 +43,7 @@ loop(async () => {
     if (method === 'start' && !options.alongside) for (const id of Object.keys(rooms)) delete rooms[id]
     const status = await call(method, options)
     if (status?.alongside) heard(status)
+    if (method === 'detectorTestResult') await post('/status', status)
   }
 }, 200)
 </script>

@@ -63,6 +63,9 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
   return facts.heardBefore ? { label: 'No sound arriving', tone: 'bad' } : { label: seen ? 'Waiting for sound' : 'Waiting for the iPad', tone: 'waiting' }
 }
 
+/** The iPhone app hears that the room is loud. It says so next to whatever else is to be said, in place of a plain Live. */
+export const loudLabel = (label: string, loud: boolean): string => !loud ? label : label === 'Live' ? 'Loud now' : `Loud now · ${label}`
+
 /** What a room on screen tells the page around it. */
 export interface RoomReport {
   playing: boolean
@@ -74,6 +77,8 @@ export interface RoomReport {
   /** iPhone app: native audio isn't listening to it at all. */
   stopped: boolean
   gone: boolean
+  /** iPhone app: it is loud now. */
+  loud?: boolean
   /** iPhone app: what losing its sound would do with the phone locked. */
   locked?: LockedPhone
   /** iPhone app: its warnings can't reach a locked phone. */
