@@ -20,7 +20,9 @@ const noPhone = ref(false)
 const busy = ref(false)
 const problem = ref<string | null>(null)
 
-const ANSWER_MS = 15_000
+/** Two answers, 5 seconds apart, over a very slow connection. The check itself runs on: another tap waits for the same one. */
+const CHECK_MS = 45_000
+const LEAVE_MS = 15_000
 let disposed = false
 let timer: ReturnType<typeof setTimeout> | null = null
 onBeforeUnmount(() => {
@@ -28,8 +30,8 @@ onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
 })
 /** Null: no answer in time. */
-const inTime = async <T>(work: Promise<T>): Promise<T | null> => {
-  const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ANSWER_MS) })
+const inTime = async <T>(work: Promise<T>, ms: number): Promise<T | null> => {
+  const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms) })
   try {
     return await Promise.race([work, late])
   } finally {
@@ -41,11 +43,11 @@ const go = async (next: string): Promise<void> => {
   if (busy.value) return
   busy.value = true
   problem.value = null
-  const access = props.credential ? await inTime(checkAccess(props.credential as DeviceCredential)) : 'refused'
+  const access = props.credential ? await inTime(checkAccess(props.credential as DeviceCredential), CHECK_MS) : 'refused'
   if (disposed) return
   if (access === 'allowed') emit('allowed')
   else if (access !== 'refused') problem.value = 'Couldn’t check this phone’s link, so nothing has changed. Check your connection and try again.'
-  else if (await inTime(Promise.resolve(props.leave(next)).then(() => true)) === null) {
+  else if (await inTime(Promise.resolve(props.leave(next)).then(() => true), LEAVE_MS) === null) {
     problem.value = inApp ? 'RiseLight isn’t answering. Close the app fully, then open it again.' : 'RiseLight isn’t answering. Reload this page.'
   }
   busy.value = false
@@ -58,7 +60,7 @@ const go = async (next: string): Promise<void> => {
       <p class="text-xl font-semibold">This phone was signed out</p>
       <p class="mt-1 text-sm">Its access to your family ended, so it can’t watch or add an iPad.</p>
     </div>
-    <p v-if="busy" class="signed-out__busy" role="status">Checking this phone’s link…</p>
+    <p v-if="busy" class="signed-out__busy" role="status">Checking this phone’s link… This can take a minute on a slow connection.</p>
     <template v-else-if="!noPhone">
       <p class="text-sm">On a phone that still shows your rooms, tap <b>•••</b>, <b>People and invitations</b>, <b>Add another phone of mine</b>.</p>
       <p v-if="inApp" class="text-sm">This app has its own link. One made in a browser on this phone doesn’t count here.</p>

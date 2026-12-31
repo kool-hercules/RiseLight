@@ -94,6 +94,18 @@ test('an invitation opened on a phone whose access has ended links it again', as
   await expect(page.getByTestId('signed-out')).toHaveCount(0)
 })
 
+test('an invitation opened while the server does not answer says so, and can be tried again', async ({ page }) => {
+  await stub(page, { names: false })
+  await page.goto(`/join/#i=${'t'.repeat(43)}&t=device`)
+  await expect(page.getByRole('heading', { name: 'Couldn’t check this phone’s access' })).toBeVisible()
+  await expect(page.getByText('already in a family')).toHaveCount(0)
+  await page.route('**/nurseries', route => route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Checking this phone’s access…' })).toBeVisible()
+  await expect(page.getByText('This phone’s old link has ended. The new one replaces it.')).toBeVisible({ timeout: 15_000 })
+  expect(await stored(page)).toBe('phone')
+})
+
 const CLAIM_LINK = `/monitor/?claim=${'c'.repeat(43)}`
 test('a signed-out phone that opens an iPad’s code hears that first, and is never sent to scan', async ({ page }) => {
   await stub(page)

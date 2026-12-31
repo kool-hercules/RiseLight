@@ -54,11 +54,24 @@ it('keeps the link while there is no answer, says so, and can be tapped again', 
   for (const answer of [() => Promise.reject(new MonitorApiError(503, 'down')), () => new Promise(() => undefined)]) {
     api.getNurseries.mockImplementation(answer)
     await tap(wrapper, 'Link this phone again')
-    await vi.advanceTimersByTimeAsync(16_000)
+    await vi.advanceTimersByTimeAsync(46_000)
     expect(wrapper.text()).toContain('nothing has changed')
     expect(wrapper.text()).toContain('Link this phone again')
   }
   expect(leave).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it.each([[12_000, 1], [22_000, 2]])('gets through when each answer takes %i ms, and gives up nothing before the second', async (slow, taps) => {
+  api.getNurseries.mockReset().mockImplementation(() => new Promise((_, reject) => { setTimeout(() => reject(new MonitorApiError(401, 'no')), slow) }))
+  const wrapper = show()
+  for (let tapped = 0; tapped < taps; tapped++) {
+    await tap(wrapper, 'Link this phone again')
+    expect(leave).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(45_500)
+  }
+  expect(leave).toHaveBeenCalledWith('/link/')
+  expect(api.getNurseries).toHaveBeenCalledTimes(2)
   wrapper.unmount()
 })
 

@@ -25,6 +25,7 @@ const accepted = {
   requestId: 'r1', fingerprint: '482109', status: 'pending', kind: 'member', inviterName: 'Evan',
   expiresAt: new Date(Date.now() + 86_400_000).toISOString()
 }
+const LET_IN = { familyName: '', homeNurseryId: 'm', canManage: true, nurseries: [] }
 const credential = { deviceId: 'd', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Grandma' }
 
 // The credential and pending request live in module state, so each test starts
@@ -44,7 +45,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   api.askToJoin.mockResolvedValue(accepted)
   api.getPairingStatus.mockResolvedValue({ status: 'pending' })
-  api.getNurseries.mockResolvedValue({ familyName: '', homeNurseryId: 'm', canManage: true, nurseries: [] })
+  api.getNurseries.mockReset().mockResolvedValue(LET_IN)
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -199,17 +200,62 @@ describe('joining a family', () => {
     })
 
     it('keeps the link while the server does not say that it ended, or takes it back', async () => {
-      for (const answer of [
-        (E: new (status: number, message: string) => Error) => api.getNurseries.mockRejectedValue(new E(503, 'down')),
-        (E: new (status: number, message: string) => Error) => api.getNurseries.mockRejectedValueOnce(new E(401, 'no'))
-      ]) {
+      for (const [answer, step] of [
+        [(E: new (status: number, message: string) => Error) => api.getNurseries.mockRejectedValue(new E(503, 'down')), 'unchecked'],
+        [(E: new (status: number, message: string) => Error) => api.getNurseries.mockReset().mockResolvedValue(LET_IN).mockRejectedValueOnce(new E(401, 'no')), 'member']
+      ] as const) {
         const { join, wrapper } = await open(answer)
-        expect(join.step.value).toBe('member')
+        expect(join.step.value).toBe(step)
         await join.ask('Phone')
         expect(api.askToJoin).not.toHaveBeenCalled()
         expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
         wrapper.unmount()
       }
+    })
+
+    it('asks the server again when they ask to join, and keeps a link that was let in meanwhile', async () => {
+      const { join, wrapper } = await open(E => api.getNurseries.mockRejectedValue(new E(401, 'no')))
+      expect(join.step.value).toBe('ready')
+      api.getNurseries.mockReset().mockResolvedValue(LET_IN)
+      await join.ask('Phone')
+      expect(join.step.value).toBe('member')
+      expect(api.askToJoin).not.toHaveBeenCalled()
+      expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
+      wrapper.unmount()
+    })
+
+    it('changes nothing if there is no answer when they ask to join, and can be asked again', async () => {
+      const { join, wrapper, MonitorApiError } = await open(E => api.getNurseries.mockRejectedValue(new E(401, 'no')))
+      api.getNurseries.mockRejectedValue(new MonitorApiError(503, 'down'))
+      await join.ask('Phone')
+      expect(join.error.value).toContain('nothing has changed')
+      expect(api.askToJoin).not.toHaveBeenCalled()
+      expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
+      api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'no'))
+      await join.ask('Phone')
+      expect(join.step.value).toBe('waiting')
+      wrapper.unmount()
+    })
+
+    it('says after a while that it could not check, and a late answer still counts', async () => {
+      store.set('riselight-monitor-credential-v1', { ...credential, role: 'owner' })
+      const { join, wrapper } = await launch()
+      let answer!: (list: typeof LET_IN) => void
+      api.getNurseries.mockReturnValue(new Promise(resolve => { answer = resolve }))
+      const started = join.start({ token })
+      await flushPromises()
+      expect(join.step.value).toBe('checking')
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(join.step.value).toBe('unchecked')
+      // The same check goes on.
+      const again = join.tryAgain()
+      await flushPromises()
+      expect(join.step.value).toBe('checking')
+      expect(api.getNurseries).toHaveBeenCalledTimes(1)
+      answer(LET_IN)
+      await Promise.all([started, again])
+      expect(join.step.value).toBe('member')
+      wrapper.unmount()
     })
   })
 

@@ -14,7 +14,8 @@ import { usePendingJoin } from './usePendingJoin'
 // approval that may take hours, and store the credential it brings.
 
 export type JoinProblem = InviteProblem | 'declined' | 'unanswered'
-export type JoinStep = 'loading' | 'member' | 'nursery' | 'enter' | 'ready' | 'waiting' | 'joined' | 'problem'
+/** 'checking': whether this device's own link still counts. 'unchecked': no answer so far. */
+export type JoinStep = 'loading' | 'checking' | 'unchecked' | 'member' | 'nursery' | 'enter' | 'ready' | 'waiting' | 'joined' | 'problem'
 
 /** Quick while they are likely watching for it, then easier on the server. */
 export const joinPollDelay = (waitedMs: number): number => {
@@ -22,6 +23,9 @@ export const joinPollDelay = (waitedMs: number): number => {
   if (waitedMs < 10 * 60_000) return 15_000
   return 60_000
 }
+
+/** Longer than this without an answer, and the screen says so. A late one still counts. */
+export const SLOW_CHECK_MS = 15_000
 
 export const useJoinFamily = () => {
   const credentials = useMonitorCredential()
@@ -38,7 +42,9 @@ export const useJoinFamily = () => {
   // same request back instead of "already used".
   let secret = randomSecret()
   /** The server has refused this link for good. Asking to join replaces it. */
-  let ended: string | null = null
+  const ended = ref<string | null>(null)
+  let looks = 0
+  let slow: ReturnType<typeof setTimeout> | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let waitingSince = 0
   let checking = false
@@ -123,12 +129,30 @@ export const useJoinFamily = () => {
     step.value = next ? 'ready' : 'enter'
   }
 
+  const isEnded = (): boolean => ended.value !== null && credentials.credential.value?.deviceId === ended.value
+
   /** True, and says so, if this device has a family already. */
   const inFamily = (): boolean => {
     const role = credentials.credential.value?.role
-    if (role && ended && credentials.credential.value?.deviceId === ended) return false
+    if (role && isEnded()) return false
     if (role) step.value = role === 'monitor' ? 'nursery' : 'member'
     return role !== undefined
+  }
+
+  /** Asks whether this device's link still counts. False if there is no answer, or it is no longer wanted. */
+  const hasAnswer = async (opened: JoinInvite, linked: DeviceCredential): Promise<boolean> => {
+    const mine = ++looks
+    invite.value = opened
+    ended.value = null
+    step.value = 'checking'
+    if (slow) clearTimeout(slow)
+    slow = setTimeout(() => { step.value = 'unchecked' }, SLOW_CHECK_MS)
+    const access = await nurseries.checkAccess(linked)
+    if (disposed || mine !== looks) return false
+    clearTimeout(slow)
+    if (access === 'refused') ended.value = linked.deviceId
+    else if (access !== 'allowed') step.value = 'unchecked'
+    return access === 'refused' || access === 'allowed'
   }
 
   /** Works out where this device stands, given an invitation it may have been opened with. */
@@ -137,9 +161,13 @@ export const useJoinFamily = () => {
     // Unreadable: asking looks again, and says so.
     await credentials.recheck().catch(() => undefined)
     const linked = credentials.credential.value as DeviceCredential | null
+    if (disposed) return
     // With no invitation in hand there is nothing to replace it with.
-    if (opened && linked && linked.role !== 'monitor' && !disposed && await nurseries.checkAccess(linked) === 'refused') ended = linked.deviceId
-    if (disposed || inFamily()) return
+    if (opened && linked && linked.role !== 'monitor' && !await hasAnswer(opened, linked)) return
+    if (inFamily()) {
+      invite.value = null
+      return
+    }
     const waiting = await pending.load()
     if (disposed) return
     if (waiting) {
@@ -155,7 +183,7 @@ export const useJoinFamily = () => {
 
   /** Another tab may have replaced it since: that link stays, and is the one in memory then. */
   const dropEnded = async (): Promise<void> => {
-    if (!ended || credentials.credential.value?.deviceId !== ended) return
+    if (!isEnded()) return
     let moved = false
     await credentials.clear().catch((cause: unknown) => {
       if (!(cause instanceof AlreadyInFamilyError)) throw new UnreadableSetupError()
@@ -168,10 +196,20 @@ export const useJoinFamily = () => {
 
   const ask = async (name: string): Promise<void> => {
     const using = invite.value
-    if (!using || asking.value) return
+    if (!using || asking.value || step.value !== 'ready') return
     asking.value = true
     error.value = null
     try {
+      if (isEnded()) {
+        // The screen may have been open for hours, and the family may have let this phone in again.
+        const access = await nurseries.checkAccess(credentials.credential.value as DeviceCredential)
+        if (disposed || invite.value !== using) return
+        if (access === 'allowed') ended.value = null
+        else if (access !== 'refused') {
+          error.value = 'Couldn’t check this phone’s access, so nothing has changed. Check your connection and try again.'
+          return
+        }
+      }
       // Before the invitation is spent.
       await dropEnded()
       await credentials.recheck()
@@ -217,6 +255,7 @@ export const useJoinFamily = () => {
 
   onBeforeUnmount(() => {
     disposed = true
+    if (slow) clearTimeout(slow)
     stopPolling()
     document.removeEventListener('visibilitychange', onVisible)
   })
@@ -230,8 +269,11 @@ export const useJoinFamily = () => {
     request: pending.pendingJoin,
     hasAnotherInvite: computed(() => step.value === 'waiting' && invite.value !== null),
     forOwnPhone: computed(() => invite.value?.forOwnPhone === true),
+    /** Asking gives up this device's own link, which has ended. */
+    replacesEnded: computed(isEnded),
     byCode: computed(() => invite.value?.code !== undefined),
     start,
+    tryAgain: () => start(invite.value),
     showInvite,
     ask,
     giveUp,

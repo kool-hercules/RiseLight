@@ -1,3 +1,4 @@
+import { devices } from '@playwright/test'
 import { expect, test, type Page } from './fixtures'
 
 // The invited person's side, and inviting from a parent's phone, with the
@@ -115,8 +116,28 @@ test('a typed code works, and a wrong one is caught before asking', async ({ pag
   expect(api.redeemed[0]).toMatchObject({ code: '7K2M9QXDPA' })
 })
 
+for (const icon of [false, true]) {
+  test(`an iPhone hears that ${icon ? 'its Home Screen icon' : 'this browser'} is linked by itself`, async ({ browser }) => {
+    const context = await browser.newContext({ ...devices['iPhone 13'], defaultBrowserType: undefined, serviceWorkers: 'block' } as never)
+    const page = await context.newPage()
+    if (icon) await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
+    const api = await stubJoin(page)
+    api.answer = { status: 'approved', credential: JOINED }
+    await page.goto(LINK)
+    // They opened a link, so there is no code to speak of.
+    await expect(page.getByText(`This links only this ${icon ? 'Home Screen icon' : 'browser'}.`)).toContainText('copy its link and paste it there')
+    await page.getByLabel('Your name').fill('Sam')
+    await page.getByRole('button', { name: 'Ask to join' }).click()
+    await expect(page.getByRole('heading', { name: 'You’re in' })).toBeVisible({ timeout: 15_000 })
+    // A sitter isn't offered that.
+    await expect(page.getByText('If that isn’t offered, ask the family for another invitation.')).toBeVisible()
+    await context.close()
+  })
+}
+
 test('a phone already in a family does not spend the invitation', async ({ page }) => {
   const api = await stubJoin(page)
+  await page.route('**/nurseries', route => route.fulfill({ json: { familyName: '', homeNurseryId: 'm', canManage: false, nurseries: [] } }))
   await page.addInitScript(credential => localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify(credential)), JOINED)
   await page.goto(LINK)
   await expect(page.getByRole('heading', { name: 'You’re already in a family' })).toBeVisible()

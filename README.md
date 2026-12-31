@@ -383,11 +383,13 @@ view in whichever room they are in and leaves the others alone, and it also ends
 a view of a nursery that is not on that person's list.
 
 **Add another phone of mine** does the same for your own second device, with a
-15-minute invitation. An app and each browser on the same phone are linked apart.
+15-minute invitation. The app, each browser and a Home Screen icon on the same
+phone are linked apart.
 
 A phone whose access has ended says "This phone was signed out". **Link this phone
 again** first asks the server: a link that is good after all is kept and the rooms
-open, and without an answer nothing is given up.
+open, and without an answer nothing is given up. An invitation opened on such a
+phone replaces the ended link, and the server is asked again just before that.
 
 Monitor credentials are stored in the iOS Keychain. The web fallback uses
 local storage for development and foreground-only viewing, so production family
