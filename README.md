@@ -289,6 +289,15 @@ A family can have several nurseries, each with its own device:
   stayed for 15 seconds (`utils/soundHold.ts`), and the room can be muted while it plays. Sound that
   stopped because the page was left doesn't count. The loss and the ring count on meanwhile. The iPhone app and
   the page may both play: neither is meant to silence the other. The app takes the phone's sound only while it plays or listens.
+- **Hold to talk** (`composables/useTalk.ts`, off by default) is a button under each room's picture.
+  It is there only once that room's iPad has said that it can play a voice, and says **Talking**
+  only while the iPad says that the voice really comes out of it, otherwise **They can’t hear you**.
+  The microphone is asked for on the first press and is on only while the button is held: letting go,
+  leaving the page, a lost connection, a call or a minute ends it. That room is silent on this phone
+  meanwhile, others play on. Only one parent can talk to a room at a time. The iPad has no echo
+  cancellation, which would take away quiet sounds, so all phones get a faint hiss from that room until the
+  parent lets go (`utils/talk/talkSpeaker.ts`). Talking has a connection of its own, on the home Wi-Fi or through LiveKit, like the
+  picture: if it fails, watching goes on. Through LiveKit it is kept for half a minute after the last word, which counts as connection time there.
 - **When a browser gives only silence** for a room whose iPad says that it hears something, on the home
   Wi-Fi, the page says that the sound stopped, never **Live**, and tries by itself: a new Web Audio
   graph, then the audio element (without the Volume boost), then LiveKit, where it stays until the page is
