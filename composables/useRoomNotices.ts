@@ -3,7 +3,7 @@ import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { Notice } from '../utils/roomNotice/noticeLimits'
 import type { NoticeChoice, NoticesHere } from '../utils/roomNotice/noticeSign'
 import { createRoomNotice, type NoticeState, type RoomNotice } from '../utils/roomNotice/roomNotice'
-import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { canRead, getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 /** How often it looks whether something it needs can be opened, while it needs it. */
 const LOOK_EVERY_MS = 5_000
@@ -14,7 +14,11 @@ const WORKED_MS = 60_000
 
 /** Turned off by hand on this device. Outlives a reload, and whatever phones choose. */
 export const OFF_HERE_STORAGE_KEY = 'riselight-room-notices-off-v1'
-const readOffHere = (): boolean => safeGetItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY) !== null
+/** Null while storage gives no answer. */
+const readOffHere = (): boolean | null => {
+  const storage = getBrowserStorage()
+  return canRead(storage, OFF_HERE_STORAGE_KEY) ? safeGetItem(storage, OFF_HERE_STORAGE_KEY) !== null : null
+}
 
 /**
  * Listens to and looks at this nursery's room for phones that want to be told, on
@@ -30,12 +34,12 @@ export const useRoomNotices = (options: {
   watched: () => boolean
   tell: (notice: Notice) => void
 }) => {
-  /** What phones want, and whether somebody here turned it off for all of them. */
+  /** What phones want, and whether somebody here turned it off for all of them. Not known yet keeps it off too. */
   const wanted = ref<NoticeChoice>('off')
   const offHere = ref(readOffHere())
   /** That could not be stored, so a reload ends it. */
   const offForgotten = ref(false)
-  const choice = computed<NoticeChoice>(() => offHere.value ? 'off' : wanted.value)
+  const choice = computed<NoticeChoice>(() => offHere.value === false ? wanted.value : 'off')
   const given = reactive<NoticeState>({ hears: null, sees: null })
   const on = reactive({ audio: false, video: false })
   /** It wouldn't open, stopped by itself or gave nothing, and hasn't really been heard or seen since: opening alone proves nothing. */
@@ -123,8 +127,11 @@ export const useRoomNotices = (options: {
 
   const choose = (next: NoticeChoice): void => {
     wanted.value = next
+    offHere.value ??= readOffHere()
     apply()
   }
+  /** Storage couldn't be read before. */
+  const lookAgain = (): void => choose(wanted.value)
 
   /** Somebody here has just shown that they open: no more waiting. */
   const again = (): void => {
@@ -143,8 +150,8 @@ export const useRoomNotices = (options: {
   }
   // Another tab of this device: the nursery may be running in either.
   const elsewhere = ({ key }: StorageEvent): void => {
-    if (key !== OFF_HERE_STORAGE_KEY || offHere.value === readOffHere()) return
-    offHere.value = !offHere.value
+    if (key !== OFF_HERE_STORAGE_KEY) return
+    offHere.value = readOffHere() ?? offHere.value
     apply()
   }
   window.addEventListener('storage', elsewhere)
@@ -158,7 +165,7 @@ export const useRoomNotices = (options: {
     const asks = (kind: CaptureKind): boolean => held[kind] && !on[kind] && (!waits || trouble[kind])
     return {
       choice: choice.value,
-      offHere: offHere.value && wanted.value !== 'off',
+      offHere: offHere.value === true && wanted.value !== 'off',
       hears: (on.audio ? given.hears : null) ?? unknown('audio'),
       sees: (on.video ? given.sees : null) ?? unknown('video'),
       microphone: on.audio,
@@ -171,9 +178,10 @@ export const useRoomNotices = (options: {
   return {
     choice,
     /** For the button here: 'on' or 'off', or null while there is nothing to turn off. */
-    switchHere: computed(() => offHere.value ? 'off' as const : wanted.value === 'off' ? null : 'on' as const),
+    switchHere: computed(() => offHere.value ? 'off' as const : choice.value === 'off' ? null : 'on' as const),
     offForgotten: readonly(offForgotten),
     turnHere,
+    lookAgain,
     here,
     choose,
     /** Something that mayRun() goes by has changed. */

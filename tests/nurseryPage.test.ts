@@ -16,9 +16,10 @@ const no = ref(false)
 const failed = ref(false)
 const noticeSwitch = ref<'on' | 'off' | null>(null)
 const turnNotices = vi.fn()
+const lookAgainForNoticeSwitch = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
   state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct: no, directSound: no, capture: ref('ready'),
-  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, lookAgainForNoticeSwitch, ownSoundChanged: () => undefined
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
@@ -32,6 +33,7 @@ import ParentControls from '../components/ParentControls.vue'
 import Page from '../pages/index.vue'
 
 let page: VueWrapper
+const open = (it = Page): VueWrapper => mount(it, { global: { components: { NightLight, ParentControls }, stubs: { SettingsPanel: true, HelpPopover: true } } })
 const plate = async (): Promise<string> => {
   await flushPromises()
   return page.get('[data-testid="nameplate"]').text()
@@ -39,10 +41,12 @@ const plate = async (): Promise<string> => {
 
 beforeEach(() => {
   localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false } }))
-  page = mount(Page, { global: { components: { NightLight, ParentControls }, stubs: { SettingsPanel: true, HelpPopover: true } } })
+  page = open()
 })
 afterEach(() => {
   page.unmount()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
   localStorage.clear()
 })
 
@@ -80,4 +84,17 @@ it('the controls turn alerts off and on here, and say nothing of them while no p
   expect(await plate()).toMatch(/Camera and microphone are off\..*Alerts are turned off here\./s)
   await alerts().get('button').trigger('click')
   expect(turnNotices.mock.calls).toEqual([[false], [true]])
+})
+
+it('reads again whether alerts were turned off here once storage answers', async () => {
+  page.unmount()
+  vi.useFakeTimers()
+  vi.stubGlobal('localStorage', { getItem: () => { throw new Error('locked') }, setItem: () => undefined, removeItem: () => undefined })
+  vi.resetModules()
+  page = open((await import('../pages/index.vue')).default)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(lookAgainForNoticeSwitch).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(lookAgainForNoticeSwitch).toHaveBeenCalledTimes(1)
 })

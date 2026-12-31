@@ -761,6 +761,91 @@ describe('an iPad that phones want to be told by', () => {
       expect(running()).toEqual([])
     })
 
+    it('opens nothing while storage can’t say whether it was turned off, and goes by it once it can', async () => {
+      for (const off of [true, false]) {
+        chosen('sound and movement')
+        const storage = { getItem: (): string | null => { throw new Error('locked') }, setItem: () => undefined, removeItem: () => undefined }
+        vi.stubGlobal('localStorage', storage)
+        const { publisher, settings } = await nursery()
+        await pass(10_000)
+        expect(running()).toEqual([])
+        expect(publisher.noticeSwitch.value).toBeNull()
+        expect(sign(publisher)).toBeNull()
+        storage.getItem = ((key: string) => off && key === OFF_HERE_STORAGE_KEY ? '1' : null) as never
+        publisher.lookAgainForNoticeSwitch()
+        await pass(10_000)
+        expect(publisher.noticeSwitch.value).toBe(off ? 'off' : 'on')
+        if (off) expect(running()).toEqual([])
+        else await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+        settings.value.monitorEnabled = false
+        await pass(1_000)
+      }
+    })
+
+    const broken = async () => { throw new Error('in use') }
+    it.each<[string, () => void]>([
+      ['failed', () => { microphone.mockImplementation(broken as never) }],
+      ['was refused', () => { microphone.mockImplementation(refuse as never) }]
+    ])('has no trouble left from a microphone that %s for alerts alone, and leaves LiveKit', async (_what, breaks) => {
+      for (const byPhone of [false, true]) {
+        chosen('sound')
+        breaks()
+        const { publisher, settings, light } = await nursery()
+        await vi.waitFor(() => expect(publisher.failed.value || publisher.capture.value === 'blocked').toBe(true))
+        if (byPhone) { chosen(); void publisher.connect() } else publisher.turnNotices(false)
+        await pass(1_000)
+        expect(publisher.failed.value).toBe(false)
+        expect(publisher.capture.value).toBe('ready')
+        await pass(UNSEEN_MS + 2 * TICK_MS)
+        expect(publisher.state.value).toBe('asleep')
+        expect(light()).toBe('Ready')
+        settings.value.monitorEnabled = false
+        await pass(1_000)
+        localStorage.clear()
+      }
+    })
+
+    it('has no trouble left from a microphone that another app took from alerts alone', async () => {
+      const { publisher } = await on()
+      const [source] = [...Device.on].filter(device => device.kind === 'audio')
+      microphone.mockImplementation(broken as never)
+      source.muted = true
+      source.dispatchEvent(new Event('mute'))
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true), 20_000)
+      publisher.turnNotices(false)
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(false)
+    })
+
+    it('has no trouble left from a microphone that fails only after that', async () => {
+      chosen('sound')
+      let fail = (): void => undefined
+      microphone.mockImplementation((() => new Promise((_, reject) => { fail = () => reject(new Error('in use')) })) as never)
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(microphone).toHaveBeenCalled())
+      publisher.turnNotices(false)
+      fail()
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(false)
+    })
+
+    it('keeps the trouble a phone that watched had too', async () => {
+      chosen('sound')
+      microphone.mockImplementation(broken as never)
+      const { publisher, light } = await nursery()
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      await pass(5_000)
+      room().remoteParticipants.clear()
+      room().emit('leave', {}, 1)
+      await pass(60_000)
+      publisher.turnNotices(false)
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(light()).toBe('Camera or microphone failed')
+    })
+
     it('has nothing to turn off while no phone chose it', async () => {
       const { publisher } = await nursery()
       expect(publisher.noticeSwitch.value).toBeNull()

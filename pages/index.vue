@@ -327,6 +327,7 @@ watch(settingsUnread, unread => {
   lockResetNotice.lookAgain()
   identity.recheckUnfinished()
   monitorDevices.lookAgain()
+  monitorPublisher.lookAgainForNoticeSwitch()
   if (!runtime.override.value) runtime.restore()
 }, { flush: 'sync' })
 
