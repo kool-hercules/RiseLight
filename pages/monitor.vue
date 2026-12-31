@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { refAutoReset } from '@vueuse/core'
 import { Capacitor } from '@capacitor/core'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
-import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
+import { inLimit } from '../utils/inLimit'
+import { getPairingStatus, MonitorApiError, redeemPairingInvite } from '../utils/monitorApi'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
 import { useLoudAlerts } from '../composables/useLoudAlerts'
@@ -436,6 +438,10 @@ const soundOnly = computed(() => {
   if (sounding.value === 'live') return 'Sound only, no picture'
   return sounding.value === 'muted' && (viewer.nativeAudio || heard.value === 'live') ? 'Muted, no picture' : null
 })
+/** Whether the room of a tapped notification can be opened is being asked. */
+const askingForTapped = ref(false)
+/** Its name, if this phone can't open it. */
+const notOpened = refAutoReset<string | null>(null, 30_000)
 const statusLabel = computed(() => {
   if (viewer.error.value === viewer.accessRemovedMessage) return 'Signed out'
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
@@ -449,6 +455,7 @@ const statusLabel = computed(() => {
       muted: 'Muted', blocked: viewer.soundHold.value ? 'Sound interrupted' : 'Picture only, no sound yet'
     }[sounding.value]
   }
+  if (askingForTapped.value && viewer.state.value === 'disabled') return 'Connecting'
   const { state } = viewer
   return state.value === 'connected' ? 'Live' : state.value.charAt(0).toUpperCase() + state.value.slice(1)
 })
@@ -793,21 +800,53 @@ const openRooms = async (): Promise<void> => {
   if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
   const two = twoRooms.restore(viewer.credential.value.deviceId)
   roomsOpened = true
-  if (tappedRoom.value) await openTapped()
-  else if (!two) await viewer.connect()
+  if (!await openTapped() && !two) await viewer.connect()
 }
-/** From a notification of sound or motion. Two rooms on screen stay, if it is about one of them. */
-const openTapped = async (): Promise<void> => {
+const TAPPED_LIMIT_MS = 5_000
+/** Whether this phone may open it now. Without an answer it may: connecting then says what is wrong. */
+const canOpen = async (room: NurseryChoice, credential: DeviceCredential): Promise<boolean> => {
+  try {
+    await inLimit(nurseries.refreshNow(credential), TAPPED_LIMIT_MS, () => undefined)
+    return nurseries.list.value?.nurseries.some(({ id }) => id === room.id) ?? true
+  } catch (cause) {
+    return !(cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403))
+  }
+}
+let taps = 0
+/**
+ * From a notification of sound or motion. What is on goes on until it is known
+ * that this room can be opened, and after if it can't. Two rooms on screen stay,
+ * if it is about one of them. False if there is nothing new to open.
+ */
+const openTapped = async (): Promise<boolean> => {
   const room = tappedRoom.value
   tappedRoom.value = null
-  if (!room || !viewer.credential.value) return
+  const credential = viewer.credential.value
+  if (!room || !credential) return false
+  const tap = ++taps
   showMore.value = false
   closeAdding()
   showFamily.value = null
-  if (!twoRooms.rooms.value?.some(({ id }) => id === room.id)) await seeRoom(room)
+  notOpened.value = null
+  const shown = twoRooms.rooms.value
+  if (shown?.some(({ id }) => id === room.id)) return false
+  const before = viewer.nurseryId.value
+  askingForTapped.value = true
+  const opens = await canOpen(room, credential)
+  // Another was tapped or chosen meanwhile, or the family was left.
+  if (tap !== taps) return true
+  askingForTapped.value = false
+  if (viewer.credential.value?.deviceId !== credential.deviceId || twoRooms.rooms.value !== shown || (before && viewer.nurseryId.value && viewer.nurseryId.value !== before)) return true
+  if (opens) await seeRoom(room)
+  else notOpened.value = room.displayName
+  return opens
 }
 // The one that opened the app waits until its rooms are open.
-watch(tappedRoom, room => { if (room && roomsOpened) void openTapped() })
+watch(tappedRoom, async room => {
+  if (!room || !roomsOpened) return
+  // Tapped while the first was still being asked about: then nothing is open yet.
+  if (!await openTapped() && !twoRooms.rooms.value && viewer.state.value === 'disabled') await viewer.connect()
+})
 
 onMounted(async () => {
   const url = new URL(window.location.href)
@@ -956,6 +995,7 @@ onBeforeUnmount(() => {
       <div class="watch" :class="notch && `watch--notch-${notch}`">
       <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
       <div ref="alerts" class="watch__alerts">
+        <p v-if="notOpened && viewer.error.value !== viewer.accessRemovedMessage" class="monitor-audio-notice" role="alert" data-testid="not-opened">This phone can’t open {{ notOpened }} any more.</p>
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>

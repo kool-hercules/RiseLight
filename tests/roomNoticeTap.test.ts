@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ref } from 'vue'
 
 const phone = vi.hoisted(() => ({ platform: 'ios', tap: null as null | ((event: object) => Promise<void>), fails: false }))
@@ -13,34 +13,46 @@ vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: {
 } }))
 const credential = ref<Record<string, string> | null>(null)
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null), load: async () => undefined }) }))
+const { getNurseries } = vi.hoisted(() => ({ getNurseries: vi.fn() }))
 const viewer = vi.hoisted(() => ({ connect: vi.fn(async () => undefined), switchNursery: vi.fn(async () => undefined) }))
+const state = ref('connected')
+const loading: { wait?: Promise<void> } = {}
+const error = ref<string | null>(null)
 vi.mock('../composables/useMonitorViewer', () => ({ useMonitorViewer: () => ({
   credential, credentialReady: ref(true), nurseryId: ref('a'), nurseryName: ref('Attic'), severalNurseries: ref(true), nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
-  state: ref('connected'), error: ref(null), muted: ref(false), audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01,
+  state, error, muted: ref(false), audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01,
   videoAvailable: ref(true), homeStreaming: ref(false), picture: ref('moving'), resumePicture: vi.fn(), soundAvailable: ref(true), nurseryCapture: ref(null),
   nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
-  accessRemovedMessage: 'removed', loadCredential: async () => undefined, disconnect: vi.fn(), setVideoElement: vi.fn(), setAudioElement: vi.fn(), setMuted: vi.fn(),
+  accessRemovedMessage: 'removed', loadCredential: () => loading.wait, disconnect: vi.fn(), setVideoElement: vi.fn(), setAudioElement: vi.fn(), setMuted: vi.fn(),
   soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }), enableAudio: vi.fn(), leave: vi.fn(), ...viewer
 }) }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../components/monitor/TwoRooms.vue', () => ({ default: { template: '<div data-testid="two-rooms" />' } }))
-vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), getNurseries: vi.fn(async () => ({})) }))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), getNurseries }))
 
 const router = { currentRoute: { value: { path: '/' } }, push: vi.fn(async () => undefined) }
 vi.stubGlobal('defineNuxtPlugin', (setup: unknown) => setup)
 vi.stubGlobal('useRouter', () => router)
 vi.stubGlobal('navigateTo', vi.fn(async () => undefined))
 
+import { useNurseries } from '../composables/useNurseries'
 import { TWO_ROOMS_STORAGE_KEY } from '../composables/useTwoRooms'
 import Monitor from '../pages/monitor.vue'
+import { MonitorApiError } from '../utils/monitorApi'
 import { tappedRoom } from '../utils/roomNotice/tappedRoom'
 
 const BLUE = { id: 'b', displayName: 'Blue room' }
 const tapped = (data: object = { nurseryId: 'b' }, actionId = 'tap') => phone.tap!({ actionId, notification: { title: 'Blue room', data } })
 
+const rooms = (...ids: string[]) => ({ homeNurseryId: 'a', nurseries: ids.map(id => ({ id, displayName: id, online: true })) })
+
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  useNurseries().forget()
+  getNurseries.mockReset().mockResolvedValue(rooms('a', 'b', 'c'))
+  state.value = 'connected'
+  error.value = null
   phone.platform = 'ios'
   phone.tap = null
   phone.fails = false
@@ -148,4 +160,95 @@ describe('the page of the rooms', () => {
     expect(two()).toBe(false)
     expect(viewer.switchNursery.mock.calls).toEqual([[BLUE]])
   })
+
+  const said = () => page.find('[data-testid="not-opened"]')
+  const cannot: [string, () => void][] = [
+    ['is gone', () => { getNurseries.mockResolvedValue(rooms('a', 'c')) }],
+    ['is refused to it', () => { getNurseries.mockRejectedValue(new MonitorApiError(401, 'no')) }]
+  ]
+  it.each(cannot)('keeps what is on when the room %s, and says so', async (_what, happens) => {
+    await open()
+    happens()
+    viewer.connect.mockClear()
+    tappedRoom.value = BLUE
+    await flushPromises()
+    expect(viewer.switchNursery).not.toHaveBeenCalled()
+    expect(viewer.connect).not.toHaveBeenCalled()
+    expect(said().text()).toBe('This phone can’t open Blue room any more.')
+  })
+
+  it.each(cannot)('keeps two rooms on screen when the room %s', async (_what, happens) => {
+    bothOnScreen('a', 'c')
+    await open()
+    happens()
+    tappedRoom.value = BLUE
+    await flushPromises()
+    expect(two()).toBe(true)
+    expect(said().exists()).toBe(true)
+  })
+
+  it.each(cannot)('opens as it was left when the app was started for a room that %s', async (_what, happens) => {
+    happens()
+    tappedRoom.value = BLUE
+    await open()
+    expect(viewer.switchNursery).not.toHaveBeenCalled()
+    expect(viewer.connect).toHaveBeenCalledTimes(1)
+    expect(said().exists()).toBe(true)
+  })
+
+  it('says only that it is signed out on a phone that is', async () => {
+    getNurseries.mockRejectedValue(new MonitorApiError(401, 'no'))
+    error.value = 'removed'
+    tappedRoom.value = BLUE
+    await open()
+    expect(viewer.connect).toHaveBeenCalledTimes(1)
+    expect(said().exists()).toBe(false)
+  })
+
+  it.each<[string, () => void]>([
+    ['without internet', () => { getNurseries.mockRejectedValue(new Error('offline')) }],
+    ['when our server has trouble', () => { getNurseries.mockRejectedValue(new MonitorApiError(503, 'no')) }],
+    ['when no answer comes', () => { getNurseries.mockReturnValue(new Promise(() => undefined)) }]
+  ])('connects to the room all the same %s', async (_what, happens) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    happens()
+    state.value = 'disabled'
+    tappedRoom.value = BLUE
+    page = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await vi.advanceTimersByTimeAsync(4_000)
+    // Nothing is, while it still waits for the answer.
+    if (!viewer.switchNursery.mock.calls.length) expect(page.text()).toContain('Connecting')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(viewer.switchNursery.mock.calls).toEqual([[BLUE]])
+  })
+
+  it('waits for its rooms to be open, so that no other opens after it', async () => {
+    let loaded = (): void => undefined
+    loading.wait = new Promise(resolve => { loaded = resolve })
+    onTestFinished(() => { loading.wait = undefined })
+    page = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    tappedRoom.value = BLUE
+    await flushPromises()
+    expect(viewer.switchNursery).not.toHaveBeenCalled()
+    loaded()
+    await flushPromises()
+    expect(viewer.switchNursery.mock.calls).toEqual([[BLUE]])
+    expect(viewer.connect).not.toHaveBeenCalled()
+  })
+
+  it('goes by the last of two that are tapped quickly', async () => {
+    await open()
+    const answers: ((list: object) => void)[] = []
+    getNurseries.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    tappedRoom.value = { id: 'c', displayName: 'Attic' }
+    await flushPromises()
+    tappedRoom.value = BLUE
+    await flushPromises()
+    for (let at = 0; at < 2; at++) {
+      answers[at]?.(rooms('a', 'b', 'c'))
+      await flushPromises()
+    }
+    await vi.waitFor(() => { answers.at(-1)!(rooms('a', 'b', 'c')); expect(viewer.switchNursery.mock.calls).toEqual([[BLUE]]) }, 8_000)
+  }, 10_000)
 })
