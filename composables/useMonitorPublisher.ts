@@ -587,7 +587,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (failed.value) return cameraOnly.value ? 'camera' : 'failed'
     if (cameraRefused.value) return 'camera-blocked'
     // Never Ready for a room that can't be heard.
-    return capture.value === 'blocked' ? 'blocked' : noticeTrouble(notices.here.value) ?? capture.value
+    const trouble = noticeTrouble(notices.here.value)
+    return capture.value === 'blocked' ? 'blocked' : trouble === 'both' ? 'failed' : trouble ?? capture.value
   })
   const announceCapture = (): void => {
     if (room?.state !== 'connected') return

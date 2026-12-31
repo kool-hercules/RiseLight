@@ -461,7 +461,7 @@ describe('an iPad that phones want to be told by', () => {
     const { publisher, light } = await sleeping()
     expect(running()).toEqual(needs)
     notice.state({ hears: true, sees: needs.length > 1 })
-    expect(sign(publisher)).toMatch(`Phones are told of ${choice}.`)
+    expect(sign(publisher)).toMatch(`Alerts are on for ${needs.length > 1 ? 'sound and motion' : 'sound'}.`)
     expect(light()).toBe('Ready')
     await pass(60 * 60_000)
     expect(publisher.state.value).toBe('asleep')
@@ -495,7 +495,7 @@ describe('an iPad that phones want to be told by', () => {
     for (const device of [...Device.on]) { device.stop(); device.dispatchEvent(new Event('ended')) }
     await pass(10_000)
     expect(light()).toMatch(/^Camera or microphone (failed|blocked)$/)
-    expect(sign(publisher)).toBe('Not working: phones aren’t told of sound.')
+    expect(sign(publisher)).toBe('No sound alerts right now.')
     expect(Service.last.said.at(-1)).toEqual({ type: 'sleep', capture: _what === 'breaks' ? 'failed' : 'blocked' })
     microphone.mockClear()
     await pass(3 * 60 * 60_000)
@@ -587,7 +587,7 @@ describe('an iPad that phones want to be told by', () => {
     notice.state({ hears: true, sees: false })
     await pass(0)
     expect(running()).toEqual(['audio'])
-    expect(sign(publisher)).toBe('Can’t see: phones are told of sound only. The microphone is on.')
+    expect(sign(publisher)).toBe('Sound alerts only. Mic is on.')
     expect(room().localParticipant.setAttributes.mock.calls.at(-1)).toEqual([{ capture: 'ask' }])
   })
 
@@ -609,7 +609,7 @@ describe('an iPad that phones want to be told by', () => {
     await pass(5_000)
     expect(light()).toBe('Ready')
     notice.state({ hears: false, sees: false })
-    expect(light()).toBe('Can’t hear the room')
+    expect(light()).toBe('Can’t hear or see the room')
     notice.state({ hears: true, sees: true })
     visible(false)
     await pass(1_000)
@@ -618,6 +618,9 @@ describe('an iPad that phones want to be told by', () => {
     await pass(1_000)
     expect(light()).toBe('Ready')
     notice.state({ hears: false, sees: false })
+    await pass(0)
+    expect(light()).toBe('Can’t hear or see the room')
+    expect(room().localParticipant.setAttributes.mock.calls.at(-1)).toEqual([{ capture: 'failed' }])
     chosen()
     void publisher.connect()
     await pass(1_000)
@@ -634,7 +637,7 @@ describe('an iPad that phones want to be told by', () => {
     const { publisher } = await nursery()
     await pass(60_000)
     expect(microphone).not.toHaveBeenCalled()
-    expect(sign(publisher)).toBe('Phones aren’t told of sound until this screen says Ready.')
+    expect(sign(publisher)).toBe('No alerts until this says Ready.')
     vi.mocked(navigator.permissions.query).mockResolvedValue({ state: 'granted' } as PermissionStatus)
     await pass(10_000)
     expect(running()).toEqual(['audio'])
@@ -647,7 +650,7 @@ describe('an iPad that phones want to be told by', () => {
     await pass(10_000)
     notice.state({ hears: true, sees: false })
     expect(running()).toEqual(['audio'])
-    expect(sign(publisher)).toBe('Can’t see: phones are told of sound only. The microphone is on.')
+    expect(sign(publisher)).toBe('Sound alerts only. Mic is on.')
   })
 
   it.each<[string, (pad: Awaited<ReturnType<typeof nursery>>) => void]>([
@@ -679,7 +682,7 @@ describe('an iPad that phones want to be told by', () => {
     await pass(60_000)
     expect(publisher.state.value).not.toBe('connected')
     expect(running()).toEqual(['audio'])
-    expect(noticeSign(publisher.noticesHere.value, false)).toMatch('without internet')
+    expect(noticeSign(publisher.noticesHere.value, false)).toBe('No alerts until it’s back. Mic is on.')
   })
 
   it('stops listening for good once Monitor is switched off', async () => {

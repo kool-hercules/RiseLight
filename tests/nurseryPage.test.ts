@@ -13,9 +13,10 @@ const state = ref<MonitorConnectionState>('connected')
 const viewerCount = ref(0)
 const noticesHere = ref<NoticesHere>(works)
 const no = ref(false)
+const failed = ref(false)
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
   state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct: no, directSound: no, capture: ref('ready'),
-  captureCheck: ref(null), asking: no, failed: no, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
@@ -43,16 +44,20 @@ afterEach(() => {
 })
 
 it('the sign in the room knows whether somebody is watching, whether our server is reached and what doesn’t work', async () => {
-  expect(await plate()).toMatch(/Ready.*Phones are told of sound\. The microphone is on\./s)
+  expect(await plate()).toMatch(/Ready.*Alerts are on for sound\. Mic is on\./s)
   viewerCount.value = 1
-  expect(await plate()).toContain('Somebody is watching, so phones aren’t told. The microphone is on.')
+  expect(await plate()).toContain('Alerts are paused while someone’s watching. Mic is on.')
   viewerCount.value = 0
-  expect(await plate()).toContain('Phones are told of sound.')
+  expect(await plate()).toContain('Alerts are on for sound.')
   state.value = 'offline'
-  expect(await plate()).toContain('Phones can’t be told of sound without internet.')
+  expect(await plate()).toContain('No alerts until it’s back.')
+  // Under a title about the camera, "it" would be the camera.
+  failed.value = true
+  expect(await plate()).toContain('No alerts without a connection.')
+  failed.value = false
   state.value = 'asleep'
   noticesHere.value = { ...works, hears: false }
   const silent = await plate()
-  expect(silent).toMatch(/Can’t hear the room.*Not working: phones aren’t told of sound\./s)
+  expect(silent).toMatch(/Can’t hear the room.*No sound alerts right now\./s)
   expect(silent).not.toContain('Ready')
 })

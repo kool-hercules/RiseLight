@@ -24,22 +24,26 @@ export interface NoticesHere {
 /** Whether our server could be told. 'error': in the room, but the camera or microphone won't open. */
 export const reachesServer = (state: MonitorConnectionState): boolean => ['connected', 'asleep', 'error'].includes(state)
 
-/** Why it gives nothing: 'failed' without sound, 'camera' without only the picture, 'ask' where a tap would help. */
-export const noticeTrouble = ({ choice, hears, sees, needsTap }: NoticesHere): 'failed' | 'camera' | 'ask' | null =>
-  choice === 'off' ? null : hears === false && needsTap !== 'microphone' ? 'failed' : needsTap ? 'ask' : sees === false ? 'camera' : null
+/** Why it gives nothing: 'failed' without sound, 'both' without the picture either, 'camera' without only the picture, 'ask' where a tap would help. */
+export const noticeTrouble = ({ choice, hears, sees, needsTap }: NoticesHere): 'failed' | 'both' | 'camera' | 'ask' | null =>
+  choice === 'off' ? null
+    : hears === false && needsTap !== 'microphone' ? choice === 'sound and movement' && sees === false ? 'both' : 'failed'
+      : needsTap ? 'ask' : sees === false ? 'camera' : null
 
-export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false): string | null => {
+/** `aboutDevice`: the title above it is about the camera or microphone, so "it" would not be the connection. */
+export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false, aboutDevice = false): string | null => {
   if (choice === 'off') return null
-  const on = microphone && camera ? ' The microphone and camera are on.' : microphone ? ' The microphone is on.' : camera ? ' The camera is on.' : ''
-  if (waits) return `Phones aren’t told of ${choice} until this screen says Ready.`
+  const on = microphone && camera ? ' Mic and camera are on.' : microphone ? ' Mic is on.' : camera ? ' Camera is on.' : ''
+  if (waits) return `No alerts until this says Ready.${on}`
   const moves = choice === 'sound and movement'
-  if (!reaches) return `Phones can’t be told of ${choice} without internet.${on}`
-  if (hears === false && (!moves || !sees || sees === 'dark')) return `Not working: phones aren’t told of ${choice}.${on}`
+  if (!reaches) return `${aboutDevice ? 'No alerts without a connection.' : 'No alerts until it’s back.'}${on}`
+  if (hears === false && !moves) return `No sound alerts right now.${on}`
+  if (hears === false && (!sees || sees === 'dark')) return `No alerts right now.${on}`
   // Nobody is told meanwhile, also where the parent has no picture or sound yet.
-  if (watched) return `Somebody is watching, so phones aren’t told.${on}`
-  if (hears === false) return `Can’t hear: phones are told of movement only.${on}`
-  if (hears === null || (moves && sees === null)) return `Starting to look out for ${choice}.${on}`
-  if (moves && sees === 'dark') return `Too dark to see movement: phones are told of sound only.${on}`
-  if (moves && !sees) return `Can’t see: phones are told of sound only.${on}`
-  return `Phones are told of ${choice}.${on}`
+  if (watched) return `Alerts are paused while someone’s watching.${on}`
+  if (hears === false) return `Motion alerts only.${on}`
+  if (hears === null || (moves && sees === null)) return `Alerts are starting up.${on}`
+  if (moves && sees === 'dark') return `Too dark to see motion, so sound alerts only.${on}`
+  if (moves && !sees) return `Sound alerts only.${on}`
+  return `Alerts are on for ${moves ? 'sound and motion' : 'sound'}.${on}`
 }
