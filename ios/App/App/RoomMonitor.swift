@@ -341,7 +341,7 @@ final class RoomMonitor {
     /// Nil if there is none now, or none any more, which it has then seen to.
     private func askForToken() async -> Token? {
         let attempt = generation
-        let result = await account.mediaToken(for: nurseryId)
+        let result = await confirmingRefusal { await account.mediaToken(for: nurseryId) }
         // A refusal counts even if a newer attempt has started: it must not
         // be hidden by that attempt.
         guard !hasEnded else { return nil }

@@ -200,6 +200,24 @@ final class MediaTokenResultTests: XCTestCase {
         XCTAssertEqual(MediaTokenResult(status: 200, body: body), .token(token: "jwt", wsUrl: "wss://example.livekit.cloud", nursery: nil))
     }
 
+    func testARefusalCountsOnlyIfTheNextAnswerIsOneToo() async {
+        let token = MediaTokenResult.token(token: "jwt", wsUrl: "wss://x", nursery: nil)
+        for (answers, result, waits) in [
+            ([.accessRemoved, .accessRemoved], .accessRemoved, 1),
+            ([.accessRemoved, token], token, 1),
+            ([.accessRemoved, .retry], .retry, 1),
+            ([token], token, 0),
+            ([.retry], .retry, 0)
+        ] as [([MediaTokenResult], MediaTokenResult, Int)] {
+            var left = answers
+            var waited = 0
+            let found = await confirmingRefusal({ left.removeFirst() }, wait: { waited += 1 })
+            XCTAssertEqual(found, result)
+            XCTAssertEqual(waited, waits)
+            XCTAssertTrue(left.isEmpty)
+        }
+    }
+
     func testStopsForGoodOnlyWhenAccessIsRefused() {
         XCTAssertEqual(MediaTokenResult(status: 401, body: Data()), .accessRemoved)
         XCTAssertEqual(MediaTokenResult(status: 403, body: Data()), .accessRemoved)

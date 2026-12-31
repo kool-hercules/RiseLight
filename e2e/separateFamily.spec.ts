@@ -69,11 +69,11 @@ test('a phone that was signed out finds the way back where it wanted to scan', a
 test('a phone the server lets in after all keeps its link, and opens its rooms from the same button', async ({ page }) => {
   await stub(page)
   let asked = 0
-  await page.route('**/media-token', route => ++asked === 1 ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }) : route.fallback())
+  await page.route('**/media-token', route => ++asked <= 2 ? route.fulfill({ status: 401, json: { error: 'Device authorization failed' } }) : route.fallback())
   await page.goto('/monitor/')
-  await page.getByRole('button', { name: 'Link this phone again' }).click()
+  await page.getByRole('button', { name: 'Link this phone again' }).click({ timeout: 15_000 })
   await expect(page.getByTestId('signed-out')).toHaveCount(0)
-  await expect.poll(() => asked).toBeGreaterThan(1)
+  await expect.poll(() => asked).toBeGreaterThan(2)
   expect(await stored(page)).toBe('phone')
 })
 

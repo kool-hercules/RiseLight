@@ -606,6 +606,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     const deviceId = credentials.credential.value?.deviceId
     if (!deviceId) return
     refusedDeviceIds.delete(deviceId)
+    refusedOnce = null
     nativeReadmit = true
     nativeStarted = false
     nativeStatus.value = null

@@ -328,9 +328,8 @@ describe('parent viewer on native iOS', () => {
   })
 
   it('opens again once the server lets the phone in after all, and tells the app so once', async () => {
-    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
     const { viewer } = mountViewer()
-    await viewer.connect()
+    await refuse(viewer)
     expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
     plugin.start.mockClear()
     await viewer.readmit()
@@ -338,6 +337,16 @@ describe('parent viewer on native iOS', () => {
     await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledWith(expect.objectContaining({ deviceId: original.deviceId, readmitted: true })))
     await viewer.enableAudio()
     expect(plugin.start).toHaveBeenLastCalledWith(expect.not.objectContaining({ readmitted: true }))
+  })
+
+  it('needs two refusals again after the server has let the phone in', async () => {
+    const { viewer } = mountViewer()
+    await refuse(viewer)
+    expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
+    api.getMediaToken.mockRejectedValueOnce(new MonitorApiError(401, 'Device authorization failed'))
+    await viewer.readmit()
+    expect(viewer.state.value).toBe('reconnecting')
+    expect(viewer.error.value).toBeNull()
   })
 
   it('stays stopped when a request already in flight fails after access was removed', async () => {

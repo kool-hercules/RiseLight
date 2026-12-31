@@ -32,7 +32,7 @@ native apps are an additional target that reuses 100% of it.
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
   web view is frozen in the background, reconnects with backoff to 30s, stops
-  for good on 401/403 ("access removed", with a notification so a locked phone
+  for good once 401/403 comes twice in a row, 5 seconds apart ("access removed", with a notification so a locked phone
   doesn't stop silently), and recovers after calls, Siri and headphone
   changes. If WebRTC's playout engine stops, the app rejoins to restart it,
   backing off 10s, 20s, 40s ... up to 5 minutes until the engine stays up for
