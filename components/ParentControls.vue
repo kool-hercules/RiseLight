@@ -337,27 +337,6 @@ onBeforeUnmount(() => {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.5);
 }
 
-.quick-row .slider {
-  height: 44px;
-  background: transparent;
-}
-
-.quick-row .slider::-webkit-slider-runnable-track {
-  height: 8px;
-  border-radius: 9999px;
-  background: #374151;
-}
-
-.quick-row .slider::-webkit-slider-thumb {
-  margin-top: -8px;
-}
-
-.quick-row .slider::-moz-range-track {
-  height: 8px;
-  border-radius: 9999px;
-  background: #374151;
-}
-
 .quick-row {
   display: flex;
   align-items: center;

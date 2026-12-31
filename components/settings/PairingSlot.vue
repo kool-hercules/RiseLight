@@ -131,8 +131,8 @@ onBeforeUnmount(() => {
         <p class="pairing-slot__fingerprint">{{ request.fingerprint }}</p>
         <p class="pairing-slot__hint">Approve only if this code matches the one on their screen.</p>
         <div class="pairing-slot__actions">
-          <button class="pairing-slot__approve" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'approve')">Approve</button>
-          <button class="pairing-slot__reject" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'reject')">Reject</button>
+          <button class="control-button pairing-slot__approve" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'approve')">Approve</button>
+          <button class="control-button pairing-slot__reject" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'reject')">Reject</button>
         </div>
       </div>
 
@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
 
 .pairing-slot__link {
   @apply text-xs underline;
-  min-height: 32px;
+  min-height: 44px;
 }
 
 .pairing-slot__fingerprint {
@@ -261,12 +261,12 @@ onBeforeUnmount(() => {
 }
 
 .pairing-slot__approve {
-  @apply flex-1 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors;
+  @apply flex-1 bg-blue-600 hover:bg-blue-500 text-sm;
   min-height: 44px;
 }
 
 .pairing-slot__reject {
-  @apply bg-red-900/60 hover:bg-red-800/70 text-red-100 text-sm rounded-lg px-4 transition-colors;
+  @apply bg-red-900/60 hover:bg-red-800/70 text-red-100 text-sm px-4;
   min-height: 44px;
 }
 

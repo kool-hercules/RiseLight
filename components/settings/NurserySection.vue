@@ -199,7 +199,7 @@ onBeforeUnmount(() => {
     <div v-if="!isSetUp && mayBeNursery && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="not-set-up">
       <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
       <p class="text-sm text-gray-300 mt-1">Nobody can watch through it. Each browser, and the app, needs its own setup. Your rooms and phones stay.</p>
-      <button class="set-up-primary mt-3" :disabled="family.busy.value" @click="emit('set-up')">Set up baby monitor</button>
+      <button class="control-button set-up-primary mt-3" :disabled="family.busy.value" @click="emit('set-up')">Set up baby monitor</button>
       <p v-if="enabled" class="text-sm text-gray-300 mt-3">Only need the light? Turn Monitor off above.</p>
     </div>
 
@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
       <p class="font-medium break-words">This browser no longer sends {{ identity.name.value ?? 'its room' }}</p>
       <p class="text-sm mt-1">Another browser or device took its place, or it was removed. Nobody can watch through this one.</p>
       <p class="text-sm mt-1">If RiseLight is open in your other browser, close this one.</p>
-      <button class="set-up-primary mt-3" :disabled="settingUpAgain" @click="setUpAgain()">{{ settingUpAgain ? 'Checking…' : 'OK' }}</button>
+      <button class="control-button set-up-primary mt-3" :disabled="settingUpAgain" @click="setUpAgain()">{{ settingUpAgain ? 'Checking…' : 'OK' }}</button>
       <button class="control-button w-full text-sm mt-3" :disabled="settingUpAgain" @click="setUpAgain(true)">Use this one instead</button>
       <p class="text-xs text-gray-400 mt-2">It shows a code for an owner’s or admin’s phone to scan.</p>
     </div>
@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.set-up-primary { @apply w-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50; min-height: 48px; }
+.set-up-primary { @apply w-full bg-blue-600 hover:bg-blue-500 text-sm disabled:opacity-50; min-height: 48px; }
 /* Two lines kept for the status or an error, whichever is showing. */
 .monitor-status {
   @apply text-xs mt-1;
