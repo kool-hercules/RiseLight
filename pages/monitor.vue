@@ -440,7 +440,7 @@ const soundOnly = computed(() => {
 })
 /** Whether the room of a tapped notification can be opened is being asked. */
 const askingForTapped = ref(false)
-/** Its name, if this phone can't open it. */
+/** Why it wasn't opened. */
 const notOpened = refAutoReset<string | null>(null, 30_000)
 const statusLabel = computed(() => {
   if (viewer.error.value === viewer.accessRemovedMessage) return 'Signed out'
@@ -803,20 +803,22 @@ const openRooms = async (): Promise<void> => {
   if (!await openTapped() && !two) await viewer.connect()
 }
 const TAPPED_LIMIT_MS = 5_000
-/** Whether this phone may open it now. Without an answer it may: connecting then says what is wrong. */
-const canOpen = async (room: NurseryChoice, credential: DeviceCredential): Promise<boolean> => {
+/** Whether this phone may open it now, or null without an answer. */
+const canOpen = async (room: NurseryChoice, credential: DeviceCredential): Promise<boolean | null> => {
   try {
     await inLimit(nurseries.refreshNow(credential), TAPPED_LIMIT_MS, () => undefined)
-    return nurseries.list.value?.nurseries.some(({ id }) => id === room.id) ?? true
+    return nurseries.list.value?.nurseries.some(({ id }) => id === room.id) ?? null
   } catch (cause) {
-    return !(cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403))
+    return cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403) ? false : null
   }
 }
+/** Also while it reconnects: the sound and alarm of the iPhone app may still be going. */
+const somethingOn = (): boolean => twoRooms.rooms.value !== null || !['disabled', 'error'].includes(viewer.state.value)
 let taps = 0
 /**
  * From a notification of sound or motion. What is on goes on until it is known
- * that this room can be opened, and after if it can't. Two rooms on screen stay,
- * if it is about one of them. False if there is nothing new to open.
+ * that this room can be opened, and after if it can't or nobody answers. Two
+ * rooms on screen stay, if it is about one of them. False if there is nothing new to open.
  */
 const openTapped = async (): Promise<boolean> => {
   const room = tappedRoom.value
@@ -828,18 +830,27 @@ const openTapped = async (): Promise<boolean> => {
   closeAdding()
   showFamily.value = null
   notOpened.value = null
+  askingForTapped.value = false
   const shown = twoRooms.rooms.value
   if (shown?.some(({ id }) => id === room.id)) return false
   const before = viewer.nurseryId.value
+  if (!shown && before === room.id && somethingOn()) {
+    await seeRoom(room)
+    return true
+  }
   askingForTapped.value = true
   const opens = await canOpen(room, credential)
   // Another was tapped or chosen meanwhile, or the family was left.
   if (tap !== taps) return true
   askingForTapped.value = false
   if (viewer.credential.value?.deviceId !== credential.deviceId || twoRooms.rooms.value !== shown || (before && viewer.nurseryId.value && viewer.nurseryId.value !== before)) return true
-  if (opens) await seeRoom(room)
-  else notOpened.value = room.displayName
-  return opens
+  // With nothing on there is nothing to lose, and connecting says what is wrong.
+  if (opens ?? !somethingOn()) {
+    await seeRoom(room)
+    return true
+  }
+  notOpened.value = opens === null ? `Couldn’t check ${room.displayName}. What was on stays on.` : `This phone can’t open ${room.displayName} any more.`
+  return false
 }
 // The one that opened the app waits until its rooms are open.
 watch(tappedRoom, async room => {
@@ -995,7 +1006,7 @@ onBeforeUnmount(() => {
       <div class="watch" :class="notch && `watch--notch-${notch}`">
       <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
       <div ref="alerts" class="watch__alerts">
-        <p v-if="notOpened && viewer.error.value !== viewer.accessRemovedMessage" class="monitor-audio-notice" role="alert" data-testid="not-opened">This phone can’t open {{ notOpened }} any more.</p>
+        <p v-if="notOpened && viewer.error.value !== viewer.accessRemovedMessage" class="monitor-audio-notice" role="alert" data-testid="not-opened">{{ notOpened }}</p>
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>

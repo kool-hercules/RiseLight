@@ -16,10 +16,11 @@ vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: ()
 const { getNurseries } = vi.hoisted(() => ({ getNurseries: vi.fn() }))
 const viewer = vi.hoisted(() => ({ connect: vi.fn(async () => undefined), switchNursery: vi.fn(async () => undefined) }))
 const state = ref('connected')
+const nurseryId = ref('a')
 const loading: { wait?: Promise<void> } = {}
 const error = ref<string | null>(null)
 vi.mock('../composables/useMonitorViewer', () => ({ useMonitorViewer: () => ({
-  credential, credentialReady: ref(true), nurseryId: ref('a'), nurseryName: ref('Attic'), severalNurseries: ref(true), nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
+  credential, credentialReady: ref(true), nurseryId, nurseryName: ref('Attic'), severalNurseries: ref(true), nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
   state, error, muted: ref(false), audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01,
   videoAvailable: ref(true), homeStreaming: ref(false), picture: ref('moving'), resumePicture: vi.fn(), soundAvailable: ref(true), nurseryCapture: ref(null),
   nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
@@ -52,6 +53,7 @@ beforeEach(() => {
   useNurseries().forget()
   getNurseries.mockReset().mockResolvedValue(rooms('a', 'b', 'c'))
   state.value = 'connected'
+  nurseryId.value = 'a'
   error.value = null
   phone.platform = 'ios'
   phone.tap = null
@@ -205,11 +207,68 @@ describe('the page of the rooms', () => {
     expect(said().exists()).toBe(false)
   })
 
-  it.each<[string, () => void]>([
+  const noAnswer: [string, () => void][] = [
     ['without internet', () => { getNurseries.mockRejectedValue(new Error('offline')) }],
     ['when our server has trouble', () => { getNurseries.mockRejectedValue(new MonitorApiError(503, 'no')) }],
     ['when no answer comes', () => { getNurseries.mockReturnValue(new Promise(() => undefined)) }]
-  ])('connects to the room all the same %s', async (_what, happens) => {
+  ]
+  it.each(noAnswer.flatMap(([what, happens]) => ['connected', 'reconnecting', 'two rooms'].map(on => [what, on, happens] as const)))('%s, keeps what is on (%s), and says so', async (_what, on, happens) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    state.value = on === 'two rooms' ? 'disabled' : on
+    if (on === 'two rooms') bothOnScreen('a', 'c')
+    page = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await vi.advanceTimersByTimeAsync(1)
+    happens()
+    viewer.connect.mockClear()
+    tappedRoom.value = BLUE
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(viewer.switchNursery).not.toHaveBeenCalled()
+    expect(viewer.connect).not.toHaveBeenCalled()
+    expect(two()).toBe(on === 'two rooms')
+    expect(said().text()).toBe('Couldn’t check Blue room. What was on stays on.')
+  })
+
+  it('asks nothing about the room that is on', async () => {
+    await open()
+    nurseryId.value = 'b'
+    getNurseries.mockClear().mockRejectedValue(new MonitorApiError(401, 'no'))
+    tappedRoom.value = BLUE
+    await flushPromises()
+    expect(getNurseries).not.toHaveBeenCalled()
+    expect(said().exists()).toBe(false)
+    expect(viewer.switchNursery.mock.calls).toEqual([[BLUE]])
+  })
+
+  it('leaves a room chosen by hand while it still asks', async () => {
+    await open()
+    let answer = (_list: object): void => undefined
+    getNurseries.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    tappedRoom.value = BLUE
+    await flushPromises()
+    nurseryId.value = 'c'
+    answer(rooms('a', 'b', 'c'))
+    await flushPromises()
+    expect(viewer.switchNursery).not.toHaveBeenCalled()
+    expect(said().exists()).toBe(false)
+  })
+
+  it('opens as it was left when a second tap, while the app starts, is for a room that is gone', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    state.value = 'disabled'
+    getNurseries.mockImplementation(() => new Promise(resolve => { setTimeout(() => resolve(rooms('a', 'c')), 1_000) }))
+    tappedRoom.value = { id: 'c', displayName: 'Attic' }
+    page = mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
+    await vi.advanceTimersByTimeAsync(500)
+    tappedRoom.value = BLUE
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(viewer.switchNursery).not.toHaveBeenCalled()
+    expect(viewer.connect).toHaveBeenCalledTimes(1)
+    expect(said().text()).toBe('This phone can’t open Blue room any more.')
+  })
+
+  it.each(noAnswer)('connects to the room all the same %s, with nothing on', async (_what, happens) => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
     happens()
