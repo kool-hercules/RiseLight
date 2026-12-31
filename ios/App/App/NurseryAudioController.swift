@@ -157,7 +157,7 @@ final class NurseryAudioController: NSObject {
         let previous = status
         guard !refusedDeviceIds.contains(account.deviceId) else {
             teardown()
-            setIdle(RoomStatus(muted: previous.muted, accessRemoved: true, notificationsAllowed: previous.notificationsAllowed))
+            setIdle(RoomStatus(muted: previous.muted, refusedDeviceId: account.deviceId, notificationsAllowed: previous.notificationsAllowed))
             return idle
         }
         teardown(restoreSession: false)
@@ -188,7 +188,7 @@ final class NurseryAudioController: NSObject {
     func startAlongside(_ account: MonitorAccount, nurseryId: String, nurseryName: String?, muted: Bool) -> RoomStatus {
         let allowed = rooms.first?.status.notificationsAllowed ?? idle.notificationsAllowed
         guard !refusedDeviceIds.contains(account.deviceId) else {
-            return RoomStatus(muted: muted, accessRemoved: true, notificationsAllowed: allowed, nurseryId: nurseryId, nurseryName: nurseryName, sound: .init())
+            return RoomStatus(muted: muted, refusedDeviceId: account.deviceId, notificationsAllowed: allowed, nurseryId: nurseryId, nurseryName: nurseryName, sound: .init())
         }
         if account != self.account || rooms.contains(where: { !$0.isAlongside }) {
             teardown(restoreSession: false)
@@ -265,11 +265,14 @@ final class NurseryAudioController: NSObject {
         rooms.first { $0.isAlongside && $0.nurseryId == nurseryId }
     }
 
-    /// Everything.
+    /// The server has let this device in again since it was refused.
+    func readmit(_ deviceId: String) { refusedDeviceIds.remove(deviceId) }
+
+    /// Everything, and what was said of it: the next link starts with none of it.
     func stop() {
         let last = status
         teardown()
-        setIdle(RoomStatus(muted: last.muted, accessRemoved: last.accessRemoved, notificationsAllowed: last.notificationsAllowed))
+        setIdle(RoomStatus(muted: last.muted, notificationsAllowed: last.notificationsAllowed))
     }
 
     /// One room that was started alongside; the others play on.
@@ -959,7 +962,7 @@ extension NurseryAudioController: RoomMonitorHost {
         let last = status
         let ended = rooms
         teardown(reports: false)
-        let refused = RoomStatus(muted: last.muted, accessRemoved: true, notificationsAllowed: last.notificationsAllowed)
+        let refused = RoomStatus(muted: last.muted, refusedDeviceId: account.deviceId, notificationsAllowed: last.notificationsAllowed)
         if ended.contains(where: \.isAlongside) { idle = refused } else { setIdle(refused) }
         for room in ended where room.isAlongside {
             var status = refused

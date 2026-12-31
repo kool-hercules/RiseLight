@@ -24,7 +24,7 @@ const props = defineProps<{
   /** The room this was opened for, to list first. */
   room?: string | null
 }>()
-const emit = defineEmits<{ closed: []; see: [room: NurseryChoice]; leave: [next: string] }>()
+const emit = defineEmits<{ closed: []; see: [room: NurseryChoice]; leave: [next: string]; allowed: [] }>()
 
 const POLL_MS = 2000
 // How many polls the confirmation's own answer gets: longer than the server
@@ -114,6 +114,12 @@ const lookAgain = async (mine: number, back: 'scan' | 'name' | 'choose'): Promis
       if (mine !== attempt) return
     }
   }
+}
+/** The server lets this phone in after all: on with the scan. */
+const letIn = (): void => {
+  refusedTwice.value = false
+  emit('allowed')
+  void scan()
 }
 
 const isOff = (room: Nursery): boolean => !nurseries.stale.value && room.online === false && !room.asleep && !room.returning
@@ -463,7 +469,7 @@ defineExpose({ open })
         <button v-else class="add__main" @click="scan">Scan the iPad’s code</button>
       </template>
 
-      <SignedOut v-else-if="isOut" @leave="next => emit('leave', next)" />
+      <SignedOut v-else-if="isOut" :credential="credential" :leave="next => emit('leave', next)" @allowed="letIn" />
 
       <template v-else-if="step === 'problem'">
         <h3 ref="heading" tabindex="-1" class="add__title">{{ PROBLEMS[problem].title }}</h3>

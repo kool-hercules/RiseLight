@@ -28,7 +28,10 @@ struct RoomStatus: Equatable {
     var alerting = false
     /// The alarm sounds for it.
     var ringing = false
-    var accessRemoved = false
+    /// The server refused this device. Named, because the next status may be
+    /// about the link that has replaced it.
+    var refusedDeviceId: String?
+    var accessRemoved: Bool { refusedDeviceId != nil }
     /// `nurseryId` was removed from the family; stopped, with no alarm.
     var nurseryRemoved = false
     /// False when the parent turned off RiseLight's notifications: a drop,
@@ -51,6 +54,7 @@ struct RoomStatus: Equatable {
             "alerting": alerting, "ringing": ringing, "accessRemoved": accessRemoved, "nurseryRemoved": nurseryRemoved,
             "notificationsAllowed": notificationsAllowed
         ]
+        values["refusedDeviceId"] = refusedDeviceId
         if isDirect { values["direct"] = true }
         if localNetworkBlocked { values["localNetworkBlocked"] = true }
         values["nurseryId"] = nurseryId
@@ -337,7 +341,7 @@ final class RoomMonitor {
     /// Nil if there is none now, or none any more, which it has then seen to.
     private func askForToken() async -> Token? {
         let attempt = generation
-        let result = await account.mediaToken(for: nurseryId)
+        let result = await confirmingRefusal { await account.mediaToken(for: nurseryId) }
         // A refusal counts even if a newer attempt has started: it must not
         // be hidden by that attempt.
         guard !hasEnded else { return nil }

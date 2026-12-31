@@ -6,7 +6,7 @@ public enum MediaTokenResult: Equatable {
     /// could be chosen. `directInApp`: this app may also stream straight from the
     /// iPad on the home Wi-Fi.
     case token(token: String, wsUrl: String, nursery: TokenNursery?, directInApp: Bool = false)
-    /// 401/403: the device was revoked or is unknown. Never retry.
+    /// 401/403: the device was revoked or is unknown. Final once `confirmingRefusal` has asked twice.
     case accessRemoved
     /// 410: the nursery was removed from the family, on purpose, while this
     /// device is still in it. Stop without an alarm, and never open another
@@ -51,6 +51,21 @@ public enum MediaTokenResult: Equatable {
             self = .retry
         }
     }
+}
+
+/// How long after a refusal to ask once more, as the page does (CONFIRM_REFUSAL_MS).
+public let confirmRefusalSeconds: Double = 5
+
+/// One refusal may be a passing fault, and stopping for it would leave a parent
+/// without sound. So it counts only if the next answer, a little later, is one too.
+public func confirmingRefusal(
+    _ ask: () async -> MediaTokenResult,
+    wait: () async -> Void = { try? await Task.sleep(nanoseconds: UInt64(confirmRefusalSeconds * 1_000_000_000)) }
+) async -> MediaTokenResult {
+    let first = await ask()
+    guard first == .accessRemoved else { return first }
+    await wait()
+    return await ask()
 }
 
 /// The room a media token opens.

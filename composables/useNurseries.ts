@@ -213,9 +213,11 @@ const refreshNow = async (credential: DeviceCredential | null): Promise<void> =>
   if (credential) await check(credential, call => gate.enter(call, 'tap'))
 }
 
+export type Access = 'allowed' | 'refused' | 'unsure' | 'unknown'
 /** Whether this phone is still let in. A first refusal is checked again before it counts. 'unknown': no answer. 'unsure': refused once, and then no answer. */
-const checkAccess = async (credential: DeviceCredential): Promise<'allowed' | 'refused' | 'unsure' | 'unknown'> => {
-  const isOut = (): boolean => refusal.value?.deviceId === credential.deviceId
+const lookForAccess = async (credential: DeviceCredential, afresh: boolean): Promise<Access> => {
+  const known = afresh ? refusal.value : null
+  const isOut = (): boolean => refusal.value !== known && refusal.value?.deviceId === credential.deviceId
   try {
     await refreshNow(credential)
     return 'allowed'
@@ -224,6 +226,17 @@ const checkAccess = async (credential: DeviceCredential): Promise<'allowed' | 'r
   }
   if (!isOut()) await confirming?.done
   return isOut() ? 'refused' : stale.value ? 'unsure' : 'allowed'
+}
+let lookingForAccess: { deviceId: string; afresh: boolean; done: Promise<Access> } | null = null
+/**
+ * Whoever asks while one is under way shares it: on a slow connection, starting over each time would never get to the end.
+ * `afresh`, before a link is given up: earlier refusals don't count, as the family may have let this phone in again since.
+ */
+const checkAccess = (credential: DeviceCredential, { afresh = false } = {}): Promise<Access> => {
+  if (lookingForAccess && lookingForAccess.deviceId === credential.deviceId && (lookingForAccess.afresh || !afresh)) return lookingForAccess.done
+  const mine = { deviceId: credential.deviceId, afresh, done: lookForAccess(credential, afresh).finally(() => { if (lookingForAccess === mine) lookingForAccess = null }) }
+  lookingForAccess = mine
+  return mine.done
 }
 
 const rename = async (id: string, displayName: string, credential: DeviceCredential): Promise<void> => {
@@ -243,6 +256,7 @@ const forget = (moved = false): void => {
   latestRefresh++
   generation++
   queued = null
+  lookingForAccess = null
   gate.reset()
   list.value = null
   stale.value = false
