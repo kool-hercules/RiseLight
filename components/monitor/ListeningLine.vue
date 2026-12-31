@@ -17,8 +17,15 @@ const props = defineProps<{
 }>()
 const LOOK_EVERY_MS = 160
 const BARS = 5
+/** How high a bar stands for a peak, as it is drawn: what looks the same is the same. */
+const heightOf = (peak: number | null): string => (.15 + .85 * (peak === null ? 0 : levelOf(peak))).toFixed(2)
+const flat = (): string[] => Array<string>(BARS).fill(heightOf(null))
 const { dimmed } = useWatchPlaces()
-const bars = ref<number[]>(Array(BARS).fill(0))
+// Behind another tab or on a locked phone nobody sees it.
+const seen = ref(document.visibilityState !== 'hidden')
+const noteSeen = (): void => { seen.value = document.visibilityState !== 'hidden' }
+document.addEventListener('visibilitychange', noteSeen)
+const bars = ref(flat())
 const measured = ref(false)
 const shown = computed(() => props.words !== null && (!props.needsLevel || measured.value))
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -27,12 +34,13 @@ let misses = 0
 let turn = 0
 const look = async (mine: number): Promise<void> => {
   let peak: number | null = null
-  try { peak = document.visibilityState === 'hidden' ? null : await props.level() } catch { /* Nothing to show, then. */ }
+  try { peak = await props.level() } catch { /* Nothing to show, then. */ }
   if (mine !== turn) return
   misses = peak === null ? misses + 1 : 0
   if (peak !== null) measured.value = true
   else if (misses >= LEVEL_MISSES) measured.value = false
-  bars.value = [...bars.value.slice(1), peak === null ? 0 : levelOf(peak)]
+  const next = [...bars.value.slice(1), heightOf(peak)]
+  if (next.join() !== bars.value.join()) bars.value = next
   timer = setTimeout(() => { void look(mine) }, LOOK_EVERY_MS)
 }
 const stop = (): void => {
@@ -40,19 +48,23 @@ const stop = (): void => {
   if (timer) clearTimeout(timer)
   timer = null
 }
-watch(() => props.words !== null && !dimmed.value, looks => {
+watch([() => props.words !== null && !dimmed.value, seen], ([wanted, isSeen]) => {
   stop()
-  bars.value = Array(BARS).fill(0)
+  bars.value = flat()
   misses = 0
-  if (props.words === null) measured.value = false
-  if (looks) void look(turn)
+  // Seen again, the app has to give a level first: a call may have begun meanwhile.
+  if (props.words === null || !isSeen) measured.value = false
+  if (wanted && isSeen) void look(turn)
 }, { immediate: true })
-onBeforeUnmount(stop)
+onBeforeUnmount(() => {
+  stop()
+  document.removeEventListener('visibilitychange', noteSeen)
+})
 </script>
 
 <template>
   <p v-if="shown || muted" class="listening-line" role="status" data-testid="listening">
-    <span v-if="shown" class="listening-line__level" aria-hidden="true" data-testid="level"><i v-for="(bar, at) in bars" :key="at" :style="{ transform: `scaleY(${(.15 + .85 * bar).toFixed(2)})` }" /></span>
+    <span v-if="shown" class="listening-line__level" aria-hidden="true" data-testid="level"><i v-for="(bar, at) in bars" :key="at" :style="{ transform: `scaleY(${bar})` }" /></span>
     <span class="listening-line__words">{{ shown ? words : 'Muted. You hear nothing.' }}</span>
   </p>
 </template>

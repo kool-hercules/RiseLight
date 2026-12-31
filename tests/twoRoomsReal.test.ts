@@ -128,6 +128,10 @@ import { noteSoundLoss, soundLosses } from '../utils/soundLosses'
 import { formatClockTime } from '../utils/time'
 import { CAPTURE_TOPIC, encodeCapture, type CaptureReport } from '../utils/nurseryStatus'
 
+// Minutes of made-up time are a lot of real work, and on a busy machine take more
+// than the usual 5 seconds. What is checked goes by the made-up clock alone.
+vi.setConfig({ testTimeout: 60_000 })
+
 enableAutoUnmount(afterEach)
 
 const wakeLock = { request: vi.fn() }

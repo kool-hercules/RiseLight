@@ -457,7 +457,7 @@ const loudNow = computed(() => {
   return native?.loud === true && (!native.nurseryId || native.nurseryId === viewer.nurseryId.value) &&
     viewer.state.value === 'connected' && ['live', 'muted', 'unknown'].includes(sounding.value)
 })
-const { on: loudAlerts } = useLoudAlerts()
+const { on: loudAlerts, silent: onIPad } = useLoudAlerts()
 const statusTone = computed(() => {
   if (statusLabel.value === 'Live') return 'good'
   if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent' || (sounding.value === 'blocked' && viewer.soundHold.value)) return 'bad'
@@ -1040,7 +1040,7 @@ onBeforeUnmount(() => {
           <button class="more__row" :aria-pressed="viewer.backgroundSound.value" @click="viewer.setBackgroundSound(!viewer.backgroundSound.value)"><span>Background sound</span> <span>{{ viewer.backgroundSound.value ? 'On' : 'Off' }}</span></button>
           <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         </template>
-        <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>{{ loudAlerts === null ? 'If the sound is lost' : 'Alerts on this phone' }}</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
+        <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>{{ loudAlerts === null ? 'If the sound is lost' : `Alerts on this ${onIPad ? 'iPad' : 'phone'}` }}</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
         <button v-if="canFill" class="more__row" @click="fillScreen"><span>Full screen</span></button>
         <h3 class="more__heading">Family</h3>
         <template v-if="credentialRole === 'owner'">

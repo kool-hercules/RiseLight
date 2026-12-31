@@ -60,8 +60,8 @@ const { on: loud, silent: noSound, set: setLoud } = useLoudAlerts()
 /** Why the notification about a loud room would not come, or may not. */
 const loudUnheard = computed(() => {
   if (!loud.value) return null
-  if (props.notifications === 'off') return 'Notifications are off or hidden on this phone, so this can’t reach you.'
-  if (props.notifications === 'unanswered') return 'Notifications aren’t allowed on this phone yet, so this can’t reach you.'
+  if (props.notifications === 'off') return `Notifications are off or hidden on this ${noSound.value ? 'iPad' : 'phone'}, so this can’t reach you.`
+  if (props.notifications === 'unanswered') return `Notifications aren’t allowed on this ${noSound.value ? 'iPad' : 'phone'} yet, so this can’t reach you.`
   if (!props.backgroundSound) return 'Background sound is off: RiseLight stops listening when you leave it, so this can’t reach you.'
   if (props.notifications === 'waiting' && waitedLong.value) return 'iOS hasn’t said yet whether notifications are allowed, so this may not reach you.'
   return null
@@ -125,7 +125,7 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
       <button ref="ownLine" class="lost-ring__line" data-testid="ring-line" aria-haspopup="dialog" @click="open = true">
         <span>{{ line }}<span v-if="lostTimes" class="lost-ring__times">Sound was lost {{ lostTimes === 1 ? 'once' : `${lostTimes} times` }} in the last 24 hours</span></span><span aria-hidden="true">›</span>
       </button>
-      <WatchSheet v-if="open" :title="loud === null ? 'If the sound is lost' : 'Alerts on this phone'" :opener="ownLine" @close="open = false">
+      <WatchSheet v-if="open" :title="loud === null ? 'If the sound is lost' : `Alerts on this ${noSound ? 'iPad' : 'phone'}`" :opener="ownLine" @close="open = false">
         <template v-if="loud !== null">
           <h3 class="lost-ring__heading">If a room gets loud</h3>
           <button class="lost-ring__switch" role="switch" data-testid="loud-switch" :aria-checked="loud" @click="setLoud(!loud)">

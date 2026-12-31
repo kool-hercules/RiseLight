@@ -17,6 +17,7 @@ const BUNDLE = 'com.riselight.app'
 const PORT = Number(process.env.PORT ?? 18100)
 const SIMULATOR = process.env.SIMULATOR ?? 'alarm-check'
 const DEVICE = process.env.DEVICE ?? 'iPhone 17' // the kind to make, if it isn't there yet
+const KIND = DEVICE.startsWith('iPad') ? 'iPad' : 'phone' // what the page calls it
 const LIVE = -50 // dBFS RMS: a room with somebody in it
 const QUIET = -88 // an iPad's own noise in a silent room, without automatic gain
 const ROOMS = { first: '00000000-0000-4000-8000-000000000001', second: '00000000-0000-4000-8000-000000000002' }
@@ -1132,7 +1133,7 @@ const CHECKS = {
     await shows('with moving pictures', page => page.rooms.every(room => room.status === 'Live'), 20_000)
     await wait(2000)
     screenshot('both')
-    tap('Sound on. Mute First room')
+    tap('Mute First room')
     await shows('hears one of them', page => page.summary === 'Hearing Second room only')
     await nursery[FIRST].call('setLevel', null)
     await shows('the muted room dies: it says so', page => page.rooms[0].status === 'Microphone is silent', 20_000)
@@ -1187,7 +1188,7 @@ const CHECKS = {
     }
     await nursery[FIRST].call('say', 'camera')
     const works = "Its camera isn't working, but its microphone is."
-    await shows('one without a camera: says so, and both are heard', page => page.rooms[0]?.status === 'Camera failed' && page.rooms[0].sound === 'Sound on' &&
+    await shows('one without a camera: says so, and both are heard', page => page.rooms[0]?.status === 'Camera failed' && page.rooms[0].sound === 'Mute' &&
       page.rooms[1].status === 'Live' && page.summary === 'Hearing First room and Second room' && page.text.includes(works))
     let joined = joinsOf[FIRST]
     await wait(2000)
@@ -1195,7 +1196,7 @@ const CHECKS = {
     await wait(60_000)
     await silent('two rooms, a minute of sound only')
     await nursery[FIRST].call('say', 'camera-blocked')
-    await shows('a refused camera', page => page.rooms[0].status === 'Camera blocked' && page.rooms[0].sound === 'Sound on' && page.text.includes('Its camera is blocked, but its microphone is working.'), 10_000)
+    await shows('a refused camera', page => page.rooms[0].status === 'Camera blocked' && page.rooms[0].sound === 'Mute' && page.text.includes('Its camera is blocked, but its microphone is working.'), 10_000)
     await nursery[SECOND].call('showPicture', null)
     await nursery[SECOND].call('say', 'camera')
     await shows('the other loses its camera too', page => page.rooms[1].status === 'Camera failed' && page.summary === 'Hearing First room and Second room', 10_000)
@@ -1204,7 +1205,7 @@ const CHECKS = {
     await shows('a camera comes back', page => page.rooms[0].status === 'Live', 20_000)
     await nursery[FIRST].call('showPicture', null)
     await nursery[FIRST].call('say', 'camera')
-    await shows('and fails again', page => page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'Sound on', 10_000)
+    await shows('and fails again', page => page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'Mute', 10_000)
     simctl('launch', device, 'com.apple.Preferences')
     await wait(60_000)
     await silent('a minute in the background')
@@ -1226,7 +1227,7 @@ const CHECKS = {
     await wait(42_000 - (Date.now() - from))
     await alarmsUp('its sound stops too', FIRST)
     // The reason itself gives way to the red line where the room is small.
-    await shows('and the words say so', page => /^No sound from First room since/.test(page.rooms[0].alert ?? '') && page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'No sound' && page.rooms[1].alert === null, 5000)
+    await shows('and the words say so', page => /^No sound from First room since/.test(page.rooms[0].alert ?? '') && page.rooms[0].status === 'Camera failed' && page.rooms[0].sound === 'Mute' && page.rooms[1].alert === null, 5000)
     screenshot('two-lost')
     await nursery[FIRST].call('setSending', true)
     await shows('it is back', page => page.rooms[0].alert === null && page.text.includes(works), 60_000)
@@ -1435,9 +1436,9 @@ const CHECKS = {
     const calm = page => page.summary === 'Hearing First room and Second room' && page.rooms.every(room => room.status === 'Live')
     await shows('both rooms live', calm)
     command('openAlerts')
-    await shows('the switch is there, and off', page => page.loudSwitch === 'false' && page.alerts.startsWith('Alerts on this phone'), 10_000)
+    await shows('the switch is there, and off', page => page.loudSwitch === 'false' && page.alerts.startsWith(`Alerts on this ${KIND}`), 10_000)
     command('loudSwitch')
-    await shows('on, and it says that notifications are not allowed yet', page => page.loudSwitch === 'true' && page.alerts.includes('aren’t allowed on this phone yet'), 10_000)
+    await shows('on, and it says that notifications are not allowed yet', page => page.loudSwitch === 'true' && page.alerts.includes(`aren’t allowed on this ${KIND} yet`), 10_000)
     screenshot('switch')
     command('holdWords')
     await shows('held for 5 s: the test counts answers', page => /App open: \d+ s of sound, [1-9]\d* answers/.test(page.alerts ?? ''), 60_000)

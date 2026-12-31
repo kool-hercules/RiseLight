@@ -3,6 +3,8 @@ import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { signGrant } from './helpers/signGrant'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import { newUuid } from '../utils/uuid'
+import { isUuid } from '../netlify/functions/_lib/server'
 import { createDirectLink, LINK_LIMIT_MS } from '../utils/direct/phone'
 
 // What a phone accepts as the iPad's end of a direct connection.
@@ -69,6 +71,18 @@ describe("a phone's direct connection", () => {
   afterEach(() => {
     for (const link of open.splice(0)) link.close()
     vi.unstubAllGlobals()
+  })
+
+  it('needs no crypto.randomUUID, and still names its session as our server wants it', async () => {
+    const real = crypto
+    vi.stubGlobal('crypto', { subtle: real.subtle, getRandomValues: real.getRandomValues.bind(real) })
+    const [one, two] = [newUuid(), newUuid()]
+    expect(one).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(isUuid(one)).toBe(true)
+    expect(two).not.toBe(one)
+    const { answer, peer } = await started()
+    answer()
+    await vi.waitFor(() => expect(peer.remote).toContain(print('BB')))
   })
 
   it('takes the answer our server vouches for', async () => {

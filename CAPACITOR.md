@@ -143,7 +143,7 @@ native apps are an additional target that reuses 100% of it.
   during a call, is never loud (`LoudWatch`), its warning takes the loud one down, and
   loud notifications have a queue and a stack of their own, so they can neither hold up
   nor cover the warning. It is a help and misses crying; no text may say more.
-  The switch is in the sheet "Alerts on this phone" (`LostSoundRing.vue`), which says when
+  The switch is in the sheet "Alerts on this phone", or "this iPad" (`LostSoundRing.vue`), which says when
   nothing would come: notifications off or unanswered, or Background sound off. It also
   says how often it tells, that music can count as crying, and on an iPad that it makes no sound. The app's
   own answer (`loudAlerts`) decides what it shows; builds without it keep the old sheet.
