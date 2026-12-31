@@ -215,6 +215,6 @@ describe('the sound of other apps on the same iPhone', () => {
     // Looked at right before each try, not only when the release began.
     const release = controller.slice(controller.indexOf('func deactivateSession'))
     expect(release).toMatch(/for attempt in [^{]*\{\s*guard [^{]*!isCapturing[^{]*!lightSoundPlays[^{]*samplePlayer\?\.isPlaying != true else \{ return \}\s*if AudioSessionMode\.deactivate\(\)/)
-    expect(controller).toMatch(/if !playing \{ giveSessionBack\(\) \}/)
+    expect(controller).toMatch(/let ended = lightSoundPlays && !playing\s+lightSoundPlays = playing[^}]*if ended \{ giveSessionBack\(\) \}/)
   })
 })

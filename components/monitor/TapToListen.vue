@@ -12,6 +12,8 @@ const props = defineProps<{
   alarm: boolean
   /** It is due, so the tap will sound it. */
   rings?: boolean
+  /** It may ring, but this device plays nothing of the room, so perhaps the ring neither. */
+  mayNotRing?: boolean
   /** One tap turns on two rooms. */
   both?: boolean
   /** It did play, and something took it away. The page asks for it back by itself. */
@@ -23,10 +25,10 @@ const props = defineProps<{
 }>()
 defineEmits<{ tap: [] }>()
 const lost = computed(() => {
-  const { hold, sound, alarm, rings, room } = props
+  const { hold, sound, alarm, rings, room, mayNotRing } = props
   if (!hold) return null
   const from = room ? ` from ${room}` : ''
-  const cannot = [sound && (hold.again && !hold.broken ? `You may miss sounds${from}` : `You hear nothing${from} now`), (alarm || rings) && 'the alarm can’t ring'].filter(Boolean).join(', and ')
+  const cannot = [sound && (hold.again && !hold.broken ? `You may miss sounds${from}` : `You hear nothing${from} now`), alarm || rings ? 'the alarm can’t ring' : mayNotRing && 'you may not hear the alarm'].filter(Boolean).join(', and ')
   return {
     title: hold.broken ? `This device can’t play the sound${from}` : hold.again ? `The sound${from} keeps stopping` : hold.taken ? 'Another app or a call is using this device’s sound' : `The sound${from} stopped on this device`,
     detail: `${cannot.charAt(0).toUpperCase()}${cannot.slice(1)}. ${hold.tap ? 'Tap to try again.' : 'Getting it back…'}${

@@ -19,6 +19,7 @@ interface FakeViewer {
   state: Ref<string>
   error: Ref<string | null>
   audioBlocked: Ref<boolean>
+  soundHold: Ref<unknown>
   videoAvailable: Ref<boolean>
   picture: Ref<string>
   resumePicture: ReturnType<typeof vi.fn>
@@ -113,6 +114,22 @@ describe('two rooms on one screen', () => {
     expect(viewer('leo').setMuted).toHaveBeenLastCalledWith(true)
     await tapSound(wrapper, 'Maya')
     expect(summary(wrapper)).toBe('Every room is muted')
+  })
+
+  // tests/roomArming.test.ts expects the same words of one room.
+  it.each([
+    ['only this room can’t be played', { taken: false, again: false, tap: false, oneRoom: true }, 'Rings after 2 min, but you may not hear it here', 'you may not hear the alarm'],
+    ['something took the sound', { taken: true, again: false, tap: false }, 'No ring while the sound is interrupted', 'the alarm can’t ring']
+  ])('promises no ring that may not be heard, when %s', async (_, hold, line, words) => {
+    localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+    const wrapper = await open()
+    viewer('maya').soundHold.value = hold
+    viewer('maya').audioBlocked.value = true
+    await pass(1_000)
+    expect(wrapper.get('[data-testid=ring-line]').text()).toContain(line)
+    expect(wrapper.get('[data-testid=tap-to-listen]').text()).toContain(words)
+    localStorage.setItem('riselight-lost-sound-ring-v1', 'off')
+    await pass(6_000)
   })
 
   it('never claims sound the browser holds back, and one tap turns on both', async () => {

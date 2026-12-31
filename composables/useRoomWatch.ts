@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
-import { createLossCount, createSoundEvidence, RING_AFTER_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
+import { ARRIVAL_WINDOW_MS, createLossCount, createSoundEvidence, RING_AFTER_MS, STEADY_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
 
 /** What is known of a room's sound as it arrives here, played or not. */
 export type Heard = 'live' | 'silent' | 'unknown' | 'none'
@@ -41,6 +41,13 @@ export const useRoomWatch = (room: {
   let toldUntil = 0
   const loss = createLossCount(Date.now())
   let lastReceived = Date.now()
+  // The same for what was really played here. It counts only once this device is
+  // known to play nothing of what arrives, and then from the last sound it did
+  // play, until sound has stayed. A room that is only quiet never gets there.
+  const unheard = createLossCount(Date.now())
+  let lastPlayed = Date.now()
+  let playsSince: number | null = null
+  const silentHere = ref(false)
   let lastLook = Date.now()
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
@@ -84,15 +91,25 @@ export const useRoomWatch = (room: {
       lastReceived = now
       everReal.value = true
     }
-    if (arriving.value) {
-      everReceived.value = true
-      soundBack(now)
-    } else {
-      quietSince ??= everReceived.value ? lastReceived : null
+    const speaker = room.state.value === 'connected' ? sample?.speaker : undefined
+    const plays = evidence.isReal() && (speaker?.plays ?? true)
+    unheard.look(plays, now)
+    if (speaker?.silent) silentHere.value = true
+    if (plays) {
+      if (playsSince === null || now - lastPlayed > ARRIVAL_WINDOW_MS) playsSince = now
+      lastPlayed = now
+      if (now - playsSince >= STEADY_MS) silentHere.value = false
+    }
+    if (silentHere.value) goneSince.value = unheard.since(now)
+    const last = silentHere.value ? lastPlayed : lastReceived
+    if (arriving.value) everReceived.value = true
+    if (arriving.value && (!silentHere.value || now - lastPlayed <= ARRIVAL_WINDOW_MS)) soundBack(now)
+    else {
+      quietSince ??= everReceived.value ? last : null
       quiet(now)
     }
     // Sound that comes and goes is told as lost too, once it would ring.
-    const since = now - lastReceived >= WARN_AFTER_MS ? lastReceived : goneSince.value !== null && now - goneSince.value >= RING_AFTER_MS ? goneSince.value : null
+    const since = now - last >= WARN_AFTER_MS ? last : goneSince.value !== null && now - goneSince.value >= RING_AFTER_MS ? goneSince.value : null
     if (since === null) lostSince.value = null
     else if (lostSince.value?.getTime() !== since) lostSince.value = new Date(since)
     timer = setTimeout(look, LOOK_EVERY_MS)
@@ -112,6 +129,8 @@ export const useRoomWatch = (room: {
     goneSince: readonly(goneSince),
     everReceived: readonly(everReceived),
     everReal: readonly(everReal),
+    /** Its sound arrives, or did, but this device plays none of it. */
+    silentHere: readonly(silentHere),
     quietFor: readonly(quietFor),
     wasQuietFor: readonly(wasQuietFor),
     gap: readonly(gap)

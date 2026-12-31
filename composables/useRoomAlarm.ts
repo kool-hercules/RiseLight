@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import { hasListenContext, holdListenContext, listenContextRuns, releaseListenContext, resumeListenContext } from '../utils/listenContext'
-import { createAlarmRule, GRACE_MS, ring } from '../utils/roomAlarm'
+import { createAlarmRule, createElementRing, GRACE_MS, ring } from '../utils/roomAlarm'
 import { RING_AFTER_MS } from '../utils/soundEvidence'
 import { useLostSoundRing } from './useLostSoundRing'
 
@@ -24,6 +24,8 @@ export const useRoomAlarm = (room: {
   everReal: Readonly<{ value: boolean }>
   /** The family ended this phone's view of the room, which the page explains: no reason to start ringing. */
   ended: Readonly<{ value: boolean }>
+  /** This device plays nothing of the room, so its Web Audio may not be heard either: the ring tries another way too. */
+  silentHere?: Readonly<{ value: boolean }>
   /** Which room on screen: 0 or 1. */
   place: number
 }) => {
@@ -40,6 +42,7 @@ export const useRoomAlarm = (room: {
   const holder = {}
   let context: AudioContext | null = null
   let silence: (() => void) | null = null
+  const second = createElementRing(room.place)
   // Looks from the start: it has to know whether the page was asleep just before the tap that turns this on.
   const rule = createAlarmRule(Date.now())
   /** Since when it is on. */
@@ -53,12 +56,13 @@ export const useRoomAlarm = (room: {
   const sync = (): void => {
     if (here.quiet.value) ringing.value = false
     const mayRing = room.on.value && !here.quiet.value
-    blocked.value = mayRing && context !== null && !listenContextRuns()
+    blocked.value = mayRing && context !== null && !listenContextRuns() && !second.sounds()
     unable.value = mayRing && context === null
     if (!ringing.value && silence) {
       silence()
       silence = null
     }
+    if (!ringing.value) second.stop()
   }
   /** The only way to a sound: asks anew, every time, whether it may. */
   const askThenRing = async (): Promise<void> => {
@@ -71,6 +75,10 @@ export const useRoomAlarm = (room: {
     sync()
     // Given to a context that never played, it would sound the moment a tap lets it, also after a sleep.
     if (ringing.value && context && !silence && (ready || !blocked.value)) silence = ring(context, room.place)
+    if (ringing.value && room.silentHere?.value) {
+      await second.start()
+      sync()
+    }
   }
   watch(here.quiet, sync, { flush: 'sync' })
   const resume = async (): Promise<void> => {
@@ -80,6 +88,7 @@ export const useRoomAlarm = (room: {
   }
   /** Call it from a tap. What is due rings with it, not with the next look. */
   const unlock = (): void => {
+    if (room.silentHere?.value && room.on.value && !here.quiet.value) void (ringing.value ? second.start().then(sync) : second.allow())
     if (!context || listenContextRuns()) return
     void resume().then(() => { if (began !== null && listenContextRuns()) look() })
   }
@@ -109,6 +118,7 @@ export const useRoomAlarm = (room: {
     sync()
     context = null
     blocked.value = unable.value = settling.value = false
+    second.close()
     releaseListenContext(holder)
   }
 

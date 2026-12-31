@@ -1,7 +1,7 @@
 import { buildSync } from 'esbuild'
 import { join } from 'node:path'
 import { expect, test, type Page } from './fixtures'
-import { silence } from './silence'
+import { loudness, silence } from './silence'
 import { BLUE, change, GREEN, openWatching } from './watching/open'
 
 // Something else on the phone takes the page's sound after it has played: another
@@ -11,6 +11,10 @@ import { BLUE, change, GREEN, openWatching } from './watching/open'
 
 const bundle = buildSync({
   entryPoints: [join(process.cwd(), 'utils/listenContext.ts')], bundle: true, format: 'iife', globalName: 'Listen', write: false, logLevel: 'silent'
+}).outputFiles[0]!.text
+
+const ringBundle = buildSync({
+  entryPoints: [join(process.cwd(), 'utils/roomAlarm.ts')], bundle: true, format: 'iife', globalName: 'Ring', write: false, logLevel: 'silent'
 }).outputFiles[0]!.text
 
 type Shared = typeof import('../utils/listenContext')
@@ -85,5 +89,52 @@ for (const viewport of [{ width: 390, height: 664 }, { width: 320, height: 568 }
     await page.clock.runFor(1_000)
     await expect(words).toHaveCount(0)
     await expect(page.getByText('Live', { exact: true })).toHaveCount(1)
+  })
+}
+
+test('the site’s own rules let the second ring load', async ({ page }) => {
+  await page.goto('/')
+  const seconds = await page.evaluate(async source => {
+    const make = (0, eval)(`${source}; Ring.alarmFile`) as (room: number) => Blob
+    const ring = new Audio(URL.createObjectURL(make(0)))
+    return new Promise<number | string>(resolve => {
+      ring.onloadedmetadata = () => resolve(ring.duration)
+      ring.onerror = () => resolve(ring.error?.message || 'refused')
+    })
+  }, ringBundle)
+  expect(seconds).toBeCloseTo(1.6, 1)
+})
+
+// The room arrives and this device plays none of it: a parent who sleeps has to be woken all the same.
+for (const viewport of [{ width: 390, height: 664 }, { width: 320, height: 568 }, { width: 568, height: 320 }]) {
+  for (const both of [false, true]) test(`a room that can’t be played here is lost, and rings both ways, ${viewport.width}x${viewport.height}, ${both ? 'both rooms' : 'one room'}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => {
+      const own = window as unknown as { rings: Set<HTMLMediaElement> }
+      own.rings = new Set()
+      const play = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) { if (this.loop) own.rings.add(this); return play.call(this) }
+    })
+    const second = () => page.evaluate(() => [...(window as unknown as { rings: Set<HTMLMediaElement> }).rings].filter(ring => !ring.paused && !ring.muted && ring.currentTime > 0).length)
+    await openWatching(page, { both, ring: 'on' })
+    await page.getByTestId('tap-to-listen').click()
+    await page.clock.runFor(3_000)
+    await change(page, BLUE, { blocked: true, silentHere: true, hold: { taken: false, again: false, tap: true, broken: true, oneRoom: true } })
+    await page.clock.runFor(5_000)
+    await expect(page.getByTestId('sound-taken')).toContainText('you may not hear the alarm')
+    await expect(page.getByTestId('ring-line')).toContainText('Rings after 2 min, but you may not hear it here')
+    await page.clock.runFor(28_000)
+    await expect(page.getByText('No sound from Blue room since 10:07 PM')).toBeInViewport({ ratio: 1 })
+    await expect(page.getByTestId('sound-taken')).toBeInViewport({ ratio: 1 })
+    expect(await second()).toBe(0)
+    await page.clock.runFor(95_000)
+    const stop = page.getByRole('button', { name: /^Stop .*alarm$/ })
+    await expect(stop).toBeInViewport({ ratio: 1 })
+    await expect.poll(second).toBe(1)
+    await expect.poll(() => loudness(page)).toBeGreaterThan(.1)
+    if (process.env.SHOTS) await page.waitForTimeout(700).then(() => page.screenshot({ path: `${process.env.SHOTS}/deaf-${viewport.width}-${both ? 'both' : 'one'}.png` }))
+    await stop.click()
+    await expect(stop).toHaveCount(0)
+    await expect.poll(second).toBe(0)
   })
 }

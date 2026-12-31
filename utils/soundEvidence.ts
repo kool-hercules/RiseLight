@@ -40,6 +40,11 @@ export interface SoundReceived {
   bytes: number
   /** The loudest just now, before any volume or mute on this device; null if it can't be measured. */
   peak: number | null
+  /**
+   * What this device makes of it, where that can be told. `plays`: real sound
+   * came out just now. `silent`: for sure none does, although it arrives.
+   */
+  speaker?: { plays: boolean; silent: boolean }
 }
 
 export type Microphone = 'live' | 'dead' | 'unknown'

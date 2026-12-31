@@ -20,7 +20,8 @@ const RETRY_LOOKS = 30
 /** A quiet room may come out as zeros, so it counts for less. */
 const QUIET_LOOK = 1 / 3
 
-export type Output = 'sound' | 'zeros' | 'unmeasured'
+/** `stopped`: the browser doesn't let the media element play, perhaps not before a tap. */
+export type Output = 'sound' | 'zeros' | 'unmeasured' | 'stopped'
 const WAYS = { none: 0, graph: 1, element: 2, other: 3, broken: 4 } as const
 
 export const createDeafWatch = (ways: {
@@ -30,6 +31,8 @@ export const createDeafWatch = (ways: {
   element(): void
   /** Has the sound come through LiveKit instead. False where that can't be. */
   other(): boolean
+  /** There is sound after all: `other` needn't happen any more. */
+  stay(): void
   changed(): void
 }) => {
   const hold = shallowRef<SoundHold | null>(null)
@@ -44,10 +47,12 @@ export const createDeafWatch = (ways: {
   let looks = 0
   let lastDeaf = -Infinity
   let soundSince: number | null = null
+  /** The element was to play the room, and the browser didn't let it. */
+  let stopped = false
 
   const tell = (): void => {
     const next: SoundHold | null = deaf
-      ? { taken: false, again, oneRoom: true, tap: way === WAYS.broken, ...(way === WAYS.broken ? { broken: true } : {}) }
+      ? { taken: false, again, oneRoom: true, tap: way === WAYS.broken || stopped, ...(way === WAYS.broken ? { broken: true } : {}) }
       : again ? { taken: false, again, oneRoom: true, tap: false, plays: true } : null
     if (JSON.stringify(next) === JSON.stringify(hold.value)) return
     hold.value = next
@@ -67,6 +72,8 @@ export const createDeafWatch = (ways: {
     hold: readonly(hold) as Readonly<Ref<SoundHold | null>>,
     /** Whether the room may be called heard, as far as this can tell. */
     proven: (): boolean => proven,
+    /** For sure nothing of the room comes out here, although it arrives: true from then until there is sound. */
+    silent: (): boolean => deaf,
     /** Something else plays it from now on, and hasn't given any sound yet. */
     fresh: (): void => {
       proven = everProven = false
@@ -77,7 +84,9 @@ export const createDeafWatch = (ways: {
     /** One look at what comes out, once a second while it plays. `held`: muted here, which some browsers measure as silence. */
     look: (output: Output, said: number | null, held: boolean): void => {
       const now = performance.now()
+      stopped = output === 'stopped' && deaf && !held
       if (output === 'sound') {
+        ways.stay()
         proven = everProven = true
         zeros = loud = looks = 0
         soundSince ??= now
@@ -86,13 +95,13 @@ export const createDeafWatch = (ways: {
         if (now - soundSince >= AGAIN_WITHIN_MS) way = WAYS.none
         return tell()
       }
-      if (output === 'unmeasured' && !deaf) return
+      if ((output === 'unmeasured' || output === 'stopped') && !deaf) return
       const isLoud = said === null ? way >= WAYS.other : said > CLEARLY_LOUD
       zeros++
       if (isLoud || zeros >= DEAF_LOOKS) proven = false
       if (held) return
       if (deaf) {
-        looks += isLoud || output === 'unmeasured' ? 1 : QUIET_LOOK
+        looks += isLoud || output !== 'zeros' ? 1 : QUIET_LOOK
         if (looks >= limit()) tryNext()
         return tell()
       }
@@ -109,13 +118,21 @@ export const createDeafWatch = (ways: {
     /** From a tap: every way once more, saying nothing better until there is sound. */
     tap: (): void => {
       if (!deaf) return
+      if (stopped) {
+        // It was the tap that was missing.
+        stopped = false
+        looks = 0
+        way = WAYS.element
+        ways.element()
+        return tell()
+      }
       way = WAYS.none
       tryNext()
       tell()
     },
     /** Another room, or none. */
     stop: (): void => {
-      deaf = again = proven = everProven = false
+      deaf = again = proven = everProven = stopped = false
       way = WAYS.none
       zeros = loud = looks = 0
       lastDeaf = -Infinity

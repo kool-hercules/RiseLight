@@ -20,6 +20,9 @@ export interface SoundHold {
   oneRoom?: boolean
 }
 
+/** This device plays nothing of a room that arrives. A ring isn't part of that sound, and may still be heard. */
+export const isDeaf = (hold: SoundHold | null | undefined): boolean => Boolean(hold?.oneRoom && !hold.plays)
+
 const LOOK_EVERY_MS = 1_000
 /** Between one try and the next. The last one goes on for as long as it takes. */
 const TRY_AFTER_MS = [1_000, 2_000, 4_000, 8_000, 15_000]

@@ -7,6 +7,8 @@ import { worstLocked } from '../../utils/lockedPhone'
 import { hearingSummary, type RoomReport } from '../../utils/roomStatus'
 import type { ListenBoost } from '../../utils/listenBoost'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
+import { useLostSoundRing } from '../../composables/useLostSoundRing'
+import { isDeaf } from '../../utils/soundHold'
 import RoomTile from './RoomTile.vue'
 import TapToListen from './TapToListen.vue'
 import WatchNotices from './WatchNotices.vue'
@@ -70,6 +72,10 @@ const alarms = computed(() => props.rooms.map(room => heard[room.id]?.alarm ?? '
 /** iPhone app: false for a build that always rings, about which the page says what it always did. */
 const ringSetting = computed(() => Object.values(heard).some(room => room.ringSetting))
 const alarmBlocked = computed(() => alarms.value.includes('blocked'))
+const { quiet: noRing } = useLostSoundRing()
+/** As for one room: the ring is turned on here, and could not sound before a tap. */
+const tapToRing = computed(() => alarmBlocked.value || (!props.nativeAudio && noRing.value === null && report.value.some(room => room.chosen && room.blocked && !isDeaf(room.hold))))
+const mayNotRing = computed(() => !props.nativeAudio && noRing.value === null && report.value.some(room => room.chosen && room.blocked && isDeaf(room.hold)))
 /** One speaker for every room: what took one room's sound took them all. */
 const held = computed(() => report.value.filter(room => room.chosen && room.blocked && room.hold))
 const hold = computed(() => held.value.find(room => !room.hold?.oneRoom || room.hold.broken)?.hold ?? held.value[0]?.hold ?? null)
@@ -110,7 +116,7 @@ useNurseriesRefresh(() => props.credential)
 <template>
   <div class="two-rooms">
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
-      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="alarmBlocked" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :hold="hold" :room="heldRoom" :sleepy="screenMaySleep" @tap="enableAudio" />
+      <TapToListen v-if="!nativeAudio && (blocked || alarmBlocked)" :sound="blocked" :alarm="tapToRing" :may-not-ring="mayNotRing" :rings="Object.values(heard).some(room => room.ringsOnTap)" :both="bothBlocked" :hold="hold" :room="heldRoom" :sleepy="screenMaySleep" @tap="enableAudio" />
       <button v-else-if="nativeAudio && blocked" class="two-rooms__unblock" @click="enableAudio">Tap to turn sound on</button>
     </Teleport>
     <p class="two-rooms__summary" role="status">{{ summary }}</p>
@@ -148,8 +154,9 @@ useNurseriesRefresh(() => props.credential)
       :listens-to-none="notListening.length === rooms.length"
       :screen-may-sleep="screenMaySleep"
       :no-ring-for="nativeAudio ? undefined : report.filter((_, place) => alarms[place] === 'waiting').map(room => room.name).join(' or ') || undefined"
-      :tap-first="alarmBlocked"
+      :tap-first="tapToRing"
       :interrupted="Boolean(hold)"
+      :may-not-ring="mayNotRing"
       :unable="alarms.includes('unable')"
       :rooms="rooms.map(room => ({ id: room.id, name: nameOf(room) }))"
     />

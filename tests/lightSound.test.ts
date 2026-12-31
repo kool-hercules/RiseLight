@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { effectScope, ref } from 'vue'
 
 // The iPhone app must know that a light sound or the chime plays, or it could
@@ -60,4 +61,19 @@ it('tells it of the chime, until its last note has faded', async () => {
   await vi.advanceTimersByTimeAsync(1_000)
   expect(app.calls.at(-1)).toBe('over')
   scope.stop()
+})
+
+it('tells the app, as a page loads, that whatever the page before it played is over', async () => {
+  vi.resetModules()
+  const { forgetLastPagesSound, noteLightSound } = await import('../utils/lightSound')
+  forgetLastPagesSound()
+  expect(app.calls).toEqual(['over'])
+  // Never against a sound of its own.
+  noteLightSound('ambient', true)
+  forgetLastPagesSound()
+  expect(app.calls).toEqual(['over', 'plays'])
+})
+
+it('does so on every page', () => {
+  expect(readFileSync('plugins/lightSound.client.ts', 'utf8')).toContain('forgetLastPagesSound()')
 })

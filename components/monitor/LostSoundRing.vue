@@ -24,6 +24,8 @@ const props = defineProps<{
   tapFirst?: boolean
   /** As `tapFirst`, but sound did play and was taken away. The page gets it back by itself if it can. */
   interrupted?: boolean
+  /** This device plays nothing of a room, so the ring may not be heard either. */
+  mayNotRing?: boolean
   /** iPhone app: it is listening to no room now. */
   listensToNone?: boolean
   rooms?: readonly { id: string; name: string }[]
@@ -58,6 +60,7 @@ const line = computed(() => {
   if (props.inApp) return rings.value ? 'Rings after 2 min without sound' : nothing.value ? 'Ring off' : 'Ring off. A Focus can hide the notification'
   if (rings.value && props.tapFirst && props.interrupted) return 'No ring while the sound is interrupted'
   if (rings.value && props.tapFirst) return 'No ring until you tap this page'
+  if (rings.value && props.mayNotRing) return 'Rings after 2 min, but you may not hear it here'
   if (rings.value && props.noRingFor) return `No ring for ${props.noRingFor} until its sound comes`
   return rings.value ? 'Rings after 2 min, only while this page is open' : 'Ring off. No alert while the phone is locked'
 })

@@ -14,9 +14,21 @@ export const noteLightSound = (what: 'ambient' | 'chime', plays: boolean): void 
   const now = playing.size > 0
   if (now === told || !usesNativeMonitorAudio()) return
   told = now
+  tell(now)
+}
+const tell = (now: boolean): void => {
   try {
     void MonitorAudio.setLightSound({ playing: now }).catch(() => undefined)
   } catch {
     // Never let this stop the sound.
   }
+}
+
+/**
+ * Once, as the page loads. A page that was reloaded or crashed in the middle of
+ * a sound could not say that it ended, and the app would hold the phone's sound
+ * for good. What this page has started already goes on.
+ */
+export const forgetLastPagesSound = (): void => {
+  if (!playing.size && usesNativeMonitorAudio()) tell(false)
 }

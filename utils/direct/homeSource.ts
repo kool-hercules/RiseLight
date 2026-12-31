@@ -505,6 +505,12 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       unheard = true
       return true
     },
+    stayDirect: () => {
+      if (left || !unheard || off || playing !== 'direct') return
+      unheard = false
+      // Asked for only because of that. While direct is in trouble of its own, it stays ready.
+      if (!moving && arrival.fresh(now()) && arrival.steadyFor(now()) >= trust.hold()) closeLiveKit()
+    },
     soundBytes: async () => await (playing === 'direct' ? link : liveKit)?.soundBytes() ?? null,
     pictureBytes: async () => await (playing === 'direct' ? link : liveKit)?.pictureBytes?.() ?? null
   }

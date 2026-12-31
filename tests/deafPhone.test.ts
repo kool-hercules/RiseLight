@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import type { RoomSourceEvents } from '../utils/roomSource'
 
@@ -10,7 +10,9 @@ import type { RoomSourceEvents } from '../utils/roomSource'
 const home = vi.hoisted(() => ({
   events: null as unknown as RoomSourceEvents, said: 0.1 as number | null, bytes: 0,
   /** Whether the browser says it played sound through the element; null where it says nothing. */
-  energy: null as 'grows' | 'stands' | null, played: 0, direct: true, canLeave: true, left: 0
+  energy: null as 'grows' | 'stands' | null, played: 0, direct: true, canLeave: true, left: 0, stays: 0,
+  /** Whether the browser lets the element play without a tap. */
+  allowed: true
 }))
 vi.mock('livekit-client', () => ({ Room: class {}, RoomEvent: {}, DisconnectReason: {}, Track: { Kind: {} } }))
 vi.mock('../composables/useMonitorCredential', () => ({
@@ -29,7 +31,7 @@ vi.mock('../utils/direct/homeRoom', () => ({
       join: async () => undefined, leave: () => undefined, startAudio: async () => undefined, setPictureWanted: () => undefined,
       soundBytes: async () => home.bytes += 100, microphoneLevel: () => home.direct ? home.said : null, direct: () => home.direct,
       soundEnergy: async () => home.energy === null ? null : home.energy === 'grows' ? ++home.played : home.played,
-      leaveDirect: () => { home.left++; return home.canLeave }
+      leaveDirect: () => { home.left++; return home.canLeave }, stayDirect: () => { home.stays++ }
     }
   }
 }))
@@ -61,7 +63,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('AudioContext', Context)
   vi.stubGlobal('MediaStream', class {})
-  Object.assign(home, { said: 0.1, bytes: 0, energy: null, played: 0, direct: true, canLeave: true, left: 0 })
+  Object.assign(home, { said: 0.1, bytes: 0, energy: null, played: 0, direct: true, canLeave: true, left: 0, stays: 0, allowed: true })
   Object.assign(web, { loudness: 0, graphs: 0 })
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
@@ -72,8 +74,10 @@ const listen = async () => {
   let watch!: ReturnType<typeof useRoomWatch>
   mount(defineComponent({ setup() { viewer = useMonitorViewer(); watch = useRoomWatch(viewer); return () => null } }))
   const element = document.createElement('audio')
-  Object.defineProperty(element, 'paused', { value: false })
-  element.play = async () => undefined
+  let paused = !home.allowed
+  Object.defineProperty(element, 'paused', { get: () => paused })
+  // Muted, it may always play; unmuted without a tap, the browser stops it.
+  element.play = async () => { if (!home.allowed) { paused = true; throw new Error('NotAllowedError') } paused = false }
   viewer.setAudioElement(element)
   await viewer.connect()
   track()
@@ -176,4 +180,116 @@ it('takes a room too quiet to tell for no fault', async () => {
   await pass(60)
   expect(viewer.audioBlocked.value).toBe(false)
   expect(web.graphs).toBe(1)
+})
+
+describe('where the browser stops the element for want of a tap', () => {
+  it('offers the tap, and one tap plays the room through the element', async () => {
+    home.allowed = false
+    const { viewer, element, pass } = await listen()
+    home.energy = 'stands'
+    await pass(16)
+    expect(element.paused).toBe(true)
+    expect(viewer.soundHold.value).toMatchObject({ tap: true })
+    expect(viewer.audioBlocked.value).toBe(true)
+    home.allowed = true
+    home.energy = 'grows'
+    await viewer.enableAudio()
+    await pass(3)
+    expect(element.paused).toBe(false)
+    expect(element.muted).toBe(false)
+    expect(viewer.audioBlocked.value).toBe(false)
+    expect(viewer.soundHold.value).toBeNull()
+  })
+
+  it('moves on to LiveKit when nobody taps', async () => {
+    home.allowed = false
+    const { viewer, pass } = await listen()
+    home.energy = 'stands'
+    await pass(25)
+    expect(home.left).toBe(1)
+    expect(viewer.soundHold.value).toMatchObject({ tap: true })
+  })
+})
+
+it('takes the move to LiveKit back when the sound recovers first', async () => {
+  const { pass } = await listen()
+  home.energy = 'stands'
+  await pass(22)
+  expect(home.left).toBe(1)
+  expect(home.stays).toBe(0)
+  home.energy = 'grows'
+  await pass(3)
+  expect(home.stays).toBeGreaterThan(0)
+})
+
+describe('counts as lost what arrives and can’t be played here', () => {
+  const nothing = () => { web.loudness = 0; home.energy = 'stands' }
+  const seconds = (since: number | null | undefined) => since ? Math.round((Date.now() - since) / 1_000) : null
+
+  it('from the last sound really played: told at 30 s, and gone for the ring from there', async () => {
+    web.loudness = 0.1
+    const { watch, pass } = await listen()
+    await pass(60)
+    nothing()
+    const last = Date.now()
+    await pass(28)
+    expect(watch.lostSince.value).toBeNull()
+    await pass(4)
+    expect(Math.abs(watch.lostSince.value!.getTime() - last)).toBeLessThan(1_500)
+    await pass(90)
+    expect(seconds(watch.goneSince.value)).toBeGreaterThanOrEqual(120)
+    expect(seconds(watch.goneSince.value)).toBeLessThan(124)
+    expect(watch.silentHere.value).toBe(true)
+    // It has to stay to count as back, but is told at once.
+    web.loudness = 0.1
+    home.energy = 'grows'
+    await pass(35)
+    expect(watch.lostSince.value).toBeNull()
+    expect(watch.goneSince.value).toBeNull()
+    expect(watch.silentHere.value).toBe(false)
+    expect(watch.gap.value).toMatchObject({ kind: 'lost', until: expect.any(Number) })
+  })
+
+  it('also when it never played, from when the room was opened', async () => {
+    const opened = Date.now()
+    const { watch, pass } = await listen()
+    nothing()
+    await pass(33)
+    expect(Math.abs(watch.lostSince.value!.getTime() - opened)).toBeLessThan(1_500)
+  })
+
+  it('never for a quiet nursery, however long, nor for a gap that was mended in time', async () => {
+    web.loudness = 0.1
+    const { watch, pass } = await listen()
+    await pass(20)
+    home.said = 2 / 32767
+    nothing()
+    for (let minute = 0; minute < 10; minute++) {
+      await pass(60)
+      expect(watch.lostSince.value).toBeNull()
+      expect(watch.goneSince.value).toBeNull()
+      expect(watch.quietFor.value).toBeNull()
+    }
+    home.said = 0.1
+    web.loudness = 0.1
+    await pass(5)
+    nothing()
+    await pass(10)
+    web.loudness = 0.1
+    home.energy = 'grows'
+    await pass(60)
+    expect(watch.lostSince.value).toBeNull()
+    expect(watch.goneSince.value).toBeNull()
+  })
+
+  it('not while the parent has muted the room', async () => {
+    web.loudness = 0.1
+    const { viewer, watch, pass } = await listen()
+    await pass(20)
+    viewer.setMuted(true)
+    nothing()
+    await pass(300)
+    expect(watch.lostSince.value).toBeNull()
+    expect(watch.goneSince.value).toBeNull()
+  })
 })

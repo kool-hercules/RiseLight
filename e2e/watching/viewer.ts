@@ -21,6 +21,8 @@ export interface Facts {
   blocked: boolean
   /** With `blocked`: something took the sound away after it had played. */
   hold: SoundHold | null
+  /** It arrives, and this device plays none of it. */
+  silentHere: boolean
   capture: string | null
   gone: boolean
 }
@@ -28,7 +30,7 @@ const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -105,7 +107,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     resumePicture: () => undefined,
     retryPicture: () => { facts.value.picture = 'moving' },
     enableAudio: async () => { facts.value.blocked = false },
-    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1 })
+    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere } })
   }
   return viewer as unknown as ReturnType<typeof RealViewer>
 }

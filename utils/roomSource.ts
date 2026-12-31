@@ -57,6 +57,8 @@ export interface RoomSource {
   soundEnergy?(): Promise<number | null>
   /** This device can't play what comes straight from the iPad: move to LiveKit for good, once its sound is here. False if that can't be. */
   leaveDirect?(): boolean
+  /** It can after all: takes that back, as long as LiveKit hasn't taken over. */
+  stayDirect?(): void
 }
 
 export interface LiveKitOptions {

@@ -368,9 +368,11 @@ final class NurseryAudioController: NSObject {
     private var lightSoundPlays = false
 
     func setLightSound(_ playing: Bool) {
+        // Every page says so as it loads, for a sound that ended with the page before it.
+        let ended = lightSoundPlays && !playing
         lightSoundPlays = playing
         // What waited for it to end.
-        if !playing { giveSessionBack() }
+        if ended { giveSessionBack() }
     }
 
     /// Nothing here may need the audio session any more: give it back, unless

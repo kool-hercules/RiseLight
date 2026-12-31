@@ -28,7 +28,8 @@ native apps are an additional target that reuses 100% of it.
   another app or in a browser. After the parent's audio or the nursery's
   microphone stops it is given back, which can take a minute of tries. The page
   says when a light sound or the chime plays (`setLightSound`): the app then
-  waits until that is over.
+  waits until that is over. Each page says so once as it loads, too, because one that was reloaded or
+  crashed in the middle of a sound never could (`plugins/lightSound.client.ts`).
   The nursery switches to `.playAndRecord` only while it captures
   (`MonitorAudio.setAudioMode`, called from `useMonitorPublisher`).
 - **Native parent audio** (`ios/App/App/NurseryAudioController.swift` for what

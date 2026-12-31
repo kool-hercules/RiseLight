@@ -127,6 +127,31 @@ describe('a room that plays directly when it can', () => {
     expect(home.source.leaveDirect!()).toBe(false)
   })
 
+  it.each([['before LiveKit is there', false], ['with LiveKit joined, but still without sound', true]])('stays with what comes directly when the page can play it after all, %s', async (_, joins) => {
+    home = room()
+    const link = directSound()
+    home.liveKit.sound = false
+    let answer!: (token: unknown) => void
+    if (!joins) home.liveKit.token = () => new Promise(resolve => { answer = resolve })
+    await pass(10_000)
+    expect(home.source.leaveDirect!()).toBe(true)
+    await pass(1_000)
+    expect(home.liveKit.joined).toBe(joins ? 1 : 0)
+    home.source.stayDirect!()
+    home.liveKit.sound = true
+    answer?.(null)
+    await pass(60_000)
+    expect(home.playing.mock.lastCall).toEqual(['direct'])
+    expect(link.closed).toBe(false)
+    expect(home.liveKit.joined).toBe(joins ? 1 : 0)
+    if (joins) expect(home.liveKit.left).toBe(1)
+    // Asked again, it goes.
+    expect(home.source.leaveDirect!()).toBe(true)
+    home.liveKit.token = async () => null
+    await pass(5_000)
+    expect(home.playing.mock.lastCall).toEqual(['livekit'])
+  })
+
   it('goes on directly where LiveKit can’t be reached', async () => {
     home = room()
     const link = directSound()
