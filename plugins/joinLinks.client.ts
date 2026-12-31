@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import type { DeviceCredential } from '../types/monitor'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { useNurseries } from '../composables/useNurseries'
+import { useStartPage } from '../composables/useStartPage'
 import { joinLinkNotice, offerJoinInvite, parseJoinPayload } from '../utils/joinInvite'
 
 // The iOS app opened by an invitation link (a universal link). A request that
@@ -26,6 +27,8 @@ export default defineNuxtPlugin(nuxtApp => {
     await credentials.load()
     const credential = credentials.credential.value
     if (credential?.role === 'monitor') {
+      // Kept for a phone that is used to watch instead (NurseryToWatch.vue).
+      if (useStartPage().isPhoneHere()) offerJoinInvite(invite)
       joinLinkNotice.value = true
       return true
     }

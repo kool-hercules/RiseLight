@@ -2,7 +2,10 @@
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useFamilyRooms } from '../../composables/useFamilyRooms'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
-import { addNurseryWanted, joinLinkNotice } from '../../utils/joinInvite'
+import { useSettings } from '../../composables/useSettings'
+import { useStartPage } from '../../composables/useStartPage'
+import { addNurseryWanted, joinLinkNotice, takeOfferedJoinInvite } from '../../utils/joinInvite'
+import NurseryToWatch from './NurseryToWatch.vue'
 
 // Over whatever is running (the light, the nursery's camera, a live view),
 // which carries on underneath. On a nursery device it goes away by itself, as
@@ -11,10 +14,16 @@ import { addNurseryWanted, joinLinkNotice } from '../../utils/joinInvite'
 
 const { credential } = useMonitorCredential()
 const isNursery = computed(() => credential.value?.role === 'monitor')
+// An old phone may be a real nursery's camera, so it only offers to change.
+const isPhone = useStartPage().isPhoneHere()
+// Settings can't always be read at once. Until then, as if it were locked.
+const isLocked = computed(() => useSettings().settingsUnread.value || useSettings().settings.value.childLock)
 const rooms = useFamilyRooms()
 const router = useRouter()
 
 const SHOWN_MS = 15_000
+/** On a phone, for somebody to read it and answer. */
+const OFFERED_MS = 2 * 60_000
 let timer: ReturnType<typeof setTimeout> | null = null
 
 const dismiss = (): void => {
@@ -22,9 +31,17 @@ const dismiss = (): void => {
   timer = null
   joinLinkNotice.value = false
 }
-watch(joinLinkNotice, shown => {
+const stay = (): void => {
   if (timer) clearTimeout(timer)
-  timer = shown && isNursery.value ? setTimeout(dismiss, SHOWN_MS) : null
+  timer = joinLinkNotice.value && isNursery.value ? setTimeout(dismiss, isPhone ? OFFERED_MS : SHOWN_MS) : null
+}
+/** The invitation isn't wanted here. */
+const keep = (): void => {
+  takeOfferedJoinInvite()
+  dismiss()
+}
+watch(joinLinkNotice, shown => {
+  stay()
   if (shown && !isNursery.value) void rooms.load()
 }, { immediate: true })
 onBeforeUnmount(dismiss)
@@ -36,7 +53,20 @@ const addNursery = (): void => {
 </script>
 
 <template>
-  <div v-if="joinLinkNotice && isNursery" class="join-link-notice flex items-center gap-3" role="status">
+  <div v-if="joinLinkNotice && isNursery && isPhone" class="join-link-notice flex flex-col" :role="isLocked ? 'status' : undefined">
+    <template v-if="isLocked">
+      <p class="font-medium text-white">This phone is set up as a nursery camera</p>
+      <p class="mt-1">The invitation hasn’t been used. To watch from this phone instead, hold the top-right corner for 2 seconds. Then open Settings, <b>Devices</b>.</p>
+      <button class="join-link-notice__ok w-full mt-1" @click.stop="dismiss">OK</button>
+    </template>
+    <template v-else>
+      <NurseryToWatch closable @step="stay" @keep="keep">
+        <p class="font-medium text-white">This phone is set up as a nursery camera</p>
+        <p>The invitation hasn’t been used. Use this phone to watch instead?</p>
+      </NurseryToWatch>
+    </template>
+  </div>
+  <div v-else-if="joinLinkNotice && isNursery" class="join-link-notice flex items-center gap-3" role="status">
     <p>This device is already in a family, so the invitation wasn’t used. Open it on the phone you want to add.</p>
     <button class="join-link-notice__ok" @click.stop="dismiss">OK</button>
   </div>

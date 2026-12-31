@@ -7,7 +7,7 @@ const app = vi.hoisted(() => ({ open: null as null | ((event: { url: string }) =
 const credential = ref<unknown>(null)
 const router = { currentRoute: { value: { path: '/' } }, push: vi.fn(async () => undefined), replace: vi.fn(async () => undefined) }
 
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' } }))
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' }, registerPlugin: () => ({}) }))
 vi.mock('@capacitor/app', () => ({ App: {
   addListener: async (_: string, open: (event: { url: string }) => void) => { app.open = open },
   getLaunchUrl: async () => app.launch
