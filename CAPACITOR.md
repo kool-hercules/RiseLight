@@ -321,6 +321,30 @@ the web PWA). No-op on web, so the same code runs everywhere. Note: pin
 `@capacitor-community/keep-awake@^5` for Capacitor 6 — its major versions are
 offset (6.x/7.x target Capacitor 7).
 
+## Sound and motion notifications (not switched on yet)
+
+Our server sends them through Apple's push service
+(`netlify/functions/_lib/applePush.ts`). It needs a key, which only the owner handles:
+
+1. In Apple's developer account, make a key for the push service (APNs), for
+   **Production** and for `com.riselight.app` only. Download it. Apple gives the file
+   only once. Don't rename it, and don't open or copy it. The key for signing in with
+   Apple is another one, and doesn't work here.
+2. From an up-to-date `main`, with the Netlify site's name:
+
+   ```
+   npm run send-apple-push-key -- SITE-NAME ~/Downloads/AuthKey_XXXXXXXXXX.p8
+   ```
+
+   It sends the key straight to Netlify, for **production only**, checks how it is
+   stored, and never shows it. It stops if Netlify already has one. If it says that the
+   key **may still be stored**, remove it as it says before anything else.
+3. Keep the file in a password manager and delete it from Downloads.
+
+Netlify uses it from its next production deploy. To change it, first remove
+`APPLE_PUSH_KEY` and `APPLE_PUSH_KEY_ID` in Netlify's site settings. If it ever gets
+out, revoke it in Apple's developer account at once.
+
 ## Invitation links
 
 `https://riselight.netlify.app/join/#i=...` opens the app when it is installed,
