@@ -330,9 +330,10 @@ await step('a parent talks to one room: only that iPad plays it, and nobody is w
     await one.page.screenshot({ path: join(shots, 'talking.png') })
     await Promise.all([silent(one, maya), silent(two, maya)])
     await until('Dad is told that somebody talks', 5, async () => /Someone else/.test(await tile(two, maya).getByTestId('talk').innerText()))
-    for (let i = 0; i < 40; i++) {
+    // By the clock: nobody may talk for longer than a minute.
+    while (Date.now() - from < 25_000) {
       await sleep(500)
-      if (!/Talking/.test(await button.innerText())) throw new Error(`after ${i / 2} s it says ${await button.innerText()}`)
+      if (!/Talking/.test(await button.innerText())) throw new Error(`after ${s(Date.now() - from)} it says ${await button.innerText()}`)
       if (await hears(pads.leo, VOICE)) throw new Error("Leo's iPad plays it too")
       for (const phone of [one, two]) {
         const who = phone.credential.displayName
@@ -347,7 +348,7 @@ await step('a parent talks to one room: only that iPad plays it, and nobody is w
     const let_go = Date.now()
     await until('Maya is silent again', 5, async () => !await hears(pads.maya, VOICE))
     await Promise.all([live(one, maya, 10), live(two, maya, 10)])
-    return `heard after ${s(took)}, for 20 s; both hear Maya again ${s(Date.now() - let_go)} after letting go`
+    return `heard after ${s(took)}, for 25 s; both hear Maya again ${s(Date.now() - let_go)} after letting go`
   } finally {
     await one.page.mouse.up()
     await until('Maya is silent again', 10, async () => !await hears(pads.maya, VOICE)).catch(() => undefined)
