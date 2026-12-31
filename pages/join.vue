@@ -157,7 +157,7 @@ watch(join.step, async () => {
             :placeholder="join.forOwnPhone.value ? 'My iPad' : 'Grandma'"
           >
           <p v-if="join.error.value" class="join-error" role="alert">{{ join.error.value }}</p>
-          <p v-if="besideApp" class="join-text mt-3">This links only this {{ here }}. {{ elsewhere }} To use this invitation there instead, {{ join.byCode.value ? 'type its code there.' : 'copy its link and paste it there.' }}</p>
+          <p v-if="besideApp" class="join-text mt-3">This links only this {{ here }}. {{ elsewhere }} To use this invitation there instead, {{ join.byCode.value ? 'type its code there.' : 'copy the link from the message and paste it there.' }}</p>
           <button type="submit" class="join-primary" :disabled="join.asking.value || !name.trim()">
             {{ join.asking.value ? 'Asking…' : join.forOwnPhone.value ? 'Add this phone' : 'Ask to join' }}
           </button>

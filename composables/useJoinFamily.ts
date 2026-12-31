@@ -202,7 +202,7 @@ export const useJoinFamily = () => {
     try {
       if (isEnded()) {
         // The screen may have been open for hours, and the family may have let this phone in again.
-        const access = await nurseries.checkAccess(credentials.credential.value as DeviceCredential)
+        const access = await nurseries.checkAccess(credentials.credential.value as DeviceCredential, { afresh: true })
         if (disposed || invite.value !== using) return
         if (access === 'allowed') ended.value = null
         else if (access !== 'refused') {

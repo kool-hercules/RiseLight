@@ -49,6 +49,20 @@ it.each(['Link this phone again', 'I have an invitation'])('keeps a link that is
   wrapper.unmount()
 })
 
+it('does not count refusals from before the tap: let in meanwhile, one stray refusal gives nothing up', async () => {
+  api.getNurseries.mockReset().mockRejectedValue(new MonitorApiError(401, 'no'))
+  const before = useNurseries().checkAccess(credential)
+  await vi.advanceTimersByTimeAsync(6_000)
+  expect(await before).toBe('refused')
+  api.getNurseries.mockReset().mockResolvedValue(list).mockRejectedValueOnce(new MonitorApiError(401, 'no'))
+  const wrapper = show()
+  await tap(wrapper, 'Link this phone again')
+  await vi.advanceTimersByTimeAsync(6_000)
+  expect(leave).not.toHaveBeenCalled()
+  expect(wrapper.emitted('allowed')).toHaveLength(1)
+  wrapper.unmount()
+})
+
 it('keeps the link while there is no answer, says so, and can be tapped again', async () => {
   const wrapper = show()
   for (const answer of [() => Promise.reject(new MonitorApiError(503, 'down')), () => new Promise(() => undefined)]) {

@@ -125,7 +125,7 @@ for (const icon of [false, true]) {
     api.answer = { status: 'approved', credential: JOINED }
     await page.goto(LINK)
     // They opened a link, so there is no code to speak of.
-    await expect(page.getByText(`This links only this ${icon ? 'Home Screen icon' : 'browser'}.`)).toContainText('copy its link and paste it there')
+    await expect(page.getByText(`This links only this ${icon ? 'Home Screen icon' : 'browser'}.`)).toContainText('copy the link from the message and paste it there')
     await page.getByLabel('Your name').fill('Sam')
     await page.getByRole('button', { name: 'Ask to join' }).click()
     await expect(page.getByRole('heading', { name: 'You’re in', exact: true })).toBeVisible({ timeout: 15_000 })

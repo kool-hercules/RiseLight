@@ -62,7 +62,7 @@ test('a phone that was signed out finds the way back where it wanted to scan', a
   await page.getByRole('button', { name: /Scan an iPad’s code/ }).click()
   const add = page.getByTestId('add-instead')
   await add.getByRole('button', { name: 'Link this phone again' }).click({ timeout: 15_000 })
-  await expect(page.getByTestId('link-phone')).toBeVisible()
+  await expect(page.getByTestId('link-phone')).toBeVisible({ timeout: 15_000 })
   expect(await stored(page)).toBeNull()
 })
 
@@ -87,7 +87,7 @@ test('an invitation opened on a phone whose access has ended links it again', as
   expect(await stored(page)).toBe('phone')
   api.status = { status: 'approved', credential: OTHER }
   await page.getByRole('button', { name: 'Add this phone' }).click()
-  await expect(page.getByRole('heading', { name: 'You’re in' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: 'You’re in' })).toBeVisible({ timeout: 25_000 })
   expect(await stored(page)).toBe('phone-again')
   await page.getByRole('link', { name: 'Watch the nursery' }).click()
   await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
@@ -123,7 +123,7 @@ test('a signed-out phone that opens an iPad’s code hears that first, and is ne
   expect(said.length).toBeGreaterThan(0)
   expect(said.filter(text => text.includes('Scan the iPad again'))).toEqual([])
   await page.getByRole('button', { name: 'Link this phone again' }).click()
-  await expect(page.getByTestId('link-phone')).toBeVisible()
+  await expect(page.getByTestId('link-phone')).toBeVisible({ timeout: 15_000 })
 })
 
 test('a phone refused once by a passing fault is still told to scan the iPad’s code', async ({ page }) => {

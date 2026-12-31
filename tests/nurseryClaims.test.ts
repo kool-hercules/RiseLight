@@ -206,7 +206,10 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(wrapper.text()).toContain('This phone was signed out')
     expect(wrapper.text()).not.toContain('Checking')
     await press(wrapper, 'Link this phone again')
+    // Refused twice before, but the family may have let it in again since.
     await flushPromises()
+    expect(wrapper.emitted('leave')).toBeUndefined()
+    await pass(6_000)
     expect(wrapper.emitted('leave')).toEqual([['/link/']])
   })
 

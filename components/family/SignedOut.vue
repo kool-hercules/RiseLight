@@ -43,7 +43,7 @@ const go = async (next: string): Promise<void> => {
   if (busy.value) return
   busy.value = true
   problem.value = null
-  const access = props.credential ? await inTime(checkAccess(props.credential as DeviceCredential), CHECK_MS) : 'refused'
+  const access = props.credential ? await inTime(checkAccess(props.credential as DeviceCredential, { afresh: true }), CHECK_MS) : 'refused'
   if (disposed) return
   if (access === 'allowed') emit('allowed')
   else if (access !== 'refused') problem.value = 'Couldn’t check this phone’s link, so nothing has changed. Check your connection and try again.'

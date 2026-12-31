@@ -42,7 +42,7 @@ const launch = async () => {
 beforeEach(() => {
   store.clear()
   vi.clearAllMocks()
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
   api.askToJoin.mockResolvedValue(accepted)
   api.getPairingStatus.mockResolvedValue({ status: 'pending' })
   api.getNurseries.mockReset().mockResolvedValue(LET_IN)
@@ -184,12 +184,19 @@ describe('joining a family', () => {
       return launched
     }
 
+    /** Asks, and gives the server the time to refuse twice. */
+    const askSlowly = async (join: Awaited<ReturnType<typeof launch>>['join']) => {
+      const asked = join.ask('Phone')
+      await vi.advanceTimersByTimeAsync(5_500)
+      await asked
+    }
+
     it('takes the invitation, and the new link replaces the ended one', async () => {
       const { join, wrapper } = await open(E => api.getNurseries.mockRejectedValue(new E(401, 'no')))
       expect(join.step.value).toBe('ready')
       // Not given up before they ask.
       expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
-      await join.ask('Phone')
+      await askSlowly(join)
       expect(store.has('riselight-monitor-credential-v1')).toBe(false)
       api.getPairingStatus.mockResolvedValue({ status: 'approved', credential })
       await vi.advanceTimersByTimeAsync(6_000)
@@ -232,8 +239,19 @@ describe('joining a family', () => {
       expect(api.askToJoin).not.toHaveBeenCalled()
       expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
       api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'no'))
-      await join.ask('Phone')
+      await askSlowly(join)
       expect(join.step.value).toBe('waiting')
+      wrapper.unmount()
+    })
+
+    it('keeps a link that was let in meanwhile, though one stray refusal comes when they ask', async () => {
+      const { join, wrapper, MonitorApiError } = await open(E => api.getNurseries.mockRejectedValue(new E(401, 'no')))
+      expect(join.step.value).toBe('ready')
+      api.getNurseries.mockReset().mockResolvedValue(LET_IN).mockRejectedValueOnce(new MonitorApiError(401, 'no'))
+      await askSlowly(join)
+      expect(join.step.value).toBe('member')
+      expect(api.askToJoin).not.toHaveBeenCalled()
+      expect(store.get('riselight-monitor-credential-v1')).toMatchObject({ deviceId: 'ended' })
       wrapper.unmount()
     })
 
