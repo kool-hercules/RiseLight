@@ -354,8 +354,8 @@ for (const [width, height] of [[320, 568], [375, 664], [390, 664], [568, 320], [
         const lines = () => page.evaluate(() => [...document.querySelectorAll('.room-strip, .room-picture')].map(element => element.getBoundingClientRect().height))
         const now = await lines()
         const inLine = await page.locator('.snapshot:visible').count()
-        // At the usual size of letters it fits, but for two rooms side by side on the smallest phone.
-        if (letters === 1 && !(both && width === 568)) expect(inLine).toBe(both ? 2 : 1)
+        // At the usual size of letters it fits on a phone held upright, but for the narrowest. Volume and Mute come first.
+        if (letters === 1 && width < height && width >= 375) expect(inLine).toBe(both ? 2 : 1)
         await page.addStyleTag({ content: '.snapshot { display: none !important }' })
         expect(now).toEqual(await lines())
         await page.getByRole('button', { name: 'More' }).click()
@@ -432,11 +432,11 @@ test('the camera button hands on the keyboard when its room is removed', async (
 })
 
 test('the camera button keeps the keyboard while it is only measured again', async ({ page }) => {
-  await page.setViewportSize(PHONES[0]!)
+  await page.setViewportSize({ width: 480, height: 664 })
   await openWatching(page, { both: true, names: ['Blue room', 'Green room', 'Guest room'] })
   const save = page.getByRole('button', { name: 'Save a picture of Blue room' })
   await save.focus()
-  await page.setViewportSize({ width: 430, height: 664 })
+  await page.setViewportSize({ width: 520, height: 664 })
   await page.waitForTimeout(300)
   await expect(save).toBeFocused()
 })

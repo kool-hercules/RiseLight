@@ -45,7 +45,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(), retryPicture: vi.fn(),
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
       nativeAudio: false, nativeAudioStopped: ref(false), nativeCantStart: ref(false), nativeError: ref(null), nativeStatus: ref(null),
-      connect: vi.fn(async () => undefined), setMuted: vi.fn(), setListenBoost: vi.fn(),
+      connect: vi.fn(async () => undefined), setMuted: vi.fn(),
       setVideoElement: vi.fn(), setAudioElement: vi.fn(), enableAudio: vi.fn(async () => undefined),
       soundReceived: async () => {
         if (!viewer.soundAvailable.value) return null
@@ -86,7 +86,7 @@ describe('two rooms on one screen', () => {
   afterEach(() => { vi.useRealTimers() })
 
   const open = async (rooms: readonly [typeof maya, typeof maya] = [maya, leo]) => {
-    const wrapper = mount(TwoRooms, { props: { credential: { deviceId: 'd' } as never, rooms, boost: 'louder' } })
+    const wrapper = mount(TwoRooms, { props: { credential: { deviceId: 'd' } as never, rooms } })
     await pass(1_500)
     return wrapper
   }

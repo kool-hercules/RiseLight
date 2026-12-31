@@ -18,9 +18,9 @@ vi.mock('../composables/useMonitorViewer', () => ({
       nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: room.muted,
       audioBlocked: room.blocked, soundHold: room.hold, soundLevel: async () => .01, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
       nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
-      accessRemovedMessage: 'removed', listenBoost: ref('louder'),
+      accessRemovedMessage: 'removed',
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
-      setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: () => room.enableAudio(), setListenBoost: nothing(),
+      setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: () => room.enableAudio(),
       soundReceived: async () => ({ bytes: room.arriving ? room.bytes += 100 : room.bytes, peak: room.peak, speaker: { plays: !room.silent, silent: room.silent } })
     }
   }
@@ -51,7 +51,7 @@ import Monitor from '../pages/monitor.vue'
 import RoomTile from '../components/monitor/RoomTile.vue'
 
 const page = () => mount(Monitor, { global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } } })
-const tile = () => mount(RoomTile, { props: { nursery: { id: 'm', displayName: 'Maya' }, off: false, chosen: true, boost: 'normal' as never, size: 'half' as const, others: [], place: 0 } })
+const tile = () => mount(RoomTile, { props: { nursery: { id: 'm', displayName: 'Maya' }, off: false, chosen: true, size: 'half' as const, others: [], place: 0 } })
 /** The line about the ring, which opens the switch and the list. */
 const openRing = (view: { get: ReturnType<typeof page>['get'] }) => view.get('[data-testid=ring-line]').trigger('click')
 /** Whether it offers to stop a ring. */

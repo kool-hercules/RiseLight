@@ -31,7 +31,6 @@ import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composabl
 import { LOCKED_WORDS, lockedPhone } from '../utils/lockedPhone'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { loudLabel } from '../utils/roomStatus'
-import { LISTEN_BOOST_LABELS, nextListenBoost } from '../utils/listenBoost'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NameRoom from '../components/monitor/NameRoom.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
@@ -66,7 +65,6 @@ const familyInvites = useFamilyInvites()
 useFamilyInvitesPolling({ open: false })
 const nightView = useNightView()
 const nightViewFilters = (['on', 'strong'] as const).map(level => ({ id: nightViewFilterId(level), ...NIGHT_VIEW_CURVES[level] }))
-const listenBoostLabel = computed(() => LISTEN_BOOST_LABELS[viewer.listenBoost.value])
 const audio = ref<HTMLAudioElement | null>(null)
 const scanVideo = ref<HTMLVideoElement | null>(null)
 const scanning = ref(false)
@@ -972,7 +970,6 @@ onBeforeUnmount(() => {
           ref="twoRoomsView"
           :credential="viewer.credential.value"
           :rooms="twoRooms.rooms.value"
-          :boost="viewer.listenBoost.value"
           :native-audio="viewer.nativeAudio"
           :background-sound="viewer.backgroundSound.value"
           :picture-filter="nightView.filter.value"
@@ -984,7 +981,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <audio :ref="element => { audio = element as HTMLAudioElement | null; viewer.setAudioElement(audio) }" autoplay class="hidden" />
           <ListeningLine :words="sounding === 'live' ? 'Listening' : null" :muted="muteSwitch === true" :level="viewer.soundLevel" :needs-level="viewer.nativeAudio" />
-          <RoomStrip class="watch__strip" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : loudLabel(statusLabel, loudNow)" :tone="statusTone" :muted="muteSwitch" @mute="tapMute">
+          <RoomStrip class="watch__strip" :room="viewer.nurseryUnavailable.value ? null : viewer.nurseryId.value" :name="viewer.nurseryName.value ?? 'Nursery'" :status="justLinked && viewer.nurseryName.value ? `Linked to ${viewer.nurseryName.value}` : loudLabel(statusLabel, loudNow)" :tone="statusTone" :muted="muteSwitch" @mute="tapMute">
             <SnapshotButton :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" @save="picture?.save()" />
           </RoomStrip>
           <RoomPicture v-show="viewer.videoAvailable.value" ref="picture" class="watch__picture" :class="{ 'watch__picture--large': enlarged }" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" :large="enlarged" :filter="nightView.filter.value" @resize="enlarged = !enlarged" />
@@ -1035,7 +1032,6 @@ onBeforeUnmount(() => {
 
       <WatchSheet v-if="showMore" title="More" @close="showMore = false">
         <h3 class="more__heading">Picture and sound</h3>
-        <button class="more__row" @click="viewer.setListenBoost(nextListenBoost(viewer.listenBoost.value))"><span>Volume</span> <span>{{ listenBoostLabel }}</span></button>
         <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
         <button v-for="(room, at) in crowded" :key="at" class="more__row" :disabled="!savable(room)" @click="savable(room)?.save(); showMore = false"><span>Save a picture of {{ room.name }}</span></button>
         <button class="more__row" :disabled="night.gone" @click="dim"><span>Dim the screen for the night</span></button>

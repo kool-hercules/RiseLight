@@ -5,7 +5,6 @@ import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
 import { worstLocked } from '../../utils/lockedPhone'
 import { hearingSummary, type RoomReport } from '../../utils/roomStatus'
-import type { ListenBoost } from '../../utils/listenBoost'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
 import { isDeaf } from '../../utils/soundHold'
@@ -23,7 +22,6 @@ import WatchNotices from './WatchNotices.vue'
 const props = defineProps<{
   credential: DeviceCredential | null
   rooms: readonly [NurseryChoice, NurseryChoice]
-  boost: ListenBoost
   /** iPhone app: sound and alarms are native, so they don't need this page. */
   nativeAudio?: boolean
   /** iPhone app: they go on with the phone locked. */
@@ -152,7 +150,6 @@ useNurseriesRefresh(() => props.credential)
         :off="!nurseries.stale.value && listed(room)?.online === false"
         :last-seen-at="listed(room)?.lastSeenAt"
         :chosen="!muted.has(room.id)"
-        :boost="boost"
         :background-sound="backgroundSound"
         :picture-filter="pictureFilter"
         :size="sizeOf(room)"

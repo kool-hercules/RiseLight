@@ -1,6 +1,10 @@
 <script setup lang="ts">
-// Above a room's picture: which room, whether it is live, and its mute switch.
+import RoomVolume from './RoomVolume.vue'
+
+// Above a room's picture: which room, whether it is live, its volume and its mute switch.
 defineProps<{
+  /** Its ID, for its volume. Null for a room that is gone, or not known yet. */
+  room: string | null
   name: string
   status: string
   tone: 'good' | 'waiting' | 'bad'
@@ -17,10 +21,14 @@ defineEmits<{ mute: [] }>()
       <p class="room-strip__status" role="status"><span class="room-strip__dot" :class="`room-strip__dot--${tone}`" aria-hidden="true" />{{ status }}</p>
     </div>
     <slot />
-    <button v-if="muted !== null" class="room-strip__mute" :class="{ 'room-strip__mute--muted': muted }" :aria-label="muted ? `Muted. Unmute ${name}` : `Mute ${name}`" @click="$emit('mute')">
-      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7.5v5h3l4 3.5V4L6 7.5z" fill="currentColor" /><path :d="muted ? 'M13 8l4 4m0-4l-4 4' : 'M13 7q2 3 0 6M15.5 5q3.5 5 0 10'" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-      <span class="room-strip__label">{{ muted ? 'Muted' : 'Mute' }}</span>
-    </button>
+    <!-- Together, also on a line of their own. -->
+    <div class="room-strip__heard">
+      <RoomVolume v-if="room" :room="room" :name="name" />
+      <button v-if="muted !== null" class="room-strip__mute" :class="{ 'room-strip__mute--muted': muted }" :aria-label="muted ? `Muted. Unmute ${name}` : `Mute ${name}`" @click="$emit('mute')">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7.5v5h3l4 3.5V4L6 7.5z" fill="currentColor" /><path :d="muted ? 'M13 8l4 4m0-4l-4 4' : 'M13 7q2 3 0 6M15.5 5q3.5 5 0 10'" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+        <span class="room-strip__label">{{ muted ? 'Muted' : 'Mute' }}</span>
+      </button>
+    </div>
   </header>
 </template>
 
@@ -34,12 +42,14 @@ defineEmits<{ mute: [] }>()
 .room-strip__dot--good { @apply bg-green-500; }
 .room-strip__dot--waiting { @apply bg-amber-500; }
 .room-strip__dot--bad { @apply bg-red-500; }
+.room-strip__heard { @apply flex shrink-0 gap-2; }
 .room-strip__mute { @apply flex min-h-[2.75rem] shrink-0 items-center gap-1.5 rounded-full bg-white/15 px-3 text-xs font-semibold; touch-action: manipulation; }
 .room-strip__mute--muted { @apply bg-white text-gray-900; }
 .room-strip__mute svg { @apply h-5 w-5; }
 /* On its side the height belongs to the picture: one slim line. */
 @media (orientation: landscape) and (max-height: 500px) {
   .room-strip { @apply gap-x-1.5 px-2 py-0.5; }
+  .room-strip__heard { @apply gap-1.5; }
   .room-strip__title { @apply flex flex-wrap items-baseline gap-x-2; }
   .room-strip__name { @apply max-w-full text-sm; }
   /* Seen small, and still easy to hit. */

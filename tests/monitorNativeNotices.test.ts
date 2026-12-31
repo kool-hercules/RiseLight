@@ -43,8 +43,6 @@ vi.mock('../composables/useMonitorViewer', () => ({
     setAudioElement: vi.fn(),
     setMuted: vi.fn(),
     setBackgroundSound: vi.fn(),
-    listenBoost: ref('louder'),
-    setListenBoost: vi.fn(),
     soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }),
     enableAudio: vi.fn()
   })
@@ -115,7 +113,7 @@ describe('monitor page native audio notices', () => {
       const label = wrapper.get('.room-strip__status').text()
       const elsewhere = wrapper.text().replace(label, '')
       expect(notice(wrapper).exists()).toBe(Boolean(overrides.alerting))
-      expect(elsewhere).not.toMatch(/loud/i)
+      expect(elsewhere).not.toMatch(/loud now/i)
       wrapper.unmount()
       return label
     }

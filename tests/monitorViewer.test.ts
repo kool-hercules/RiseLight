@@ -108,6 +108,7 @@ import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorV
 import { CONFIRM_REFUSAL_MS, useNurseries } from '../composables/useNurseries'
 import { ROOM_LIMIT_MS } from '../utils/inLimit'
 import { MonitorApiError } from '../utils/monitorApi'
+import { dbToGain, LISTEN_BOOST_DB, ROOM_BOOSTS_STORAGE_KEY, setRoomBoost } from '../utils/listenBoost'
 import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
 import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
@@ -115,9 +116,9 @@ import { NURSERY_NOT_FOUND } from '../types/monitor'
 // A viewer left over from another test would answer the shared nursery list too.
 enableAutoUnmount(afterEach)
 
-const mountViewer = () => {
+const mountViewer = (options?: Parameters<typeof useMonitorViewer>[0]) => {
   let viewer!: ReturnType<typeof useMonitorViewer>
-  const wrapper = mount(defineComponent({ setup() { viewer = useMonitorViewer(); return () => null } }))
+  const wrapper = mount(defineComponent({ setup() { viewer = useMonitorViewer(options); return () => null } }))
   return { viewer, wrapper }
 }
 /** Refused now, and again on the second look, seconds later. */
@@ -760,8 +761,11 @@ describe('parent viewer on the web: listening boost', () => {
     vi.stubGlobal('MediaStream', class { constructor(public tracks: unknown[]) {} })
   })
 
-  const listen = async () => {
-    const mounted = mountViewer()
+  const maya = { id: 'maya', displayName: 'Maya' }
+  const leo = { id: 'leo', displayName: 'Leo' }
+  const listen = async (options?: Parameters<typeof mountViewer>[0]) => {
+    const mounted = mountViewer(options)
+    if (options?.nursery) api.getMediaToken.mockResolvedValueOnce({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video', nursery: options.nursery } as never)
     const audio = element()
     mounted.viewer.setAudioElement(audio)
     await mounted.viewer.connect()
@@ -769,32 +773,72 @@ describe('parent viewer on the web: listening boost', () => {
     liveKit.FakeRoom.last!.emit('trackSubscribed', track, publication('audio'))
     await Promise.resolve()
     await Promise.resolve()
-    return { ...mounted, audio, track, context: FakeContext.created[0] }
+    return { ...mounted, audio, track, context: FakeContext.created.at(-1)! }
   }
 
   it('plays through the boost graph at Louder (+24 dB) by default, with the element silenced', async () => {
     const { viewer, audio, context } = await listen()
-    expect(viewer.listenBoost.value).toBe('louder')
     expect(boostGain(context)).toBeCloseTo(10 ** (24 / 20))
     expect(muteGain(context)).toBe(1)
     expect(context.sources[0].connected[0]).toBe(context.gains[0])
-    expect(context.gains[1].connected[0]).toBe(context.destination)
     expect(audio.muted).toBe(true)
     expect(audio.volume).toBe(0)
     expect(viewer.audioBlocked.value).toBe(false)
   })
 
-  it('applies and persists boost changes, and a remount keeps them', async () => {
-    const { viewer, context, wrapper } = await listen()
-    viewer.setListenBoost('max')
+  it('applies a change at once, keeps it for this room, and leaves the connection alone', async () => {
+    const { viewer, context, wrapper } = await listen({ nursery: maya })
+    const room = liveKit.FakeRoom.last
+    setRoomBoost('maya', 'max')
     expect(boostGain(context)).toBeCloseTo(10 ** (36 / 20))
-    viewer.setListenBoost('normal')
+    setRoomBoost('maya', 'normal')
     expect(boostGain(context)).toBe(1)
+    // The lowest is still as loud as it was sent, and no mute.
+    expect(muteGain(context)).toBe(1)
+    expect(viewer.muted.value).toBe(false)
+    expect(liveKit.FakeRoom.last).toBe(room)
+    expect(context.sources).toHaveLength(1)
     expect(plugin.setBoost).not.toHaveBeenCalled()
     wrapper.unmount()
     expect(context.close).toHaveBeenCalled()
-    const again = mountViewer()
-    expect(again.viewer.listenBoost.value).toBe('normal')
+    // By its ID, whatever it is called now.
+    const renamed = await listen({ nursery: { ...maya, displayName: 'Nursery' } })
+    expect(boostGain(renamed.context)).toBe(1)
+    renamed.wrapper.unmount()
+    expect(boostGain((await listen({ nursery: leo })).context)).toBeCloseTo(10 ** (24 / 20))
+  })
+
+  it('changes one of two rooms without touching the other, and plays both through one limiter', async () => {
+    const one = await listen({ nursery: maya })
+    const two = await listen({ nursery: leo })
+    expect(two.context).toBe(one.context)
+    const [mayasGain, mayasMute, mix, leosGain, leosMute] = one.context.gains
+    expect(one.context.gains).toHaveLength(5)
+    expect(mayasMute.connected).toEqual(leosMute.connected)
+    expect(mix.connected[0]).toMatchObject({ connected: [one.context.destination] })
+    setRoomBoost('maya', 'max')
+    expect(mayasGain.gain.value).toBeCloseTo(10 ** (36 / 20))
+    for (const { gain } of [mayasMute, mix, leosGain, leosMute]) expect(gain.setTargetAtTime).not.toHaveBeenCalled()
+    setRoomBoost('leo', 'normal')
+    expect(leosGain.gain.value).toBe(1)
+    expect(mayasGain.gain.setTargetAtTime).toHaveBeenCalledTimes(1)
+    // One room closing leaves the other's way to the speaker alone.
+    two.wrapper.unmount()
+    expect([mayasGain, mayasMute, mix].map(node => node.disconnected)).toEqual([false, false, false])
+  })
+
+  it.each(['normal', 'max'] as const)('measures what arrived, not what is heard, at %s', async boost => {
+    localStorage.setItem(ROOM_BOOSTS_STORAGE_KEY, JSON.stringify({ maya: boost }))
+    const { viewer, context } = await listen({ nursery: maya })
+    expect(boostGain(context)).toBeCloseTo(dbToGain(LISTEN_BOOST_DB[boost]))
+    for (const loudness of [0, 0.00001, 0.1, 1]) {
+      FakeContext.loudness = loudness
+      expect((await viewer.soundReceived())?.peak).toBeCloseTo(loudness)
+    }
+    // Taken from the nursery's stream itself, before the volume.
+    expect(context.sources[0].connected).toHaveLength(2)
+    expect(context.sources[0].connected[1]).toHaveProperty('fftSize')
+    for (const gain of context.gains) expect(gain.connected.some(node => Object.hasOwn(node as object, 'fftSize'))).toBe(false)
   })
 
   it('mutes through the graph, never by unmuting the element', async () => {
@@ -933,7 +977,7 @@ describe('parent viewer on the web: listening boost', () => {
   it('tears the graph down when the track goes away', async () => {
     const { context, track } = await listen()
     liveKit.FakeRoom.last!.emit('trackUnsubscribed', track)
-    expect(context.gains.every(node => node.disconnected)).toBe(true)
+    expect(context.gains.slice(0, 2).every(node => node.disconnected)).toBe(true)
     expect(context.sources[0].disconnected).toBe(true)
   })
 
@@ -950,7 +994,7 @@ describe('parent viewer on the web: listening boost', () => {
     // silent with the element and comes back with it, on the same context.
     viewer.setAudioElement(null)
     expect(FakeContext.created[0].sources[0].disconnected).toBe(true)
-    expect(FakeContext.created[0].gains.every(node => node.disconnected)).toBe(true)
+    expect(FakeContext.created[0].gains.slice(0, 2).every(node => node.disconnected)).toBe(true)
     viewer.setAudioElement(audio)
     expect(FakeContext.created).toHaveLength(1)
     expect(FakeContext.created[0].sources).toHaveLength(2)
@@ -996,13 +1040,13 @@ describe('parent viewer on the web: listening boost', () => {
 
   it('falls back to the element at volume 1 where Web Audio is missing', async () => {
     vi.stubGlobal('AudioContext', undefined)
-    const { viewer, audio } = await listen()
+    const { viewer, audio } = await listen({ nursery: maya })
     expect(audio.muted).toBe(false)
     expect(audio.volume).toBe(1)
     viewer.setMuted(true)
     expect(audio.muted).toBe(true)
-    viewer.setListenBoost('max')
-    expect(viewer.listenBoost.value).toBe('max')
+    setRoomBoost('maya', 'max')
+    expect(audio.volume).toBe(1)
   })
 
   it('keeps Mute on the element fallback when LiveKit unmutes it on returning to the page', async () => {
@@ -1048,7 +1092,7 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.muted).toBe(false)
     expect(audio.volume).toBe(1)
     expect(context.sources[0].disconnected).toBe(true)
-    expect(context.gains.every(node => node.disconnected)).toBe(true)
+    expect(context.gains.slice(0, 2).every(node => node.disconnected)).toBe(true)
     expect(context.onstatechange).toBeNull()
   })
 
@@ -1084,18 +1128,35 @@ describe('parent viewer on native iOS: listening boost', () => {
     platform.name = 'ios'
   })
 
-  it('sends the boost (a distinct step per level, up to 10x) before native audio starts, and every change after', async () => {
+  const gains = () => (plugin.setBoost.mock.calls as unknown as [{ gain: number; nurseryId?: string }][]).map(([{ gain, nurseryId }]) => [nurseryId, Math.round(gain * 100) / 100])
+
+  it('sends the device\'s and the room\'s volume before native audio starts, and every change after', async () => {
+    localStorage.setItem(ROOM_BOOSTS_STORAGE_KEY, JSON.stringify({ maya: 'normal' }))
+    const { viewer } = mountViewer({ nursery: { id: 'maya', displayName: 'Maya' } })
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
+    // The room's own comes last: an older app, which knows no rooms, goes by that.
+    expect(gains()).toEqual([[undefined, 5.62], ['maya', 1]])
+    expect(plugin.setBoost.mock.invocationCallOrder[1]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
+    plugin.setBoost.mockClear()
+    setRoomBoost('maya', 'max')
+    setRoomBoost('maya', 'loud')
+    setRoomBoost('maya', 'normal')
+    expect(gains()).toEqual([['maya', 10], ['maya', 3.16], ['maya', 1]])
+    // Nothing is started or stopped for it.
+    expect(plugin.start).toHaveBeenCalledTimes(1)
+    expect(plugin.stop).not.toHaveBeenCalled()
+    expect(plugin.setMuted).not.toHaveBeenCalled()
+  })
+
+  it('goes by the device\'s until it knows which room it is, then by the room\'s', async () => {
+    localStorage.setItem(ROOM_BOOSTS_STORAGE_KEY, JSON.stringify({ maya: 'max' }))
+    api.getMediaToken.mockResolvedValueOnce({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video', nursery: { id: 'maya', displayName: 'Maya' } } as never)
     const { viewer } = mountViewer()
     await viewer.connect()
     await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
-    expect(plugin.setBoost).toHaveBeenCalledWith({ gain: expect.closeTo(10 ** (15 / 20), 5) })
-    expect(plugin.setBoost.mock.invocationCallOrder[0]).toBeLessThan(plugin.start.mock.invocationCallOrder[0])
-    viewer.setListenBoost('max')
-    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: 10 })
-    viewer.setListenBoost('loud')
-    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: expect.closeTo(10 ** (10 / 20), 5) })
-    viewer.setListenBoost('normal')
-    expect(plugin.setBoost).toHaveBeenLastCalledWith({ gain: 1 })
+    expect(gains()[0]).toEqual([undefined, 5.62])
+    expect(gains().at(-1)).toEqual(['maya', 10])
   })
 
   it('still starts audio if the boost call fails', async () => {

@@ -8,11 +8,12 @@ import {
   LISTEN_BOOSTS,
   nativeBoostGain,
   createListenGraph,
-  nextListenBoost,
   readListenBoost,
+  ROOM_BOOSTS_STORAGE_KEY,
+  roomBoost,
+  setRoomBoost,
   softClip,
-  softClipCurve,
-  writeListenBoost
+  softClipCurve
 } from '../utils/listenBoost'
 
 // The chain's real output (levels, no clipping) is rendered in a browser by
@@ -20,10 +21,6 @@ import {
 // a static model here would mislead.
 
 describe('listening boost levels', () => {
-  it('cycles Normal, Loud, Louder, Max and back', () => {
-    expect(LISTEN_BOOSTS.map(nextListenBoost)).toEqual(['loud', 'louder', 'max', 'normal'])
-  })
-
   it('starts boosted, since a quiet nursery is the norm', () => {
     expect(DEFAULT_LISTEN_BOOST).toBe('louder')
   })
@@ -70,20 +67,38 @@ describe('listening boost storage', () => {
     localStorage.clear()
   })
 
-  it('round-trips a choice and ignores junk', () => {
+  it('reads what this device had for every room, and ignores junk', () => {
     expect(readListenBoost()).toBe('louder')
-    writeListenBoost('max')
-    expect(localStorage.getItem(LISTEN_BOOST_STORAGE_KEY)).toBe('max')
+    localStorage.setItem(LISTEN_BOOST_STORAGE_KEY, 'max')
     expect(readListenBoost()).toBe('max')
     localStorage.setItem(LISTEN_BOOST_STORAGE_KEY, 'eleven')
     expect(readListenBoost()).toBe('louder')
   })
 
-  it('survives storage that throws (private mode)', () => {
+  it('gives a room without its own volume the device\'s, until the parent sets one', () => {
+    localStorage.setItem(LISTEN_BOOST_STORAGE_KEY, 'loud')
+    expect([roomBoost('maya'), roomBoost('leo'), roomBoost(null)]).toEqual(['loud', 'loud', 'loud'])
+    setRoomBoost('maya', 'max')
+    expect([roomBoost('maya'), roomBoost('leo'), roomBoost(null)]).toEqual(['max', 'loud', 'loud'])
+    setRoomBoost('leo', 'normal')
+    expect([roomBoost('maya'), roomBoost('leo')]).toEqual(['max', 'normal'])
+    expect(localStorage.getItem(LISTEN_BOOST_STORAGE_KEY)).toBe('loud')
+    expect(JSON.parse(localStorage.getItem(ROOM_BOOSTS_STORAGE_KEY)!)).toEqual({ maya: 'max', leo: 'normal' })
+  })
+
+  it.each(['no json', 'null', '7', '["max"]', '{"maya":"eleven","leo":{}}'])('takes %s for no choice, and can still save one', junk => {
+    localStorage.setItem(ROOM_BOOSTS_STORAGE_KEY, junk)
+    expect([roomBoost('maya'), roomBoost('leo'), roomBoost('constructor')]).toEqual(['louder', 'louder', 'louder'])
+    setRoomBoost('leo', 'loud')
+    expect([roomBoost('maya'), roomBoost('leo')]).toEqual(['louder', 'loud'])
+  })
+
+  it('keeps a choice until reload where storage throws (private mode)', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
     expect(readListenBoost()).toBe('louder')
-    expect(() => writeListenBoost('loud')).not.toThrow()
+    setRoomBoost('private', 'normal')
+    expect([roomBoost('private'), roomBoost('maya')]).toEqual(['normal', 'louder'])
   })
 })
 

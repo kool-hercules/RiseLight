@@ -236,14 +236,21 @@ native apps are an additional target that reuses 100% of it.
   Swift Package Manager (`client-sdk-swift`, pinned in the Xcode project); the
   drop-alarm timer, backoff and token handling live in the `ios/MonitorCore`
   package, tested with `swift test --package-path ios/MonitorCore`.
-- **Volume** (the parent's listening boost, saved per device;
-  `MonitorAudio.setBoost({ gain })`, called before `start` and on every
-  change). The gain, 1 to 10 (+20 dB, LiveKit's ceiling for a remote track),
-  is the nursery track's volume. WebRTC applies it as a saturating multiply, so
-  a `BoostMeter` renderer reads the nursery's decoded audio (before the
-  volume) and `BoostGuard` (`ios/MonitorCore`) lowers the gain while a recent
-  peak would pass -1 dBFS, recovering over about 2 seconds. The first ~10 ms
-  of a sudden loud sound can still clip.
+- **Volume** (each room's own, saved on the device by the room's ID;
+  `MonitorAudio.setBoost({ gain, nurseryId })`, called before `start` and on every
+  change). Without `nurseryId` the gain is for every room that has none of its
+  own, which is all that an older page sends. An older app ignores `nurseryId`,
+  so there the last change goes for every room. The app keeps the gains by room
+  (`RoomBoosts`), so a reconnect, a locked phone or a move between home Wi-Fi and
+  LiveKit changes nothing. The gain, 1 to 10 (+20 dB, LiveKit's ceiling for a
+  remote track), is the nursery track's volume. WebRTC applies it as a saturating
+  multiply, so `BoostMeter` reads the decoded audio (before the volume) and
+  `BoostGuard` lowers the gain while a recent peak would pass -1 dBFS, recovering
+  over about 2 seconds. The first ~10 ms of a sudden loud sound can still clip.
+  While one room plays from the home Wi-Fi and another through LiveKit, two audio
+  engines play at once and nothing limits their sum, so each room gets half the
+  headroom. Everything that is checked comes from `RoomMeter`, which never looks at
+  the gain; `VolumeSafetyTests` plays a night at the lowest and highest volume.
 - Camera and microphone privacy descriptions are present for nursery streaming
   and family-invitation scanning. `ios/App/App/PrivacyInfo.xcprivacy` is the
   app's privacy manifest: `systemUptime` (system boot time, reason 35F9.1) and
