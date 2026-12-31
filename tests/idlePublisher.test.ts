@@ -505,7 +505,7 @@ describe('an iPad that phones want to be told by', () => {
     const { publisher } = await nursery()
     await pass(60_000)
     expect(microphone).not.toHaveBeenCalled()
-    expect(sign(publisher)).toBe('Phones aren’t told of sound yet. That starts once this screen says Ready.')
+    expect(sign(publisher)).toBe('Phones aren’t told of sound until this screen says Ready.')
     vi.mocked(navigator.permissions.query).mockResolvedValue({ state: 'granted' } as PermissionStatus)
     await pass(10_000)
     expect(running()).toEqual(['audio'])

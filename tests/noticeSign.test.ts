@@ -20,7 +20,7 @@ describe('the sign in the room', () => {
     [{ ...sound, hears: false }, 'Not working: phones aren’t told of sound. The microphone is on.'],
     [{ ...both, hears: false, sees: 'dark' }, 'Not working: phones aren’t told of sound and movement. The microphone and camera are on.'],
     [{ ...sound, hears: null }, 'Starting to look out for sound. The microphone is on.'],
-    [{ ...sound, hears: null, microphone: false, waits: true }, 'Phones aren’t told of sound yet. That starts once this screen says Ready.']
+    [{ ...sound, hears: null, microphone: false, waits: true }, 'Phones aren’t told of sound until this screen says Ready.']
   ] as [NoticesHere, string][])('says what works and what is on: %#', (here, words) => {
     expect(noticeSign(here, true)).toBe(words)
   })

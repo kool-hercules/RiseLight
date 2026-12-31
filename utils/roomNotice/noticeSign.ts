@@ -20,7 +20,7 @@ export interface NoticesHere {
 export const noticeSign = ({ choice, hears, sees, microphone, camera, waits }: NoticesHere, reachesServer: boolean): string | null => {
   if (choice === 'off') return null
   const on = microphone && camera ? ' The microphone and camera are on.' : microphone ? ' The microphone is on.' : camera ? ' The camera is on.' : ''
-  if (waits) return `Phones aren’t told of ${choice} yet. That starts once this screen says Ready.`
+  if (waits) return `Phones aren’t told of ${choice} until this screen says Ready.`
   const moves = choice === 'sound and movement'
   if (!reachesServer) return `Phones can’t be told of ${choice} without internet.${on}`
   if (hears === false && (!moves || !sees || sees === 'dark')) return `Not working: phones aren’t told of ${choice}.${on}`
