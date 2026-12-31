@@ -8,8 +8,8 @@ export type NoticeChoice = 'off' | 'sound' | 'sound and movement'
 
 export interface NoticesHere {
   choice: NoticeChoice
-  /** Phones want to be told, but somebody turned it off here. `choice` is 'off' then. */
-  offHere?: boolean
+  /** Phones want to be told, but somebody turned it off here, or whether they did can't be read. `choice` is 'off' then. */
+  offHere?: boolean | 'unread'
   /** Null until it is known: it hasn't begun, or only just. */
   hears: boolean | null
   /** 'dark': the camera works, but there is too little light. */
@@ -32,8 +32,9 @@ export const noticeTrouble = ({ choice, hears, sees, needsTap }: NoticesHere): '
     : hears === false && needsTap !== 'microphone' ? choice === 'sound and movement' && sees === false ? 'both' : 'failed'
       : needsTap ? 'ask' : sees === false ? 'camera' : null
 
-/** `aboutDevice`: the title above it is about the camera or microphone, so "it" would not be the connection. */
+/** `aboutDevice`: the title above it is not about the connection but about the camera, the microphone or the phones, so "it" would be that. */
 export const noticeSign = ({ choice, offHere, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false, aboutDevice = false): string | null => {
+  if (offHere === 'unread') return 'Alerts are off. What was saved here can’t be read.'
   if (offHere) return 'Alerts are turned off here.'
   if (choice === 'off') return null
   const on = microphone && camera ? ' Mic and camera are on.' : microphone ? ' Mic is on.' : camera ? ' Camera is on.' : ''

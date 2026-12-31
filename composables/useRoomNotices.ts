@@ -12,6 +12,9 @@ const LONGEST_RETRY_MS = 10 * 60_000
 /** One that stops sooner than this didn't really work: tried less and less often, like one that won't open. */
 const WORKED_MS = 60_000
 
+/** Until storage says whether it was turned off here, nothing is on. */
+const READ_AGAIN_MS = 1_000
+
 /** Turned off by hand on this device. Outlives a reload, and whatever phones choose. */
 export const OFF_HERE_STORAGE_KEY = 'riselight-room-notices-off-v1'
 /** Null while storage gives no answer. */
@@ -127,11 +130,8 @@ export const useRoomNotices = (options: {
 
   const choose = (next: NoticeChoice): void => {
     wanted.value = next
-    offHere.value ??= readOffHere()
     apply()
   }
-  /** Storage couldn't be read before. */
-  const lookAgain = (): void => choose(wanted.value)
 
   /** Somebody here has just shown that they open: no more waiting. */
   const again = (): void => {
@@ -148,6 +148,13 @@ export const useRoomNotices = (options: {
     apply()
     if (on) again()
   }
+  const reading = setInterval(() => {
+    offHere.value ??= readOffHere()
+    if (offHere.value === null) return
+    clearInterval(reading)
+    apply()
+  }, READ_AGAIN_MS)
+  if (offHere.value !== null) clearInterval(reading)
   // Another tab of this device: the nursery may be running in either.
   const elsewhere = ({ key }: StorageEvent): void => {
     if (key !== OFF_HERE_STORAGE_KEY) return
@@ -155,7 +162,10 @@ export const useRoomNotices = (options: {
     apply()
   }
   window.addEventListener('storage', elsewhere)
-  onScopeDispose(() => window.removeEventListener('storage', elsewhere), true)
+  onScopeDispose(() => {
+    clearInterval(reading)
+    window.removeEventListener('storage', elsewhere)
+  }, true)
 
   /** What is on, and whether it works: nothing is claimed before it is known. */
   const here = computed<NoticesHere>(() => {
@@ -165,7 +175,7 @@ export const useRoomNotices = (options: {
     const asks = (kind: CaptureKind): boolean => held[kind] && !on[kind] && (!waits || trouble[kind])
     return {
       choice: choice.value,
-      offHere: offHere.value === true && wanted.value !== 'off',
+      offHere: wanted.value !== 'off' && (offHere.value ?? 'unread'),
       hears: (on.audio ? given.hears : null) ?? unknown('audio'),
       sees: (on.video ? given.sees : null) ?? unknown('video'),
       microphone: on.audio,
@@ -177,11 +187,10 @@ export const useRoomNotices = (options: {
 
   return {
     choice,
-    /** For the button here: 'on' or 'off', or null while there is nothing to turn off. */
-    switchHere: computed(() => offHere.value ? 'off' as const : choice.value === 'off' ? null : 'on' as const),
+    /** For the button here: null while there is nothing to turn off, 'unread' while storage doesn't say whether it is. */
+    switchHere: computed(() => offHere.value ? 'off' as const : wanted.value === 'off' ? null : offHere.value === null ? 'unread' as const : 'on' as const),
     offForgotten: readonly(offForgotten),
     turnHere,
-    lookAgain,
     here,
     choose,
     /** Something that mayRun() goes by has changed. */

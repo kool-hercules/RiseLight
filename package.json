@@ -18,7 +18,8 @@
     "cap:sync": "cap sync",
     "cap:ios": "cap sync ios && cap open ios",
     "cap:android": "cap sync android && cap open android",
-    "release:ios": "node scripts/release-ios.mjs"
+    "release:ios": "node scripts/release-ios.mjs",
+    "send-apple-push-key": "node scripts/send-apple-push-key.mjs"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.4",

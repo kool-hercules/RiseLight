@@ -231,14 +231,19 @@ describe('ParentControls lock-reset notice', () => {
 })
 
 describe('alerts from this room', () => {
-  const monitor = (alerts: 'on' | 'off' | null, alertsForgotten = false) => ({ name: 'Blue room', title: 'Ready', alerts, alertsForgotten })
+  const monitor = (alerts: 'on' | 'off' | 'unread' | null, alertsForgotten = false) => ({ name: 'Blue room', title: 'Ready', alerts, alertsForgotten })
 
   it('are not mentioned while no phone wants any', () => {
     expect(mountControls({ monitor: monitor(null) } as never).find('[data-testid="alerts-here"]').exists()).toBe(false)
   })
 
-  it.each([['on', 'Turn off alerts', false], ['off', 'Turn on alerts', true]] as const)('have one button while they are %s', async (alerts, label, turnsOn) => {
+  it.each([
+    ['on', 'Turn off alerts', false, 'Alerts can be sent from here.'],
+    ['off', 'Turn on alerts', true, 'Alerts are turned off here, for every phone.'],
+    ['unread', 'Turn on alerts', true, 'Alerts are off for every phone, because what was saved here can’t be read.']
+  ] as const)('have one line and one button while they are %s', async (alerts, label, turnsOn, line) => {
     const wrapper = mountControls({ monitor: monitor(alerts) } as never)
+    expect(wrapper.get('[data-testid="alerts-here"] [role="status"]').text()).toBe(line)
     await buttonByText(wrapper, label)!.trigger('click')
     expect(wrapper.emitted('turn-alerts')).toEqual([[turnsOn]])
     expect(wrapper.text()).not.toContain('can’t remember')

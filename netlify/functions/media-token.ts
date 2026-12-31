@@ -3,12 +3,13 @@ import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
 import { directService, directServiceFor, idleService, isPhoneApp, wakeNursery } from './_lib/connection'
+import { noticesFor } from './_lib/notices'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
 // viewer's connection, which also carries audio off iOS), and name no nursery,
 // which means the device's home one.
-const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nurseryId?: string }> => {
+const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nurseryId?: string; reportsTrouble?: boolean }> => {
   const text = await request.text()
   if (!text.trim()) return { purpose: 'video' }
   let body: unknown
@@ -17,18 +18,18 @@ const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nur
   } catch {
     throw new HttpError(400, 'Invalid JSON')
   }
-  const { purpose = 'video', nurseryId } = (body ?? {}) as { purpose?: unknown; nurseryId?: unknown }
+  const { purpose = 'video', nurseryId, reportsTrouble } = (body ?? {}) as { purpose?: unknown; nurseryId?: unknown; reportsTrouble?: unknown }
   if (!isMediaPurpose(purpose)) throw new HttpError(400, "purpose must be 'audio' or 'video'")
   // A malformed choice is an error, never quietly the home nursery.
   if (nurseryId !== undefined && !isUuid(nurseryId)) throw new HttpError(400, 'nurseryId must be a nursery ID')
-  return { purpose, nurseryId }
+  return { purpose, nurseryId, reportsTrouble: reportsTrouble === true }
 }
 
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
   const auth = await authenticate(request)
   const { device, member } = auth
-  const { purpose, nurseryId } = await optionsOf(request)
+  const { purpose, nurseryId, reportsTrouble = false } = await optionsOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth, nurseryId).catch(async error => {
     // Refused because the device lost access since the check above? Then say
@@ -61,11 +62,12 @@ export default endpoint(async (request, context) => {
   // An iPad nobody was watching may have left LiveKit: call it back. This holds
   // the token up for two seconds at worst, and not at all where the connection
   // service is off. If the call fails, it goes on after the response.
-  const [token, direct, directInApp, idle] = await Promise.all([
+  const [token, direct, directInApp, idle, notices] = await Promise.all([
     access.toJwt(),
     directService(device.household_id),
     device.kind === 'member' && isPhoneApp(request) ? directServiceFor(request, device) : null,
     device.kind === 'nursery' ? idleService(device.household_id) : null,
+    noticesFor(device, reportsTrouble),
     device.kind === 'member' ? wakeNursery(device.household_id, nursery.id, context) : undefined
   ])
 
@@ -84,6 +86,8 @@ export default endpoint(async (request, context) => {
     // The iPhone app goes by this alone. Its builds from before it ignore both.
     ...(directInApp && { directInApp: true }),
     // So an iPad leaves LiveKit only where it may.
-    ...(idle && { idle: true })
+    ...(idle && { idle: true }),
+    // So an iPad listens and looks only for what a phone chose.
+    ...(notices && { notices })
   })
 })

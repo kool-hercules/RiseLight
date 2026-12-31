@@ -4,12 +4,13 @@ import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createIdleRest } from '../utils/connection/idleRest'
 import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
-import { checkConnection, getMediaToken, MonitorApiError } from '../utils/monitorApi'
+import { checkConnection, getMediaToken, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
+import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
@@ -182,8 +183,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return copy
     },
     watched: () => watching.value > 0,
-    // Nothing is sent yet: our server can't take it.
-    tell: () => undefined
+    tell: notice => void phones.tell(notice)
+  })
+  const phones = createNoticeSender({
+    to: () => credentials.credential.value,
+    // Tried again only while a phone still wants it, none is watching, and this is still the same room.
+    wanted: (notice, from) => {
+      const now = credentials.credential.value
+      return watching.value === 0 && from?.role === 'monitor' && now?.monitorId === from.monitorId && now.householdId === from.householdId &&
+        (notice === 'motion' ? notices.choice.value === 'sound and movement' : notices.choice.value !== 'off')
+    },
+    send: async (from, notice, signal) => { if (from) await sendRoomNotice(from, notice, signal) }
   })
   watch(notices.choice, choice => {
     if (choice !== 'off') return
@@ -216,7 +226,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     },
     join: () => { void connect() }
   })
-  watch(watching, count => { if (count > 0) rest.stirred() }, { flush: 'sync' })
+  watch(watching, count => {
+    if (count === 0) return
+    rest.stirred()
+    // Whoever watches sees for themselves, however short the look is.
+    phones.drop()
+  }, { flush: 'sync' })
+  // Off ends it for good, also if alerts are on again a moment later.
+  watch(notices.choice, choice => { if (choice === 'off') phones.drop() }, { flush: 'sync' })
 
   const liveKit = () => import('livekit-client')
 
@@ -1254,7 +1271,6 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     noticeSwitch: notices.switchHere,
     noticeSwitchForgotten: notices.offForgotten,
     turnNotices: notices.turnHere,
-    lookAgainForNoticeSwitch: notices.lookAgain,
     /** This iPad's own sound started, stopped or changed. */
     ownSoundChanged: notices.relearn,
     connect,

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceCredential } from '../types/monitor'
 import { parsePairingPayload, randomSecret } from '../utils/monitorSecurity'
-import { configureMonitorApi, createPairingInvite, getMediaToken, revokeFamilyDevice } from '../utils/monitorApi'
+import { configureMonitorApi, createPairingInvite, getMediaToken, revokeFamilyDevice, sendRoomNotice } from '../utils/monitorApi'
 
 const credential: DeviceCredential = {
   deviceId: '58dbf5d2-4516-4fad-bbd3-86cfa8e8540d',
@@ -60,8 +60,26 @@ describe('monitor API client', () => {
     await getMediaToken(credential)
     await revokeFamilyDevice('8f6308bf-0e10-4d94-8fa9-3857f41b5147', credential)
     expect(fetchMock.mock.calls[0][0]).toBe('/media-token')
+    // Only an iPad says that it can report trouble.
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ purpose: 'video' })
     expect(fetchMock.mock.calls[1][0]).toBe('/family-devices/8f6308bf-0e10-4d94-8fa9-3857f41b5147')
     expect(fetchMock.mock.calls[1][1].method).toBe('DELETE')
+  })
+
+  it('says that an iPad can report trouble, and sends only the word, the room and an ID of a notice', async () => {
+    const nursery = { ...credential, role: 'monitor' as const }
+    const fetchMock = vi.fn(async () => new Response('{"taken":true}'))
+    vi.stubGlobal('fetch', fetchMock)
+    await getMediaToken(nursery)
+    await sendRoomNotice(nursery, { id: 'one', notice: 'sound' }, new AbortController().signal)
+    const [asked, told] = (fetchMock.mock.calls as unknown as [string, { body: string }][]).map(([path, { body }]) => [path, JSON.parse(body)])
+    expect(asked).toEqual(['/media-token', { purpose: 'video', reportsTrouble: true }])
+    expect(told).toEqual(['/room-notice', { nurseryId: nursery.monitorId, id: 'one', notice: 'sound' }])
+  })
+
+  it('doesn’t take the page a site without that address answers with for a yes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<!doctype html>')))
+    await expect(sendRoomNotice(credential, { id: 'one', notice: 'sound' }, new AbortController().signal)).rejects.toThrow('not taken')
   })
 
   it('sends requests to the configured monitor service for native builds', async () => {

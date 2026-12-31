@@ -13,18 +13,20 @@ const state = ref<MonitorConnectionState>('connected')
 const viewerCount = ref(0)
 const noticesHere = ref<NoticesHere>(works)
 const no = ref(false)
+const direct = ref(false)
+const capture = ref('ready')
+const phones = ref<object[]>([])
 const failed = ref(false)
-const noticeSwitch = ref<'on' | 'off' | null>(null)
+const noticeSwitch = ref<'on' | 'off' | 'unread' | null>(null)
 const turnNotices = vi.fn()
-const lookAgainForNoticeSwitch = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
-  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct: no, directSound: no, capture: ref('ready'),
-  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, lookAgainForNoticeSwitch, ownSoundChanged: () => undefined
+  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct, directSound: no, capture,
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({
-  loaded: ref(true), devices: ref([{ id: 'phone', displayName: 'Phone', role: 'owner', revokedAt: null }]), refresh: async () => undefined, forget: () => undefined
+  loaded: ref(true), devices: phones, refresh: async () => undefined, forget: () => undefined
 }) }))
 vi.mock('../composables/useNurserySetUp', () => ({ useNurserySetUp: () => ({ isOpen: computed(() => false), open: async () => undefined }) }))
 
@@ -33,20 +35,24 @@ import ParentControls from '../components/ParentControls.vue'
 import Page from '../pages/index.vue'
 
 let page: VueWrapper
-const open = (it = Page): VueWrapper => mount(it, { global: { components: { NightLight, ParentControls }, stubs: { SettingsPanel: true, HelpPopover: true } } })
+const open = (): VueWrapper => mount(Page, { global: { components: { NightLight, ParentControls }, stubs: { SettingsPanel: true, HelpPopover: true } } })
 const plate = async (): Promise<string> => {
   await flushPromises()
   return page.get('[data-testid="nameplate"]').text()
 }
 
 beforeEach(() => {
+  phones.value = [{ id: 'phone', displayName: 'Phone', role: 'owner', revokedAt: null }]
+  direct.value = failed.value = false
+  state.value = 'connected'
+  viewerCount.value = 0
+  noticesHere.value = works
+  capture.value = 'ready'
   localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false } }))
   page = open()
 })
 afterEach(() => {
   page.unmount()
-  vi.unstubAllGlobals()
-  vi.useRealTimers()
   localStorage.clear()
 })
 
@@ -83,18 +89,24 @@ it('the controls turn alerts off and on here, and say nothing of them while no p
   noticesHere.value = { ...works, choice: 'off', offHere: true, microphone: false }
   expect(await plate()).toMatch(/Camera and microphone are off\..*Alerts are turned off here\./s)
   await alerts().get('button').trigger('click')
-  expect(turnNotices.mock.calls).toEqual([[false], [true]])
+  noticeSwitch.value = 'unread'
+  noticesHere.value = { ...noticesHere.value, offHere: 'unread' }
+  expect(await plate()).toMatch(/Camera and microphone are off\..*Alerts are off\. What was saved here can’t be read\./s)
+  expect(alerts().text()).toContain('Alerts are off for every phone, because what was saved here can’t be read.')
+  await alerts().get('button').trigger('click')
+  expect(turnNotices.mock.calls).toEqual([[false], [true], [true]])
 })
 
-it('reads again whether alerts were turned off here once storage answers', async () => {
-  page.unmount()
-  vi.useFakeTimers()
-  vi.stubGlobal('localStorage', { getItem: () => { throw new Error('locked') }, setItem: () => undefined, removeItem: () => undefined })
-  vi.resetModules()
-  page = open((await import('../pages/index.vue')).default)
-  await vi.advanceTimersByTimeAsync(3_000)
-  expect(lookAgainForNoticeSwitch).not.toHaveBeenCalled()
-  vi.unstubAllGlobals()
-  await vi.advanceTimersByTimeAsync(3_000)
-  expect(lookAgainForNoticeSwitch).toHaveBeenCalledTimes(1)
+it.each<[string, () => void]>([
+  ['Starting camera…', () => { viewerCount.value = 1 }],
+  ['Camera not allowed yet', () => { capture.value = 'ask' }],
+  ['No phone linked', () => { phones.value = [] }]
+])('without internet, while a phone watches over the home Wi-Fi, "%s" is no title for "it"', async (title, change) => {
+  direct.value = true
+  state.value = 'offline'
+  change()
+  const sign = await plate()
+  expect(sign).toContain(title)
+  expect(sign).toContain('No alerts without a connection. Mic is on.')
+  expect(sign).not.toContain('until it’s back')
 })

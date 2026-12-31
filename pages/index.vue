@@ -224,8 +224,8 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
     error: monitorPublisher.error.value,
     notice: noticeSign(monitorPublisher.noticesHere.value, reachesServer(monitorPublisher.state.value), monitorPublisher.viewerCount.value > 0,
-      monitorPublisher.failed.value || monitorPublisher.asking.value || monitorPublisher.capture.value === 'blocked'),
-    noticeOff: monitorPublisher.noticesHere.value.offHere === true,
+      monitorPublisher.direct.value || monitorPublisher.failed.value || monitorPublisher.asking.value || monitorPublisher.capture.value === 'blocked'),
+    noticeOff: Boolean(monitorPublisher.noticesHere.value.offHere),
     noticeTrouble: noticeTrouble(monitorPublisher.noticesHere.value)
   })
   : null)
@@ -327,7 +327,6 @@ watch(settingsUnread, unread => {
   lockResetNotice.lookAgain()
   identity.recheckUnfinished()
   monitorDevices.lookAgain()
-  monitorPublisher.lookAgainForNoticeSwitch()
   if (!runtime.override.value) runtime.restore()
 }, { flush: 'sync' })
 

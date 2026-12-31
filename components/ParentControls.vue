@@ -56,7 +56,7 @@ const props = defineProps<{
     name: string | null
     title: string | null
     /** Whether phones may be told of sound or motion here. Null while none wants to be. */
-    alerts?: 'on' | 'off' | null
+    alerts?: 'on' | 'off' | 'unread' | null
     /** Turned off, but this device can't store that. */
     alertsForgotten?: boolean
   } | null
@@ -85,6 +85,11 @@ const soundLevels = useSoundLevels(computed(() => props.isSoundPlaying && Boolea
 // Each browser, and the app, keeps its own setup.
 const inApp = Capacitor.isNativePlatform()
 const device = useStartPage().isPhoneHere() ? 'phone' : 'iPad'
+const ALERTS_LINE = {
+  on: 'Alerts can be sent from here.',
+  off: 'Alerts are turned off here, for every phone.',
+  unread: 'Alerts are off for every phone, because what was saved here can’t be read.'
+} as const
 
 const sliderValue = (event: Event): number => Number((event.target as HTMLInputElement).value)
 
@@ -162,9 +167,9 @@ onBeforeUnmount(() => {
           <template v-if="monitor.title">
             <p class="font-medium break-words">{{ monitor.name ? `${monitor.name}: ` : '' }}{{ monitor.title }}</p>
             <div v-if="monitor.alerts" data-testid="alerts-here">
-              <p class="mt-1 text-sm text-white/80" role="status">{{ monitor.alerts === 'on' ? 'Phones may be told of sound or motion here.' : 'Alerts are turned off here, for every phone.' }}</p>
+              <p class="mt-1 text-sm text-white/80" role="status">{{ ALERTS_LINE[monitor.alerts] }}</p>
               <p v-if="monitor.alertsForgotten" class="mt-1 text-sm text-amber-300">This {{ device }} can’t remember that. After a reload they may be on again.</p>
-              <button class="control-button mt-3 w-full" @click="emit('turn-alerts', monitor.alerts === 'off')">{{ monitor.alerts === 'on' ? 'Turn off alerts' : 'Turn on alerts' }}</button>
+              <button class="control-button mt-3 w-full" @click="emit('turn-alerts', monitor.alerts !== 'on')">{{ monitor.alerts === 'on' ? 'Turn off alerts' : 'Turn on alerts' }}</button>
             </div>
           </template>
           <template v-else>
