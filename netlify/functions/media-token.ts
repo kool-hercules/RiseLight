@@ -3,7 +3,7 @@ import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
 import { directService, directServiceFor, idleService, isPhoneApp, wakeNursery } from './_lib/connection'
-import { noticesFor } from './_lib/notices'
+import { noticesFor, saidNotices } from './_lib/notices'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
@@ -88,6 +88,6 @@ export default endpoint(async (request, context) => {
     // So an iPad leaves LiveKit only where it may.
     ...(idle && { idle: true }),
     // So an iPad listens and looks only for what a phone chose.
-    ...(notices && { notices })
+    ...saidNotices(notices)
   })
 })

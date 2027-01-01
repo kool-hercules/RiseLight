@@ -4,6 +4,8 @@ export interface NurseryNews {
   displayName: string
   /** New each time somebody taps "Which iPad is this?". */
   identify?: string
+  /** New each time what phones want to be told of may have changed: its device asks our server again. */
+  notices?: string
 }
 
 export const parseNurseryNews = (metadata: string | undefined): NurseryNews | null => {

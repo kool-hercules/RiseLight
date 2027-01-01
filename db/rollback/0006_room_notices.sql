@@ -1,0 +1,15 @@
+-- Takes db/migrations/0006_room_notices.sql back:
+--
+--   DATABASE_URL=... npm run db:migrate -- --back 0006_room_notices.sql
+--
+-- Only while no family is in NOTICE_HOUSEHOLDS: nothing asks for these tables then.
+-- What phones chose, and where they are reached, is gone after it.
+
+set local lock_timeout = '3s';
+
+drop function save_push_address(uuid, text, text);
+drop function take_room_notice(uuid, uuid, integer, integer);
+drop function notice_phones(uuid);
+drop table room_notices;
+drop table notice_choices;
+drop table push_addresses;

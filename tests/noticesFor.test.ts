@@ -1,10 +1,17 @@
-import { afterEach, expect, it, vi } from 'vitest'
-import { noticesFor } from '../netlify/functions/_lib/notices'
+import { generateKeyPairSync } from 'node:crypto'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { noticesFor, saidNotices } from '../netlify/functions/_lib/notices'
 
-const ipad = { id: 'ipad', kind: 'nursery', household_id: 'family' }
+const ipad = { id: 'ipad', kind: 'nursery', household_id: 'family', monitor_id: 'room' }
 const sound = vi.fn(async () => 'sound' as const)
+const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
 
-afterEach(() => { vi.unstubAllEnvs(); sound.mockClear() })
+beforeEach(() => {
+  vi.stubEnv('APPLE_PUSH_KEY', key)
+  vi.stubEnv('APPLE_PUSH_KEY_ID', 'TESTKEY')
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+})
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); sound.mockClear() })
 
 it('gives an iPad what its phones chose', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'other, FAMILY')
@@ -23,7 +30,20 @@ it.each<[string, string | undefined, typeof ipad, boolean]>([
   expect(sound).not.toHaveBeenCalled()
 })
 
-it('has nothing to give yet, also for a family that is listed', async () => {
+it('never has an iPad listen while nothing could be sent', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'family')
-  expect(await noticesFor(ipad, true)).toBeNull()
+  vi.stubEnv('APPLE_PUSH_KEY', '')
+  expect(await noticesFor(ipad, true, sound)).toBeNull()
+  expect(sound).not.toHaveBeenCalled()
+})
+
+it('doesn’t take a failed look-up for Off, nor waits for a slow one', async () => {
+  vi.stubEnv('NOTICE_HOUSEHOLDS', 'family')
+  expect(await noticesFor(ipad, true, async () => { throw new Error('no database') })).toBe('unknown')
+  vi.useFakeTimers()
+  const slow = noticesFor(ipad, true, () => new Promise(() => undefined))
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(await slow).toBe('unknown')
+  expect(saidNotices('unknown')).toEqual({ noticesUnknown: true })
+  expect(saidNotices(null)).toEqual({})
 })

@@ -17,7 +17,7 @@ vi.mock('../netlify/functions/_lib/nurseries', () => ({
 }))
 
 const notices = vi.hoisted(() => ({ noticesFor: vi.fn(async (): Promise<string | null> => null) }))
-vi.mock('../netlify/functions/_lib/notices', () => notices)
+vi.mock('../netlify/functions/_lib/notices', async original => ({ ...await original<object>(), ...notices }))
 
 import mediaToken from '../netlify/functions/media-token'
 
@@ -106,6 +106,14 @@ describe('monitor media token endpoint', () => {
     server.authenticate.mockResolvedValue(parent)
     expect((await requestToken(body)).status).toBe(200)
     expect(notices.noticesFor.mock.calls).toEqual([[parentDevice, can]])
+  })
+
+  it('still gives the token when it is not known what phones chose, and says so apart', async () => {
+    server.authenticate.mockResolvedValue(parent)
+    notices.noticesFor.mockResolvedValueOnce('unknown')
+    const body = await (await requestToken()).json() as object
+    expect(body).toMatchObject({ token: expect.any(String), noticesUnknown: true })
+    expect(body).not.toHaveProperty('notices')
   })
 
   it.each(['sound', 'sound and movement', null])('gives on what phones chose (%s), and says nothing where that is nothing', async choice => {

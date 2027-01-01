@@ -25,7 +25,7 @@ export interface Service { url: string; key: CryptoKey }
 /** Netlify's: lets work go on after the response. A scheduled function has none. */
 type Later = Partial<Pick<Context, 'waitUntil'>>
 
-const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
+export const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
 export const isListed = (households: string | undefined, householdId: string): boolean =>
   Boolean(households) && listed(households).includes(householdId.toLowerCase())
 
@@ -161,7 +161,7 @@ const call = async (service: Service, nurseryId: string, action: Action, details
 }
 
 /** Goes on after the response, until this works or time runs out. Reported once already. */
-const keepTrying = async (work: () => Promise<unknown>): Promise<void> => {
+export const keepTrying = async (work: () => Promise<unknown>): Promise<void> => {
   const stopAt = Date.now() + RETRY_FOR_MS
   while (Date.now() < stopAt) {
     await new Promise(resolve => { setTimeout(resolve, RETRY_EVERY_MS) })

@@ -1,6 +1,7 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
+import { accessEndedSomewhere, forgetOldNotices } from './_lib/notices'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -131,6 +132,10 @@ const ROTATE_IF_CURRENT = `
   )
   select rotate_nursery_rooms(array(select id from current))`
 
+const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
+  console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
+})
+
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
   const daily = now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
   let connected: Participant[] = []
@@ -144,6 +149,8 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (!daily && !needsChecking(connected, now)) return { expired: 0, closed: 0 }
 
   const [{ expired }] = await query<{ expired: number }>(RETIRE_EXPIRED)
+  if (expired) await accessEndedSomewhere()
+  if (daily) await logged('Forgetting old notices', forgetOldNotices())
 
   const phones = connected
     .map(({ room, identity }) => ({ room, deviceId: deviceIdFromIdentity(identity) }))
@@ -172,10 +179,6 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (!closed) throw new Error('A room that should be closed is still open; trying again next run')
   return { expired, closed: closing.size }
 }
-
-const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
-  console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
-})
 
 /** Neither part waits for the other, or fails with it. */
 export const runScheduled = async (now = new Date()): Promise<void> => {
