@@ -27,6 +27,12 @@ const RECENT_GRANT_MS = 60_000
  * Not more often: each time counts towards the site's monthly calls.
  */
 export const RECHECK_MS = 60 * 60_000
+/**
+ * Every iPad asks this long after the full hour by our server's clock. Its hourly
+ * job (expire-sitters.ts) has then just woken the database, which each iPad
+ * would otherwise wake, and keep awake, once more at a time of its own.
+ */
+export const RECHECK_AFTER_HOUR_MS = 30_000
 /** A picture asked for alone may wait this long for the camera, or its answer goes without. */
 const CAMERA_FIRST_MS = 3_000
 const FIRST_RETRY_MS = 1_000
@@ -334,13 +340,28 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   let recheckedAt = -Infinity
   /** Whom our server last named, and its time by then. */
   let latest: { devices: Set<string>; at: number } | null = null
+  /** By how much our server's clock is ahead of this iPad's. Until it is known, only the moment below is another. */
+  let clockBehind = 0
+  let recheckTimer: ReturnType<typeof setTimeout> | undefined
+  const recheckOnTheHour = (): void => {
+    clearTimeout(recheckTimer)
+    if (closed) return
+    const passed = (Date.now() + clockBehind - RECHECK_AFTER_HOUR_MS) % RECHECK_MS
+    recheckTimer = setTimeout(() => {
+      recheckOnTheHour()
+      void recheck()
+    }, RECHECK_MS - passed)
+  }
   const allow = async (devices: string[], asked = [...sessions.values()]): Promise<void> => {
     clearTimeout(retryTimer)
     recheckedAt = performance.now()
     const allowed = new Set(devices)
     for (const session of asked) if (!allowed.has(session.device)) drop(session)
     const own = await options.identity().catch(() => null)
-    if (own) latest = { devices: allowed, at: own.now() - (performance.now() - recheckedAt) }
+    if (!own) return
+    latest = { devices: allowed, at: own.now() - (performance.now() - recheckedAt) }
+    clockBehind = own.now() - Date.now()
+    recheckOnTheHour()
   }
   /** Someone may have lost access: keep only the phones our server still names. */
   const recheck = async (retryIn = FIRST_RETRY_MS): Promise<void> => {
@@ -360,7 +381,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       retryTimer = setTimeout(() => { void recheck(Math.min(LONGEST_RETRY_MS, retryIn * 2)) }, retryIn)
     }
   }
-  const recheckTimer = setInterval(() => { void recheck() }, RECHECK_MS)
+  recheckOnTheHour()
 
   // Once encoded, a dead microphone sounds almost like a very quiet room. Only
   // this end can tell them apart.
@@ -430,7 +451,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     close: (): void => {
       closed = true
       stopListening()
-      clearInterval(recheckTimer)
+      clearTimeout(recheckTimer)
       clearTimeout(retryTimer)
       clearInterval(watchTimer)
       sharper.stop()
