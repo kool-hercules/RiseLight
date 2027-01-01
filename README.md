@@ -92,10 +92,23 @@ npm run typecheck # type-check
 The light remains fully local and offline. Monitor mode is optional and needs
 three hosted pieces, all free or pay-per-use and idle when you are not
 watching: Netlify Functions for the API, Neon (Postgres that scales to zero
-after 5 idle minutes and wakes on the next request; its free plan never pauses
-the project) for the device registry, and LiveKit Cloud for encrypted realtime
+after 5 idle minutes and wakes on the next request) for the device registry, and LiveKit Cloud for encrypted realtime
 media and TURN. Neon is kept separate from Netlify so database usage can never
 count against Netlify's limits.
+
+**Neon's free plan has 100 hours a month**, and the smallest database uses 0.25 of
+one per hour awake: about 13 hours awake a day. Beyond that it is suspended until the
+next month, and no phone can start watching. So nothing may ask it regularly at a time
+of its own. What happens without anybody doing something:
+
+| What | How often it needs the database |
+|---|---|
+| The watching page, every minute while it is on the screen | At :00, :15, :30 and :45, and when an iPad is no longer where it was. In between a signed pass answers, good for 15 minutes at most (`netlify/functions/_lib/nurseryPass.ts`) |
+| `expire-sitters`, every 5 minutes | At :00. Also at :15, :30 and :45 while a phone is on LiveKit, and on every run while a phone has been in a room without its iPad for less than 15 minutes |
+| An iPad that streams on the home Wi-Fi | Half a minute after :00 |
+| A phone with an open invitation, while it watches | Every 10 minutes |
+
+Something new that asks by itself belongs in the same minute after :00, or should do without the database.
 
 Netlify's free plan allows 125,000 function calls a month and pauses the whole
 site beyond that, so nothing may ask the server often for long. While a phone
@@ -130,8 +143,8 @@ set up a direct stream with it on the home Wi-Fi. Each has its own switch. It ha
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
-rejoin. If the room can't be closed at that moment, the app says so and
-`expire-sitters` closes it within 15 minutes.
+rejoin. If the room can't be closed at that moment, the app says so, the server
+goes on trying for half a minute, and `expire-sitters` closes it within 15 minutes.
 
 On the nursery device, tap the light, then **Set up baby monitor** (also in
 Settings > Nurseries). It asks for the camera and microphone, then shows one

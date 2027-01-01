@@ -5,9 +5,10 @@ import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type A
 import { accessChanged, idleService, wakeNursery } from './_lib/connection'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
-import { nurseryPresence } from './_lib/presence'
+import { answerFromPass, nurseriesPass } from './_lib/nurseryPass'
+import { lookAtNurseries, nurseryPresence } from './_lib/presence'
 import { DEFAULT_NURSERY_NAME } from '../../utils/nurseryNames'
-import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type RemovedNursery } from '../../types/monitor'
+import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type NurseryList, type RemovedNursery } from '../../types/monitor'
 
 /**
  * A nursery device names its own room: whoever stands at it can already pair
@@ -81,7 +82,8 @@ const identify = async (auth: AuthContext, nurseryId: string): Promise<Identifie
     : { shown: false, reason: 'unknown' }
 }
 
-// GET    /nurseries      the rooms this device may watch (a nursery device: its own)
+// GET    /nurseries      the rooms this device may watch (a nursery device: its own).
+//                        With the pass from the last answer, only whether their iPads are on
 // POST   /nurseries/:id  { displayName } renames one (owner or admin; a nursery device: its own)
 //                        { displayName, ifUnnamed: true } from a nursery device naming itself
 //                        { identify: true } makes its device show its name (anyone who may watch it)
@@ -140,7 +142,7 @@ export default endpoint(async (request, context) => {
     // Everyone in the room, its device included, is only put out by closing
     // it. If that fails, say so; expire-sitters.ts keeps trying.
     const closed = await Promise.all([
-      closeRooms(result.previousRooms),
+      closeRooms(result.previousRooms, context),
       accessChanged({ households: [device.household_id], nurseries: [nurseryId] }, context)
     ])
     return json({
@@ -149,9 +151,13 @@ export default endpoint(async (request, context) => {
     } satisfies RemovedNursery)
   }
 
+  const at = Date.now()
+  const known = await answerFromPass(request)
+  if ('answer' in known) return json(known.answer)
+
   const auth = await authenticate(request)
   const nurseries = await accessibleNurseries(auth)
-  const presence = await nurseryPresence(auth.device.household_id, nurseries)
+  const { rooms, presence } = await lookAtNurseries(auth.device.household_id, nurseries, known.seen)
 
   return json({
     familyName: auth.household.display_name,
@@ -166,6 +172,7 @@ export default endpoint(async (request, context) => {
       id: nursery.id,
       displayName: nursery.display_name,
       ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null, capture: null })
-    }))
-  })
+    })),
+    pass: nurseriesPass(auth, rooms, Object.fromEntries(presence), at)
+  } satisfies NurseryList)
 })

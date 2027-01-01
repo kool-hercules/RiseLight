@@ -26,8 +26,9 @@ import type { MemberRole } from '../netlify/functions/_lib/permissions'
 import family from '../netlify/functions/family-devices'
 import mediaToken from '../netlify/functions/media-token'
 import nurseries from '../netlify/functions/nurseries'
+import { passEnd } from '../netlify/functions/_lib/nurseryPass'
 import { migrate } from '../scripts/lib/migrations.mjs'
-import type { NurseryList } from '../types/monitor'
+import type { NurseryList, PresenceUpdate } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
@@ -270,7 +271,8 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
           { id: home.rooms[0].id, displayName: 'Maya', online: true, lastSeenAt: expect.any(String), capture: 'blocked' },
           { id: home.rooms[1].id, displayName: 'Leo', online: false, lastSeenAt: null, capture: null },
           { id: home.rooms[2].id, displayName: 'Guest room', online: null, lastSeenAt: null, capture: null }
-        ]
+        ],
+        pass: expect.any(String)
       })
     })
 
@@ -300,6 +302,133 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect(sitter.nurseries.map(room => room.displayName)).toEqual(['Leo'])
       expect(sitter.canManage).toBe(false)
       expect((await list(home.rooms[0].camera)).nurseries.map(room => room.displayName)).toEqual(['Maya'])
+    })
+  })
+
+  describe('the list with a pass', () => {
+    const queries = vi.fn()
+    beforeEach(async () => {
+      // Every pass of a test has to hold until the test is over.
+      const left = passEnd(Date.now(), null) - Date.now()
+      if (left < 5_000) await new Promise(resolve => setTimeout(resolve, left + 1))
+      useQueryForTests(async (text, params) => { queries(); return (await pool.query(text, params)).rows }, inTransaction)
+    })
+    afterEach(() => { vi.restoreAllMocks() })
+    const on = new Map<string, { identity: string; attributes?: Record<string, string> }[]>()
+    beforeEach(() => {
+      on.clear()
+      liveKit.listParticipants.mockImplementation(async room => on.get(room) ?? [])
+    })
+    const turnOn = ({ roomName, camera }: Room, capture = 'ready') => on.set(roomName, [{ identity: `${camera.deviceId}:video`, attributes: { capture } }])
+    type Answer = Partial<NurseryList & PresenceUpdate> & { error?: string }
+    const ask = async (device: Device, pass?: string) => {
+      queries.mockClear()
+      const response = await nurseries(new Request('https://riselight.test/nurseries', { headers: { ...auth(device), ...(pass && { 'x-riselight-pass': pass }) } }), context)
+      return { status: response.status, body: await response.json() as Answer, queries: queries.mock.calls.length }
+    }
+    /** Maya is on, Leo is off. */
+    const home = async (role: MemberRole = 'owner') => {
+      const family = await newFamily('Maya', 'Leo')
+      turnOn(family.rooms[0])
+      const phone = await addMember(family, role)
+      const owner = role === 'owner' ? phone : await addMember(family, 'owner')
+      return { ...family, maya: family.rooms[0], leo: family.rooms[1], phone, owner, pass: (await ask(phone)).body.pass! }
+    }
+
+    it('says how the iPads are without the database, also once one comes on or its camera fails', async () => {
+      const { maya, leo, phone, pass } = await home()
+      const first = await ask(phone, pass)
+      expect(first).toMatchObject({ status: 200, queries: 0 })
+      expect(first.body).toEqual({
+        accessEndsInSeconds: null, pass: expect.any(String),
+        presence: {
+          [maya.id]: { online: true, lastSeenAt: expect.any(String), capture: 'ready' },
+          [leo.id]: { online: false, lastSeenAt: null, capture: null }
+        }
+      })
+      turnOn(maya, 'failed')
+      turnOn(leo)
+      const next = await ask(phone, first.body.pass)
+      expect(next.queries).toBe(0)
+      expect(next.body.presence).toMatchObject({ [maya.id]: { online: true, capture: 'failed' }, [leo.id]: { online: true, capture: 'ready' } })
+    })
+
+    it('asks the database at once when an iPad goes off, which then knows when it was last there', async () => {
+      const { maya, phone, pass } = await home()
+      await pool.query("update devices set last_seen_at = now() - interval '14 minutes' where id = $1", [maya.camera.deviceId])
+      const { body: { pass: newer } } = await ask(phone, pass)
+      on.clear()
+      const gone = await ask(phone, newer)
+      expect(gone.queries).toBeGreaterThan(0)
+      expect(gone.body.nurseries![0]).toMatchObject({ displayName: 'Maya', online: false })
+      expect(Date.now() - Date.parse(gone.body.nurseries![0].lastSeenAt!)).toBeLessThan(60_000)
+      const { last_seen_at } = await one('select last_seen_at from devices where id = $1', [maya.camera.deviceId])
+      expect(Date.now() - last_seen_at.getTime()).toBeLessThan(60_000)
+      // It stays off: nothing new to ask about.
+      expect(await ask(phone, gone.body.pass)).toMatchObject({ status: 200, queries: 0 })
+    })
+
+    it('asks the database whenever LiveKit gives no answer', async () => {
+      const { phone, pass } = await home()
+      liveKit.listParticipants.mockRejectedValue(new Error('LiveKit is unavailable'))
+      const { body, queries: asked } = await ask(phone, pass)
+      expect(asked).toBeGreaterThan(0)
+      expect(body.nurseries!.map(room => room.online)).toEqual([null, null])
+      expect((await ask(phone, body.pass)).queries).toBeGreaterThan(0)
+    })
+
+    it('refuses a removed phone at the next look: its room was moved', async () => {
+      const { phone, owner, pass, maya } = await home('caregiver')
+      expect((await ask(phone, pass)).queries).toBe(0)
+      const removed = await family(new Request(`https://riselight.test/family-devices/${phone.deviceId}`, { method: 'DELETE', headers: auth(owner) }), context)
+      expect(await removed.json()).toEqual({ revoked: true, disconnected: true })
+      // Its iPad is in the new room now.
+      on.set((await one('select room_name from monitors where id = $1', [maya.id])).room_name, on.get(maya.roomName)!)
+      on.delete(maya.roomName)
+      expect((await ask(phone, pass)).status).toBe(401)
+    })
+
+    it('refuses a removed phone within 15 minutes, whatever the rooms look like', async () => {
+      const { phone, pass } = await home('caregiver')
+      await pool.query('update devices set revoked_at = now() where id = $1', [phone.deviceId])
+      let latest = pass
+      const start = Date.now()
+      const clock = vi.spyOn(Date, 'now')
+      for (let minute = 1; ; minute++) {
+        clock.mockReturnValue(start + minute * 60_000)
+        const { status, body } = await ask(phone, latest)
+        if (status === 401) return expect(minute).toBeLessThanOrEqual(16)
+        // Each answer brings a pass, but never more time.
+        latest = body.pass!
+        expect(minute).toBeLessThan(16)
+      }
+    })
+
+    it("ends with a babysitter's access, to the second", async () => {
+      const { phone, leo } = await home('sitter')
+      const start = Date.now()
+      const ends = start + 4_000
+      await pool.query('update members set access_expires_at = $2 where id = $1', [phone.memberId, new Date(ends)])
+      const { body: { pass } } = await ask(phone)
+      turnOn(leo)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(ends - 1)
+      expect(await ask(phone, pass)).toMatchObject({ status: 200, queries: 0, body: { accessEndsInSeconds: 1 } })
+      clock.mockReturnValue(ends)
+      await pool.query("update members set access_expires_at = now() - interval '1 second' where id = $1", [phone.memberId])
+      expect((await ask(phone, pass)).status).toBe(401)
+    })
+
+    it('goes by the database for a pass that is changed, unknown, or another phone\'s', async () => {
+      const { phone, owner, pass } = await home('caregiver')
+      const [payload, signature] = pass.split('.')
+      const longer = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload, 'base64url').toString()), exp: Date.now() * 2 })).toString('base64url')
+      for (const bad of [`${longer}.${signature}`, payload, 'x', `${pass}.`, `${payload}.${'A'.repeat(43)}`, `.${signature}`]) {
+        const { status, body, queries: asked } = await ask(phone, bad)
+        expect([status, asked > 0, body.nurseries?.length]).toEqual([200, true, 2])
+      }
+      expect((await ask(owner, pass)).body.nurseries).toHaveLength(2)
+      // And it is no credential.
+      expect((await nurseries(new Request('https://riselight.test/nurseries', { headers: { 'x-riselight-pass': pass } }), context)).status).toBe(401)
     })
   })
 

@@ -20,6 +20,7 @@ import type {
   NurseryList,
   PairingInvite,
   PairingRequest,
+  PresenceUpdate,
   RemovedNursery
 } from '../types/monitor'
 import { Capacitor } from '@capacitor/core'
@@ -245,6 +246,9 @@ export const getDirectGrant = async (
 export const getDirectAccess = (credential: DeviceCredential): Promise<{ devices: string[] }> => request('/direct-access', {}, credential)
 
 export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
+/** With the pass of the last answer: only how the iPads are, or the whole list if more may have changed. */
+export const getNurseryPresence = (credential: DeviceCredential, pass: string): Promise<NurseryList | PresenceUpdate> =>
+  request('/nurseries', { headers: { 'x-riselight-pass': pass } }, credential)
 
 export const renameNursery = (
   id: string,

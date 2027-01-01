@@ -23,7 +23,8 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 // scale-to-zero database awake around the clock. It is asked:
 //   - whenever a participant's metadata says their window has ended;
 //   - whenever phones are in a room without a nursery, which is how it looks
-//     when the nursery was left behind in an old room;
+//     when the nursery was left behind in an old room. On every run only for
+//     the first 15 minutes after a phone came: a room may be off all night;
 //   - every 15 minutes while any phone is connected, for a revoked phone whose
 //     room could not be closed at the time;
 //   - once a day regardless, to tidy up;
@@ -58,7 +59,7 @@ const needsChecking = (connected: Participant[], now: Date): boolean => {
     return typeof accessExpiresAt === 'string' && Date.parse(accessExpiresAt) <= now.getTime()
   })) return true
   const { withPhones, waiting } = roomsOf(connected)
-  if (waiting.length) return true
+  if (connected.some(({ room, joinedAt }) => waiting.includes(room) && !(now.getTime() - joinedAt >= CHECK_PHONES_MINUTES * 60_000))) return true
   return withPhones.size > 0 && now.getUTCMinutes() % CHECK_PHONES_MINUTES < EVERY_MINUTES
 }
 

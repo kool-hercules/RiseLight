@@ -176,6 +176,13 @@ export interface NurseryList {
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
   nurseries: Nursery[]
+  /** Sent along with the next question, it may bring a PresenceUpdate. Absent from older servers. */
+  pass?: string
+}
+
+/** GET /nurseries with a pass, while nothing else can have changed: only how the iPads are, by nursery ID. */
+export interface PresenceUpdate extends Pick<NurseryList, 'accessEndsInSeconds' | 'pass'> {
+  presence: Record<string, Pick<Nursery, 'online' | 'lastSeenAt' | 'capture' | 'asleep' | 'returning'>>
 }
 
 export interface MonitorBootstrapResponse {

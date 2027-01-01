@@ -267,7 +267,7 @@ const decide = async (request: Request, requestId: string, context: Context): Pr
   // closing fails the nursery has still joined, but whoever is in the old room
   // stays there, perhaps watching the replaced device: say so, and
   // expire-sitters.ts keeps trying.
-  const closed = await Promise.all([closeRooms(result.previousRooms ?? []), endConnections(requestId, result.householdId!, context)])
+  const closed = await Promise.all([closeRooms(result.previousRooms ?? [], context), endConnections(requestId, result.householdId!, context)])
   return json({
     status: 'approved',
     nursery: { id: result.monitorId!, displayName: result.nurseryName! },
