@@ -2,9 +2,11 @@ import { AccessToken, TrackSource } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
-import { directService, directServiceFor, idleService, isPhoneApp, wakeNursery } from './_lib/connection'
+import { directService, directServiceFor, idleService, isPhoneApp, isSharper, wakeNursery } from './_lib/connection'
 import { talkIsOn } from './_lib/talk'
 import { noticesFor } from './_lib/notices'
+import { can } from './_lib/permissions'
+import { controlIsOn } from './_lib/roomControl'
 import { isMediaPurpose, mediaIdentity, TALK_PURPOSE, type MediaPurpose, type TalkPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
@@ -59,10 +61,12 @@ export default endpoint(async (request, context) => {
     roomJoin: true,
     room: nursery.room_name,
     // To talk, a phone sends its microphone and nothing else, and receives
-    // nothing. The connection it watches on never sends anything.
+    // nothing. The connection it watches on sends no sound or picture.
     canPublish: device.kind === 'nursery' || talking,
     ...(talking && { canPublishSources: [TrackSource.MICROPHONE] }),
-    canPublishData: device.kind === 'nursery',
+    // A phone: only to ask the iPad for a change. The iPad checks who asks (room-control.ts).
+    canPublishData: device.kind === 'nursery' ||
+      (purpose === 'video' && controlIsOn(device.household_id) && can(auth.actor, 'room.control')),
     // To say how its camera and microphone are (_lib/presence.ts).
     canUpdateOwnMetadata: device.kind === 'nursery',
     // The iPad receives only where parents may talk. It takes only a phone that also watches.
@@ -110,6 +114,8 @@ export default endpoint(async (request, context) => {
     // So a phone offers to talk, and an iPad listens for it, only where that is on.
     ...(talk && { talk: true }),
     // So an iPad listens and looks only for what a phone chose.
-    ...(notices && { notices })
+    ...(notices && { notices }),
+    // So an iPad sends a sharper picture only where it may, and only directly.
+    ...(direct && device.kind === 'nursery' && isSharper(device.household_id) && { sharper: true })
   })
 })

@@ -99,7 +99,7 @@ struct MonitorAccount: Equatable {
     }
 
     func mediaToken(for nurseryId: String?) async -> MediaTokenResult {
-        guard let answer = try? await answer(to: "media-token", body: mediaTokenRequestBody(nurseryId: nurseryId)) else { return .retry }
+        guard let answer = try? await answer(to: "media-token", body: mediaTokenRequestBody(nurseryId: nurseryId)) else { return .unreachable }
         return MediaTokenResult(status: answer.status, body: answer.body, expecting: nurseryId)
     }
 
@@ -334,8 +334,11 @@ final class RoomMonitor {
             return play(makeHomeSource(direct, token: nil), attempt)
         }
         Task { @MainActor in
-            guard let token = await askForToken() else {
-                if attempt == generation { scheduleRetry() }
+            let token: Token
+            do {
+                token = try await askForToken()
+            } catch {
+                if attempt == generation { scheduleRetry(reached: (error as? NoToken)?.isAnswer ?? true) }
                 return
             }
             guard attempt == generation else { return }
@@ -380,24 +383,26 @@ final class RoomMonitor {
         let nursery: TokenNursery?
     }
 
-    /// Nil if there is none now, or none any more, which it has then seen to.
-    private func askForToken() async -> Token? {
+    /// Throws `NoToken` if there is none now, or none any more, which it has then seen to.
+    private func askForToken() async throws -> Token {
         let attempt = generation
         let result = await confirmingRefusal { await account.mediaToken(for: nurseryId) }
         // A refusal counts even if a newer attempt has started: it must not
         // be hidden by that attempt.
-        guard !hasEnded else { return nil }
+        guard !hasEnded else { throw NoToken(isAnswer: true) }
         switch result {
         case .accessRemoved:
             host?.accessRemoved()
-            return nil
+            throw NoToken(isAnswer: true)
         case let .nurseryRemoved(name):
             host?.nurseryRemoved(self, name: name)
-            return nil
+            throw NoToken(isAnswer: true)
         case .retry:
-            return nil
+            throw NoToken(isAnswer: true)
+        case .unreachable:
+            throw NoToken(isAnswer: false)
         case let .token(token, wsUrl, nursery, directInApp):
-            guard attempt == generation else { return nil }
+            guard attempt == generation else { throw NoToken(isAnswer: true) }
             if let nursery {
                 name = nursery.isOnlyOne && !isAlongside ? nil : nursery.name
                 status.nurseryId = nursery.id
@@ -420,12 +425,12 @@ final class RoomMonitor {
             hooks: HomeSoundSource.Hooks(
                 makeLiveKit: { [weak self] in
                     // It lets one connection in; the next needs a new one.
+                    guard let self else { throw NoToken(isAnswer: true) }
                     if let first = token {
                         token = nil
-                        return self?.makeLiveKitSource(first)
+                        return self.makeLiveKitSource(first)
                     }
-                    guard let self, let next = await self.askForToken() else { return nil }
-                    return self.makeLiveKitSource(next)
+                    return self.makeLiveKitSource(try await self.askForToken())
                 },
                 isDecodingExpected: { [weak self] in self?.host?.isDecodingExpected ?? false },
                 playing: { [weak self] path in
@@ -456,11 +461,12 @@ final class RoomMonitor {
         }
     }
 
-    private func scheduleRetry() {
+    /// `reached`: our server answered.
+    private func scheduleRetry(reached: Bool = true) {
         guard !hasEnded, let host, host.isRunning else { return }
         status.state = host.isNetworkAvailable ? .reconnecting : .offline
         evaluate()
-        let delay = backoff.nextDelay()
+        let delay = backoff.nextDelay(reached: reached)
         retryTask?.cancel()
         retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))

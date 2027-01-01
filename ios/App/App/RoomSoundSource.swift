@@ -94,6 +94,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             connectOptions: ConnectOptions(autoSubscribe: false),
             roomOptions: RoomOptions(adaptiveStream: false, dynacast: false, reportRemoteTrackStatistics: true)
         )
+        refusePictures()
     }
 
     func leave() -> Task<Void, Never> {
@@ -133,6 +134,18 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             talk: NurseryTalk(nursery.attributes),
             received: received
         )
+    }
+
+    /// To LiveKit's SDK a track it was never asked about is a wanted one: when it
+    /// resumes a connection, it asks the server for those too. The picture would then
+    /// come along, just when reception is weak. Said once, a refusal holds for as long
+    /// as the track is published.
+    private func refusePictures() {
+        for participant in room.remoteParticipants.values {
+            for case let publication as RemoteTrackPublication in participant.trackPublications.values where publication.kind != .audio {
+                Task { try? await publication.set(subscribed: false) }
+            }
+        }
     }
 
     func subscribe() {
@@ -194,6 +207,9 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             if case .changed = event { silence() }
             return
         }
+        // Perhaps about a new track. After a full reconnect all of them are new, and
+        // only `.connected` says so.
+        refusePictures()
         onEvent?(event)
     }
 }

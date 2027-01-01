@@ -49,8 +49,9 @@ const started = async (pictureOnly = false) => {
   let heard!: (message: NurseryMessage, from: string) => void
   const ended = vi.fn()
   const nurserySays = vi.fn()
+  const controlSays = vi.fn()
   const link = createDirectLink({
-    nurseryId: 'maya', ended, nurserySays, track: vi.fn(), pictureWanted: () => true, pictureOnly,
+    nurseryId: 'maya', ended, nurserySays, controlSays, track: vi.fn(), pictureWanted: () => true, pictureOnly,
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
     identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor().publicKey, now: () => Date.now() })
   })
@@ -58,7 +59,7 @@ const started = async (pictureOnly = false) => {
   await vi.waitFor(() => expect(sent).toHaveLength(1))
   const { session, sdp } = sent[0] as Extract<PhoneMessage, { type: 'offer' }>
   const answer = (grant = grantFor().grant, description = describeAs(print('BB'))) => heard({ type: 'answer', session, sdp: description, grant }, '')
-  return { link, ended, nurserySays, sdp, answer, peer: FakePeer.last }
+  return { link, ended, nurserySays, controlSays, sdp, answer, peer: FakePeer.last }
 }
 const open: { close(): void }[] = []
 
@@ -233,6 +234,16 @@ describe("a phone's direct connection", () => {
       peer.channel.onmessage!({ data: JSON.stringify({ type: 'microphone', level: 'loud' }) })
       expect(link.microphoneLevel()).toBeNull()
     } finally { vi.useRealTimers() }
+  })
+
+  it('carries what is asked of the iPad’s light, and its answers', async () => {
+    const { link, peer, controlSays } = await started()
+    expect(link.tell({ type: 'control', ask: 'state' })).toBe(true)
+    expect(peer.channel.sent.map(data => JSON.parse(data))).toContainEqual({ type: 'control', ask: 'state' })
+    peer.channel.onmessage!({ data: JSON.stringify({ type: 'control', refused: 'unsure' }) })
+    expect(controlSays).toHaveBeenCalledWith({ type: 'control', refused: 'unsure' })
+    peer.channel.readyState = 'connecting'
+    expect(link.tell({ type: 'control', ask: 'state' })).toBe(false)
   })
 
   it('hears why there is no picture, and nothing it does not know', async () => {

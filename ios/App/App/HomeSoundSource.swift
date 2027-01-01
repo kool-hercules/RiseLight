@@ -13,15 +13,21 @@ final class DirectRoom {
     init(identity: DirectIdentity) { self.identity = identity }
 }
 
+/// Our server gave no media token.
+struct NoToken: Error {
+    /// False if it didn't answer at all: most likely there is no reception.
+    let isAnswer: Bool
+}
+
 /// A room's sound straight from the iPad while that works, through LiveKit while
 /// it doesn't. The room sees one source either way, and its alarm goes by what
 /// arrives over whichever plays. `HomePath` decides; this does it.
 @MainActor
 final class HomeSoundSource: RoomSoundSource {
     struct Hooks {
-        /// Asks for a token and makes a source from it, not yet joined. Nil if that
-        /// failed; the room has then dealt with a refusal itself.
-        let makeLiveKit: () async -> LiveKitSoundSource?
+        /// Asks for a token and makes a source from it, not yet joined. Throws `NoToken`
+        /// if that failed; the room has then dealt with a refusal itself.
+        let makeLiveKit: () async throws -> LiveKitSoundSource
         /// False while a call, or what follows it, keeps anything from being decoded.
         let isDecodingExpected: () -> Bool
         let playing: (HomePath.Path) -> Void
@@ -235,10 +241,17 @@ final class HomeSoundSource: RoomSoundSource {
     private func joinLiveKit() {
         liveKitAttempt += 1
         let attempt = liveKitAttempt
+        // If our server then gives no answer, this tells whether it is the reception.
+        line.probe()
         Task { [weak self] in
-            guard let self, let next = await self.hooks.makeLiveKit() else {
-                if let self, attempt == self.liveKitAttempt { self.take { $0.liveKitFailed(now: $1) } }
-                return
+            guard let self else { return }
+            let next: LiveKitSoundSource
+            do {
+                next = try await self.hooks.makeLiveKit()
+            } catch {
+                guard attempt == self.liveKitAttempt else { return }
+                let reached = (error as? NoToken)?.isAnswer ?? true
+                return self.take { $0.liveKitFailed(reached: reached, networkWorks: self.line.didAnswerProbe, now: $1) }
             }
             guard attempt == self.liveKitAttempt, !self.hasLeft else { return }
             self.liveKit = next

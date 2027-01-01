@@ -50,6 +50,9 @@ export const connectionService = async (householdId: string): Promise<Service | 
 export const directService = async (householdId: string): Promise<Service | null> =>
   isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
 
+/** Whether this family's iPads may send a sharper picture on the home Wi-Fi. Nothing changes on LiveKit. */
+export const isSharper = (householdId: string): boolean => isListed(process.env.SHARPER_HOUSEHOLDS, householdId)
+
 /** Asked by the iPhone app, native or its pages. Android's and the browser's say otherwise. */
 export const isPhoneApp = (request: Request): boolean => /^riselight-ios\b/.test(clientVersion(request) ?? '')
 
@@ -237,9 +240,10 @@ export const accessChanged = async (change: Change | (() => Promise<Change>), la
  * Tells the service who may use each nursery of every family it is on for, so
  * that a change it was never told of doesn't last. A nursery that was removed,
  * or whose family was, is for nobody; after a day nothing from before is valid.
+ * With a family, only that one: it ends one device's connection and no other.
  */
-export const sendAccess = async (): Promise<void> => {
-  const households = listed(process.env.CONNECTION_HOUSEHOLDS).filter(isUuid)
+export const sendAccess = async (householdId?: string): Promise<void> => {
+  const households = listed(process.env.CONNECTION_HOUSEHOLDS).filter(id => isUuid(id) && (!householdId || id.toLowerCase() === householdId))
   if (!households.length) return
   // Before asking: whoever is let in meanwhile has something newer.
   const at = Date.now()

@@ -100,7 +100,21 @@ describe.skipIf(!url)('monitor API on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, async statements => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        const results = []
+        for (const [text, params] of statements) results.push((await client.query(text, params)).rows)
+        await client.query('commit')
+        return results
+      } catch (error) {
+        await client.query('rollback')
+        throw error
+      } finally {
+        client.release()
+      }
+    })
   })
 
   afterAll(async () => {

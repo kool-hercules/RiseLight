@@ -3,6 +3,7 @@ import { captureReport, type CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import { isApart, LINK_CHANNEL, parseMessage, withoutApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Presence, type Refusal, type Signal } from './messages'
+import type { PhoneSays } from '../roomControl/messages'
 import { gathered } from './nursery'
 import { arrivedOn, type Arrived } from './soundPath'
 import { createTalkEars, type TalkLine } from '../talk/talkLine'
@@ -29,11 +30,15 @@ export interface DirectLinkOptions {
   signal: Signal<PhoneMessage, NurseryMessage | Presence>
   identity: () => Promise<Identity>
   pictureWanted: () => boolean
+  /** Shown so large that a sharper one would look better. */
+  detailWanted?: () => boolean
   /** Something else plays the sound, on a connection of its own (native audio on iOS). */
   pictureOnly?: boolean
   track: (track: MediaStreamTrack) => void
   /** Why the iPad sends no picture or sound. */
   nurserySays?: (report: CaptureReport) => void
+  /** What it says about the room's light. */
+  controlSays?: (message: unknown) => void
   /** At most once, and not after close(). */
   ended: (why: LinkEnd, cause?: unknown) => void
 }
@@ -50,6 +55,8 @@ export interface DirectLink {
   pictureChanged(): void
   /** To talk to the room; null while the link isn't open. */
   talk(): TalkLine | null
+  /** Asks the iPad something about the room's light. False if it can't be sent now. */
+  tell(message: PhoneSays): boolean
   close(): void
 }
 
@@ -70,11 +77,14 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   const probe = new Audio()
   probe.muted = true
 
-  const say = (message: LinkMessage): void => {
+  const say = (message: LinkMessage): boolean => {
     try {
-      if (link?.readyState === 'open') link.send(JSON.stringify(message))
+      if (link?.readyState !== 'open') return false
+      link.send(JSON.stringify(message))
+      return true
     } catch {
       // Closing; whoever watches the sound will notice.
+      return false
     }
   }
   const ears = createTalkEars()
@@ -85,13 +95,9 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     // than its microphone, and no longer vouches for that.
     iPad: () => !talkSaid ? null : performance.now() - talkSaid.at < LEVEL_HOLDS_MS ? talkSaid.state : isBusy(talkSaid.state) ? 'busy' : null,
     listen: ears.listen,
-    say: message => {
-      if (over || link?.readyState !== 'open') return false
-      say(message)
-      return true
-    }
+    say: message => !over && say(message)
   }
-  const sayHere = (): void => say({ type: 'here', picture: options.pictureWanted() })
+  const sayHere = (): void => { say({ type: 'here', picture: options.pictureWanted(), ...(options.detailWanted?.() && { detail: true }) }) }
 
   const close = (tell = true): void => {
     if (over) return
@@ -152,6 +158,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       if (message?.type === 'talk-ready') talkSaid = { state: message.busy === true ? message.alive === true ? 'busy-alive' : 'busy' : message.pause === true ? 'pause' : 'ready', at: performance.now() }
       if (message?.type === 'talk-off') talkSaid = null
       if (message?.type === 'talk-answer' || message?.type === 'talk-refused' || message?.type === 'talk-heard') ears.tell(message)
+      if (message?.type === 'control' && !over) options.controlSays?.(message)
       if (message?.type === 'picture' && message.sent === false) saysNone++
       if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }
     }
@@ -211,6 +218,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
     microphoneLevel: () => said && performance.now() - said.at < LEVEL_HOLDS_MS ? said.level : null,
     pictureChanged: sayHere,
     talk: () => over || link?.readyState !== 'open' ? null : talkLine,
+    tell: message => !over && say(message),
     close: () => close()
   }
 }

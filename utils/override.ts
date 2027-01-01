@@ -16,7 +16,7 @@ type StoredOverrideV1 = {
   override: Override
 }
 
-const LIGHT_STATES: readonly LightState[] = ['inactive', 'bedtime', 'night', 'wake', 'awake']
+export const LIGHT_STATES: readonly LightState[] = ['inactive', 'bedtime', 'night', 'wake', 'awake']
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)

@@ -36,6 +36,11 @@ describe('family permissions', () => {
     }
   })
 
+  it('lets everyone but sitters change a room from their phone, and never a nursery device', () => {
+    expect(MEMBER_ROLES.filter(role => can(member(role), 'room.control'))).toEqual(['owner', 'admin', 'caregiver'])
+    expect(can(nursery, 'room.control')).toBe(false)
+  })
+
   it('lets everyone but sitters add their own phone', () => {
     expect(MEMBER_ROLES.filter(role => can(member(role), 'invite.own_device'))).toEqual(['owner', 'admin', 'caregiver'])
   })
