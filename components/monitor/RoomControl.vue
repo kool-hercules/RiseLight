@@ -10,19 +10,23 @@ import { LEVEL_STEP, LOWEST_LEVEL, type Part } from '../../utils/roomControl/mes
 import type { Problem } from '../../utils/roomControl/phone'
 import { formatClockTime } from '../../utils/time'
 
-// Under a room's picture, never over it: its light and its sound, and what a
-// parent can change about them. What it shows is what the iPad last said.
+// Under a room's picture, never over it: its light, its sound and which camera
+// is on, and what a parent can change about them. What it shows is what the iPad last said.
 const props = defineProps<{ viewer: ReturnType<typeof useMonitorViewer>; name: string }>()
 const remote = useRoomRemote(props.viewer)
 const { state, changing } = remote
 
-const NAMES: Record<Part, string> = { light: 'Light', sound: 'Sound' }
+const NAMES: Record<Part, string> = { light: 'Light', sound: 'Sound', camera: 'Camera' }
 const open = ref<Part | null>(null)
 const tabs = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const light = computed(() => remote.room.value?.light ?? null)
 const sound = computed(() => remote.room.value?.sound ?? null)
-const parts = computed<Part[]>(() => sound.value ? ['light', 'sound'] : ['light'])
+const camera = computed(() => remote.room.value?.camera ?? null)
+/** The camera only where there is another one. */
+const parts = computed<Part[]>(() => ['light', ...(sound.value ? ['sound'] as const : []), ...(camera.value?.can ? ['camera'] as const : [])])
+const otherCamera = computed(() => camera.value?.facing === 'environment' ? 'user' : 'environment')
+const SIDES = { user: 'front', environment: 'back' }
 const ready = computed(() => state.value === 'ready')
 const on = computed(() => light.value !== null && light.value.phase !== 'inactive')
 const soundName = (id: AmbientSoundId): string => AMBIENT_SOUNDS.find(sound => sound.id === id)?.label ?? 'Another sound'
@@ -32,6 +36,7 @@ const sounds = computed(() => AMBIENT_SOUNDS.filter(({ id }) => sound.value?.sou
 const usual = computed(() => sound.value?.usual ?? sounds.value[0]?.id ?? null)
 const summary = (part: Part): string => {
   if (!ready.value || !light.value) return 'Checking…'
+  if (part === 'camera') return camera.value?.facing === 'environment' ? 'Back' : 'Front'
   if (part === 'sound') return sound.value?.playing ? soundName(sound.value.playing) : 'Off'
   return !on.value ? 'Off' : light.value.level === null ? 'On' : `On, ${light.value.level}%`
 }
@@ -45,8 +50,8 @@ const PROBLEMS: Record<Problem, (what: string) => string> = {
   value: () => 'Not changed: the iPad didn’t allow that.',
   'not-now': () => 'Not changed: that isn’t possible just now.',
   busy: () => 'Not changed: too many changes at once. Wait a moment.',
-  failed: () => 'Not changed: that didn’t work on the iPad.',
-  tap: () => 'Not playing: the iPad needs one tap on its screen first.'
+  failed: what => what === 'camera' ? 'Not switched: the other camera gave no picture.' : 'Not changed: that didn’t work on the iPad.',
+  tap: what => what === 'camera' ? 'Not switched: the iPad would ask first. Switch it in its Settings.' : 'Not playing: the iPad needs one tap on its screen first.'
 }
 const clock = (at: number): string => formatClockTime(new Date(at))
 const lightPlan = computed(() => {
@@ -65,19 +70,20 @@ const soundPlan = computed(() => {
 })
 const words = computed(() => {
   const what = open.value ?? 'light'
-  const { light: lit, sound: heard } = changing.value
+  const { light: lit, sound: heard, camera: turning } = changing.value
+  if (what === 'camera' && turning) return `Switching to the ${SIDES[turning.facing]} camera…`
   if (what === 'light' && lit) return lit.on !== undefined ? `Turning ${lit.on ? 'on' : 'off'}…` : lit.level !== undefined ? `Changing to ${lit.level}%…` : 'Changing the colour…'
   if (what === 'sound' && heard) return heard.volume !== undefined ? `Changing to ${heard.volume}%…` : heard.play ? `Starting ${soundName(heard.play).toLowerCase()}…` : 'Stopping…'
   const problem = remote.problem.value
   if (problem?.part === what) return PROBLEMS[problem.why](what)
-  return !ready.value ? `Checking how the ${what} is…` : what === 'light' ? lightPlan.value : soundPlan.value
+  return !ready.value ? `Checking how the ${what} is…` : what === 'light' ? lightPlan.value : what === 'sound' ? soundPlan.value : 'The picture stops for a moment. You still hear the room.'
 })
 
 const step = (part: Part, by: number): void => {
   const to = remote.step(part, by)
   if (to === null) return
   if (part === 'light') remote.change('light', { level: to })
-  else remote.change('sound', { volume: to })
+  else if (part === 'sound') remote.change('sound', { volume: to })
 }
 const atEnd = (part: Part, by: number): boolean => {
   const at = remote.step(part, 0)
@@ -111,7 +117,7 @@ watch([state, parts], () => {
       <div ref="tabs" class="room-control__tabs">
         <button v-for="part in parts" :key="part" class="room-control__open" :class="{ 'room-control__open--now': open === part }" :aria-expanded="open === part" :aria-label="`${NAMES[part]} in ${name}: ${summary(part)}`" @click="show(part)">
           <span class="room-control__what">{{ NAMES[part] }}</span>
-          <span class="room-control__now" :data-testid="`${part}-now`">{{ summary(part) }}</span>
+          <span class="room-control__now" :data-testid="`${part}-now`">{{ summary(part).replace('On, ', '') }}</span>
         </button>
       </div>
       <div v-if="open" ref="panel" class="room-control__panel" role="group" :aria-label="`${NAMES[open]} in ${name}`">
@@ -128,6 +134,9 @@ watch([state, parts], () => {
             <button v-for="color in light.colors" :key="color" :aria-label="nameOf(color)" :aria-pressed="color === light.color" :aria-disabled="!ready" @click="color !== light.color && remote.change('light', { color })"><span :style="{ backgroundColor: color }" /></button>
           </div>
         </template>
+        <div v-else-if="open === 'camera'" class="room-control__row">
+          <button class="room-control__switch" :aria-disabled="!ready || !!changing.camera" @click="!changing.camera && remote.change('camera', { facing: otherCamera })">Use the {{ SIDES[otherCamera] }} camera</button>
+        </div>
         <template v-else-if="sound">
           <div class="room-control__row">
             <button class="room-control__switch" :aria-disabled="!ready || (!sound.playing && !usual)" @click="sound.playing ? remote.change('sound', { play: null }) : usual && remote.change('sound', { play: usual })">{{ sound.playing ? 'Stop' : usual ? `Play ${soundName(usual).toLowerCase()}` : 'Play' }}</button>

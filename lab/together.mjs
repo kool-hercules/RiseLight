@@ -89,6 +89,7 @@ const [maya, leo] = family.rooms
 const [mom, dad, before] = family.phones
 process.env.CONNECTION_HOUSEHOLDS = family.household
 process.env.IDLE_HOUSEHOLDS = idle ? family.household : ''
+process.env.CONTROL_HOUSEHOLDS = family.household
 process.env.DIRECT_HOUSEHOLDS = path === 'direct' ? family.household : ''
 
 const rooms = new RoomServiceClient(`http://127.0.0.1:${lk}`, 'lab', LIVEKIT_SECRET, { requestTimeout: 2 })
@@ -156,12 +157,18 @@ const inPage = ({ credential, tone, ring, fast }) => {
     }
   }
   if (!tone) return
+  // The front camera's picture is in colour, the back one's is grey.
+  const facing = (track, side) => {
+    const [settings, clone] = [track.getSettings.bind(track), track.clone.bind(track)]
+    return Object.assign(track, { getSettings: () => ({ ...settings(), facingMode: side }), clone: () => facing(clone(), side) })
+  }
   const capture = async ({ video, audio }) => {
     const tracks = []
     if (video) {
       const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }), brush = canvas.getContext('2d')
-      setInterval(() => { brush.fillStyle = `hsl(${Date.now() / 20 % 360} 80% 50%)`; brush.fillRect(0, 0, 640, 360) }, 66)
-      tracks.push(...canvas.captureStream(15).getTracks())
+      const side = [video.facingMode?.exact ?? video.facingMode?.ideal ?? video.facingMode].flat()[0] === 'environment' ? 'environment' : 'user'
+      setInterval(() => { brush.fillStyle = side === 'user' ? `hsl(${Date.now() / 20 % 360} 80% 50%)` : `hsl(0 0% ${40 + Date.now() / 100 % 20}%)`; brush.fillRect(0, 0, 640, 360) }, 66)
+      tracks.push(...canvas.captureStream(15).getTracks().map(track => facing(track, side)))
     }
     if (audio) {
       const context = own.microphone ??= new AudioContext(), note = context.createOscillator(), out = context.createMediaStreamDestination()
@@ -173,7 +180,7 @@ const inPage = ({ credential, tone, ring, fast }) => {
     }
     return new MediaStream(tracks)
   }
-  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: Object.assign(new EventTarget(), { getUserMedia: capture, enumerateDevices: async () => [], getSupportedConstraints: () => ({}) }) })
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: Object.assign(new EventTarget(), { getUserMedia: capture, enumerateDevices: async () => ['Front', 'Back'].map(label => ({ kind: 'videoinput', deviceId: label, groupId: label, label })), getSupportedConstraints: () => ({}) }) })
   navigator.permissions.query = async () => ({ state: 'granted' })
 }
 const browser = await type.connect(`ws://127.0.0.1:${pw}/`, { headers: {
@@ -301,6 +308,50 @@ await step('a second phone joins and takes nothing away', async () => {
   const took = Math.max(...await Promise.all([live(two, maya), live(two, leo)]))
   if (!await stillHears(one, maya) || !await stillHears(one, leo)) throw new Error('Mom lost a room')
   return `Dad hears both after ${s(took)}, Mom still does`
+})
+await step('two phones change one room: its light, the volume of its sound and its camera', async () => {
+  const phones = [one, two]
+  const controls = phone => phone.page.getByRole('region', { name: 'Controls for Maya' })
+  const now = (phone, part) => controls(phone).getByTestId(`${part}-now`).innerText({ timeout: 1000 })
+  const open = (phone, part) => controls(phone).getByRole('button', { name: new RegExp(`^${part} in Maya`) }).click({ timeout: 10_000 })
+  const push = (phone, name) => controls(phone).getByRole('button', { name, exact: true }).click({ timeout: 10_000 })
+  const both = (what, seconds, is) => until(what, seconds, async () => (await Promise.all(phones.map(is))).every(Boolean))
+  const level = async phone => Number.parseInt(await now(phone, 'light'))
+  await both('both phones know the light', 30, async phone => !/Checking/.test(await now(phone, 'light')))
+  await open(one, 'Light')
+  if (await now(one, 'light') === 'Off') await controls(one).getByRole('switch').click()
+  await both('the light is on, for both', 10, async phone => await level(phone) > 0)
+  const before = await level(one)
+  await push(one, 'Darker')
+  const lit = await both('both show it darker', 10, async phone => await level(phone) === before - 5)
+  await open(two, 'Light')
+  await push(two, 'Brighter')
+  await both('both show it as before', 10, async phone => await level(phone) === before)
+  await controls(two).getByRole('switch').click()
+  await both('both show it off', 10, async phone => await now(phone, 'light') === 'Off')
+  await open(two, 'Sound')
+  await push(two, 'Quieter')
+  await until('the volume is 45%', 10, async () => (await controls(two).getByRole('group', { name: 'Volume in the room' }).innerText()).includes('45%'))
+  /** Whether the picture on this phone has colour in it, which only the front camera's does. */
+  const colour = phone => tile(phone, maya).locator('video').first().evaluate(video => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }), brush = canvas.getContext('2d')
+    brush.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+    const [r, g, b] = brush.getImageData(0, 0, 1, 1).data
+    return Math.max(r, g, b) - Math.min(r, g, b) > 60
+  })
+  await both('the front camera’s picture', 20, colour)
+  const gone = { maya: 0 }
+  const listening = setInterval(() => { void hears(one, maya).then(heard => { if (!heard) gone.maya++ }).catch(() => undefined) }, 250)
+  await open(one, 'Camera')
+  await push(one, 'Use the back camera')
+  const turned = await both('the back camera’s picture', 20, async phone => await now(phone, 'camera') === 'Back' && !await colour(phone))
+  await push(one, 'Use the front camera')
+  await both('the front camera’s picture again', 20, async phone => await now(phone, 'camera') === 'Front' && await colour(phone))
+  clearInterval(listening)
+  if (gone.maya > 4) throw new Error(`the room was not heard ${gone.maya} times meanwhile`)
+  await Promise.all([live(one, maya), live(two, maya), live(one, leo)])
+  await Promise.all([press(one, /^Camera in Maya/), press(two, /^Sound in Maya/)])
+  return `the light for both after ${s(lit)}, the other camera's picture after ${s(turned)}, and the room heard on`
 })
 await step('an iPad is reloaded while watched, with a watching tab from before it was a nursery', async () => {
   await closePad(pads.maya)

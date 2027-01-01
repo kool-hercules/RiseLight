@@ -2,7 +2,7 @@ import type { AmbientSoundId, LightState } from '../../types'
 import { isRecord } from '../settings'
 
 // What a parent's phone and a nursery iPad say to each other about the room's
-// light and sound, on the connection that brings the picture: the direct one's data
+// light, sound and camera, on the connection that brings the picture: the direct one's data
 // channel, or LiveKit's. Nothing of it is stored on a server. An iPad's page
 // from before this ignores it, and a phone from before this never asks.
 
@@ -39,6 +39,11 @@ export interface SoundNow {
 }
 /** `play: null` stops it. */
 export interface SoundChange { play?: AmbientSoundId | null; volume?: number }
+/** The front camera, on the screen's side, or the back one. */
+export type Facing = 'user' | 'environment'
+/** `can`: there is another one to change to. */
+export interface CameraNow { facing: Facing | null; can: boolean }
+export interface CameraChange { facing: Facing }
 export interface LightChange { on?: boolean; level?: number; color?: string }
 
 /** `rev` goes up with every change, whoever makes it. A phone names the one it saw. */
@@ -50,14 +55,15 @@ export interface RoomNow {
   light: LightNow & { rev: number }
   /** Absent from a page that can't yet. */
   sound?: SoundNow & { rev: number }
+  camera?: CameraNow & { rev: number }
 }
-export interface Changes { light: LightChange; sound: SoundChange }
+export interface Changes { light: LightChange; sound: SoundChange; camera: CameraChange }
 export type Part = keyof Changes
 
 /**
  * Why a change was not made. `changed`: somebody else was first. `access`: this
  * phone may not. `unsure`: whether it may couldn't be found out. `tap`: the iPad's
- * browser plays nothing before somebody touches it.
+ * browser plays nothing, or opens no other camera, before somebody touches it.
  */
 export const REFUSALS = ['changed', 'access', 'unsure', 'value', 'not-now', 'busy', 'failed', 'tap'] as const
 export type Refusal = typeof REFUSALS[number]
@@ -95,6 +101,10 @@ export const readSoundChange = (value: unknown): SoundChange | null => {
   return isLevel(volume) ? { volume } : null
 }
 
+const isFacing = (value: unknown): value is Facing => value === 'user' || value === 'environment'
+export const readCameraChange = (value: unknown): CameraChange | null =>
+  isRecord(value) && Object.keys(value).length === 1 && isFacing(value.facing) ? { facing: value.facing } : null
+
 /** What a phone said, or null for anything else. `set` is still unchecked. */
 export const readPhone = (value: unknown): { ask: true } | { ask: false; id: string; epoch: string; rev: number; part: string; set: unknown } | null => {
   if (!isRecord(value) || value.type !== 'control') return null
@@ -119,6 +129,12 @@ const readSound = (value: unknown): NonNullable<RoomNow['sound']> | null => {
   return { rev, playing, usual, volume, sounds: sounds.slice(0, 20), next: known }
 }
 
+const readCamera = (value: unknown): NonNullable<RoomNow['camera']> | null => {
+  if (!isRecord(value)) return null
+  const { rev, facing, can } = value
+  return isCount(rev) && (facing === null || isFacing(facing)) && typeof can === 'boolean' ? { rev, facing, can } : null
+}
+
 export const readRoom = (value: unknown): RoomSays | null => {
   if (!isRecord(value) || value.type !== 'control') return null
   if (value.refused === 'access' || value.refused === 'unsure') return { type: 'control', refused: value.refused, ...(isId(value.id) && { id: value.id }) }
@@ -126,11 +142,12 @@ export const readRoom = (value: unknown): RoomSays | null => {
   const { epoch, seq } = value.now
   const light = readLight(value.now.light)
   const sound = readSound(value.now.sound)
+  const camera = readCamera(value.now.camera)
   if (!isId(epoch) || !isCount(seq) || !light) return null
   const answer = isRecord(value.answer) && isId(value.answer.id) ? value.answer : null
   // A word this phone doesn't know still means no.
   const refused = answer?.refused === undefined ? undefined : REFUSALS.find(known => known === answer.refused) ?? 'failed'
-  return { type: 'control', now: { epoch, seq, light, ...(sound && { sound }) }, ...(answer && { answer: { id: answer.id as string, ...(refused && { refused }) } }) }
+  return { type: 'control', now: { epoch, seq, light, ...(sound && { sound }), ...(camera && { camera }) }, ...(answer && { answer: { id: answer.id as string, ...(refused && { refused }) } }) }
 }
 
 export const encodeControl = (message: PhoneSays | RoomSays): Uint8Array<ArrayBuffer> => new TextEncoder().encode(JSON.stringify(message)) as Uint8Array<ArrayBuffer>

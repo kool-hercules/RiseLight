@@ -23,7 +23,7 @@ const failed = ref(false)
 const noticeSwitch = ref<'on' | 'off' | 'unread' | null>(null)
 const turnNotices = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
-  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct, directSound: no, capture,
+  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), camera: ref({ facing: 'user', can: true }), turnCamera: async () => null, lookForCameras: async () => undefined, publishing: no, direct, directSound: no, capture,
   captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined,
   listenToPhones: (heard: typeof say) => { say = heard }
 }) }))
@@ -139,6 +139,7 @@ it('a phone that may changes the light, the slider here shows it, and whoever us
   const { now } = await from('phone', { ask: 'state' }) as { now: RoomNow }
   expect(now.light).toMatchObject({ phase: 'night', level: 20 })
   expect(now.sound).toMatchObject({ playing: null, volume: 50 })
+  expect(now.camera).toMatchObject({ facing: 'user', can: true })
   const change = { id: '1', epoch: now.epoch, rev: now.light.rev, part: 'light', set: { level: 30 } }
   expect(await from('sitter', change)).toEqual({ type: 'control', refused: 'access', id: '1' })
   expect(await from('phone', change)).toMatchObject({ now: { light: { level: 30 } }, answer: { id: '1' } })

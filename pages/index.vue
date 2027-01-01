@@ -384,6 +384,7 @@ const { needsAudioUnlock, startAmbient, primeAudio, phoneDecided } = useRoutineA
 useRoomControl({
   light,
   sound: useRemoteSound({ ambient, settings, currentTime: runtime.currentTime, override: light.soundOverride, decided: phoneDecided }),
+  camera: monitorPublisher,
   credential,
   on: () => settings.value.monitorEnabled && setUp.value,
   listen: monitorPublisher.listenToPhones
