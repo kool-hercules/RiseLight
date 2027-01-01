@@ -12,6 +12,7 @@ import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
+import { closePictureWindow, isPictureSeen, onPictureSeen } from '../utils/pictureWindow'
 import { leavingFamily } from '../utils/leavingFamily'
 import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
 import { MICROPHONE_FLOOR, roomPeak, type SoundReceived } from '../utils/soundEvidence'
@@ -159,7 +160,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   let attempt = 0
   let disposed = false
 
-  const pictureWatch = usePictureWatch(() => videoElement)
+  const pictureWatch = usePictureWatch(() => videoElement, () => pictureWanted())
 
   // WebKit's video element sometimes never shows a picture that does arrive, and
   // playing it again changes nothing. Attaching the same stream again does. Only
@@ -167,6 +168,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const blank = (): boolean => Boolean(videoElement && videoTrack && (videoElement.readyState < 2 || !videoElement.videoWidth))
   const attachPictureAgain = (): void => {
     if (!videoElement || !videoTrack) return
+    closePictureWindow(videoElement)
     const stream = videoElement.srcObject
     videoElement.srcObject = null
     if (stream) videoElement.srcObject = stream
@@ -195,6 +197,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
   // Also ends the looks, when it moves or is gone.
   watch(pictureWatch.picture, () => { void lookAtBlank() }, { flush: 'sync' })
+  // Over another app nothing would say that it is an old one.
+  watch(pictureWatch.picture, now => { if (now === 'frozen' || now === 'missing') closePictureWindow(videoElement) }, { flush: 'sync' })
 
   const attachTrack = (track: RoomTrack): void => {
     if (track.kind === 'video') {
@@ -357,6 +361,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   const detachTrack = (track: RoomTrack): void => {
+    if (track === videoTrack) closePictureWindow(videoElement)
     track.detach()
     if (track === videoTrack) {
       videoTrack = null
@@ -640,6 +645,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     retryTimer = null
     const closing = source
     source = null
+    closePictureWindow(videoElement)
     videoTrack?.detach()
     audioTrack?.detach()
     videoTrack = null
@@ -775,7 +781,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (moved) throw moved
   }
 
-  const pictureWanted = (): boolean => document.visibilityState === 'visible'
+  const pictureWanted = (): boolean => isPictureSeen(videoElement)
 
   const connect = async (): Promise<void> => {
     await credentials.load()
@@ -919,6 +925,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const setVideoElement = (element: HTMLVideoElement | null): void => {
     // Vue passes the same element again on every redraw; attaching it again would restart the picture.
     if (element === videoElement) return
+    closePictureWindow(videoElement)
     if (videoElement && videoTrack) videoTrack.detach(videoElement)
     videoElement = element
     if (videoElement && videoTrack) videoTrack.attach(videoElement)
@@ -961,6 +968,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const setBackgroundSound = (enabled: boolean): void => {
     backgroundSound.value = enabled
     writeBackgroundSound(enabled)
+    // Over another app the room would be seen and not heard.
+    if (!enabled) closePictureWindow()
     if (nativeAudio) void MonitorAudio.setBackgroundAudio({ enabled }).catch(() => undefined)
   }
 
@@ -1034,11 +1043,13 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('online', handleOnline)
   }
+  const stopPictureSeen = onPictureSeen(handleVisibility)
   onBeforeUnmount(() => {
     disposed = true
     if (restartTimer) clearTimeout(restartTimer)
     if (blankTimer) clearTimeout(blankTimer)
     document.removeEventListener('visibilitychange', handleVisibility)
+    stopPictureSeen()
     window.removeEventListener('online', handleOnline)
     disconnect()
     listenContext = null
