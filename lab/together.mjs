@@ -474,15 +474,19 @@ await step('a microphone dies: talking to that room doesn’t make it pass for a
   const before = await warning(one, leo)
   const button = await talk(two, leo)
   try {
+    await until('the button says that Leo hears it', 12, async () => /Talking/.test(await button.innerText()))
     const from = Date.now()
+    let talked = 0
     while (Date.now() - from < 12_000) {
+      // A phone at home that gets only silence soon changes its path to the iPad, which ends the talk.
+      if (/Talking/.test(await button.innerText())) talked = Date.now() - from
       await sleep(250)
       if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
       if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
       if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
     }
-    const heard = await button.innerText()
-    return `warned after ${s(warned)}, and still after 12 s of talking ("${heard.trim()}")`
+    if (talked < 3_000) throw new Error(`talked for only ${s(talked)}, which proves nothing`)
+    return `warned after ${s(warned)}, and still all through ${s(talked)} of talking and after it`
   } finally {
     await two.page.mouse.up()
     // The voice was meant to be heard.
