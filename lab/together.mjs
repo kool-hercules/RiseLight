@@ -472,21 +472,29 @@ await step('a microphone dies: talking to that room doesn’t make it pass for a
   const warned = Date.now() - died
   if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
   const before = await warning(one, leo)
-  const button = await talk(two, leo)
+  const from = Date.now()
+  let talked = 0
+  let presses = 0
   try {
-    await until('the button says that Leo hears it', 12, async () => /Talking/.test(await button.innerText()))
-    const from = Date.now()
-    let talked = 0
-    while (Date.now() - from < 12_000) {
-      // A phone at home that gets only silence soon changes its path to the iPad, which ends the talk.
-      if (/Talking/.test(await button.innerText())) talked = Date.now() - from
-      await sleep(250)
-      if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
-      if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
-      if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
+    // A phone at home that gets only silence soon tries its other path to the iPad,
+    // which ends a talk. The parent presses again then.
+    while (talked < 8_000) {
+      if (Date.now() - from > 60_000) throw new Error(`talked for only ${s(talked)} in a minute`)
+      await two.page.mouse.up()
+      const button = await talk(two, leo)
+      presses++
+      let last = Date.now()
+      do {
+        await sleep(250)
+        if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
+        if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
+        if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
+        const at = Date.now()
+        if (/Talking/.test(await button.innerText())) talked += at - last
+        last = at
+      } while (talked < 8_000 && /Talking|Wait…/.test(await button.innerText()))
     }
-    if (talked < 3_000) throw new Error(`talked for only ${s(talked)}, which proves nothing`)
-    return `warned after ${s(warned)}, and still all through ${s(talked)} of talking and after it`
+    return `warned after ${s(warned)}, and still all through ${s(talked)} of talking (${presses} presses)`
   } finally {
     await two.page.mouse.up()
     // The voice was meant to be heard.
