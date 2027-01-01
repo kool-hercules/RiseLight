@@ -544,7 +544,7 @@ final class ReceptionTests: XCTestCase {
             let before = (tries: phone.tries, calls: phone.calls)
             phone.run(3600)
             XCTAssertLessThanOrEqual(phone.calls - before.calls, 20, "failing after \(failsAfter) s")
-            XCTAssertLessThanOrEqual(phone.tries - before.tries, failsAfter == Away.requestLimit ? 110 : 160)
+            XCTAssertLessThanOrEqual(phone.tries - before.tries, failsAfter == Away.requestLimit ? 160 : 410)
         }
     }
 

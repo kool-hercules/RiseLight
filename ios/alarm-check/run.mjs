@@ -1992,14 +1992,14 @@ const CHECKS = {
     const first = Date.now()
     await wait(300_000)
     const tries = calls.filter(({ at, path }) => at >= from && path === '/media-token').map(({ at }) => Math.round((at - first) / 1000))
-    expect('asks less and less often', tries.length >= 5 && tries.length <= 10, JSON.stringify(tries))
+    expect('asks less and less often', tries.length >= 5 && tries.length <= 14, JSON.stringify(tries))
     isServerHanging = false
     isLiveKitRefused = false
     cutRoom(FIRST, false)
     const back = Date.now()
-    // A try that gets no answer takes 15 s, and the longest wait after it is 30 s.
-    const at = await until(status => !status.alerting && status.nurseryPresent, 50_000)
-    expect('server back: heard within 50 s', at !== null, at === null ? '' : `after ${seconds(at - back)}`)
+    // A try that gets no answer takes 15 s, and the longest wait after it is 10 s.
+    const at = await until(status => !status.alerting && status.nurseryPresent, 30_000)
+    expect('server back: heard within 30 s', at !== null, at === null ? '' : `after ${seconds(at - back)}`)
   },
   // The nearest thing to a locked phone here: another app is open. Its page is frozen, so
   // only the notifications tell.

@@ -210,7 +210,7 @@ final class ReconnectBackoffTests: XCTestCase {
 
     func testAServerThatHangsWhileTheNetworkWorksIsLeftAloneMoreAndMore() {
         var backoff = ReconnectBackoff()
-        assertWaits((0 ..< 7).map { _ in backoff.nextDelay(reached: false, networkWorks: true) }, [1, 2, 4, 8, 16, 30, 30])
+        assertWaits((0 ..< 7).map { _ in backoff.nextDelay(reached: false, networkWorks: true) }, [1, 2, 4, 8, 10, 10, 10])
     }
 
     func testPhonesDontAskASilentServerAllAtOnce() {

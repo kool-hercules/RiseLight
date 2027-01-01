@@ -11,6 +11,8 @@ public struct ReconnectBackoff {
     /// The longest wait without reception. A try that gets no answer takes up to 15
     /// seconds itself.
     static let unreachedMaximum: TimeInterval = 5
+    /// The longest wait for a server that gives no answer although the network works.
+    static let unansweredMaximum: TimeInterval = 10
     /// What is left of `attempt` once reception was the trouble. Not zero: with
     /// reception that comes and goes, tries that do get through stay apart.
     static let keptAttempts = 2
@@ -40,7 +42,7 @@ public struct ReconnectBackoff {
         }
         unreached = 0
         defer { attempt += 1 }
-        return min(maximum, delay(after: attempt)) * spread
+        return min(maximum, reached ? maximum : Self.unansweredMaximum, delay(after: attempt)) * spread
     }
 
     private func delay(after attempts: Int) -> TimeInterval { initial * pow(2, Double(min(attempts, 16))) }

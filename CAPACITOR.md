@@ -40,7 +40,7 @@ native apps are an additional target that reuses 100% of it.
   web view is frozen in the background, reconnects with backoff to 30s (5s while
   our server gives no answer at all, as iOS doesn't always say when reception is
   back; if the connection service does answer, it is the server's fault, and
-  those waits grow to 30s too: `ReconnectBackoff`), stops
+  those waits grow to 10s: `ReconnectBackoff`), stops
   for good once 401/403 comes twice in a row, 5 seconds apart ("access removed", with a notification so a locked phone
   doesn't stop silently), and recovers after calls, Siri and headphone
   changes. If WebRTC's playout engine stops, the app rejoins to restart it,
