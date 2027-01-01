@@ -145,6 +145,15 @@ final class TalkTurnTests: XCTestCase {
         XCTAssertEqual(phone.soundBack(from: 113), 115)
     }
 
+    func testAnInterruptionJustAfterTheTalkThatLastsIsTriedForEveryFewSeconds() {
+        phone.press("maya", 100)
+        phone.letGo(110)
+        (111 ... 114).forEach { phone.tick(TimeInterval($0)) }
+        phone.heldUntil = 150
+        phone.interrupted(114)
+        XCTAssertLessThanOrEqual(phone.soundBack(from: 115) ?? .max, 155)
+    }
+
     func testAnInterruptionBeforeTheAppHeardOfTheTalk() {
         phone.interrupted(99)
         phone.heldUntil = 102

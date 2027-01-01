@@ -137,6 +137,21 @@ final class TalkCoverTests: XCTestCase {
         XCTAssertNotNil(ear.clearedAt)
     }
 
+    /// Sound that comes and goes ends a warning only once it has stayed.
+    func testATalkDoesNotVouchForARoomThatWasOnlyJustBack() {
+        ear.hear(60, room)
+        for _ in 0 ..< 12 where ear.warnedAt == nil {
+            ear.hear(2, room)
+            ear.hear(15, nil)
+        }
+        XCTAssertNotNil(ear.warnedAt)
+        ear.hear(3, room)
+        XCTAssertNil(ear.clearedAt)
+        ear.hear(20, hiss, talk: true)
+        XCTAssertFalse(ear.isHeard)
+        XCTAssertNil(ear.clearedAt)
+    }
+
     func testARoomOpenedDuringATalkIsNeitherHeardNorLost() {
         ear.drop.arm()
         ear.hear(50, hiss, talk: true)
