@@ -389,7 +389,7 @@ A family can have several nurseries, each with its own device:
   (`createLossCount` in `utils/soundEvidence.ts`).
 - **A nursery never rings** and has no switch, also in a tab opened before the
   device became one (`composables/useLostSoundRing.ts`).
-- **Change the light and the sound from the phone** (off unless the family is in
+- **Change the light, the sound and the camera from the phone** (off unless the family is in
   `CONTROL_HOUSEHOLDS`). Under the picture: the light on, off, its brightness in
   steps of 5 and a few colours; the sound on, off, its volume in steps of 5 and
   which of the eight. The phone shows only what the iPad has confirmed. Owners,
@@ -403,7 +403,11 @@ A family can have several nurseries, each with its own device:
   The sleep timer still ends a sound. Neither changes the other. Whoever changes
   something at the iPad takes over at once. Where the iPad's browser wants a tap
   before it plays, the phone says so. Messages use the connection that brings the
-  picture, at home or through LiveKit.
+  picture, at home or through LiveKit. The front or back camera can be chosen
+  where the iPad has both and its browser won't ask first. The picture stops for
+  a moment, the sound goes on, and if the new camera gives no picture the old one
+  comes back (`turnCamera` in `composables/useMonitorPublisher.ts`). It lasts
+  until somebody chooses a camera on the iPad or its page is loaded again.
 - **The screen stays on** while a browser or the Android app has the monitor
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.
