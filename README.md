@@ -136,6 +136,13 @@ Optional, and off by default: `services/connection` is a small Cloudflare Worker
 that lets a nursery iPad leave LiveKit while nobody watches, and lets phones
 set up a direct stream with it on the home Wi-Fi. Each has its own switch. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
 
+Also off by default: talking to the room from a phone, for the families listed in
+`TALK_HOUSEHOLDS`. Whoever may watch a room may talk to it, babysitters too, until
+their access ends. A phone talks on a connection of its own, which may send its
+microphone and nothing else; the one it watches on never sends anything. Taking a
+family off the list reaches its iPad within the hour, and no phone gets a new
+LiveKit connection to talk on from that moment.
+
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
