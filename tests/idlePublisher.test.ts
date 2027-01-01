@@ -85,7 +85,7 @@ vi.mock('../utils/roomNotice/roomNotice', () => ({
       notice.used[kind] = track
       // As the real one: none gives nothing, and nothing is known of a new one.
       notice.state({ ...last, [kind === 'audio' ? 'hears' : 'sees']: track ? null : false })
-    }, relearn: vi.fn(), stop: () => { notice.stopped++ } }
+    }, relearn: vi.fn(), lookAfresh: vi.fn(), stop: () => { notice.stopped++ } }
   }
 }))
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))

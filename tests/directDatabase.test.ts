@@ -152,6 +152,17 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     expect(await ticket(owner, app)).toEqual({ enabled: false })
   })
 
+  it('lets an iPad, and only an iPad, send a sharper picture where the family is listed for it too', async () => {
+    const token = async (device: Device) => (await call(mediaToken, '/media-token', device, { purpose: 'video' })).body
+    expect(await token(ipad)).not.toHaveProperty('sharper')
+    vi.stubEnv('SHARPER_HOUSEHOLDS', household)
+    expect(await token(ipad)).toMatchObject({ direct: true, sharper: true })
+    expect(await token(await phone('owner'))).not.toHaveProperty('sharper')
+    // It does nothing by itself.
+    vi.stubEnv('DIRECT_HOUSEHOLDS', '')
+    expect(await token(ipad)).not.toHaveProperty('sharper')
+  })
+
   it('changes nothing for a family without it', async () => {
     const owner = await phone('owner')
     const token = async () => (await call(mediaToken, '/media-token', owner, { purpose: 'video' })).body
