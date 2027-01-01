@@ -26,7 +26,7 @@ vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false, pictureOnly = false) => {
   const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
-  const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, token: async (): Promise<unknown> => null, events: null as unknown as RoomSourceEvents }
+  const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, token: async (): Promise<unknown> => null, join: async (): Promise<unknown> => null, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
   const grant = vi.fn()
@@ -43,7 +43,7 @@ const room = (liveKitNow = false, pictureOnly = false) => {
       await liveKit.token()
       liveKit.events = told
       return {
-        join: async () => { liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
+        join: async () => { await liveKit.join(); liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
         leave: () => { liveKit.left++ }, startAudio: async () => undefined, setPictureWanted: vi.fn(),
         soundBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
         pictureBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
@@ -119,6 +119,17 @@ describe('a room that plays directly when it can', () => {
     expect(home.source.talk!()).toBe(lines.liveKit)
     home.source.leave()
     expect(home.source.talk!()).toBeNull()
+  })
+
+  it('is not talked to through a LiveKit that is still being joined', async () => {
+    home = room(true)
+    let enter = (_: unknown): void => undefined
+    home.liveKit.join = () => new Promise(resolve => { enter = resolve })
+    await pass(1_000)
+    expect(home.source.talk!()).toBeNull()
+    enter(null)
+    await pass(100)
+    expect(home.source.talk!()).toBe(lines.liveKit)
   })
 
   it('moves to LiveKit for good when the page can’t play what comes directly, and not before its sound is here', async () => {
