@@ -3,15 +3,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 // What the iPad does with the list of phones that comes with its ticket.
 
-type Events = { allowed(devices?: string[]): void; refused(): void; welcome(): void }
+type Events = { allowed(devices?: string[], talk?: boolean): void; refused(): void; welcome(): void }
 const line = vi.hoisted(() => ({ events: null as unknown as Events, send: vi.fn(() => true), check: vi.fn(), close: vi.fn() }))
 const nursery = vi.hoisted(() => ({ allow: vi.fn(), recheck: vi.fn(), close: vi.fn(), opened: vi.fn() }))
 vi.mock('../utils/direct/signal', () => ({
   openNurserySignal: (_credential: unknown, _with: unknown, events: Events) => { line.events = events; return line }
 }))
-const opened = vi.hoisted(() => ({ media: null as unknown as (kind: string, gone: () => void) => Promise<unknown> }))
+const opened = vi.hoisted(() => ({ media: null as unknown as (kind: string, gone: () => void) => Promise<unknown>, allowed: null as unknown as () => Promise<string[]> }))
+const api = vi.hoisted(() => ({ getDirectAccess: vi.fn() }))
+vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 vi.mock('../utils/direct/nursery', () => ({
-  createDirectNursery: (options: { openMedia: typeof opened.media }) => { opened.media = options.openMedia; return nursery }
+  createDirectNursery: (options: typeof opened & { openMedia: typeof opened.media }) => { opened.media = options.openMedia; opened.allowed = options.allowed; return nursery }
 }))
 vi.mock('../utils/direct/grant', async original => ({
   ...await original<typeof import('../utils/direct/grant')>(),
@@ -20,9 +22,10 @@ vi.mock('../utils/direct/grant', async original => ({
 import { useDirectStreams } from '../composables/useDirectStreams'
 
 const broken = new Set<string>()
+const mayTalk = vi.fn()
 const start = () => {
   const streams = useDirectStreams({
-    wanted: () => true, inLiveKit: () => true, mayAskAgain: async () => true,
+    wanted: () => true, inLiveKit: () => true, mayAskAgain: async () => true, mayTalk,
     openMedia: async kind => {
       if (broken.has(kind)) throw new Error('in use')
       return { track: { kind } as MediaStreamTrack, giveBack: () => undefined }
@@ -45,6 +48,18 @@ it('keeps only the phones named with the ticket, without asking again', () => {
   line.events.allowed([])
   expect(nursery.allow).toHaveBeenLastCalledWith([])
   expect(nursery.recheck).not.toHaveBeenCalled()
+})
+
+it('passes on whether parents may still talk, each time our server says it', async () => {
+  start()
+  line.events.allowed(undefined)
+  expect(mayTalk).not.toHaveBeenCalled()
+  line.events.allowed(['one'], true)
+  expect(mayTalk).toHaveBeenLastCalledWith(true)
+  // Asked each hour while a phone is streamed to. Absent means off.
+  api.getDirectAccess.mockResolvedValue({ devices: ['one'] })
+  expect(await opened.allowed()).toEqual(['one'])
+  expect(mayTalk).toHaveBeenLastCalledWith(false)
 })
 
 it('asks when the ticket named nobody either way, when it is refused, and when LiveKit hints at a change', () => {
