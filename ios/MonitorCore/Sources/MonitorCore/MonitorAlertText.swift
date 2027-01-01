@@ -71,6 +71,22 @@ public struct MonitorAlertText: Equatable {
         )
     }
 
+    /// This phone never got to the room, and has stopped trying.
+    public static func outOfReach(room: String?, _ why: HomePath.OutOfReach) -> MonitorAlertText {
+        switch why {
+        case .away:
+            return MonitorAlertText(
+                title: "\(room.map { "\($0): not" } ?? "Not") on the same Wi-Fi",
+                body: "This phone is not listening. Open RiseLight when it is on the same Wi-Fi as the iPad in \(room ?? "the nursery")."
+            )
+        case .full:
+            return MonitorAlertText(
+                title: "Two phones are already watching \(room ?? "the nursery")",
+                body: "This phone is not listening. Stop one of them, then open RiseLight again."
+            )
+        }
+    }
+
     /// The family removed this phone: every room at once, so none is named.
     public static let removed = MonitorAlertText(
         title: "Nursery monitor stopped",

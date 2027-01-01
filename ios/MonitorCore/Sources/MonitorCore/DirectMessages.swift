@@ -7,7 +7,8 @@ import Foundation
 public enum LineMessage: Equatable {
     case welcome
     /// Only a hint: an iPad that lost power says nothing.
-    case presence(direct: Bool)
+    /// `nursery`: the iPad is connected to the service. Nil if it didn't say.
+    case presence(nursery: Bool? = nil, direct: Bool)
     case answer(session: String, sdp: String, grant: String)
     case refused(session: String, reason: String)
     case bye(session: String)
@@ -17,7 +18,7 @@ public enum LineMessage: Equatable {
         let session = object["session"] as? String
         switch (object["type"] as? String, session) {
         case ("welcome", _): self = .welcome
-        case ("presence", _): self = .presence(direct: object["direct"] as? Bool ?? false)
+        case ("presence", _): self = .presence(nursery: object["nursery"] as? Bool, direct: object["direct"] as? Bool ?? false)
         case let ("answer", session?):
             guard let sdp = object["sdp"] as? String, let grant = object["grant"] as? String else { return nil }
             self = .answer(session: session, sdp: sdp, grant: grant)

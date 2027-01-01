@@ -34,6 +34,7 @@ final class NurseryAudioController: NSObject {
     /// The room was removed from the family: monitoring stopped until the
     /// parent chooses another.
     private static let nurseryRemovedNotificationId = "riselight-monitor-nursery-removed"
+    private static let outOfReachNotificationId = "riselight-monitor-out-of-reach"
     /// The dead man's switch (StopWatchdog): fires only if the app dies.
     private nonisolated static let stoppedNotificationId = "riselight-monitor-stopped"
 
@@ -232,7 +233,7 @@ final class NurseryAudioController: NSObject {
         rooms.append(room)
         applyBoosts()
         // Its warnings from an earlier run no longer apply.
-        removeNotifications([Self.dropNotificationId, Self.nurseryRemovedNotificationId].map { notificationId($0, for: room) })
+        removeNotifications([Self.dropNotificationId, Self.nurseryRemovedNotificationId, Self.outOfReachNotificationId].map { notificationId($0, for: room) })
         var startAction: BackgroundPolicy.Action?
         if rooms.count == 1 { startAction = begin(account) }
         armIfKnown(room)
@@ -259,7 +260,7 @@ final class NurseryAudioController: NSObject {
         playoutRestarts.reset()
         // A warning from an earlier run (the app was killed, or this device was
         // removed and re-paired) no longer applies.
-        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId, Self.nurseryRemovedNotificationId])
+        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId, Self.nurseryRemovedNotificationId, Self.outOfReachNotificationId])
 
         // We own the session: LiveKit's automatic handling would deactivate it
         // whenever the room drops, which suspends the app before the alarm.
@@ -1097,18 +1098,20 @@ extension NurseryAudioController: RoomMonitorHost {
     var isPlayoutRunning: Bool { playout.isRunning }
     var isDecodingExpected: Bool { !isInterrupted && ProcessInfo.processInfo.systemUptime >= decodingExpectedFrom }
 
-    func direct(for nurseryId: String?) -> (room: DirectMemory.Home, with: DirectRoom, isAway: Bool)? {
+    func direct(for nurseryId: String?) -> DirectWay? {
         guard let account, let directMemory, let home = directMemory.room(for: nurseryId) else { return nil }
         let key = "\(account.deviceId)/\(home.id)"
         let room = directRooms[key] ?? DirectRoom(identity: DirectIdentity(account: account, nurseryId: home.id))
         directRooms[key] = room
-        return (home, room, directMemory.isAway)
+        return (home, room, directMemory.isAway, directMemory.isHomeOnly == true)
     }
 
-    func directIs(on: Bool, home: DirectMemory.Home?) {
+    func directIs(on: Bool, home: DirectMemory.Home?, homeOnly: Bool) {
         guard on, let account else { return setDirect(nil) }
         var memory = directMemory ?? DirectMemory(deviceId: account.deviceId)
         memory.home = home ?? memory.home
+        memory.isHomeOnly = homeOnly ? true : nil
+        if homeOnly { memory.isAway = false }
         setDirect(memory)
     }
 
@@ -1195,6 +1198,22 @@ extension NurseryAudioController: RoomMonitorHost {
             id: notificationId(Self.nurseryRemovedNotificationId, for: room),
             text: .nurseryRemoved(room: name, stillListening: roomNames)
         )
+    }
+
+    /// No alarm: nothing was lost, this phone never got there. The page says so,
+    /// and starts it again when asked to, or when the phone may be home. With the app
+    /// not in front the parent may be relying on it: never stop silently.
+    func outOfReach(_ room: RoomMonitor, _ why: HomePath.OutOfReach) {
+        guard rooms.contains(where: { $0 === room }) else { return }
+        let last = room.status
+        end(room, reports: false)
+        let stopped = RoomStatus(
+            muted: last.muted, outOfReach: why, notificationsAllowed: last.notificationsAllowed,
+            nurseryId: last.nurseryId, nurseryName: last.nurseryName, sound: room.isAlongside ? .init() : nil
+        )
+        if room.isAlongside { onStatus?(stopped) } else { setIdle(stopped) }
+        guard UIApplication.shared.applicationState != .active else { return }
+        postAlert(id: notificationId(Self.outOfReachNotificationId, for: room), text: .outOfReach(room: room.name, why))
     }
 }
 

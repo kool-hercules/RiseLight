@@ -19,6 +19,9 @@ struct NoToken: Error {
     let isAnswer: Bool
 }
 
+/// Our server says that this family has no LiveKit.
+struct NoLiveKit: Error {}
+
 /// A room's sound straight from the iPad while that works, through LiveKit while
 /// it doesn't. The room sees one source either way, and its alarm goes by what
 /// arrives over whichever plays. `HomePath` decides; this does it.
@@ -26,12 +29,15 @@ struct NoToken: Error {
 final class HomeSoundSource: RoomSoundSource {
     struct Hooks {
         /// Asks for a token and makes a source from it, not yet joined. Throws `NoToken`
-        /// if that failed; the room has then dealt with a refusal itself.
+        /// if that failed; the room has then dealt with a refusal itself. Throws `NoLiveKit`
+        /// if this family has none.
         let makeLiveKit: () async throws -> LiveKitSoundSource
         /// False while a call, or what follows it, keeps anything from being decoded.
         let isDecodingExpected: () -> Bool
         let playing: (HomePath.Path) -> Void
         let switchedOff: () -> Void
+        /// This source has ended.
+        let outOfReach: (HomePath.OutOfReach) -> Void
         let foundNursery: (_ host: String, _ port: UInt16) -> Void
     }
 
@@ -46,6 +52,8 @@ final class HomeSoundSource: RoomSoundSource {
     private let meter: BoostMeter
     private let hooks: Hooks
     private let isLiveKitWantedNow: Bool
+    private let homeOnlyAt: TimeInterval?
+    private let playedBefore: Bool
     private var path: HomePath
     private let line: DirectLine
     private var link: DirectLink?
@@ -63,17 +71,19 @@ final class HomeSoundSource: RoomSoundSource {
     private var gain: Double = 1
     private var isMuted = false
 
-    init(nurseryId: String, room: DirectRoom, meter: BoostMeter, liveKitNow: Bool, hooks: Hooks) {
+    init(nurseryId: String, room: DirectRoom, meter: BoostMeter, liveKitNow: Bool, homeOnlyAt: TimeInterval?, playedBefore: Bool, hooks: Hooks) {
         self.nurseryId = nurseryId
         self.room = room
         self.meter = meter
         self.hooks = hooks
         isLiveKitWantedNow = liveKitNow
+        self.homeOnlyAt = homeOnlyAt
+        self.playedBefore = playedBefore
         path = HomePath(trust: room.trust)
         line = DirectLine(ticket: { [identity = room.identity] in await identity.ticket() })
         line.onMessage = { [weak self] message in
             guard let self else { return }
-            if case let .presence(direct) = message { self.take { $0.presence(direct: direct, now: $1) } }
+            if case let .presence(nursery, direct) = message { self.take { $0.presence(nursery: nursery, direct: direct, now: $1) } }
             self.link?.heard(message)
         }
         line.onAccessChanged = { room.identity.outdated() }
@@ -86,7 +96,7 @@ final class HomeSoundSource: RoomSoundSource {
     func join() async throws {
         // Its ticket brings the grant the link needs.
         line.open()
-        take { $0.start(liveKitNow: self.isLiveKitWantedNow, now: $1) }
+        take { $0.start(liveKitNow: self.isLiveKitWantedNow, homeOnlyAt: self.homeOnlyAt, playedBefore: self.playedBefore, now: $1) }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + Self.lookEvery, repeating: Self.lookEvery, leeway: .milliseconds(20))
         timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.look() } }
@@ -214,6 +224,7 @@ final class HomeSoundSource: RoomSoundSource {
             apply()
             joined()
             onEvent?(.connected)
+        case let .outOfReach(why): hooks.outOfReach(why)
         }
     }
 
@@ -234,7 +245,14 @@ final class HomeSoundSource: RoomSoundSource {
             self.counts = nil
             if why == .grantRefused { self.room.identity.outdated() }
             if why == .off { return self.switchOff() }
-            self.take { $0.linkEnded(why == .oldNursery ? .oldNursery : .failed, now: $1) }
+            let end: HomePath.LinkEnd
+            switch why {
+            case .oldNursery: end = .oldNursery
+            case .unreachable: end = .unreachable
+            case .full: end = .full
+            default: end = .failed
+            }
+            self.take { $0.linkEnded(end, now: $1) }
         }
     }
 
@@ -250,6 +268,7 @@ final class HomeSoundSource: RoomSoundSource {
                 next = try await self.hooks.makeLiveKit()
             } catch {
                 guard attempt == self.liveKitAttempt else { return }
+                if error is NoLiveKit { return self.take { $0.liveKitIsNotThere(now: $1) } }
                 let reached = (error as? NoToken)?.isAnswer ?? true
                 return self.take { $0.liveKitFailed(reached: reached, networkWorks: self.line.didAnswerProbe, now: $1) }
             }

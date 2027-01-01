@@ -584,3 +584,174 @@ final class ReceptionTests: XCTestCase {
         }
     }
 }
+
+/// A family without LiveKit: the same rules as tests/homeSource.test.ts.
+final class HomeOnlyPathTests: XCTestCase {
+    private var path = HomePath()
+    private var now: TimeInterval = 100
+    private var actions: [HomePath.Action] = []
+    private var isLinkOpen = false
+    private var packets: UInt64 = 0
+    private var hasSound = false
+    private var opened = 0
+
+    override func setUp() {
+        path = HomePath()
+        now = 100
+        actions = []
+        isLinkOpen = false
+        packets = 0
+        hasSound = false
+        opened = 0
+    }
+
+    private func take(_ new: [HomePath.Action]) {
+        for action in new {
+            actions.append(action)
+            if action == .openDirect { isLinkOpen = true; opened += 1 }
+            if action == .closeDirect { isLinkOpen = false }
+            // Our server still says so.
+            if action == .joinLiveKit { take(path.liveKitIsNotThere(now: now)) }
+        }
+    }
+
+    private func start(homeOnlyAt: TimeInterval = 100, playedBefore: Bool = false) {
+        take(path.start(liveKitNow: false, homeOnlyAt: homeOnlyAt, playedBefore: playedBefore, now: now))
+    }
+
+    /// Each try ends like this, a second after it began.
+    private func run(_ seconds: Int, ending why: HomePath.LinkEnd? = nil) {
+        for _ in 0 ..< seconds {
+            if let why, isLinkOpen, !hasSound {
+                isLinkOpen = false
+                take(path.linkEnded(why, now: now))
+            }
+            for _ in 0 ..< 4 {
+                now += 0.25
+                if hasSound, isLinkOpen { packets += 12 }
+                take(path.look(direct: isLinkOpen ? .init(packets: packets, samples: packets * 1000) : nil, liveKit: nil, isLineOpen: true, now: now))
+            }
+        }
+    }
+
+    private var reached: [HomePath.OutOfReach] {
+        actions.compactMap { if case let .outOfReach(why) = $0 { return why } else { return nil } }
+    }
+
+    func testPlaysAllNightWithoutEverCallingForLiveKit() {
+        hasSound = true
+        start()
+        run(3 * 60 * 60)
+        XCTAssertEqual(path.playing, .direct)
+        XCTAssertFalse(actions.contains(.callNursery))
+        XCTAssertFalse(actions.contains(.joinLiveKit))
+    }
+
+    func testIsOutOfReachAfterTwoTriesThatTheIPadAnswered() {
+        start()
+        take(path.presence(nursery: true, direct: true, now: now))
+        run(20, ending: .unreachable)
+        XCTAssertEqual(reached, [.away])
+        let tries = opened
+        run(600, ending: .unreachable)
+        XCTAssertEqual(opened, tries)
+        XCTAssertEqual(reached, [.away])
+    }
+
+    func testIsOutOfReachOnceItHearsThatTheIPadIsThere() {
+        start()
+        run(20, ending: .unreachable)
+        XCTAssertEqual(reached, [])
+        take(path.presence(nursery: true, direct: true, now: now))
+        XCTAssertEqual(reached, [.away])
+    }
+
+    func testSaysThatTheIPadIsFull() {
+        start()
+        take(path.presence(nursery: true, direct: true, now: now))
+        run(3, ending: .full)
+        XCTAssertEqual(reached, [.full])
+    }
+
+    /// Settled: connected with no nursery, which the drop alarm then goes by.
+    func testNeverBlamesTheWiFiForTheIPad() {
+        for why in [HomePath.LinkEnd.failed, .oldNursery] {
+            setUp()
+            start()
+            take(path.presence(nursery: true, direct: true, now: now))
+            run(900, ending: why)
+            XCTAssertEqual(reached, [])
+            XCTAssertEqual(actions.filter { $0 == .settled }.count, 1)
+        }
+        setUp()
+        start()
+        take(path.presence(nursery: false, direct: false, now: now))
+        run(900, ending: .failed)
+        XCTAssertEqual(reached, [])
+        XCTAssertTrue(actions.contains(.settled))
+    }
+
+    func testARoomThatPlayedIsLostAndNeverOutOfReach() {
+        for before in [false, true] {
+            setUp()
+            hasSound = !before
+            start(playedBefore: before)
+            take(path.presence(nursery: true, direct: true, now: now))
+            if !before {
+                run(10)
+                hasSound = false
+                run(2)
+                XCTAssertEqual(actions.filter { $0 == .moving }.count, 1)
+            }
+            let (from, asked) = (opened, actions.count)
+            run(60 * 60, ending: .unreachable)
+            XCTAssertEqual(reached, [])
+            XCTAssertGreaterThanOrEqual(opened - from, 50)
+            XCTAssertLessThanOrEqual(actions.dropFirst(asked).filter { $0 == .joinLiveKit }.count, 13)
+            XCTAssertFalse(actions.contains(.callNursery))
+            hasSound = true
+            run(70)
+            XCTAssertEqual(path.playing, .direct)
+            XCTAssertFalse(path.isMoving)
+        }
+    }
+
+    func testAsksOnceWhetherWhatWasSaidAtAnEarlierLaunchStillHolds() {
+        start(homeOnlyAt: -.infinity)
+        run(60, ending: .unreachable)
+        XCTAssertEqual(actions.filter { $0 == .joinLiveKit }.count, 1)
+        XCTAssertTrue(path.isHomeOnly)
+    }
+
+    func testMovesToLiveKitOnceTheFamilyHasIt() {
+        var path = HomePath()
+        _ = path.start(liveKitNow: false, homeOnlyAt: -.infinity, now: 0)
+        XCTAssertTrue(path.linkEnded(.unreachable, now: 1).contains(.joinLiveKit))
+        XCTAssertTrue(path.liveKitJoined(now: 2).contains(.play(.liveKit)))
+        XCTAssertFalse(path.isHomeOnly)
+    }
+
+    func testReadsOurServersAnswer() {
+        let answer = { (more: String) in MediaTokenResult(status: 200, body: Data(#"{"homeOnly":true,"role":"owner","nursery":{"id":"m","displayName":"Maya"},"nurseryCount":1,"direct":true\#(more)}"#.utf8), expecting: "m") }
+        XCTAssertEqual(answer(#","directInApp":true"#), .homeOnly(nursery: .init(id: "m", name: "Maya", isOnlyOne: true), directInApp: true))
+        XCTAssertEqual(answer(""), .homeOnly(nursery: .init(id: "m", name: "Maya", isOnlyOne: true), directInApp: false))
+        XCTAssertEqual(MediaTokenResult(status: 200, body: Data(#"{"homeOnly":true}"#.utf8)), .retry)
+        XCTAssertEqual(MediaTokenResult(status: 426, body: Data()), .retry)
+    }
+
+    func testRemembersItWithoutLosingWhatOlderBuildsStored() {
+        let old = Data(#"{"deviceId":"phone","home":{"id":"m"},"isAway":true}"#.utf8)
+        let memory = DirectMemory(stored: old, deviceId: "phone")
+        XCTAssertEqual(memory?.isAway, true)
+        XCTAssertNil(memory?.isHomeOnly)
+        var next = memory
+        next?.isHomeOnly = true
+        XCTAssertEqual(DirectMemory(stored: next?.data, deviceId: "phone")?.isHomeOnly, true)
+    }
+
+    func testSaysItInPlainWords() {
+        XCTAssertEqual(MonitorAlertText.outOfReach(room: nil, .away).title, "Not on the same Wi-Fi")
+        XCTAssertEqual(MonitorAlertText.outOfReach(room: "Maya", .away).title, "Maya: not on the same Wi-Fi")
+        XCTAssertTrue(MonitorAlertText.outOfReach(room: "Maya", .full).body.contains("not listening"))
+    }
+}

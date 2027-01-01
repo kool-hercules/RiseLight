@@ -97,7 +97,7 @@ final class DirectGrantTests: XCTestCase {
 final class DirectMessagesTests: XCTestCase {
     func testReadsWhatTheServiceSays() {
         XCTAssertEqual(LineMessage(#"{"type":"welcome"}"#), .welcome)
-        XCTAssertEqual(LineMessage(#"{"type":"presence","nursery":true,"direct":true}"#), .presence(direct: true))
+        XCTAssertEqual(LineMessage(#"{"type":"presence","nursery":true,"direct":true}"#), .presence(nursery: true, direct: true))
         XCTAssertEqual(LineMessage(#"{"type":"answer","session":"s","sdp":"v=0","grant":"g"}"#), .answer(session: "s", sdp: "v=0", grant: "g"))
         XCTAssertEqual(LineMessage(#"{"type":"refused","session":"s","reason":"full"}"#), .refused(session: "s", reason: "full"))
         XCTAssertEqual(LineMessage(#"{"type":"bye","session":"s"}"#), .bye(session: "s"))

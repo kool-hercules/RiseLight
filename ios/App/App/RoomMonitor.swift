@@ -36,6 +36,8 @@ struct RoomStatus: Equatable {
     var accessRemoved: Bool { refusedDeviceId != nil }
     /// `nurseryId` was removed from the family; stopped, with no alarm.
     var nurseryRemoved = false
+    /// Stopped, because this phone never got to the iPad, and the family has no LiveKit.
+    var outOfReach: HomePath.OutOfReach?
     /// False when the parent turned off RiseLight's notifications: a drop,
     /// a removal or iOS stopping the app can then only be heard, not seen.
     var notificationsAllowed = true
@@ -61,6 +63,7 @@ struct RoomStatus: Equatable {
         ]
         if loud { values["loud"] = true }
         values["refusedDeviceId"] = refusedDeviceId
+        values["outOfReach"] = outOfReach?.rawValue
         if isDirect { values["direct"] = true }
         values["talks"] = talks?.rawValue
         if localNetworkBlocked { values["localNetworkBlocked"] = true }
@@ -92,7 +95,7 @@ struct MonitorAccount: Equatable {
         request.setValue("Device \(deviceId).\(secret)", forHTTPHeaderField: "authorization")
         // Same client tag as utils/monitorApi.ts, so the server stops counting
         // this device as a legacy client.
-        request.setValue("riselight-ios; api=2", forHTTPHeaderField: "x-riselight-client")
+        request.setValue("riselight-ios; api=3", forHTTPHeaderField: "x-riselight-client")
         request.httpBody = body
         let (data, response) = try await URLSession.shared.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
@@ -127,10 +130,11 @@ protocol RoomMonitorHost: AnyObject {
     var isDecodingExpected: Bool { get }
     /// What to stream directly with, if our server said that this app may, and
     /// where it last played. Nil: LiveKit alone.
-    func direct(for nurseryId: String?) -> (room: DirectMemory.Home, with: DirectRoom, isAway: Bool)?
+    func direct(for nurseryId: String?) -> DirectWay?
     /// Our server said with a media token whether this app may stream directly.
-    /// `home`: the home nursery, if the token was for that.
-    func directIs(on: Bool, home: DirectMemory.Home?)
+    /// `home`: the home nursery, if the token was for that. `homeOnly`: and that
+    /// this family has nothing else.
+    func directIs(on: Bool, home: DirectMemory.Home?, homeOnly: Bool)
     func played(directly: Bool)
     /// Where the iPad is on the home network.
     func foundNursery(host: String, port: UInt16)
@@ -147,7 +151,12 @@ protocol RoomMonitorHost: AnyObject {
     func accessRemoved()
     /// The family removed the room.
     func nurseryRemoved(_ room: RoomMonitor, name: String?)
+    /// The room never got to its iPad, and has stopped trying.
+    func outOfReach(_ room: RoomMonitor, _ why: HomePath.OutOfReach)
 }
+
+/// What to stream directly with.
+typealias DirectWay = (room: DirectMemory.Home, with: DirectRoom, isAway: Bool, isHomeOnly: Bool)
 
 /// Listens to one room: its connection, the proof that its sound arrives, its
 /// alarm and its status. Nothing here is shared, so whatever happens to one room
@@ -189,6 +198,8 @@ final class RoomMonitor {
     private var arrivalRestarts = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
     /// Whether what arrives is the room's sound, or a parent talks to it.
     private var cover = TalkCover()
+    /// Since it was started, or the app was opened again: from here on it can only be lost.
+    private var wasHeard = false
     /// Listening boost: watches the nursery's level and picks a gain that
     /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
     private let meter = BoostMeter()
@@ -286,6 +297,7 @@ final class RoomMonitor {
     /// Rejoins from scratch. Still armed: a nursery that went away meanwhile alarms.
     func resume() {
         drop.restart()
+        wasHeard = false
         loss.begin(now: ProcessInfo.processInfo.systemUptime)
         backoff.reset()
         arrivalRestarts.reset()
@@ -331,22 +343,29 @@ final class RoomMonitor {
             name = name ?? direct.room.name
             status.nurseryId = direct.room.id
             status.nurseryName = name
-            return play(makeHomeSource(direct, token: nil), attempt)
+            return play(makeHomeSource(direct, token: nil, homeOnlyAt: direct.isHomeOnly ? -.infinity : nil), attempt)
         }
         Task { @MainActor in
-            let token: Token
+            let access: Access
             do {
-                token = try await askForToken()
+                access = try await askForToken()
             } catch {
                 if attempt == generation { scheduleRetry(reached: (error as? NoToken)?.isAnswer ?? true) }
                 return
             }
             guard attempt == generation else { return }
-            // Our server has just said that this app may stream directly.
-            if let nursery = token.nursery, let direct = host.direct(for: nursery.id) {
-                play(makeHomeSource(direct, token: token), attempt)
-            } else {
-                play(makeLiveKitSource(token), attempt)
+            // Our server has just said whether this app may stream directly.
+            switch access {
+            case let .liveKit(token):
+                if let nursery = token.nursery, let direct = host.direct(for: nursery.id) {
+                    play(makeHomeSource(direct, token: token, homeOnlyAt: nil), attempt)
+                } else {
+                    play(makeLiveKitSource(token), attempt)
+                }
+            case let .homeOnly(nursery):
+                // Neither way: the alarm tells the parent if that stays so.
+                guard let direct = host.direct(for: nursery.id) else { return scheduleRetry() }
+                play(makeHomeSource(direct, token: nil, homeOnlyAt: ProcessInfo.processInfo.systemUptime), attempt)
             }
         }
     }
@@ -383,8 +402,14 @@ final class RoomMonitor {
         let nursery: TokenNursery?
     }
 
+    private enum Access {
+        case liveKit(Token)
+        /// The family watches on the home Wi-Fi alone.
+        case homeOnly(TokenNursery)
+    }
+
     /// Throws `NoToken` if there is none now, or none any more, which it has then seen to.
-    private func askForToken() async throws -> Token {
+    private func askForToken() async throws -> Access {
         let attempt = generation
         let result = await confirmingRefusal { await account.mediaToken(for: nurseryId) }
         // A refusal counts even if a newer attempt has started: it must not
@@ -403,14 +428,21 @@ final class RoomMonitor {
             throw NoToken(isAnswer: false)
         case let .token(token, wsUrl, nursery, directInApp):
             guard attempt == generation else { throw NoToken(isAnswer: true) }
-            if let nursery {
-                name = nursery.isOnlyOne && !isAlongside ? nil : nursery.name
-                status.nurseryId = nursery.id
-                status.nurseryName = name
-            }
-            host?.directIs(on: directInApp, home: nurseryId == nil ? nursery.map { .init(id: $0.id, name: name) } : nil)
-            return Token(token: token, wsUrl: wsUrl, nursery: nursery)
+            if let nursery { opens(nursery) }
+            host?.directIs(on: directInApp, home: nurseryId == nil ? nursery.map { .init(id: $0.id, name: name) } : nil, homeOnly: false)
+            return .liveKit(Token(token: token, wsUrl: wsUrl, nursery: nursery))
+        case let .homeOnly(nursery, directInApp):
+            guard attempt == generation else { throw NoToken(isAnswer: true) }
+            opens(nursery)
+            host?.directIs(on: directInApp, home: nurseryId == nil ? .init(id: nursery.id, name: name) : nil, homeOnly: true)
+            return .homeOnly(nursery)
         }
+    }
+
+    private func opens(_ nursery: TokenNursery) {
+        name = nursery.isOnlyOne && !isAlongside ? nil : nursery.name
+        status.nurseryId = nursery.id
+        status.nurseryName = name
     }
 
     private func makeLiveKitSource(_ token: Token) -> LiveKitSoundSource {
@@ -418,10 +450,12 @@ final class RoomMonitor {
     }
 
     /// `token`: one that is here already, for the first time that LiveKit is needed.
-    private func makeHomeSource(_ direct: (room: DirectMemory.Home, with: DirectRoom, isAway: Bool), token: Token?) -> HomeSoundSource {
+    /// `homeOnlyAt`: see `HomePath.start`.
+    private func makeHomeSource(_ direct: DirectWay, token: Token?, homeOnlyAt: TimeInterval?) -> HomeSoundSource {
         var token = token
         return HomeSoundSource(
             nurseryId: direct.room.id, room: direct.with, meter: meter, liveKitNow: token != nil || direct.isAway,
+            homeOnlyAt: homeOnlyAt, playedBefore: wasHeard,
             hooks: HomeSoundSource.Hooks(
                 makeLiveKit: { [weak self] in
                     // It lets one connection in; the next needs a new one.
@@ -430,14 +464,17 @@ final class RoomMonitor {
                         token = nil
                         return self.makeLiveKitSource(first)
                     }
-                    return self.makeLiveKitSource(try await self.askForToken())
+                    guard case let .liveKit(next) = try await self.askForToken() else { throw NoLiveKit() }
+                    return self.makeLiveKitSource(next)
                 },
                 isDecodingExpected: { [weak self] in self?.host?.isDecodingExpected ?? false },
                 playing: { [weak self] path in
                     self?.status.isDirect = path == .direct
+                    if path == .direct { self?.wasHeard = true }
                     self?.host?.played(directly: path == .direct)
                 },
-                switchedOff: { [weak self] in self?.host?.directIs(on: false, home: nil) },
+                switchedOff: { [weak self] in self?.host?.directIs(on: false, home: nil, homeOnly: false) },
+                outOfReach: { [weak self] why in self.map { $0.host?.outOfReach($0, why) } },
                 foundNursery: { [weak self] in self?.host?.foundNursery(host: $0, port: $1) }
             )
         )
