@@ -32,6 +32,12 @@ const save = (): void => {
   safeSetItem(getBrowserStorage(), STORAGE_KEY, JSON.stringify({ camera: chosenCamera.value, microphone: chosenMicrophone.value }))
 }
 
+/** Only how many there are. The list itself would make a saved camera count, and change to it. */
+const countCameras = async (): Promise<number> => {
+  const found = await navigator.mediaDevices?.enumerateDevices?.() ?? []
+  return found.filter(({ kind, deviceId }) => kind === 'videoinput' && deviceId).length
+}
+
 /** Device labels and IDs are only available after camera/mic permission. */
 const refresh = async (): Promise<void> => {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return
@@ -84,8 +90,11 @@ export const useMonitorDevices = () => ({
   cameras: readonly(cameras),
   microphones: readonly(microphones),
   cameraId,
+  /** The saved choice, whether or not it is attached. */
+  chosenCamera: readonly(chosenCamera),
   microphoneId,
   refresh,
+  countCameras,
   selectCamera,
   selectMicrophone,
   lookAgain
