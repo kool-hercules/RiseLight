@@ -64,6 +64,9 @@ public struct HomePath {
     private var liveKitSince: TimeInterval = 0
     private var liveKitArrival = SoundArrival(stale: HomePath.liveKitStale)
     private var liveKitBackoff = ReconnectBackoff(maximum: HomePath.longestLiveKitRetry)
+    /// All of them in a row, whatever the reason, for the calls to the iPad: those go through
+    /// another service, which may well work while our server doesn't answer.
+    private var liveKitFailures = 0
     private var liveKitAt: TimeInterval = 0
     /// LiveKit ended, and a new connection to it replaces the one that plays.
     private var isRejoining = false
@@ -150,7 +153,7 @@ public struct HomePath {
         trust.failed()
         isMoving = true
         liveKitAt = 0
-        liveKitBackoff.reset()
+        forgetLiveKitFailures()
         actions += [.moving, .checkLine]
         needLiveKit(now)
     }
@@ -171,7 +174,7 @@ public struct HomePath {
         hurriedAt = now
         actions.append(.checkLine)
         liveKitAt = 0
-        liveKitBackoff.reset()
+        forgetLiveKitFailures()
         guard !arrival.isFresh(now: now) else { return }
         // One just begun may be about to work. An older one belongs to the network before.
         if isLinkOpen, now - linkSince > Self.hurryEvery { closeLink() }
@@ -199,7 +202,7 @@ public struct HomePath {
 
     private mutating func needLiveKit(_ now: TimeInterval) {
         isLiveKitWanted = true
-        if liveKit != .joined, now - calledAt >= Self.callAgain * pow(2, Double(min(liveKitBackoff.attempt, 6))) {
+        if liveKit != .joined, now - calledAt >= Self.callAgain * pow(2, Double(min(liveKitFailures, 6))) {
             calledAt = now
             actions.append(.callNursery)
         }
@@ -216,8 +219,14 @@ public struct HomePath {
         actions.append(.leaveLiveKit)
     }
 
-    private mutating func liveKitWaits(_ now: TimeInterval, reached: Bool = true) {
-        liveKitAt = now + liveKitBackoff.nextDelay(reached: reached)
+    private mutating func liveKitWaits(_ now: TimeInterval, reached: Bool = true, networkWorks: Bool = false) {
+        liveKitFailures += 1
+        liveKitAt = now + liveKitBackoff.nextDelay(reached: reached, networkWorks: networkWorks)
+    }
+
+    private mutating func forgetLiveKitFailures() {
+        liveKitFailures = 0
+        liveKitBackoff.reset()
     }
 
     public mutating func liveKitJoined(now: TimeInterval) -> [Action] {
@@ -234,11 +243,12 @@ public struct HomePath {
     }
 
     /// No token, or it could not be joined. `reached`: our server answered.
-    public mutating func liveKitFailed(reached: Bool = true, now: TimeInterval) -> [Action] {
+    /// `networkWorks`: the connection service did, when this try began.
+    public mutating func liveKitFailed(reached: Bool = true, networkWorks: Bool = false, now: TimeInterval) -> [Action] {
         answer {
             guard $0.liveKit == .joining else { return }
             $0.liveKit = .left
-            $0.liveKitWaits(now, reached: reached)
+            $0.liveKitWaits(now, reached: reached, networkWorks: networkWorks)
         }
     }
 
@@ -262,7 +272,7 @@ public struct HomePath {
     private mutating func replaceLiveKit(_ now: TimeInterval) {
         guard liveKit != .left else { return }
         // Joining only to be lost again must not turn into a stream of new tokens.
-        if liveKit == .joined, now - liveKitSince >= Self.goodLiveKit { liveKitBackoff.reset() }
+        if liveKit == .joined, now - liveKitSince >= Self.goodLiveKit { forgetLiveKitFailures() }
         liveKitWaits(now)
         closeLiveKit()
         guard playing == .liveKit else {

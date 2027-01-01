@@ -38,8 +38,9 @@ native apps are an additional target that reuses 100% of it.
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
   web view is frozen in the background, reconnects with backoff to 30s (5s while
-  our server can't be reached at all, as iOS doesn't always say when reception is
-  back: `ReconnectBackoff`), stops
+  our server gives no answer at all, as iOS doesn't always say when reception is
+  back; if the connection service does answer, it is the server's fault, and
+  those waits grow to 30s too: `ReconnectBackoff`), stops
   for good once 401/403 comes twice in a row, 5 seconds apart ("access removed", with a notification so a locked phone
   doesn't stop silently), and recovers after calls, Siri and headphone
   changes. If WebRTC's playout engine stops, the app rejoins to restart it,
@@ -535,6 +536,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `direct-shared` | The audio engine stops, and a call |
 | `direct-ring`, `direct-ring-calls` | The notification and the ring while streaming directly: off, on, on a nursery, moments of sound, a dead microphone, and calls |
 | `direct-reception` | Away from home without any reception for 10 s, 1 and 10 minutes, reception that comes and goes, and home again during a retry; iOS says nothing of it. How soon the sound is back, and how many tokens that takes. About 20 minutes |
+| `direct-unanswered` | Our server takes requests and never answers, while the connection service works: how often the phone asks in 5 minutes |
 | `direct-reception-home` | Home again while LiveKit still tries to reconnect by itself: direct sound, and no warning |
 | `direct-reception-background` | The same for 10 s and 1 minute with another app open: the notification comes after about 30 s and goes once the sound is back |
 | `direct-two-rooms`, `direct-background` | One of two loses its direct stream or its iPad; both in the background, away from home and back |

@@ -236,6 +236,8 @@ final class HomeSoundSource: RoomSoundSource {
     private func joinLiveKit() {
         liveKitAttempt += 1
         let attempt = liveKitAttempt
+        // If our server then gives no answer, this tells whether it is the reception.
+        line.probe()
         Task { [weak self] in
             guard let self else { return }
             let next: LiveKitSoundSource
@@ -244,7 +246,7 @@ final class HomeSoundSource: RoomSoundSource {
             } catch {
                 guard attempt == self.liveKitAttempt else { return }
                 let reached = (error as? NoToken)?.isAnswer ?? true
-                return self.take { $0.liveKitFailed(reached: reached, now: $1) }
+                return self.take { $0.liveKitFailed(reached: reached, networkWorks: self.line.didAnswerProbe, now: $1) }
             }
             guard attempt == self.liveKitAttempt, !self.hasLeft else { return }
             self.liveKit = next

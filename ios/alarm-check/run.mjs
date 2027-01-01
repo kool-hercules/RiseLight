@@ -66,12 +66,14 @@ const urlOf = room => `ws://${host}:${portOf[room]}`
 
 // The phone's way to anything over TCP, for the checks about reception: what goes over
 // UDP is lost in the shim. iOS isn't told, as when a phone shows a network that carries nothing.
-const WEAK = ['quick-reconnect', 'direct-reception', 'direct-reception-background', 'direct-reception-home'].includes(check)
+const WEAK = ['quick-reconnect', 'direct-reception', 'direct-reception-background', 'direct-reception-home', 'direct-unanswered'].includes(check)
 const wires = new Set()
 /** Since when the phone has had no reception; null while it has. */
 let goneSince = null
 /** LiveKit's signalling can't be reached: a connection to it fails at once. */
 let isLiveKitRefused = false
+/** Our server takes requests for a token and never answers. */
+let isServerHanging = false
 const wayTo = async (target, isLiveKit = false) => {
   const relay = createRelay(phone => {
     phone.on('error', () => {})
@@ -148,7 +150,7 @@ const server = createServer(async (request, response) => {
   const asking = direct?.answer(request.url, request.headers, body ? JSON.parse(body) : {})
   if (request.headers.authorization?.startsWith('Device phone.')) {
     calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined, lost: goneSince !== null })
-    if (goneSince !== null) return
+    if (goneSince !== null || (isServerHanging && request.url === '/media-token')) return
     if (asking?.url && servicePort) asking.url = asking.url.replace(`:${direct.port}/`, `:${servicePort}/`)
   }
   if (asking) return json(asking)
@@ -1972,6 +1974,32 @@ const CHECKS = {
     await wait(2000)
     expect('and the app says that it plays', latest().state === 'connected' && latest().nurseryPresent, JSON.stringify(latest()))
     await quiet('back at home', 40_000)
+  },
+  // Our server hangs, but the line to the connection service shows that the network works.
+  async 'direct-unanswered'() {
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(3000)
+    isServerHanging = true
+    isLiveKitRefused = true
+    cutRoom(FIRST, true)
+    hangUp()
+    const from = Date.now()
+    while (!asked('/media-token', from) && Date.now() - from < 150_000) await wait(500)
+    const first = Date.now()
+    await wait(300_000)
+    const tries = calls.filter(({ at, path }) => at >= from && path === '/media-token').map(({ at }) => Math.round((at - first) / 1000))
+    expect('asks less and less often', tries.length >= 5 && tries.length <= 10, JSON.stringify(tries))
+    isServerHanging = false
+    isLiveKitRefused = false
+    cutRoom(FIRST, false)
+    const back = Date.now()
+    // A try that gets no answer takes 15 s, and the longest wait after it is 30 s.
+    const at = await until(status => !status.alerting && status.nurseryPresent, 50_000)
+    expect('server back: heard within 50 s', at !== null, at === null ? '' : `after ${seconds(at - back)}`)
   },
   // The nearest thing to a locked phone here: another app is open. Its page is frozen, so
   // only the notifications tell.
