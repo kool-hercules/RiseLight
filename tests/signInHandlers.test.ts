@@ -109,7 +109,8 @@ const comeBack = async (name: string, params: Record<string, string>) => {
   const response = await callback(new Request(`${SITE}/sign-in/callback/${name}?${new URLSearchParams(params)}`), context)
   expect(response.status).toBe(303)
   const to = new URL(response.headers.get('location')!)
-  expect(to.origin + to.pathname + to.search).toBe(`${SITE}/sign-in/`)
+  // With a query of its own, or Netlify adds the one with `state` and `code`.
+  expect(to.origin + to.pathname + to.search).toBe(`${SITE}/sign-in/?back=1`)
   expect(response.headers.get('cache-control')).toBe('no-store')
   expect(response.headers.get('referrer-policy')).toBe('no-referrer')
   return Object.fromEntries(new URLSearchParams(to.hash.slice(1))) as { c?: string; e?: string }
@@ -292,6 +293,18 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect((await call(finish, '/account-sign-in/finish', null, { deviceSecret: randomSecret(), completion: randomSecret() })).status).toBe(429)
       await sql("update api_rate_limits set hits = 30 where key = 'sign-in-start:10.0.0.1'")
       expect((await begin()).answer.status).toBe(429)
+    })
+
+    it('is worth nothing to somebody who read the address it came back to', async () => {
+      const { deviceSecret, state, completion } = await prove('address-read')
+      // The state was used up before the browser was sent on.
+      tokenRequests = []
+      expect(await comeBack('google', { state, code: 'code' })).toEqual({ e: 'expired' })
+      expect(tokenRequests).toEqual([])
+      // And nothing is finished without what only the first browser has.
+      for (const proof of [{ deviceSecret: randomSecret(), completion }, { deviceSecret, completion: state }, { deviceSecret: state, completion }]) {
+        expect((await call(finish, '/account-sign-in/finish', null, { ...proof, deviceName: 'Thief' })).status).toBe(410)
+      }
     })
 
     it('says when it was cancelled, ran out, or comes back twice', async () => {
