@@ -35,9 +35,11 @@ import { expireSitters } from '../netlify/functions/expire-sitters'
 import devices from '../netlify/functions/family-devices'
 import settings from '../netlify/functions/notice-settings'
 import roomNotice from '../netlify/functions/room-notice'
+import { useStartForTests } from '../netlify/functions/_lib/newDevices'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { randomSecret } from '../utils/monitorSecurity'
+import { transactionsOn } from './helpers/transactionsOn'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `notices_test_${randomUUID().replace(/-/g, '')}`
@@ -144,21 +146,9 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     useQueryForTests((async (text: string, params?: unknown[]) => {
       queries(text)
       return (await pool.query(text, params)).rows
-    }) as Query, async statements => {
-      const client = await pool.connect()
-      try {
-        await client.query('begin')
-        const results = []
-        for (const [text, params] of statements) results.push((await client.query(text, params)).rows)
-        await client.query('commit')
-        return results
-      } catch (error) {
-        await client.query('rollback')
-        throw error
-      } finally {
-        client.release()
-      }
-    })
+    }) as Query, transactionsOn(pool))
+    // Every phone here is brand new, and may still remove others.
+    useStartForTests('infinity')
     vi.stubEnv('CREDENTIAL_PEPPER', 'integration-test-pepper-with-enough-entropy')
     vi.stubEnv('LIVEKIT_URL', 'wss://riselight-test.livekit.cloud')
     vi.stubEnv('LIVEKIT_API_KEY', 'test-key')

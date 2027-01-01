@@ -1,6 +1,8 @@
 import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson } from './_lib/http'
 import { query } from './_lib/db'
+import { noteAddition } from './_lib/additions'
+import { ME, ownAccountWait, personWait, phoneFrom, unlessWaiting } from './_lib/newDevices'
 import { confirmConnection, undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
 import { accessEnded } from './_lib/notices'
@@ -30,15 +32,16 @@ const stateOf = async ({ device, actor }: AuthContext, providers: SignInProvider
         where m.id = $1`,
       [device.member_id]
     ),
-    query<{ id: string; display_name: string; last_seen_at: string | null }>(
-      'select id, display_name, last_seen_at from devices where member_id = $1 and revoked_at is null order by created_at', [device.member_id]
+    query<{ id: string; display_name: string; last_seen_at: string | null; removable_from: string | null }>(
+      `with ${ME()} select d.id, d.display_name, d.last_seen_at, ${phoneFrom('d', 'm')} as removable_from
+         from me join members m on m.id = me.member_id join devices d on d.member_id = m.id and d.revoked_at is null order by d.created_at`, [device.id]
     )
   ])
   return {
     providers: can(actor, 'invite.own_device') ? providers : [],
     connected: connected ?? null,
-    devices: devices.map(({ id, display_name, last_seen_at }) => ({
-      id, displayName: display_name, lastSeenAt: last_seen_at, current: id === device.id
+    devices: devices.map(({ id, display_name, last_seen_at, removable_from }) => ({
+      id, displayName: display_name, lastSeenAt: last_seen_at, current: id === device.id, ...(removable_from && { removableFrom: removable_from })
     }))
   }
 }
@@ -86,12 +89,13 @@ const undo = async (auth: AuthContext, eventId: number, nurseryIds: string[], co
 //                                                        from the notice: out with whoever came in through it, and
 //                                                        with those of the nursery devices that are chosen
 //                 { action: 'confirm', connectionId }    from the notice: that was me, don't tell me again
+//                 { action: 'noted', additionId }        the same for a phone or nursery device that was added
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST'])
   const auth = await authenticate(request)
   if (request.method === 'GET') return json(await stateOf(auth, providersFor(request)))
 
-  const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown; nurseryIds?: unknown }>(request)
+  const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown; additionId?: unknown; nurseryIds?: unknown }>(request)
   await enforceRateLimit(`account:${auth.device.id}`, 30)
   // Each of these ends somebody's access, or changes a notice others see.
   await familyChanges(auth.device.household_id, context)
@@ -104,8 +108,9 @@ export default endpoint(async (request, context) => {
       case 'disconnect': {
         const memberId = body.memberId ?? auth.device.member_id
         if (!isUuid(memberId)) throw new HttpError(400, 'Member ID required')
-        const [{ result }] = await query<{ result: { accountDeleted: boolean | null } }>(
-          `${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2) as result`, [auth.device.id, memberId])
+        const wait = memberId === auth.device.member_id ? ownAccountWait(auth.device.id) : personWait(auth.device.id, memberId)
+        const [{ result }] = await unlessWaiting<{ result: { accountDeleted: boolean | null } }>(wait, [
+          `${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2) as result`, [auth.device.id, memberId]])
         await accessEnded(auth.device.household_id, context)
         return json({ done: true, ...result })
       }
@@ -121,6 +126,10 @@ export default endpoint(async (request, context) => {
         if (refused) throw refusal(refused)
         return json({ done: true })
       }
+      case 'noted':
+        if (!Number.isSafeInteger(body.additionId)) throw new HttpError(400, 'Addition ID required')
+        await noteAddition(auth, body.additionId as number)
+        return json({ done: true })
     }
   } catch (error) {
     if (error instanceof HttpError) throw error

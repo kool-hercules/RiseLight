@@ -30,6 +30,7 @@ import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import AccountCard from '../components/family/AccountCard.vue'
 import NewConnectionNotice from '../components/family/NewConnectionNotice.vue'
+import NewDeviceNotice from '../components/family/NewDeviceNotice.vue'
 import NotLinked from '../components/family/NotLinked.vue'
 import SignedOut from '../components/family/SignedOut.vue'
 import { useStartPage } from '../composables/useStartPage'
@@ -1060,6 +1061,7 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <NewConnectionNotice :credential="viewer.credential.value" />
+        <NewDeviceNotice :credential="viewer.credential.value" />
         <TwoRooms
           v-if="twoRooms.rooms.value"
           ref="twoRoomsView"

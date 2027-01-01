@@ -4,6 +4,7 @@ import type { AccountState, DeviceCredential } from '../../types/monitor'
 import { canSignInHere } from '../../composables/useAccountSignIn'
 import { useNurseries } from '../../composables/useNurseries'
 import { disconnectAccount, getAccount, MonitorApiError, revokeFamilyDevice } from '../../utils/monitorApi'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { APPLE_REVOKE_URL, PROVIDER_LABEL } from '../../utils/signIn'
 import SignInButtons from './SignInButtons.vue'
 
@@ -89,7 +90,11 @@ const day = (at: string): string => new Date(at).toLocaleDateString(undefined, {
               <span class="min-w-0 flex-1 truncate">{{ device.displayName }}<span v-if="device.current" class="text-white/65"> (this one)</span></span>
               <button v-if="!device.current" class="account__end" :aria-label="`Remove ${device.displayName}`" :disabled="busy" @click="asking = device.id">Remove</button>
             </div>
-            <div v-if="asking === device.id" role="group" :aria-label="`Remove ${device.displayName}?`">
+            <div v-if="asking === device.id && stillWaits(device.removableFrom)" role="status" data-testid="device-waits">
+              <p>{{ waitText(device.removableFrom) }}</p>
+              <button class="account__no" @click="asking = null">OK</button>
+            </div>
+            <div v-else-if="asking === device.id" role="group" :aria-label="`Remove ${device.displayName}?`">
               <p>It stops watching at once.{{ state.connected ? ` Your ${PROVIDER_LABEL[state.connected.provider]} account is disconnected too, in case somebody else has that phone.${canConnect ? ' You can connect it again here.' : ''}` : '' }}</p>
               <button class="account__yes" :disabled="busy" @click="lost(device.id)">Yes, remove</button>
               <button class="account__no" @click="asking = null">Keep</button>

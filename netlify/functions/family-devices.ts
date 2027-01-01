@@ -1,5 +1,5 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
-import { query, transaction } from './_lib/db'
+import { query } from './_lib/db'
 import { accessChanged, nurseriesOf } from './_lib/connection'
 import { accessEnded } from './_lib/notices'
 import { familyChanges } from './_lib/familyMark'
@@ -8,6 +8,7 @@ import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from 
 import { can, type MemberRole } from './_lib/permissions'
 import { waitingRequests } from './_lib/invites'
 import { forgettingSignInsOf } from './_lib/signIn'
+import { ME, personFrom, personWait, phoneFrom, phoneWait, unlessWaiting } from './_lib/newDevices'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND, type SignInProvider } from '../../types/monitor'
 
@@ -22,10 +23,8 @@ const endWayBack = async (current: { id: string; household_id: string }, memberI
   const away = `select m.id from members m where m.id = $2::uuid and m.household_id = $3::uuid and ${AWAY}`
   try {
     // Looked at under the family's lock: they may be signing in just now.
-    const [, ended] = await transaction([
-      ['select lock_family_actor($1)', [current.id]],
-      [`${forgettingSignInsOf(`(${away})`)} select disconnect_account($1, a.id) from (${away}) a`, [current.id, memberId, current.household_id]]
-    ])
+    const ended = await unlessWaiting(personWait(current.id, memberId),
+      [`${forgettingSignInsOf(`(${away})`)} select disconnect_account($1, a.id) from (${away}) a`, [current.id, memberId, current.household_id]])
     return ended.length > 0
   } catch (error) {
     return databaseRule(error, { 'not authorized': new HttpError(403, 'This device cannot remove that person') })
@@ -49,13 +48,14 @@ export default endpoint(async (request, context) => {
     await familyChanges(current.household_id, context)
     let previousRooms: string[]
     try {
-      const [row] = await query<{ result: { previousRooms: string[] } }>(
-        memberId !== null
+      const [row] = await unlessWaiting<{ result: { previousRooms: string[] } }>(
+        memberId !== null ? personWait(current.id, targetId) : phoneWait(current.id, targetId),
+        [memberId !== null
           ? `${forgettingSignInsOf('$2::uuid')} select remove_member($1, $2) as result`
           : searchParams.get('keep') === '1'
             ? 'select revoke_device_keep_member($1, $2) as result'
             : `${forgettingSignInsOf('(select member_id from devices where id = $2::uuid)')} select revoke_lost_device($1, $2) as result`,
-        [current.id, targetId]
+        [current.id, targetId]]
       )
       previousRooms = row.result.previousRooms
     } catch (error) {
@@ -100,21 +100,25 @@ export default endpoint(async (request, context) => {
     nursery_names: string[] | null
     signs_in_with: SignInProvider | null
     away: boolean
+    phone_from: string | null
+    person_from: string | null
   }>(
-    `select coalesce(d.id, m.id) as id, coalesce(d.display_name, 'No device linked') as display_name, d.id is null as away,
+    `with ${ME()} select coalesce(d.id, m.id) as id, coalesce(d.display_name, 'No device linked') as display_name, d.id is null as away,
             (select i.provider from account_identities i where i.account_id = m.account_id) as signs_in_with, legacy_member_role(m.access_role)::text as role, m.id as member_id, m.display_name as member_name,
             m.access_role::text as access_role, m.access_expires_at, d.last_seen_at, d.revoked_at,
             case when exists (select 1 from member_nurseries s where s.member_id = m.id) then array(
               select n.display_name from monitors n where n.id in (select member_nursery_ids(m.id)) order by n.sort_order, n.created_at
-            ) end as nursery_names
-       from members m
+            ) end as nursery_names,
+            case when d.id is null then ${personFrom('m')} else ${phoneFrom('d', 'm')} end as phone_from, ${personFrom('m')} as person_from
+       from me
+       join members m on m.household_id = me.household_id
        left join devices d on d.member_id = m.id and d.kind = 'member' and d.revoked_at is null
-      where m.household_id = $1 and m.removed_at is null and (d.id is not null or (${AWAY}))
+      where m.removed_at is null and (d.id is not null or (${AWAY}))
       order by coalesce(d.created_at, m.created_at)`,
-    [current.household_id]
+    [current.id]
   )
 
-  const waiting = await waitingRequests(current.household_id, actor)
+  const waiting = await waitingRequests(current, actor)
   // Nursery builds from before remote invites show any request in the slot
   // their QR code is in, without the role it asks for. They only get the kind
   // they know; the rest is approved on a phone.
@@ -153,6 +157,8 @@ export default endpoint(async (request, context) => {
       // whom it may revoke. Mirrors revoke_monitor_device.
       canRevoke: device.id !== current.id && !device.revoked_at
         && can(actor, 'device.revoke', { memberId: device.member_id, role: device.access_role }),
+      ...(device.phone_from && { removableFrom: device.phone_from }),
+      ...(device.person_from && { memberRemovableFrom: device.person_from }),
       memberId: device.member_id,
       memberName: device.member_name,
       canRemoveMember: can(actor, 'member.remove', { memberId: device.member_id, role: device.access_role }),
