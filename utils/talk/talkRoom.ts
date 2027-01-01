@@ -19,7 +19,7 @@ interface Joined {
 
 const join = async (credential: DeviceCredential, nurseryId: string, iPad: string, gone: () => void): Promise<Joined> => {
   const [{ Room, RoomEvent, Track }, media] = await Promise.all([import('livekit-client'), getMediaToken(credential, 'talk', nurseryId)])
-  if (media.nursery?.id !== nurseryId) throw new Error('Not that room')
+  if (media.homeOnly || media.nursery?.id !== nurseryId) throw new Error('Not that room')
   const room = new Room()
   room.on(RoomEvent.Disconnected, gone)
   const limit = setTimeout(() => { void room.disconnect() }, JOIN_LIMIT_MS)

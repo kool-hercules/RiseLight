@@ -41,6 +41,7 @@ const MONITOR_STATE_LABEL: Record<MonitorConnectionState, string> = {
   connecting: 'connecting',
   connected: 'on',
   asleep: 'on',
+  away: 'out of reach',
   switching: 'switching',
   reconnecting: 'reconnecting',
   offline: 'offline',

@@ -22,8 +22,11 @@ const LEVEL_HOLDS_MS = 5_000
 /** Sent again this often; our server is asked only once the grant is hours old (grant.ts). */
 const RENEW_GRANT_MS = 60 * 60_000
 
-/** `apart`: this iPad can't send one phone its picture and its sound apart. */
-export type LinkEnd = Refusal | 'unreachable' | 'ended' | 'untrusted' | 'apart'
+/**
+ * `apart`: this iPad can't send one phone its picture and its sound apart.
+ * `unanswered`: nothing came back from the iPad, so this says nothing about the Wi-Fi.
+ */
+export type LinkEnd = Refusal | 'unreachable' | 'unanswered' | 'ended' | 'untrusted' | 'apart'
 
 export interface DirectLinkOptions {
   nurseryId: string
@@ -191,7 +194,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       void options.identity().then(({ grant }) => { if (!over && !answered) offer(grant) }).catch(() => undefined)
     }, REPEAT_OFFER_MS)
   }
-  timers.limit = setTimeout(() => end('unreachable'), LINK_LIMIT_MS)
+  timers.limit = setTimeout(() => end(answered ? 'unreachable' : 'unanswered'), LINK_LIMIT_MS)
   void start().catch(cause => end('unreachable', cause))
 
   const bytesOf = async (receiver: RTCRtpReceiver | null): Promise<number | null> => {

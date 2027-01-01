@@ -1,6 +1,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
+import type { OutOfReach } from '../utils/direct/homeOnly'
 import { timeAgo, type CaptureReport } from '../utils/nurseryStatus'
+import { outOfReachWords } from '../utils/roomStatus'
 import { useCallAgain } from './useCallAgain'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useNurseries } from './useNurseries'
@@ -22,6 +24,8 @@ export const useNoPictureReason = (room: {
   nurseryId: Readonly<{ value: string | null }>
   nurseryName: Readonly<{ value: string | null }>
   nurseryCapture: Readonly<{ value: CaptureReport | null }>
+  outOfReach?: Readonly<{ value: OutOfReach | null }>
+  homeOnly?: Readonly<{ value: boolean }>
 }, sound: {
   arriving: Readonly<{ value: boolean }>
   /** The alarm is on. */
@@ -64,22 +68,25 @@ export const useNoPictureReason = (room: {
   const soundLost = computed(() => sound.lost.value || noSound.value)
   onBeforeUnmount(() => { for (const pending of [timer, soundTimer]) if (pending) clearTimeout(pending) })
 
-  return computed<{ title: string; detail: string; /** The iPad may have lost its setup: this room, to give it back. */ reconnect?: string } | null>(() => {
+  return computed<{ title: string; detail: string; /** The iPad may have lost its setup: this room, to give it back. */ reconnect?: string; /** This phone has stopped trying, until someone asks it to. */ tryAgain?: true } | null>(() => {
+    if (room.state.value === 'away') return { ...outOfReachWords(room.outOfReach?.value ?? 'away', room.nurseryName.value ?? 'the nursery'), tryAgain: true }
     if (!waiting.value) return null
     const name = room.nurseryName.value ?? 'The nursery'
-    if (room.nurseryCapture.value === 'ask') {
+    // Without LiveKit an iPad that can't stream has no other way to say so than the list.
+    const capture = room.nurseryCapture.value ?? (room.homeOnly?.value ? listed.value?.capture ?? null : null)
+    if (capture === 'ask') {
       return { title: `${name} needs someone to tap Allow`, detail: 'No picture or sound until then.' }
     }
-    if (room.nurseryCapture.value === 'blocked') {
+    if (capture === 'blocked') {
       return { title: `${name} needs camera permission`, detail: 'On that device, tap the screen, then tap Allow camera and microphone.' }
     }
-    if (room.nurseryCapture.value === 'camera-blocked') {
+    if (capture === 'camera-blocked') {
       return { title: `No picture from ${name}`, detail: `Its camera is blocked, ${soundLost.value ? 'and no sound arrives either' : 'but its microphone is working'}. On that device, tap the screen, then tap Allow camera and microphone.` }
     }
-    if (room.nurseryCapture.value === 'camera') {
+    if (capture === 'camera') {
       return { title: `No picture from ${name}`, detail: `Its camera isn't working, ${soundLost.value ? 'and no sound arrives either' : 'but its microphone is'}. Check that device.` }
     }
-    if (room.nurseryCapture.value === 'failed') {
+    if (capture === 'failed') {
       return { title: `No picture or sound from ${name}`, detail: "Its camera or microphone isn't working. Check that device." }
     }
     const nursery = listed.value

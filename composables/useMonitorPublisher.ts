@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, readonly, ref, shallowReactive, watch, type 
 import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
+import { createHomeLine } from '../utils/connection/homeLine'
 import { createIdleRest } from '../utils/connection/idleRest'
 import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
 import { checkConnection, getDirectAccess, getMediaToken, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
@@ -19,7 +20,7 @@ import { TALK_BACK_MS } from '../utils/talk/talkMessages'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, lookAtCheck, willAsk } from '../utils/capturePermission'
-import { useDirectStreams } from './useDirectStreams'
+import { canStreamDirectly, useDirectStreams } from './useDirectStreams'
 import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
 import { useMonitorDevices } from './useMonitorDevices'
@@ -232,9 +233,21 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     wanted: () => wantsDirect(),
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
-    inLiveKit: () => room?.state === 'connected',
+    // Without LiveKit, it is where a phone looks for it as long as it is here.
+    inLiveKit: () => homeOnly || room?.state === 'connected',
     control: (line, message) => heardPhone(line, message),
-    line: { pass: pass => rest.pass(pass), heard: (news, capture) => rest.heard(news, capture), lost: () => rest.lineLost() }
+    line: {
+      pass: pass => {
+        rest.pass(pass)
+        // Our server no longer gives this family the service, which was all it had.
+        if (homeOnly && pass === null) scheduleReconnect()
+      },
+      heard: (news, capture) => (homeOnly ? home : rest).heard(news, capture),
+      lost: () => (homeOnly ? home.lost() : rest.lineLost()),
+      welcome: () => { if (homeOnly) home.opened() },
+      // With a room, its end would say so. This asks, and hears why.
+      refused: () => { if (homeOnly) void connect() }
+    }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
   const watching = computed(() => {
@@ -315,6 +328,23 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     },
     join: () => { void connect() }
   })
+  /** This family watches on the home Wi-Fi alone: there is no room to be in (utils/connection/homeLine.ts). */
+  let homeOnly = false
+  const home = createHomeLine({
+    say: streams.say,
+    lineOpen: streams.lineOpen,
+    trouble: () => reported.value === 'ready' ? null : reported.value,
+    reachable: now => {
+      if (!homeOnly || disposed || !settings.value.monitorEnabled) return
+      if (now) error.value = null
+      state.value = now ? 'asleep' : navigator.onLine ? 'reconnecting' : 'offline'
+    },
+    askAgain: () => { void connect() }
+  })
+  const leaveHome = (): void => {
+    home.stop()
+    homeOnly = false
+  }
   watch(watching, count => {
     if (count === 0) return
     rest.stirred()
@@ -723,6 +753,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => [...prompts.values()].some(kind => kind !== 'video'), asks => streams.asking(asks))
   watch(asking, asks => { if (asks && watching.value > 0) tellWatching() })
   watch([reported, state], announceCapture)
+  watch(reported, () => home.changed())
 
   const unpublish = async (from: Room, tracks: (Track | null)[]): Promise<void> => {
     for (const track of tracks) {
@@ -973,6 +1004,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     closing?.disconnect()
     forgetRequests()
     rest.stop()
+    leaveHome()
     streams.stop()
     talk.off()
     notices.choose('off')
@@ -1005,8 +1037,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     rest.joining()
     // Coming back when called takes a moment. This screen is a night light, so
     // it says something only if that takes long, or fails.
-    if (state.value === 'asleep') setTimeout(() => { if (state.value === 'asleep' && current()) state.value = 'connecting' }, SLOW_RETURN_MS)
-    else state.value = 'connecting'
+    if (state.value === 'asleep') setTimeout(() => { if (state.value === 'asleep' && current() && !homeOnly) state.value = 'connecting' }, SLOW_RETURN_MS)
+    else if (!homeOnly) state.value = 'connecting'
     error.value = null
     let nextRoom: Room | null = null
     // Leaves without a trace: closes the room this attempt opened, if it is
@@ -1025,6 +1057,25 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const asking = new AbortController()
       const media = await inLimit(getMediaToken(credential, 'video', undefined, asking.signal), TOKEN_LIMIT_MS, () => asking.abort())
       if (!current()) return abandon()
+      if (media.homeOnly) {
+        const line = { direct: true, ...(media.sharper && { sharper: true }) }
+        homeOnly = shared = true
+        rest.stop()
+        reconnectAttempt = 0
+        talk.permit(media.talk === true)
+        notices.choose('off')
+        identity.heard(media.nursery)
+        if (!canStreamDirectly()) {
+          leaveHome()
+          error.value = 'This browser can’t send to phones on the home Wi-Fi. Update it, or use another one.'
+          state.value = 'error'
+          return
+        }
+        streams.start(credential, media.nursery.id, line)
+        home.start()
+        return
+      }
+      leaveHome()
       const direct = media.direct === true
       const choice = (media.nursery && media.notices) ?? 'off'
       shared = direct || choice !== 'off'
@@ -1131,11 +1182,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // A revoked or unknown device will never succeed; stop retrying.
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
         rest.stop()
+        leaveHome()
         streams.stop()
         talk.off()
         notices.choose('off')
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'
+        return
+      }
+      // It was only asked whether anything had changed. Phones go on finding this iPad meanwhile.
+      if (homeOnly && streams.lineOpen()) {
+        error.value = null
         return
       }
       scheduleReconnect()

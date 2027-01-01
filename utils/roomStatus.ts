@@ -1,4 +1,5 @@
 import type { MonitorConnectionState } from '../types/monitor'
+import type { OutOfReach } from './direct/homeOnly'
 import type { LockedPhone } from './lockedPhone'
 import type { NotificationsHere } from './nativeMonitorAudio'
 import { timeAgo, type CaptureReport } from './nurseryStatus'
@@ -30,6 +31,12 @@ export type RoomTalks = 'someone' | 'you'
 /** In place of Live: nobody hears the room then. */
 export const TALKS: Record<RoomTalks, string> = { someone: 'Someone’s talking', you: 'You’re talking' }
 
+/** A family that watches on the home Wi-Fi alone, from a phone that never got to the room. */
+export const OUT_OF_REACH = 'Not monitoring'
+export const outOfReachWords = (why: OutOfReach, name: string): { title: string; detail: string } => why === 'full'
+  ? { title: `Two phones are already watching ${name}`, detail: 'Stop one of them, then try again.' }
+  : { title: 'Not on the same Wi-Fi', detail: `Watching works when this phone is on the same Wi-Fi as the iPad in ${name}.` }
+
 export interface RoomStatus {
   label: string
   tone: 'good' | 'waiting' | 'bad'
@@ -38,6 +45,7 @@ export interface RoomStatus {
 /** What to say about one room, never better than what is really arriving from it. */
 export const roomStatus = (facts: RoomFacts): RoomStatus => {
   if (facts.state === 'error') return { label: 'Not monitoring', tone: 'bad' }
+  if (facts.state === 'away') return { label: OUT_OF_REACH, tone: 'bad' }
   if (facts.state === 'offline') return { label: 'This phone is offline', tone: 'bad' }
   if (facts.state === 'switching') return { label: 'Switching', tone: 'waiting' }
   if (facts.state === 'reconnecting') return { label: 'Reconnecting', tone: 'bad' }

@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import type { OutOfReach } from './direct/homeOnly'
 
 // Bridge to ios/App/App/MonitorAudioPlugin.swift. On iOS the parent's nursery
 // audio plays natively, so it keeps going with the phone locked (the web view
@@ -42,6 +43,8 @@ export interface NativeMonitorAudioStatus {
   refusedDeviceId?: string
   /** `nurseryId` was removed from the family; the plugin stopped, without an alarm. */
   nurseryRemoved?: boolean
+  /** Stopped: this phone never got to `nurseryId`, whose family watches on the home Wi-Fi alone. `start` tries again. */
+  outOfReach?: OutOfReach
   /**
    * False when RiseLight's notifications are turned off in iOS Settings (or
    * kept off the Lock Screen, or out of Time Sensitive), so the monitor's

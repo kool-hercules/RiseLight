@@ -1759,4 +1759,120 @@ describe('two rooms with real viewers', () => {
       expect(page.text()).toContain(`No sound from Maya since ${formatClockTime(since)}`)
     })
   })
+
+  describe('of a family that watches over the home Wi-Fi alone', () => {
+    type Opened = { options: { nurseryId: string; homeOnlyAt?: number; playedBefore?: boolean; liveKitNow: boolean; liveKit: (events: object) => Promise<unknown> }; events: Record<string, (...given: unknown[]) => void>; left: boolean }
+    let opened: Opened[] = []
+    const last = (id = 'maya') => opened.filter(({ options }) => options.nurseryId === id).at(-1)!
+    beforeEach(() => {
+      opened = []
+      localStorage.setItem('riselight-lost-sound-ring-v1', 'on')
+      api.token.mockImplementation(async (_credential: unknown, purpose: string, id = 'maya') =>
+        ({ homeOnly: true, role: 'owner', purpose, nursery: id === 'leo' ? leo : maya, nurseryCount: 2, direct: true, directInApp: true }))
+      api.list.mockImplementation(async () => ({ familyName: '', homeNurseryId: 'maya', canManage: true, homeOnly: true, nurseries: [{ ...maya, online: true }, { ...leo, online: true }] }))
+      home.open.mockImplementation((options: Opened['options'], events: Opened['events']) => {
+        const room: Opened = { options, events, left: false }
+        opened.push(room)
+        return { join: () => new Promise(() => undefined), leave: () => { room.left = true }, startAudio: async () => undefined, setPictureWanted: () => undefined, soundBytes: async () => null }
+      })
+    })
+    const WORDS = /Not on the same Wi-Fi.*Watching works when this phone is on the same Wi-Fi as the iPad in Maya\./
+
+    it.each([['one room', openPage], ['two rooms', openTwo]])('says where watching works to a phone that is away, without ringing or trying on, with %s', async (_, open) => {
+      const page = await open()
+      expect(last().options).toMatchObject({ liveKitNow: false, playedBefore: false, homeOnlyAt: expect.any(Number) })
+      await pass(15_000)
+      for (const room of opened.filter(({ left }) => !left)) room.events.outOfReach('away')
+      await pass(100)
+      expect(page.text()).toMatch(WORDS)
+      expect(page.text()).toContain('Not monitoring')
+      expect(page.text()).not.toMatch(/Live\b|Reconnecting|Talk/)
+      const tries = opened.length
+      for (let waited = 0; waited < 200; waited += 5) {
+        await pass(5_000)
+        expect(page.text()).not.toMatch(/(No sound|Nothing heard) from \w+ since|Start listening/)
+      }
+      expect(home.ring).not.toHaveBeenCalled()
+      expect(opened).toHaveLength(tries)
+      expect(liveKit.FakeRoom.all).toHaveLength(0)
+      await page.findAll('button').find(button => button.text() === 'Try again')!.trigger('click')
+      await pass(100)
+      expect(opened).toHaveLength(tries + 1)
+      expect(last().options.homeOnlyAt).toBe(-Infinity)
+      expect(page.text()).not.toMatch(WORDS)
+    })
+
+    it('says that two phones are watching already', async () => {
+      const page = await openPage()
+      last().events.outOfReach('full')
+      await pass(100)
+      expect(page.text()).toContain('Two phones are already watching Maya')
+    })
+
+    it('looks again by itself when the phone is on another network', async () => {
+      await openPage()
+      last().events.outOfReach('away')
+      await pass(100)
+      const tries = opened.length
+      window.dispatchEvent(new Event('online'))
+      await pass(100)
+      expect(opened).toHaveLength(tries + 1)
+    })
+
+    it.each([['one room', openPage], ['two rooms', openTwo]])('rings for a room that was lost as for any other, and says what to check, with %s', async (_, open) => {
+      const page = await open()
+      const context = BlockedContext.last
+      const { events } = last()
+      const audio = { kind: 'audio', mediaStreamTrack: {}, attach: vi.fn(), detach: vi.fn() }
+      events.track(audio)
+      events.reconnected()
+      context?.allow()
+      await pass(3_000)
+      events.trackGone(audio)
+      events.reconnecting()
+      await pass(40_000)
+      expect(page.text()).toMatch(/(No sound|Nothing heard) from Maya since/)
+      expect(page.text()).not.toMatch(/Not on the same Wi-Fi/)
+      if (open === openPage) expect(page.text()).toContain('This phone has to be on the iPad’s Wi-Fi.')
+      await pass(130_000)
+      expect(home.ring).toHaveBeenCalled()
+      // Nor can a later connection call it anything else.
+      events.lost()
+      await pass(2_000)
+      expect(last().options.playedBefore).toBe(true)
+    })
+
+    it('asks for LiveKit in vain, and never joins it', async () => {
+      await openPage()
+      await expect(last().options.liveKit({})).rejects.toThrow('This family watches on the home Wi-Fi')
+      expect(liveKit.FakeRoom.all).toHaveLength(0)
+    })
+
+    it('says so where the browser can’t, and doesn’t try on', async () => {
+      home.open.mockImplementation(() => null)
+      const page = await openPage()
+      expect(page.text()).toContain('This browser can’t watch on the home Wi-Fi.')
+      const asked = api.token.mock.calls.length
+      await pass(5 * 60_000)
+      expect(api.token).toHaveBeenCalledTimes(asked)
+      expect(home.ring).not.toHaveBeenCalled()
+    })
+
+    it('says in the iPhone app what native found, and starts it again with "Try again"', async () => {
+      platform.name = 'ios'
+      const page = await openPage()
+      // The picture alone never decides it while the sound is being tried.
+      last().events.outOfReach('away')
+      await pass(100)
+      expect(page.text()).not.toMatch(WORDS)
+      native.emit({ ...native.playing, state: 'stopped', nurseryPresent: false, outOfReach: 'away', nurseryId: 'maya' })
+      await pass(100)
+      expect(page.text()).toMatch(WORDS)
+      const starts = native.start.mock.calls.length
+      await pass(5 * 60_000)
+      expect(native.start).toHaveBeenCalledTimes(starts)
+      await press(page, 'Try again')
+      expect(native.start).toHaveBeenCalledTimes(starts + 1)
+    })
+  })
 })

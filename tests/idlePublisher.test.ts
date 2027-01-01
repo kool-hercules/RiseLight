@@ -1051,3 +1051,119 @@ describe('an iPad that phones want to be told by', () => {
     expect(notice.used.video?.readyState).toBe('live')
   })
 })
+
+describe('an iPad whose family has no LiveKit', () => {
+  const homeOnly = { homeOnly: true, role: 'monitor', purpose: 'video', nursery: { id: 'm', displayName: 'Maya' }, nurseryCount: 1, direct: true }
+  const atHome = async () => {
+    vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => ({}) })
+    api.getMediaToken.mockResolvedValue(homeOnly)
+    api.getConnectionTicket.mockResolvedValue({ enabled: true, url: 'wss://service.test', ticket: 't', pass: 'p', devices: ['phone'] })
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    const settings = ref({ monitorEnabled: true })
+    mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
+    await pass(1_000)
+    const light = () => nurseryStatus({
+      setUp: true, phones: 1, connection: publisher.state.value, viewerCount: publisher.viewerCount.value, publishing: publisher.publishing.value,
+      capture: publisher.capture.value, asking: publisher.asking.value, failed: publisher.failed.value, error: publisher.error.value,
+      notice: noticeSign(publisher.noticesHere.value, true), noticeTrouble: noticeTrouble(publisher.noticesHere.value)
+    }).title
+    return { publisher, settings, light }
+  }
+
+  it('is ready over its line alone, all night, and never opens LiveKit, the camera or the microphone', async () => {
+    const { light, publisher } = await atHome()
+    expect(light()).toBe('Ready')
+    expect(said().filter(type => type !== 'direct')).toEqual(['sleep'])
+    await pass(10 * 60 * 60_000)
+    expect(light()).toBe('Ready')
+    expect(publisher.error.value).toBeNull()
+    expect(liveKit.FakeRoom.all).toHaveLength(0)
+    expect(liveKit.module.createLocalVideoTrack).not.toHaveBeenCalled()
+    expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+    expect(api.checkConnection).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('streams to a phone and is ready again after, without our server', async () => {
+    const { light, publisher } = await atHome()
+    const mediaStreamTrack = { readyState: 'live', muted: false, enabled: true, stop: vi.fn(), clone: () => mediaStreamTrack, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    vi.mocked(liveKit.module.createLocalVideoTrack).mockClear().mockResolvedValueOnce({ ...liveKit.track('video'), mediaStreamTrack } as never)
+    direct.phones(['phone'], true, true)
+    void direct.open('video', () => undefined)
+    await pass(1_000)
+    expect(publisher.viewerCount.value).toBe(1)
+    expect(liveKit.module.createLocalVideoTrack).toHaveBeenCalledTimes(1)
+    direct.phones([], true, false)
+    await pass(60_000)
+    expect(light()).toBe('Ready')
+    expect(liveKit.FakeRoom.all).toHaveLength(0)
+    expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+  })
+
+  it('is found again after a lost line, and says so only if that takes long', async () => {
+    const { light, publisher } = await atHome()
+    Service.last.crash()
+    await pass(5_000)
+    expect(Service.all.length).toBeGreaterThan(1)
+    expect(said().filter(type => type !== 'direct')).toEqual(['sleep', 'sleep'])
+    expect(light()).toBe('Ready')
+    api.getConnectionTicket.mockRejectedValue(new Error('no internet'))
+    Service.last.crash()
+    await pass(12_000)
+    expect(publisher.state.value).toBe('reconnecting')
+    api.getConnectionTicket.mockResolvedValue({ enabled: true, url: 'wss://service.test', ticket: 't', pass: 'p', devices: ['phone'] })
+    await pass(2 * 60_000)
+    expect(light()).toBe('Ready')
+  })
+
+  it('goes into LiveKit once the family is approved, when it is called', async () => {
+    const { publisher } = await atHome()
+    await pass(2 * 60_000)
+    api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, direct: true, idle: true })
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(1_000)
+    expect(liveKit.FakeRoom.all).toHaveLength(1)
+    expect(publisher.state.value).toBe('connected')
+  })
+
+  it('goes on as it is when it is called and our server doesn’t answer', async () => {
+    const { light, publisher } = await atHome()
+    await pass(2 * 60_000)
+    api.getMediaToken.mockRejectedValue(new Error('down'))
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(60_000)
+    expect(light()).toBe('Ready')
+    expect(publisher.error.value).toBeNull()
+  })
+
+  it('leaves LiveKit when the family is no longer approved', async () => {
+    vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => ({}) })
+    const { light } = await nursery()
+    api.getMediaToken.mockResolvedValue(homeOnly)
+    // Its room was closed for it.
+    const before = room()
+    before.state = 'disconnected'
+    before.emit('disconnected', 5)
+    await pass(20_000)
+    expect(liveKit.FakeRoom.all).toHaveLength(1)
+    expect(light()).toBe('Ready')
+  })
+
+  it('says so when its browser can’t stream directly, rather than read Ready', async () => {
+    vi.stubGlobal('RTCPeerConnection', undefined)
+    api.getMediaToken.mockResolvedValue(homeOnly)
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+    await pass(1_000)
+    expect(publisher.state.value).toBe('error')
+    expect(publisher.error.value).toMatch(/home Wi-Fi/)
+  })
+
+  it('stops when monitoring is switched off', async () => {
+    const { settings, publisher } = await atHome()
+    settings.value.monitorEnabled = false
+    await pass(1_000)
+    expect(publisher.state.value).toBe('disabled')
+    await pass(30 * 60_000)
+    expect(publisher.state.value).toBe('disabled')
+  })
+})

@@ -22,7 +22,7 @@ const error = ref<string | null>(null)
 vi.mock('../composables/useMonitorViewer', () => ({ useMonitorViewer: () => ({
   credential, credentialReady: ref(true), nurseryId, nurseryName: ref('Attic'), severalNurseries: ref(true), nurseryUnavailable: ref(false), nurseryRemoved: ref(false),
   state, error, muted: ref(false), audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01,
-  videoAvailable: ref(true), homeStreaming: ref(false), picture: ref('moving'), resumePicture: vi.fn(), soundAvailable: ref(true), nurseryCapture: ref(null),
+  videoAvailable: ref(true), homeStreaming: ref(false), homeOnly: ref(false), picture: ref('moving'), resumePicture: vi.fn(), soundAvailable: ref(true), nurseryCapture: ref(null),
   nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
   accessRemovedMessage: 'removed', loadCredential: () => loading.wait, disconnect: vi.fn(), setVideoElement: vi.fn(), setAudioElement: vi.fn(), setMuted: vi.fn(),
   soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }), enableAudio: vi.fn(), leave: vi.fn(), tellRoom: () => false, listenToRoom: vi.fn(),

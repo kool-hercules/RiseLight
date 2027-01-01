@@ -37,6 +37,8 @@ const told = computed(() => props.on || watch.everReceived.value || cutFor.value
 const lost = computed(() => watch.lostSince.value && told.value && !alarm.settling.value && (!ended.value || alarm.ringing.value) ? formatClockTime(watch.lostSince.value as Date) : null)
 // Before that: a normal change of path takes a second or two, and has to show too.
 const quiet = computed(() => !props.on || lost.value || ended.value ? null : watch.quietFor.value)
+/** Lost for good if the phone has left the house: the one thing to check. */
+const sameWiFi = computed(() => props.viewer.homeOnly.value && !['connected', 'offline'].includes(props.viewer.state.value))
 const doing = computed(() => ({ switching: 'Switching to the other connection', offline: 'This phone is offline', connected: 'Connected, but nothing is heard' } as Record<string, string>)[props.viewer.state.value] ?? 'Reconnecting')
 
 // The last day's gaps with their times: a night can be read in the morning.
@@ -50,6 +52,7 @@ whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flu
   <template v-if="on || lost">
     <div v-if="lost" class="room-alarm" role="alert">
       <p>{{ watch.everReceived.value ? 'No sound' : 'Nothing heard' }} from {{ name }} since {{ lost }}</p>
+      <p v-if="sameWiFi" class="room-alarm__hint">Reconnecting. This phone has to be on the iPad’s Wi-Fi.</p>
       <button v-if="alarm.ringing.value" class="room-alarm__stop" @click="alarm.stop">Stop alarm</button>
     </div>
     <div v-else-if="quiet !== null" class="room-alarm" role="alert">
@@ -66,6 +69,7 @@ whenever(watch.gap, gap => { if (gap) recordSoundLoss({ room, ...gap }) }, { flu
 .room-alarm, .room-alarm__back, .room-alarm__unable { @apply mx-auto w-full max-w-md rounded-xl px-4 py-2 text-center text-sm font-semibold; overflow-wrap: anywhere; }
 .room-alarm { @apply flex flex-col items-center gap-1.5 bg-red-600 text-base; }
 .room-alarm__title { @apply text-lg leading-tight; }
+.room-alarm__hint { @apply text-sm font-medium leading-tight; }
 /* Seen from across the room, whatever the picture shows. */
 .room-alarm__frame { @apply fixed inset-0 z-30 pointer-events-none; box-shadow: inset 0 0 0 6px #dc2626; }
 .room-alarm__back, .room-alarm__unable { @apply bg-amber-400 text-gray-900; }
