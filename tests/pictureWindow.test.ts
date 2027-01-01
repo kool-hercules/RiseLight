@@ -66,6 +66,20 @@ describe('a picture in a small window', () => {
     expect([own.isPictureSeen(one), own.isPictureSeen(two)]).toEqual([true, false])
   })
 
+  it('counts as large on the page only, not in the window or while the app is away', async () => {
+    const [one, two] = [picture(), picture()]
+    expect(own.isPictureOnPage(one)).toBe(true)
+    const changed = vi.fn()
+    own.onPictureSeen(changed)
+    await own.openPictureWindow(one)
+    expect(changed).toHaveBeenCalled()
+    expect([own.isPictureOnPage(one), own.isPictureOnPage(two)]).toEqual([false, true])
+    native.say({ at: 'away' })
+    expect([own.isPictureOnPage(one), own.isPictureOnPage(two)]).toEqual([false, false])
+    native.say({ at: 'front' })
+    expect(own.isPictureOnPage(one)).toBe(true)
+  })
+
   it('sends nothing once it is closed there, though WebKit still calls the page visible', async () => {
     const one = picture()
     const changed = vi.fn()

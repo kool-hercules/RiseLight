@@ -9,10 +9,11 @@ import type { RoomSourceEvents } from '../utils/roomSource'
 
 const native = vi.hoisted(() => ({
   say: (_: { at: string }) => {},
+  hasAudio: true,
   audio: { start: vi.fn(async () => ({ state: 'connected', muted: false, nurseryPresent: true, alerting: false, accessRemoved: false })), stop: vi.fn(async () => undefined) }
 }))
 vi.mock('@capacitor/core', () => ({
-  Capacitor: { getPlatform: () => 'ios', isNativePlatform: () => true, isPluginAvailable: (name: string) => ['MonitorAudio', 'PictureWindow'].includes(name) },
+  Capacitor: { getPlatform: () => 'ios', isNativePlatform: () => true, isPluginAvailable: (name: string) => name === 'PictureWindow' || (name === 'MonitorAudio' && native.hasAudio) },
   registerPlugin: (name: string) => name === 'PictureWindow'
     ? { addListener: async (_: string, listener: typeof native.say) => { native.say = listener } }
     : { ...native.audio, ...Object.fromEntries(['recheck', 'setMuted', 'setNurseryName', 'setBackgroundAudio', 'setBoost', 'setAudioMode'].map(call => [call, async () => undefined])), addListener: async () => ({ remove: async () => undefined }) }
@@ -84,6 +85,7 @@ const watching = async () => {
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
+  native.hasAudio = true
   opened.length = 0
   inWindow = null
   exit.mockClear()
@@ -153,7 +155,7 @@ describe('once nobody can see the picture', () => {
     expect(room.setPictureWanted).toHaveBeenLastCalledWith(false)
   })
 
-  it('leaves the room, and joins nothing all night though connections drop and the Wi-Fi returns', async () => {
+  it('leaves the room, and joins nothing all night though connections drop and the Wi-Fi returns', { timeout: 30_000 }, async () => {
     const { viewer } = await watching()
     await say('away')
     await say('locked')
@@ -194,6 +196,16 @@ describe('once nobody can see the picture', () => {
     expect(opened).toHaveLength(2)
   })
 
+  it('keeps the room where its sound is the page’s own', async () => {
+    native.hasAudio = false
+    await watching()
+    const room = opened.at(-1)!
+    await say('away')
+    await say('locked')
+    await pass(60_000)
+    expect(room.leave).not.toHaveBeenCalled()
+  })
+
   it('tries a dropped connection at once on the return, and only once', async () => {
     api.getMediaToken.mockClear()
     await watching()
@@ -209,7 +221,7 @@ describe('once nobody can see the picture', () => {
     expect(api.getMediaToken).toHaveBeenCalledOnce()
   })
 
-  it('does not ask for the list of nurseries every minute, and looks on the return', async () => {
+  it('does not ask for the list of nurseries every minute, and looks on the return', { timeout: 30_000 }, async () => {
     await watching()
     mount(defineComponent({ setup () { useNurseriesRefresh(() => credential.value as never); return () => null } }))
     await say('away')

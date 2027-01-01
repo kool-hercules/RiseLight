@@ -39,6 +39,9 @@ export const isPictureLeft = (video: HTMLVideoElement | null): boolean => away &
 /** Whether anybody can see this picture: on the page, or in the window. */
 export const isPictureSeen = (video: HTMLVideoElement | null): boolean => document.visibilityState === 'visible' && !isPictureLeft(video)
 
+/** Whether this picture is looked at on the page, at the size it has there. The window is small. */
+export const isPictureOnPage = (video: HTMLVideoElement | null): boolean => isPageSeen() && (video === null || video !== shown)
+
 /** Whenever isPictureSeen() may have changed. */
 export const onPictureSeen = (listener: () => void): (() => void) => {
   listeners.add(listener)
@@ -121,7 +124,7 @@ export const openPictureWindow = async (video: HTMLVideoElement): Promise<boolea
     return false
   }
   shown = video
-  if (before.shown && before.shown !== video) tell()
+  tell()
   // Also stopped in the window, by a call, or by iOS: then nothing of it is sent either.
   const over = (): void => closePictureWindow(video)
   const gone = (): void => {
