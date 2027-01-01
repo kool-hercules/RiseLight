@@ -1,6 +1,6 @@
 import { CAME_IN } from './accountNotices'
 import { query } from './db'
-import { joinedAt, ruleStart } from './newDevices'
+import { ME, ruleStart } from './newDevices'
 import type { AuthContext } from './server'
 import { can } from './permissions'
 import type { MemberRole, NewAddition, SignInProvider } from '../../../types/monitor'
@@ -23,7 +23,7 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
     const rows = await query<{
       id: string; kind: NewAddition['kind']; at: string; device_name: string | null; room: string | null; person: string | null
       role: MemberRole | null; provider: SignInProvider | null; by: string | null; here: boolean; gone: boolean
-      phone_id: string | null; nursery_id: string | null; may: boolean
+      account: SignInProvider | null; phone_id: string | null; nursery_id: string | null; may: boolean
     }>(
       `${CAME_IN('and c.id = any($2::bigint[])')}
        select e.id, e.kind, e.at, d.display_name as device_name, coalesce(r.display_name, e.detail->>'name') as room, m.display_name as person,
@@ -31,6 +31,7 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
               case when e.kind in ('device_signed_in', 'account_connected') then null else coalesce(ar.display_name, a.display_name) end as by,
               coalesce(e.actor_device_id = me.id, false) as here,
               e.kind <> 'account_connected' and (d.id is null or d.revoked_at is not null) as gone,
+              (select i.provider from account_identities i where i.account_id = m.account_id) as account,
               case when d.kind = 'member' then d.id end as phone_id, case when d.kind = 'nursery' then r.id end as nursery_id,
               coalesce(d.kind = 'nursery' or m.id = me.member_id or family_role_manages(me.access_role, m.access_role), false) as may
          from me
@@ -54,7 +55,7 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
       id: Number(row.id), kind: row.kind, at: row.at, person: row.person, role: row.role, provider: row.provider, by: row.by, here: row.here, gone: row.gone,
       name: row.kind === 'nursery_added' || row.kind === 'nursery_replaced' ? row.room : row.device_name,
       remove: row.gone || !row.may || row.kind === 'account_connected' ? null
-        : row.phone_id ? { phone: row.phone_id }
+        : row.phone_id ? { phone: row.phone_id, ...(row.account && { disconnects: row.account }) }
           // Another device took a room's place: removing the room would take more than that.
           : row.nursery_id && row.kind === 'nursery_added' ? { nursery: row.nursery_id } : null
     }))
@@ -66,17 +67,19 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
 
 /**
  * This person knows about it, and isn't told again on any device. Said on the
- * phone that let it in, or on one that joined later, it counts for that phone
- * only, which remembers it itself: whoever added it could say it there.
+ * phone that let it in, on one that joined later, or on one that still has to
+ * wait (newDevices.ts), it counts for that phone only, which remembers it
+ * itself: whoever added it could say it there.
  */
 export const noteAddition = async ({ device, member, actor }: AuthContext, eventId: number): Promise<void> => {
   if (!member || !can(actor, 'family.view_devices')) return
   await query(
-    `insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
+    `with ${ME()}
+     insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
      select d.household_id, d.member_id, d.id, 'addition_confirmed', d.member_id, jsonb_build_object('additionId', e.id)
-       from devices d
+       from me join devices d on d.id = me.id
        join family_events e on e.household_id = d.household_id and e.id = $2::bigint
-      where d.id = $1 and d.revoked_at is null and e.actor_device_id is distinct from d.id and ${joinedAt('d')} < e.at
+      where d.revoked_at is null and e.actor_device_id is distinct from d.id and me.until is null and me.joined < e.at
         and not exists (select 1 from family_events f where f.household_id = d.household_id and f.kind = 'addition_confirmed'
                            and f.subject_member_id = d.member_id and f.detail->>'additionId' = e.id::text)`,
     [device.id, eventId])

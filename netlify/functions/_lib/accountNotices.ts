@@ -1,6 +1,7 @@
 import { query, transaction } from './db'
 import { can } from './permissions'
 import { forgettingSignInsOf } from './signIn'
+import { another, asTooNew, joinedAt, ME, STOP } from './newDevices'
 import type { AuthContext } from './server'
 import type { ConnectionChange, LetIn, LetInNursery, NewConnection, RaisedRole, SignInProvider } from '../../../types/monitor'
 
@@ -213,19 +214,21 @@ const mayAnswer = async (deviceId: string, eventId: number): Promise<Refused | n
 /**
  * "That was me": that person isn't told again, on any device they get later.
  * Said on the phone it was connected on it counts for that phone only, which
- * remembers it itself: whoever had borrowed the phone could say it too.
+ * remembers it itself: whoever had borrowed the phone could say it too. So it
+ * does on a device that still has to wait (newDevices.ts).
  */
 export const confirmConnection = async ({ device, member }: AuthContext, eventId: number): Promise<Refused | null> => {
   if (!member) return 'not authorized'
   const refused = await mayAnswer(device.id, eventId)
   if (refused) return refused
   await query(
-    `insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
+    `with ${ME('acting')}
+     insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
      select me.household_id, me.member_id, me.id, 'connection_confirmed', me.member_id, jsonb_build_object('connectionId', b.id)
        from (select d.id, d.household_id, d.member_id from devices d where d.id = $1 and d.revoked_at is null) me
        join (select e.id, e.id as root, e.household_id, e.actor_device_id from family_events e where e.id = $2::bigint) b
          on b.household_id = me.household_id and b.actor_device_id is distinct from me.id
-      where not ${CONFIRMED}`, [device.id, eventId])
+      where not ${CONFIRMED} and (select until from acting) is null`, [device.id, eventId])
   return null
 }
 
@@ -248,6 +251,8 @@ export type Undone = {
  * Nursery devices that came in that way only go if they are in `nurseryIds`:
  * one may be the family's own iPad. A room they brought goes with them, unless
  * it is the last one; a room the family had stays, without a device.
+ *
+ * A device that has to wait may do it only if all that goes came after it.
  */
 export const undoConnection = async ({ device, member }: AuthContext, eventId: number, nurseryIds: string[]): Promise<Undone | Refused> => {
   if (!member) return 'not authorized'
@@ -257,17 +262,28 @@ export const undoConnection = async ({ device, member }: AuthContext, eventId: n
   if (refused) return refused
 
   const leaving = `${cameIn} select distinct member_id from let_in where wholly and allowed`
-  const connected = `${cameIn} select distinct m.id as member_id
+  const connected = `${cameIn} select m.id as member_id, b.event_id
       from came_in b join members m on m.id = b.member_id and m.removed_at is null and m.account_id is not null cross join me
      where b.is_account and b.ended is null and (m.id = me.member_id or family_role_manages(me.access_role, m.access_role))`
   const chosen = [...given, nurseryIds]
   const leavingNurseries = `${cameIn} select device_id, monitor_id, added from let_in_nursery where allowed and device_id = any($3::uuid[])`
+  // Another one could: who may answer the notice, or a nursery device, and didn't come in that way.
+  const older = `${cameIn}, ${ME('acting')}
+    select ${STOP} from (select acting.until from acting cross join me
+      where acting.until is not null
+        and (exists (select 1 from let_in l join devices d on d.id = l.device_id where l.allowed and ${joinedAt('d')} < acting.joined)
+             or exists (select 1 from let_in_nursery l join devices d on d.id = l.device_id where l.allowed and l.device_id = any($3::uuid[]) and ${joinedAt('d')} < acting.joined)
+             or exists (select 1 from (${connected}) c join family_events e on e.id = c.event_id where e.at < acting.joined))
+        and ${another(`not exists (select 1 from came_in c where not c.is_account and c.device_id = o.id)
+             and (o.kind = 'nursery' or exists (select 1 from came_in b join members t on t.id = b.member_id
+                    where b.event_id = b.root and (t.id = p.id or family_role_manages(p.access_role, t.access_role))))`, 'acting')}) s`
   const steps = await transaction([
     ['select lock_family_actor($1)', [device.id]],
+    [older, chosen],
     // Whoever undoes it has seen who came in that way, so additions.ts doesn't tell them of each.
-    [`${cameIn} insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
+    [`${cameIn}, ${ME('acting')} insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
       select me.household_id, me.member_id, me.id, 'addition_confirmed', me.member_id, jsonb_build_object('additionId', s.event_id)
-        from me join came_in s on not s.is_account`, given],
+        from me join came_in s on not s.is_account where (select until from acting) is null`, given],
     [`with gone as materialized (${cameIn} select device_id from came_in where not is_account), rejected as (
         update pairing_requests r set status = 'rejected', decided_by_device_id = $1::uuid, decided_at = now()
           from pairing_invites i
@@ -280,7 +296,7 @@ export const undoConnection = async ({ device, member }: AuthContext, eventId: n
     [`${forgettingSignInsOf(`any(array(${leaving}))`)} select remove_member($1, l.member_id) as result from (${leaving}) l`, given],
     [`select revoke_device($1, l.device_id) as result from (${cameIn} select distinct device_id from let_in where allowed) l`, given],
     // Last: it also ends someone who has no device left.
-    [`${forgettingSignInsOf(`any(array(${connected}))`)} select disconnect_account($1, c.member_id) from (${connected}) c`, given],
+    [`${forgettingSignInsOf(`any(array(select member_id from (${connected}) x))`)} select disconnect_account($1, c.member_id) from (select distinct member_id from (${connected}) x) c`, given],
     [`with leaving as materialized (${leavingNurseries})
       select l.monitor_id, remove_nursery($1, l.monitor_id) as result from leaving l
        where l.added and exists (select 1 from monitors n join devices d on d.id = $1 and d.household_id = n.household_id
@@ -298,11 +314,11 @@ export const undoConnection = async ({ device, member }: AuthContext, eventId: n
     [`${cameIn} select ${PEOPLE('$2::bigint')} as still_linked, ${NURSERIES('$2::bigint')} as nurseries, ${ROLES('$2::bigint')} as roles,
              not exists (select 1 from members o where o.household_id = me.household_id and o.access_role = 'owner' and o.removed_at is null) as no_owner
         from me`, given]
-  ]) as { result: { previousRooms: string[] }; monitor_id: string; still_linked: LetIn[]; nurseries: LetInNursery[]; roles: RaisedRole[]; no_owner: boolean }[][]
-  const [left] = steps[8]
+  ]).catch(error => { throw asTooNew(error) }) as { result: { previousRooms: string[] }; monitor_id: string; still_linked: LetIn[]; nurseries: LetInNursery[]; roles: RaisedRole[]; no_owner: boolean }[][]
+  const [left] = steps[9]
   return {
-    previousRooms: [steps[3], steps[4], steps[6], steps[7]].flat().flatMap(({ result }) => result.previousRooms),
-    removedNurseryIds: steps[6].map(row => row.monitor_id),
+    previousRooms: [steps[4], steps[5], steps[7], steps[8]].flat().flatMap(({ result }) => result.previousRooms),
+    removedNurseryIds: steps[7].map(row => row.monitor_id),
     stillLinked: left.still_linked, nurseries: left.nurseries, roles: left.roles, noOwner: left.no_owner
   }
 }

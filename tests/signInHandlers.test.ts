@@ -20,6 +20,7 @@ vi.mock('livekit-server-sdk', async original => ({
 import { useQueryForTests } from '../netlify/functions/_lib/db'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import type { MemberRole } from '../netlify/functions/_lib/permissions'
+import { useStartForTests } from '../netlify/functions/_lib/newDevices'
 import account from '../netlify/functions/account'
 import familyDevices from '../netlify/functions/family-devices'
 import { runScheduled } from '../netlify/functions/expire-sitters'
@@ -183,6 +184,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
     await pool?.end()
   })
   beforeEach(async () => {
+    useStartForTests('infinity')
     vi.clearAllMocks()
     lies = {}
     tokenRequests = []
@@ -457,6 +459,125 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect(await disconnect(people[1])).toEqual({ done: true, accountDeleted: true })
       for (const person of people) expect(await watches(person)).toBe(true)
       expect(await sql("select 1 from account_identities where subject = 'delete-me'")).toEqual([])
+    })
+  })
+
+  describe('on a phone that is new in the family', () => {
+    beforeEach(() => useStartForTests('2020-01-01T00:00:00Z'))
+    afterEach(() => useStartForTests('infinity'))
+    const age = (device: Device, days: number) => sql('update devices set created_at = now() - make_interval(days => $2) where id = $1', [device.deviceId, days])
+    const tooNew = { status: 409, body: { reason: 'too_new', until: expect.any(String) } }
+    const home = async () => {
+      const family = await newFamily()
+      await age(family.nursery, 400)
+      const owner = await addPerson(family, 'owner', 'Sam')
+      const admin = await addPerson(family, 'admin', 'Alex')
+      await age(owner, 300)
+      await age(admin, 200)
+      return { family, owner, admin }
+    }
+
+    it('connecting or disconnecting an account waits, while its person has an older phone', async () => {
+      const { family, owner } = await home()
+      const fresh = await addDevice(family, owner.memberId)
+      expect((await begin('google', fresh)).answer).toMatchObject(tooNew)
+      // Begun before it had to wait: refused at the last step too.
+      useStartForTests('infinity')
+      const { deviceSecret, completion } = await prove('waits-stranger', fresh)
+      useStartForTests('2020-01-01T00:00:00Z')
+      expect(await call(finish, '/account-sign-in/finish', fresh, { deviceSecret, completion })).toMatchObject(tooNew)
+      expect(await sql("select 1 from account_identities where subject = 'waits-stranger'")).toEqual([])
+
+      expect((await connect(owner, 'waits-owner')).body).toEqual({ status: 'connected' })
+      expect(await call(account, '/account', fresh, { action: 'disconnect' })).toMatchObject(tooNew)
+      await age(fresh, 8)
+      expect((await call(account, '/account', fresh, { action: 'disconnect' })).status).toBe(200)
+
+      const nana = await addPerson(family, 'caregiver', 'Nana')
+      expect((await connect(nana, 'waits-nana')).body).toEqual({ status: 'connected' })
+    })
+
+    it('a phone that becomes another person’s by joining two entries starts anew', async () => {
+      const { family, owner, admin } = await home()
+      const old = await addPerson(family, 'caregiver', 'Uncle')
+      await age(old, 350)
+      await connect(owner, 'merged')
+      expect((await connect(old, 'merged', { confirmMemberId: owner.memberId })).body).toMatchObject({ status: 'merged' })
+      const remove = (by: Device, memberId: string) => familyDevices(new Request(`${SITE}/family-devices?member=${memberId}`, {
+        method: 'DELETE', headers: { authorization: `Device ${by.deviceId}.${by.secret}` } }), context)
+      expect((await remove(old, admin.memberId)).status).toBe(409)
+      // Nor is it one that could do it instead: of these two, the newer entry is the older one in the family.
+      await age(owner, 3)
+      await sql('update devices set revoked_at = now() where id = $1', [family.nursery.deviceId])
+      expect((await remove(owner, admin.memberId)).status).toBe(200)
+    })
+
+    it('undoing waits if anything older than that phone would go, also after “That was me”', async () => {
+      const { family, owner } = await home()
+      await connect(owner, 'undo-old')
+      const { body: { credential } } = await signIn('undo-old')
+      const [{ id }] = await sql("select id from family_events where household_id = $1 and kind = 'account_connected'", [family.householdId])
+      await sql("update family_events set at = now() - interval '100 days' where household_id = $1", [family.householdId])
+      await age(credential, 100)
+      const fresh = await addDevice(family, owner.memberId)
+      const undo = { action: 'undo', connectionId: Number(id) }
+      expect((await call(account, '/account', owner, { action: 'confirm', connectionId: Number(id) })).status).toBe(200)
+      expect(await call(account, '/account', fresh, undo)).toMatchObject(tooNew)
+      expect(await watches(credential)).toBe(true)
+      expect(await sql('select 1 from members where id = $1 and account_id is not null', [owner.memberId])).toHaveLength(1)
+      // What came after it, it may.
+      await sql("update family_events set at = now() + interval '1 second' where household_id = $1", [family.householdId])
+      await sql("update devices set created_at = now() + interval '1 second' where id = $1", [credential.deviceId])
+      expect((await call(account, '/account', fresh, undo)).status).toBe(200)
+      expect(await watches(credential)).toBe(false)
+    })
+
+    it.each(['account', 'phone', 'iPad'])('undoing waits also if only the %s is older', async older => {
+      const { family, owner } = await home()
+      await connect(owner, `undo-${older}`)
+      const { body: { credential } } = await signIn(`undo-${older}`)
+      const [{ id: monitorId }] = await sql("insert into monitors (household_id, room_name, display_name) values ($1, new_monitor_room_name(), 'Attic') returning id", [family.householdId])
+      const attic = await addDevice({ ...family, monitorId }, null)
+      const at = (which: string) => `now() ${older === which ? "- interval '100 days'" : "+ interval '1 minute'"}`
+      const [{ id }] = await sql(`update family_events set at = ${at('account')} where household_id = $1 and kind = 'account_connected' returning id`, [family.householdId])
+      await sql(`update devices set created_at = ${at('phone')} where id = $1`, [credential.deviceId])
+      await sql(`insert into family_events (household_id, at, actor_member_id, actor_device_id, kind, subject_device_id, detail) values ($1, ${at('iPad')}, $2, $3, 'nursery_added', $4, $5)`,
+        [family.householdId, owner.memberId, credential.deviceId, attic.deviceId, { nurseryId: monitorId, name: 'Attic' }])
+      const fresh = await addDevice(family, owner.memberId)
+      const undo = (nurseryIds: string[]) => call(account, '/account', fresh, { action: 'undo', connectionId: Number(id), nurseryIds })
+      expect(await undo([attic.deviceId])).toMatchObject(tooNew)
+      expect(await watches(credential)).toBe(true)
+      // An iPad that isn't chosen stays, so it is no reason to wait.
+      if (older === 'iPad') expect((await undo([])).status).toBe(200)
+    })
+
+    it('removing a newer phone waits if that disconnects an account that isn’t', async () => {
+      const { family, owner } = await home()
+      const nana = await addPerson(family, 'caregiver', 'Nana')
+      await age(nana, 100)
+      const fresh = await addDevice(family, owner.memberId)
+      await age(fresh, 2)
+      const [plain, hers] = [await addDevice(family, nana.memberId), await addDevice(family, nana.memberId)]
+      const remove = (phone: Device) => familyDevices(new Request(`${SITE}/family-devices/${phone.deviceId}`, {
+        method: 'DELETE', headers: { authorization: `Device ${fresh.deviceId}.${fresh.secret}` } }), context)
+      expect((await remove(plain)).status).toBe(200)
+      await connect(nana, 'nanas-account')
+      expect((await remove(hers)).status).toBe(409)
+    })
+
+    it('“That was me” there counts for that phone only', async () => {
+      const { family, owner } = await home()
+      const second = await addDevice(family, owner.memberId)
+      await age(second, 100)
+      await connect(owner, 'answer-waits')
+      const [{ id }] = await sql("select id from family_events where household_id = $1 and kind = 'account_connected'", [family.householdId])
+      const confirm = (device: Device) => call(account, '/account', device, { action: 'confirm', connectionId: Number(id) })
+      const fresh = await addDevice(family, owner.memberId)
+      const answers = () => sql("select 1 from family_events where household_id = $1 and kind = 'connection_confirmed'", [family.householdId])
+      expect((await confirm(fresh)).status).toBe(200)
+      expect(await answers()).toEqual([])
+      await confirm(second)
+      expect(await answers()).toHaveLength(1)
     })
   })
 

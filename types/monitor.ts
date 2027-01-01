@@ -221,7 +221,7 @@ export interface NewAddition {
   /** It has no access any more. */
   gone: boolean
   /** What to remove it with: a phone's own ID, or a nursery's. Null if this person may not, or nothing is left to remove. */
-  remove: { phone: string } | { nursery: string } | null
+  remove: { phone: string; /** The account of its person, which that disconnects too. */ disconnects?: SignInProvider } | { nursery: string } | null
 }
 
 /** "A Google account was connected to Sam." */
@@ -327,7 +327,7 @@ export interface MonitorBootstrapResponse {
  * The API's message to a device that has to wait, with reason 'too_new' and the
  * time in `until`. Older clients print it; newer ones say the time (utils/newDevice.ts).
  */
-export const TOO_NEW = 'This device is new in your family, so it can’t do this during its first 7 days. Use a phone or iPad that has been in your family longer.'
+export const TOO_NEW = 'This device is new in your family, so it can’t do this during its first 7 days. Use a phone or iPad that has been in your family longer. If you no longer have one, set up your iPad as a new family.'
 
 /** The API's 404 message for a nursery that is gone, or that this device may not watch. */
 export const NURSERY_NOT_FOUND = 'That nursery is not available to this device'

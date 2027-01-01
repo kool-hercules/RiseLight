@@ -3,6 +3,7 @@ import { query } from './_lib/db'
 import { authenticate, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid, validName, type AuthContext } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { completionHash } from './_lib/signIn'
+import { ownAccountWait, unlessWaiting } from './_lib/newDevices'
 import type { AccountConnected, MonitorDeviceRole, SignedIn } from '../../types/monitor'
 
 const NOT_FOUND = new HttpError(410, 'That sign-in ran out. Please sign in again.', { reason: 'expired' })
@@ -47,8 +48,8 @@ export default endpoint(async (request, context) => {
   if (request.headers.has('authorization')) {
     const auth = await authenticate(request)
     try {
-      const [{ result }] = await query<{ result: AccountConnected }>(
-        'select connect_account($1, $2, $3, $4) as result', [auth.device.id, secretHash, proof, body.confirmMemberId ?? null])
+      const [{ result }] = await unlessWaiting<{ result: AccountConnected }>(ownAccountWait(auth.device.id),
+        ['select connect_account($1, $2, $3, $4) as result', [auth.device.id, secretHash, proof, body.confirmMemberId ?? null]])
       return json(result)
     } catch (error) {
       if (error instanceof Error && error.message.includes('connected entry has less access')) throw await connectedWithLess(auth, secretHash)

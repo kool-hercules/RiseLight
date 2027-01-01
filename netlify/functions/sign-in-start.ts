@@ -3,6 +3,7 @@ import { query } from './_lib/db'
 import { authenticate, credentialHash, enforceRateLimit, isSecret, opaqueSecret, type AuthContext } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { authorizeUrl, isProvider, providersFor, stateHash } from './_lib/signIn'
+import { checkWait, ownAccountWait } from './_lib/newDevices'
 import type { SignInStart } from '../../types/monitor'
 
 /**
@@ -52,6 +53,8 @@ export default endpoint(async (request, context) => {
     const auth = await authenticate(request)
     // Whoever may add devices of their own.
     if (!can(auth.actor, 'invite.own_device')) throw new HttpError(403, 'This device cannot connect an account')
+    // Before anybody signs in for nothing. Checked again when it is finished.
+    await checkWait(ownAccountWait(auth.device.id))
     connecting = auth.device.id
     if (body.notListed !== true) {
       const people = await whoShouldGoFirst(auth)

@@ -448,13 +448,22 @@ For its first 7 days in a family, a phone or nursery device can't remove the
 owner, an admin, or any device that was linked before it, can't put another
 device in such a nursery's room, and a nursery device can't let in an owner or
 an admin. Everything else works at once, and the app says from when the rest does
-(`_lib/newDevices.ts`). It only waits while another device, past its own 7 days,
-could do it instead, so nobody is locked out. A family's first phone and first
-nursery device never wait, nor does a device linked before this rule.
+(`_lib/newDevices.ts`). Connecting and disconnecting one's own account waits too,
+while that person has an older phone. So does undoing a connected account, if
+that would remove anything older than the device that asks. For a phone that
+became another person's by joining two entries, the 7 days start then.
+
+A device only waits while another linked one, past its own 7 days or there before
+it, could do it instead. A family's first phone and first nursery device never
+wait, nor does a device linked before this rule. If all older devices are gone
+but still linked, such as a phone and an iPad stolen together, a new phone does
+wait, up to 7 days. The way out is another phone that has been there longer, or
+setting up the iPad as a new family.
 
 The owner and every admin are told of each phone and nursery device that joins,
 on the watching page, until they answer. An answer on the phone that let it in,
-or on one that joined later, counts for that phone only. Admins are also told
+on one that joined later, or on one that is still waiting, counts for that
+phone only. Admins are also told
 when the owner connects an account (`_lib/additions.ts`). It comes with the list
 of nurseries, so nothing more is asked of the server.
 

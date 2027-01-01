@@ -40,7 +40,9 @@ export class MonitorApiError extends Error {
     /** With 'nursery_removed': the name it had. */
     public nurseryName?: string,
     /** With 'connected_with_less': who has the account. */
-    public entry?: ConnectedWithLess
+    public entry?: ConnectedWithLess,
+    /** With 'too_new': from when it can. */
+    public until?: string
   ) {
     super(message)
   }
@@ -83,7 +85,7 @@ const request = async <T>(
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
   const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string; entry?: ConnectedWithLess; until?: string }
   const message = payload.reason === 'too_new' && payload.until ? waitText(payload.until) : payload.error
-  if (!response.ok) throw new MonitorApiError(response.status, message || 'Monitor service unavailable', payload.reason, payload.nurseryName, payload.entry)
+  if (!response.ok) throw new MonitorApiError(response.status, message || 'Monitor service unavailable', payload.reason, payload.nurseryName, payload.entry, payload.until)
   return payload as T
 }
 

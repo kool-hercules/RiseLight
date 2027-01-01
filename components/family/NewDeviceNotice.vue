@@ -54,6 +54,12 @@ const advice = computed(() => {
     : 'This phone can’t remove it. If you don’t know it, ask the owner.'
 })
 
+const disconnects = computed(() => {
+  const target = notice.value?.remove
+  return target && 'disconnects' in target && target.disconnects
+    ? `“Remove it” also disconnects ${notice.value?.person ? `${notice.value.person}’s` : 'their'} ${PROVIDER_LABEL[target.disconnects]} account.` : ''
+})
+
 const answer = (id: number): void => {
   noteSeen(id)
   // For their other devices. If it fails, they are told there too, as before.
@@ -85,6 +91,7 @@ const remove = async (): Promise<void> => {
     <button v-if="open !== notice.id" class="new-device__line" aria-expanded="false" @click="open = notice.id; error = null"><span>{{ title }}</span> <span aria-hidden="true">›</span></button>
     <template v-else>
       <p class="pt-2">{{ text }}</p>
+      <p v-if="disconnects" class="mt-2">{{ disconnects }}</p>
       <p v-if="advice" class="mt-2">{{ advice }}</p>
       <div class="flex gap-2">
         <button :disabled="busy" @click="answer(notice.id)">{{ notice.gone || notice.kind === 'account_connected' ? 'OK' : 'I know it' }}</button>

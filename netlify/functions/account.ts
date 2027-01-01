@@ -2,7 +2,7 @@ import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson } from './_lib/http'
 import { query } from './_lib/db'
 import { noteAddition } from './_lib/additions'
-import { ME, personWait, phoneFrom, unlessWaiting } from './_lib/newDevices'
+import { ME, ownAccountWait, personWait, phoneFrom, unlessWaiting } from './_lib/newDevices'
 import { confirmConnection, undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
 import { accessibleNurseries } from './_lib/nurseries'
@@ -102,7 +102,8 @@ export default endpoint(async (request, context) => {
       case 'disconnect': {
         const memberId = body.memberId ?? auth.device.member_id
         if (!isUuid(memberId)) throw new HttpError(400, 'Member ID required')
-        const [{ result }] = await unlessWaiting<{ result: { accountDeleted: boolean | null } }>(personWait(auth.device.id, memberId), [
+        const wait = memberId === auth.device.member_id ? ownAccountWait(auth.device.id) : personWait(auth.device.id, memberId)
+        const [{ result }] = await unlessWaiting<{ result: { accountDeleted: boolean | null } }>(wait, [
           `${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2) as result`, [auth.device.id, memberId]])
         return json({ done: true, ...result })
       }

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { ConnectionChange, DeviceCredential, LetIn, LetInNursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
-import { confirmConnection, undoConnection } from '../../utils/monitorApi'
+import { confirmConnection, MonitorApiError, undoConnection } from '../../utils/monitorApi'
 import { nextConnection, noteSeen } from '../../utils/newConnections'
 import { PROVIDER_LABEL } from '../../utils/signIn'
 
@@ -108,7 +108,11 @@ const undo = async (): Promise<void> => {
       open.value = false
     }
     await look()
-  } catch {
+  } catch (cause) {
+    if (cause instanceof MonitorApiError && cause.reason === 'too_new') {
+      error.value = cause.message
+      return
+    }
     // Whatever went wrong, only the list knows who still has access.
     error.value = await look()
       ? 'That didn’t work. This is who still has access. Try again.'

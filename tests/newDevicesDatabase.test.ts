@@ -207,6 +207,42 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       expect((await approve(ipad, next)).body).toMatchObject({ status: 'approved', role: 'owner' })
     })
 
+    it('before a phone may take the phone of an admin who is newer still', async () => {
+      const { home, owner } = await oldFamily()
+      const phone = await addDevice(home, owner.memberId, 2)
+      const boss = await addPerson(home, 'admin', 1, 'Boss')
+      expect(await revoke(phone, boss)).toEqual(waits(phone))
+      expect(await watches(boss)).toBe(true)
+    })
+
+    it('also while the only one there before it waits too', async () => {
+      const { home, owner, ipad, admin } = await oldFamily()
+      for (const { deviceId } of [owner, ipad, admin]) await sql('update devices set revoked_at = now() where id = $1', [deviceId])
+      const first = await addDevice(home, owner.memberId, 3)
+      const boss = await addPerson(home, 'admin', 2, 'Boss')
+      const phone = await addDevice(home, owner.memberId, 1)
+      expect(await removePerson(phone, boss.memberId)).toEqual(waits(phone))
+      expect((await removePerson(first, boss.memberId)).status).toBe(200)
+    })
+
+    it('by how things are once it is its turn', async () => {
+      const { home, owner, ipad, admin } = await oldFamily()
+      for (const { deviceId } of [owner, ipad]) await sql('update devices set revoked_at = now() where id = $1', [deviceId])
+      const phone = await addDevice(home, owner.memberId, 1)
+      const other = await pool.connect()
+      try {
+        await other.query('begin')
+        await other.query('select lock_family_actor($1)', [admin.deviceId])
+        const removal = removePerson(phone, admin.memberId)
+        await vi.waitFor(async () => expect(await sql("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%lock_family_actor%' or wait_event_type = 'Lock' and query like '%remove_member%'")).toHaveLength(1), 5000)
+        await other.query('update devices set revoked_at = null where id = $1', [ipad.deviceId])
+        await other.query('commit')
+        expect(await removal).toEqual(waits(phone))
+      } finally {
+        other.release()
+      }
+    })
+
     it('and says when in every list, without hiding what it will be able to do', async () => {
       const { home, owner, admin } = await oldFamily()
       await addIpad(await addRoom(home.householdId, 'Attic'), owner, 30)
@@ -247,7 +283,7 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
     })
   })
 
-  describe('locks nobody out', () => {
+  describe('doesn’t wait', () => {
     it('a family that is being set up: its first phone and first iPad wait for nothing', async () => {
       const home = await newHome()
       const ipad = await addDevice(home, null, 0.02)
@@ -262,26 +298,35 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       expect((await removePerson(owner, admin.memberId)).status).toBe(200)
     })
 
-    it('a family whose devices are all new: whoever may, can', async () => {
+    it('the oldest, in a family whose devices are all new', async () => {
       const home = await newHome()
       await sql('update devices set revoked_at = now() where id = $1', [(await addDevice(home, null, 6)).deviceId])
       const first = await addPerson(home, 'owner', 6)
       await sql('update devices set revoked_at = now() where id = $1', [first.deviceId])
       const ipad = await addIpad(home, first, 3, 'nursery_replaced')
       const phone = await addDevice(home, first.memberId, 2)
-      const admin = await addPerson(home, 'admin', 4)
-      expect((await call(familyDevices, '/family-devices', phone)).body.devices.some((item: any) => item.removableFrom ?? item.memberRemovableFrom)).toBe(false)
-      expect((await removePerson(phone, admin.memberId)).status).toBe(200)
+      const admin = await addPerson(home, 'admin', 1)
+      expect(await removePerson(phone, admin.memberId)).toEqual(waits(phone))
+      expect((await call(familyDevices, '/family-devices', ipad)).body.devices.some((item: any) => item.removableFrom ?? item.memberRemovableFrom)).toBe(false)
+      expect((await revoke(ipad, admin)).status).toBe(200)
       expect((await revoke(ipad, phone)).status).toBe(200)
     })
 
-    it('when the only device that doesn’t wait is the one that got lost', async () => {
+    it('when the only older device is the one that got lost', async () => {
       const { home, ipad, owner, admin, caregiver } = await oldFamily()
       for (const { deviceId } of [ipad, admin, caregiver]) await sql('update devices set revoked_at = now() where id = $1', [deviceId])
-      await addIpad(home, owner, 1, 'nursery_replaced')
       const phone = await addDevice(home, owner.memberId, 0)
       expect((await revoke(phone, owner)).status).toBe(200)
       expect(await watches(owner)).toBe(false)
+    })
+
+    it('when the only older phone is that of the person to remove, or an iPad whose room is gone', async () => {
+      const { home, ipad, owner, admin, caregiver } = await oldFamily()
+      for (const { deviceId } of [owner, caregiver]) await sql('update devices set revoked_at = now() where id = $1', [deviceId])
+      const phone = await addDevice(home, owner.memberId, 0)
+      expect(await removePerson(phone, admin.memberId)).toEqual(waits(phone))
+      await sql('update monitors set removed_at = now() where id = (select monitor_id from devices where id = $1)', [ipad.deviceId])
+      expect((await removePerson(phone, admin.memberId)).status).toBe(200)
     })
 
     it('when no older phone is left to replace a broken iPad', async () => {
@@ -406,8 +451,20 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       const fresh = await addDevice(home, owner.memberId, 1)
       expect((await call(account, '/account', fresh, { action: 'undo', connectionId: Number(id) })).status).toBe(200)
       expect(await watches(phone)).toBe(false)
-      expect(await told(second)).toEqual([])
+      // It still waits itself, so this is not an answer for that person's other phones.
+      expect(await told(second)).toMatchObject([{ kind: 'device_signed_in', gone: true }])
       expect(await told(admin)).toMatchObject([{ kind: 'device_signed_in', gone: true }])
+    })
+
+    it('and an answer on a phone that still waits is for that phone', async () => {
+      const { home, owner, admin } = await oldFamily()
+      const phone = await addDevice(home, owner.memberId, 1)
+      const uncle = await join(home, admin, 'Uncle')
+      await note(phone, uncle.eventId)
+      expect(await told(owner)).toHaveLength(1)
+      await sql("update devices set created_at = now() - interval '8 days' where id = $1", [phone.deviceId])
+      await note(phone, uncle.eventId)
+      expect(await told(owner)).toEqual([])
     })
   })
 })

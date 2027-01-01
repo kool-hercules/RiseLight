@@ -93,6 +93,13 @@ describe('the notice of a new phone or nursery device', () => {
     expect(wrapper.text()).not.toMatch(/Remove (it|this room)/)
   })
 
+  it('says that removing a phone also disconnects its person’s account', async () => {
+    tell({ ...phone, remove: { phone: 'nana', disconnects: 'google' } })
+    const { wrapper, tap } = await show()
+    await tap('“Nana’s')
+    expect(wrapper.text()).toContain('“Remove it” also disconnects Nana’s Google account.')
+  })
+
   it('waits behind the notice of an account', async () => {
     list.value = { newAdditions: [phone], newConnections: [{ id: 1, here: false }] }
     expect((await show()).wrapper.text()).toBe('')
