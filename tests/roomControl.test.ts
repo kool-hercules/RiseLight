@@ -160,6 +160,20 @@ describe('a phone and an iPad', () => {
     expect(remote.state.value).toBe('waiting')
   })
 
+  it.each([['at once', true], ['soon, if the new way isn’t open yet', false]])('agree again after the phone moved to another way: %s', async (_, open) => {
+    const room = iPad()
+    const { remote, wire } = await watching(room, 'dad')
+    wire.up = false
+    room.light.level = 45
+    room.control.changed()
+    wire.up = open
+    remote.moved()
+    wire.up = true
+    for (let second = 0; second < (open ? 0 : 3); second++) { clock += 1_000; remote.look() }
+    await settled()
+    expect(remote.room.value?.light.level).toBe(45)
+  })
+
   it('take an iPad whose page was loaded again as new', async () => {
     const room = iPad()
     const { remote } = await watching(room, 'mom')
