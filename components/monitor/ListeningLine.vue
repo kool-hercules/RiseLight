@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
 import { LEVEL_MISSES, levelOf } from '../../utils/soundLevel'
+import { isPageSeen, onPageSeen } from '../../utils/pictureWindow'
 
 // What the Start listening button becomes: one quiet line that says sound is
 // heard here, with a level that only what really arrives can move.
@@ -22,9 +23,9 @@ const heightOf = (peak: number | null): string => (.15 + .85 * (peak === null ? 
 const flat = (): string[] => Array<string>(BARS).fill(heightOf(null))
 const { dimmed } = useWatchPlaces()
 // Behind another tab or on a locked phone nobody sees it.
-const seen = ref(document.visibilityState !== 'hidden')
-const noteSeen = (): void => { seen.value = document.visibilityState !== 'hidden' }
-document.addEventListener('visibilitychange', noteSeen)
+const seen = ref(isPageSeen())
+const noteSeen = (): void => { seen.value = isPageSeen() }
+const stopSeen = onPageSeen(noteSeen)
 const bars = ref(flat())
 const measured = ref(false)
 const shown = computed(() => props.words !== null && (!props.needsLevel || measured.value))
@@ -58,7 +59,7 @@ watch([() => props.words !== null && !dimmed.value, seen], ([wanted, isSeen]) =>
 }, { immediate: true })
 onBeforeUnmount(() => {
   stop()
-  document.removeEventListener('visibilitychange', noteSeen)
+  stopSeen()
 })
 </script>
 

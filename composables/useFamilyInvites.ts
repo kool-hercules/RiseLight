@@ -5,6 +5,7 @@ import { createCallGate } from '../utils/callGate'
 import { pollDelay } from '../utils/pollPace'
 import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
+import { isPageSeen, onPageSeen } from '../utils/pictureWindow'
 
 // Invites and waiting requests as a parent's phone sees them. Shared by the
 // monitor page (the badge), its family sheet and settings.
@@ -139,6 +140,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
   let timer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
   let quickSince = Date.now()
+  let stopSeen: (() => void) | null = null
 
   const stop = (): void => {
     if (timer) clearTimeout(timer)
@@ -146,7 +148,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
   }
   const next = (): void => {
     stop()
-    if (disposed || document.visibilityState !== 'visible') return
+    if (disposed || !isPageSeen()) return
     timer = setTimeout(() => {
       if (options.open || invites.hasOpenInvite.value) void look(false)
       else next()
@@ -158,7 +160,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
     const wait = gate.wait(now ? 'event' : 'timer')
     if (!wait) await gate.run(invites.refresh).catch(() => undefined)
     // One that has just started, for another component, answers this too.
-    else if (now && !gate.isBusy() && !disposed && document.visibilityState === 'visible') {
+    else if (now && !gate.isBusy() && !disposed && isPageSeen()) {
       timer = setTimeout(() => { void look() }, wait)
       return
     }
@@ -166,7 +168,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
   }
   const onVisibility = (): void => {
     quickSince = Date.now()
-    if (document.visibilityState === 'visible') {
+    if (isPageSeen()) {
       gate.show()
       void look()
     } else {
@@ -183,12 +185,12 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
   // The credential loads after mount, and changes when this phone joins or leaves.
   watch(useMonitorCredential().credential, credential => { if (credential && !disposed) void look() })
   onMounted(() => {
-    document.addEventListener('visibilitychange', onVisibility)
+    stopSeen = onPageSeen(onVisibility)
     void look()
   })
   onBeforeUnmount(() => {
     disposed = true
     stop()
-    document.removeEventListener('visibilitychange', onVisibility)
+    stopSeen?.()
   })
 }

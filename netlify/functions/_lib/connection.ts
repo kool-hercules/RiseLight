@@ -240,9 +240,10 @@ export const accessChanged = async (change: Change | (() => Promise<Change>), la
  * Tells the service who may use each nursery of every family it is on for, so
  * that a change it was never told of doesn't last. A nursery that was removed,
  * or whose family was, is for nobody; after a day nothing from before is valid.
+ * With a family, only that one: it ends one device's connection and no other.
  */
-export const sendAccess = async (): Promise<void> => {
-  const households = listed(process.env.CONNECTION_HOUSEHOLDS).filter(isUuid)
+export const sendAccess = async (householdId?: string): Promise<void> => {
+  const households = listed(process.env.CONNECTION_HOUSEHOLDS).filter(id => isUuid(id) && (!householdId || id.toLowerCase() === householdId))
   if (!households.length) return
   // Before asking: whoever is let in meanwhile has something newer.
   const at = Date.now()

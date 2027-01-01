@@ -1,6 +1,6 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
-import { authenticate, credentialHash, enforceRateLimit, isUuid, opaqueSecret, type AuthContext, type MemberRecord } from './_lib/server'
+import { authenticate, credentialHash, databaseRule, enforceRateLimit, isUuid, opaqueSecret, type AuthContext, type MemberRecord } from './_lib/server'
 import { can, canGrant, type MemberRole } from './_lib/permissions'
 import {
   DEFAULT_MEMBER_INVITE_SECONDS,
@@ -174,13 +174,14 @@ const create = async (request: Request, auth: AuthContext): Promise<CreatedFamil
   const code = newInviteCode()
   // One statement: the creator's right to grant this is checked again against
   // the current row, a sitter's invite can't outlive their access, and every
-  // chosen nursery must be a live one in this family.
+  // chosen nursery must be a live one in this family. lock_family_actor looks
+  // under the family's lock, so a device that is being removed at this very
+  // moment either makes it before, and it is cancelled with it, or not at all.
   const [created] = await query<{ id: string; expires_at: string }>(
     `with inviter as (
-       select m.id from members m
-        where m.id = $3 and m.household_id = $1 and m.removed_at is null
-          and (m.access_expires_at is null or m.access_expires_at > now())
-          and case when $6 = 'member' then family_can_grant(m.access_role, $7::member_role) else m.access_role <> 'sitter' end
+       select a.member_id as id from lock_family_actor($2) a
+        where a.member_id = $3 and a.household_id = $1
+          and case when $6 = 'member' then family_can_grant(a.access_role, $7::member_role) else a.access_role <> 'sitter' end
           and (select count(*) from monitors n where n.id = any($9::uuid[]) and n.household_id = $1 and n.removed_at is null)
               = coalesce(cardinality($9::uuid[]), 0)
      ), created as (
@@ -201,7 +202,7 @@ const create = async (request: Request, auth: AuthContext): Promise<CreatedFamil
      select id, expires_at from created`,
     [device.household_id, device.id, member.id, credentialHash(token), inviteCodeHash(code), grant.kind,
       grant.role, grant.label, grant.nurseryIds, grant.accessExpiresAt, grant.expiresInSeconds]
-  )
+  ).catch(error => databaseRule(error, { 'not authorized': new HttpError(403, 'You can’t send that invitation') }))
   if (!created) {
     if (grant.nurseryIds) throw new HttpError(400, 'Unknown nursery')
     throw new HttpError(403, 'You can’t send that invitation')
