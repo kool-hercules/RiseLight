@@ -168,6 +168,7 @@ export const createTalkSpeaker = (options: {
     if (at - unheardFrom > TALK_LIMIT_MS) {
       // Counts from when the microphone is back.
       pauseUntil = Infinity
+      looked.turn.say({ type: 'talk-refused', id: looked.turn.id, why: 'pause' })
       return finish()
     }
     const heard = looked.packets > 0 && at - looked.lastArrival < STALE_MS

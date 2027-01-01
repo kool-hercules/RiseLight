@@ -161,8 +161,9 @@ describe('a parent’s voice on the iPad', () => {
   })
 
   it('lets the room be heard for a while after somebody talked for as long as one may', async () => {
-    await speaking()
+    const first = await speaking()
     await pass(TALK_LIMIT_MS + 1_000)
+    expect(first.said).toContainEqual({ type: 'talk-refused', id: 'a', why: 'pause' })
     expect(changed.mock.calls.map(([state]) => state)).toEqual(['busy', 'pause'])
     expect(sent.at(-1)).toBe('microphone')
     const early = turn('b')
