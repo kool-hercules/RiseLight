@@ -35,6 +35,8 @@ import requests from '../netlify/functions/pairing-requests'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { LAST_NURSERY, NURSERY_NOT_FOUND, NURSERY_REMOVED, type DeviceCredential, type MemberRole } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
+import { useStartForTests } from '../netlify/functions/_lib/newDevices'
+import { transactionsOn } from './helpers/transactionsOn'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `several_nurseries_${randomUUID().replace(/-/g, '')}`
@@ -144,7 +146,9 @@ describe.skipIf(!url)('several nurseries on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 12 })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
+    // Nobody waits here: that is for newDevicesDatabase.test.ts.
+    useStartForTests('infinity')
   })
   afterAll(async () => {
     useQueryForTests(null)
@@ -714,7 +718,7 @@ describe.skipIf(!url)('several nurseries on Postgres', () => {
       const plain = async (text: string, params?: unknown[]) => (await pool.query(text, params)).rows
       useQueryForTests(async (text, params) => {
         if (text.includes('decide_join_request')) {
-          useQueryForTests(plain as never)
+          useQueryForTests(plain as never, transactionsOn(pool))
           await sql("select decide_join_request($1, $2, 'approve')", [id, maya.deviceId])
         }
         return await plain(text, params) as never
@@ -722,7 +726,7 @@ describe.skipIf(!url)('several nurseries on Postgres', () => {
       try {
         expect(await approve(owner, id, wrong)).toEqual({ status: 409, body: { error: 'Someone else has just approved this request.' } })
       } finally {
-        useQueryForTests(plain as never)
+        useQueryForTests(plain as never, transactionsOn(pool))
       }
       expect(code).toBeTruthy()
     })

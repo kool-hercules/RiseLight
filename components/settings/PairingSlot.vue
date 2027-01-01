@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import type { PairingRequest } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
+import { waitText } from '../../utils/newDevice'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { DECISION_CONFIRMATION_MS, isInPersonRequest, pairingSlotView } from '../../utils/pairingSlot'
 
@@ -129,9 +130,9 @@ onBeforeUnmount(() => {
         </p>
         <p class="pairing-slot__title pairing-slot__name">{{ request.displayName }} wants to watch {{ nursery }}</p>
         <p class="pairing-slot__fingerprint">{{ request.fingerprint }}</p>
-        <p class="pairing-slot__hint">Approve only if this code matches the one on their screen.</p>
+        <p class="pairing-slot__hint" :data-testid="request.approvableFrom && 'device-waits'">{{ request.approvableFrom ? waitText(request.approvableFrom) : 'Approve only if this code matches the one on their screen.' }}</p>
         <div class="pairing-slot__actions">
-          <button class="control-button pairing-slot__approve" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'approve')">Approve</button>
+          <button v-if="!request.approvableFrom" class="control-button pairing-slot__approve" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'approve')">Approve</button>
           <button class="control-button pairing-slot__reject" :disabled="deciding !== null || family.isDeciding(request.id)" @click="decide(request, 'reject')">Reject</button>
         </div>
       </div>

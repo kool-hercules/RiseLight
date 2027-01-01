@@ -24,6 +24,7 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { GRANT_LIFETIME_MS } from '../utils/connectionProtocol'
 import { checkGrant } from '../utils/direct/grant'
 import { randomSecret } from '../utils/monitorSecurity'
+import { transactionsOn } from './helpers/transactionsOn'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `direct_${randomUUID().replace(/-/g, '')}`
@@ -69,7 +70,7 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
   })
   afterAll(async () => {
     useQueryForTests(null)

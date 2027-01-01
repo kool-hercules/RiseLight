@@ -1,8 +1,9 @@
 import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson, routeId, clientIp } from './_lib/http'
-import { query } from './_lib/db'
+import { query, type Statement } from './_lib/db'
 import { accessChanged } from './_lib/connection'
 import { closeRooms } from './_lib/rooms'
+import { checkWait, claimWait, nurseryWait, unlessWaiting } from './_lib/newDevices'
 import {
   authenticate, credentialHash, databaseRule, enforceRateLimit, fingerprint, isSecret, isUuid,
   opaqueSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName, type AuthContext
@@ -157,6 +158,8 @@ const redeem = async (request: Request, ip: string): Promise<Response> => {
       'select display_name from monitors where id = $1 and household_id = $2 and removed_at is null', [replaces, device.household_id])
     if (!old) throw new HttpError(404, NURSERY_NOT_FOUND)
     displayName = old.display_name
+    // Before anybody walks to the iPad. Checked again when it is confirmed.
+    await checkWait(nurseryWait(device.id, replaces))
   } else {
     displayName = validName(body.displayName)
     const [taken] = await query<{ id: string }>(
@@ -246,9 +249,11 @@ const decide = async (request: Request, requestId: string, context: Context): Pr
   const { action } = await readJson<{ action?: string }>(request)
   if (action !== 'approve' && action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
   let result: { status: 'confirm' | 'approved' | 'rejected'; householdId?: string; monitorId?: string; nurseryName?: string; previousRooms?: string[] }
+  const claim: Statement = ['select claim_nursery($1, $2, $3) as result', [requestId, auth.device.id, action]]
   try {
-    [{ result }] = await query<{ result: typeof result }>(
-      'select claim_nursery($1, $2, $3) as result', [requestId, auth.device.id, action])
+    [{ result }] = action === 'approve'
+      ? await unlessWaiting<{ result: typeof result }>(claimWait(auth.device.id, requestId), claim, { lock: false })
+      : await query<{ result: typeof result }>(...claim)
   } catch (error) {
     return databaseRule(error, {
       'not pending': new HttpError(404, 'That request is no longer waiting. Make a new code.'),

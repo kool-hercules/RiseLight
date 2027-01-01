@@ -8,6 +8,8 @@ import { can } from './_lib/permissions'
 import { nurseryPresence } from './_lib/presence'
 import { accountOf, newConnections } from './_lib/accountNotices'
 import { providersFor } from './_lib/signIn'
+import { newAdditions } from './_lib/additions'
+import { ME, nurseryFrom, nurseryWait, unlessWaiting } from './_lib/newDevices'
 import { DEFAULT_NURSERY_NAME } from '../../utils/nurseryNames'
 import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type RemovedNursery } from '../../types/monitor'
 
@@ -83,6 +85,21 @@ const identify = async (auth: AuthContext, nurseryId: string): Promise<Identifie
     : { shown: false, reason: 'unknown' }
 }
 
+/** The nurseries a new phone has to wait for before it may remove them, and until when. The list must never fail for it: removing checks again. */
+const removableFrom = async ({ device, actor }: AuthContext): Promise<Map<string, string>> => {
+  if (!can(actor, 'nursery.manage')) return new Map()
+  try {
+    const rows = await query<{ id: string; removable_from: string }>(
+      `with ${ME()} select * from (select n.id, ${nurseryFrom('n')} as removable_from
+         from me join monitors n on n.household_id = me.household_id and n.removed_at is null where me.until is not null) w
+        where removable_from is not null`, [device.id])
+    return new Map(rows.map(row => [row.id, row.removable_from]))
+  } catch (error) {
+    console.error('Reading what a new phone waits for failed', error instanceof Error ? error.message : 'Unknown error')
+    return new Map()
+  }
+}
+
 // GET    /nurseries      the rooms this device may watch (a nursery device: its own)
 // POST   /nurseries/:id  { displayName } renames one (owner or admin; a nursery device: its own)
 //                        { displayName, ifUnnamed: true } from a nursery device naming itself
@@ -131,7 +148,7 @@ export default endpoint(async (request, context) => {
     await enforceRateLimit(`nursery-remove:${device.id}`, 30, 3600)
     let result: { nurseryName: string; previousRooms: string[] }
     try {
-      [{ result }] = await query<{ result: typeof result }>('select remove_nursery($1, $2) as result', [device.id, nurseryId])
+      [{ result }] = await unlessWaiting<{ result: typeof result }>(nurseryWait(device.id, nurseryId), ['select remove_nursery($1, $2) as result', [device.id, nurseryId]])
     } catch (error) {
       return databaseRule(error, {
         'nursery not found': new HttpError(404, NURSERY_NOT_FOUND),
@@ -153,7 +170,12 @@ export default endpoint(async (request, context) => {
 
   const auth = await authenticate(request)
   const nurseries = await accessibleNurseries(auth)
-  const [presence, connections, account] = await Promise.all([nurseryPresence(auth.device.household_id, nurseries), newConnections(auth), accountOf(auth, providersFor(request))])
+  const [presence, [connections, additions], account, waits] = await Promise.all([
+    nurseryPresence(auth.device.household_id, nurseries),
+    newConnections(auth).then(async connections => [connections, await newAdditions(auth, connections.map(({ id }) => id))] as const),
+    accountOf(auth, providersFor(request)),
+    removableFrom(auth)
+  ])
 
   return json({
     familyName: auth.household.display_name,
@@ -162,6 +184,7 @@ export default endpoint(async (request, context) => {
     canManage: can(auth.actor, 'nursery.manage'),
     ...account,
     ...(connections.length && { newConnections: connections }),
+    ...(additions.length && { newAdditions: additions }),
     // A duration, because the phone's clock may be wrong. Never 0: it would ask again at once.
     accessEndsInSeconds: auth.member?.access_expires_at
       ? Math.max(1, Math.ceil((Date.parse(auth.member.access_expires_at) - Date.now()) / 1000))
@@ -169,6 +192,7 @@ export default endpoint(async (request, context) => {
     nurseries: nurseries.map(nursery => ({
       id: nursery.id,
       displayName: nursery.display_name,
+      ...(waits.has(nursery.id) && { removableFrom: waits.get(nursery.id) }),
       ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null, capture: null })
     }))
   })

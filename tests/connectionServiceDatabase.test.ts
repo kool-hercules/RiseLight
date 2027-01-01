@@ -40,6 +40,7 @@ import { credentialHash } from '../netlify/functions/_lib/server'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { GRANT_LIFETIME_MS, importPublicKey, readStatement } from '../utils/connectionProtocol'
 import { randomSecret } from '../utils/monitorSecurity'
+import { transactionsOn } from './helpers/transactionsOn'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `connection_test_${randomUUID().replace(/-/g, '')}`
@@ -125,7 +126,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     useQueryForTests((async (text: string, params?: unknown[]) => {
       queries(text)
       return (await pool.query(text, params)).rows
-    }) as Query)
+    }) as Query, transactionsOn(pool, queries))
   })
 
   afterAll(async () => {
@@ -731,10 +732,10 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
         expect((await remove(`/family-devices/${phone.id}`, owner)).body).toEqual({ revoked: true, disconnected: true })
         return queries.mock.calls.length
       }
-      // Signed in, removed.
-      expect(await removing()).toBe(2)
+      // Signed in; locked, checked and removed in one go.
+      expect(await removing()).toBe(4)
       switchOn((await newNursery()).household)
-      expect(await removing()).toBe(2)
+      expect(await removing()).toBe(4)
       expect(service).not.toHaveBeenCalled()
       expect(afterwards).toEqual([])
     })

@@ -38,7 +38,7 @@ export const accountOf = async ({ actor, member }: AuthContext, offered: readonl
  *   raised         people of the family whose role was last changed that way, and
  *                  isn't what it was before
  */
-const CAME_IN = (roots: string): string => `with recursive me as materialized (
+export const CAME_IN = (roots: string): string => `with recursive me as materialized (
   select d.id, d.household_id, d.member_id, m.access_role
     from devices d join members m on m.id = d.member_id where d.id = $1::uuid
 ), came_in as (
@@ -264,6 +264,10 @@ export const undoConnection = async ({ device, member }: AuthContext, eventId: n
   const leavingNurseries = `${cameIn} select device_id, monitor_id, added from let_in_nursery where allowed and device_id = any($3::uuid[])`
   const steps = await transaction([
     ['select lock_family_actor($1)', [device.id]],
+    // Whoever undoes it has seen who came in that way, so additions.ts doesn't tell them of each.
+    [`${cameIn} insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
+      select me.household_id, me.member_id, me.id, 'addition_confirmed', me.member_id, jsonb_build_object('additionId', s.event_id)
+        from me join came_in s on not s.is_account`, given],
     [`with gone as materialized (${cameIn} select device_id from came_in where not is_account), rejected as (
         update pairing_requests r set status = 'rejected', decided_by_device_id = $1::uuid, decided_at = now()
           from pairing_invites i
@@ -295,10 +299,10 @@ export const undoConnection = async ({ device, member }: AuthContext, eventId: n
              not exists (select 1 from members o where o.household_id = me.household_id and o.access_role = 'owner' and o.removed_at is null) as no_owner
         from me`, given]
   ]) as { result: { previousRooms: string[] }; monitor_id: string; still_linked: LetIn[]; nurseries: LetInNursery[]; roles: RaisedRole[]; no_owner: boolean }[][]
-  const [left] = steps[7]
+  const [left] = steps[8]
   return {
-    previousRooms: [steps[2], steps[3], steps[5], steps[6]].flat().flatMap(({ result }) => result.previousRooms),
-    removedNurseryIds: steps[5].map(row => row.monitor_id),
+    previousRooms: [steps[3], steps[4], steps[6], steps[7]].flat().flatMap(({ result }) => result.previousRooms),
+    removedNurseryIds: steps[6].map(row => row.monitor_id),
     stillLinked: left.still_linked, nurseries: left.nurseries, roles: left.roles, noOwner: left.no_owner
   }
 }

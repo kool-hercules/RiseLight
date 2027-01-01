@@ -91,7 +91,7 @@ const list = async (auth: AuthContext): Promise<FamilyInvitesResponse> => {
 
   // Owners and admins see everyone waiting, including someone only the owner
   // can approve; anyone else sees only their own new phone.
-  const pending = (await waitingRequests(device.household_id, actor)).filter(item => managesInvites || item.canDecide)
+  const pending = (await waitingRequests(device, actor)).filter(item => managesInvites || item.canDecide)
 
   return {
     role: member.access_role,

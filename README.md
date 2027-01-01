@@ -436,12 +436,27 @@ the room is different: there you compare the code on both screens.
 
 The nursery device can approve any request, admins included, because being in
 the room is the original proof of trust. It can revoke any phone, but only a
-phone can remove a person. Older nursery builds don't show remote requests;
+phone can remove a person. A device that has just joined waits before some of
+this, see below. Older nursery builds don't show remote requests;
 approve those on a phone. Older phone builds show them but can't send a code, so
 the server refuses and says to update.
 
 **Who has access** lists people, with their phones under them. Revoke ends one
 phone and leaves the person's others; **Remove person** ends all of them.
+
+For its first 7 days in a family, a phone or nursery device can't remove the
+owner, an admin, or any device that was linked before it, can't put another
+device in such a nursery's room, and a nursery device can't let in an owner or
+an admin. Everything else works at once, and the app says from when the rest does
+(`_lib/newDevices.ts`). It only waits while another device, past its own 7 days,
+could do it instead, so nobody is locked out. A family's first phone and first
+nursery device never wait, nor does a device linked before this rule.
+
+The owner and every admin are told of each phone and nursery device that joins,
+on the watching page, until they answer. An answer on the phone that let it in,
+or on one that joined later, counts for that phone only. Admins are also told
+when the owner connects an account (`_lib/additions.ts`). It comes with the list
+of nurseries, so nothing more is asked of the server.
 
 An invitation works once and gives nothing until someone approves it. The
 server stores only hashes of the link's token and the code, so they can't be

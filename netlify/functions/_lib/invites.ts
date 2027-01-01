@@ -3,6 +3,7 @@ import { INVITE_CODE_ALPHABET, INVITE_CODE_LENGTH } from '../../../utils/inviteC
 import type { InvitePurpose, PairingRequest } from '../../../types/monitor'
 import { query } from './db'
 import { can, type Actor, type MemberRole } from './permissions'
+import { ME, letInFrom } from './newDevices'
 import { consumeRateLimit, credentialHash } from './server'
 
 /** How long a member invite may live, and what the app offers. */
@@ -73,6 +74,7 @@ interface PendingRow {
   target_name: string | null
   invited_by: string | null
   nursery_names: string[] | null
+  let_in_from: string | null
 }
 
 const mayDecide = (actor: Actor, row: PendingRow): boolean => {
@@ -93,28 +95,29 @@ const mayDecide = (actor: Actor, row: PendingRow): boolean => {
 }
 
 // Everything waiting except a nursery asking to be claimed, which has a flow of its own.
-const waitingRows = (householdId: string, requestId: string | null): Promise<PendingRow[]> => query<PendingRow>(
-  `select r.id, r.display_name, r.fingerprint, r.status::text as status, r.created_at,
+const waitingRows = (deviceId: string, requestId: string | null): Promise<PendingRow[]> => query<PendingRow>(
+  `with ${ME()} select r.id, r.display_name, r.fingerprint, r.status::text as status, r.created_at,
           r.purpose::text as purpose, i.label, i.grant_role::text as grant_role, i.grant_access_expires_at,
           i.target_member_id, t.access_role::text as target_role, t.display_name as target_name, c.display_name as invited_by,
           case when cardinality(i.grant_nursery_ids) > 0 then array(
             select n.display_name from monitors n
              where n.id = any(i.grant_nursery_ids) and n.household_id = r.household_id and n.removed_at is null
              order by n.sort_order, n.created_at
-          ) end as nursery_names
-     from pairing_requests r
+          ) end as nursery_names, ${letInFrom('r', 'i')} as let_in_from
+     from me
+     join pairing_requests r on r.household_id = me.household_id
      join pairing_invites i on i.id = r.invite_id
      left join members c on c.id = i.created_by_member_id
      left join members t on t.id = i.target_member_id and t.removed_at is null
-    where r.household_id = $1 and ($2::uuid is null or r.id = $2)
+    where ($2::uuid is null or r.id = $2)
       and r.status = 'pending' and r.expires_at > now() and r.purpose <> 'nursery_claim'
     order by r.created_at`,
-  [householdId, requestId]
+  [deviceId, requestId]
 )
 
 /** For a remote request, the code its approver must type. Null for the in-person kind, and for anything not waiting. */
-export const requiredCode = async (householdId: string, actor: Actor, requestId: string): Promise<{ code: string; canDecide: boolean } | null> => {
-  const [row] = await waitingRows(householdId, requestId)
+export const requiredCode = async (deviceId: string, actor: Actor, requestId: string): Promise<{ code: string; canDecide: boolean } | null> => {
+  const [row] = await waitingRows(deviceId, requestId)
   return row && row.purpose !== 'nursery_pairing' ? { code: row.fingerprint, canDecide: mayDecide(actor, row) } : null
 }
 
@@ -124,8 +127,8 @@ export const requiredCode = async (householdId: string, actor: Actor, requestId:
  * rest. Mirrors who decide_join_request lets decide; that function is the
  * authority.
  */
-export const waitingRequests = async (householdId: string, actor: Actor): Promise<PairingRequest[]> => {
-  const rows = await waitingRows(householdId, null)
+export const waitingRequests = async ({ id }: { id: string }, actor: Actor): Promise<PairingRequest[]> => {
+  const rows = await waitingRows(id, null)
   return rows.map(row => ({
     id: row.id,
     displayName: row.display_name,
@@ -142,6 +145,7 @@ export const waitingRequests = async (householdId: string, actor: Actor): Promis
     invitedBy: row.purpose === 'nursery_pairing' ? null : row.invited_by,
     accessExpiresAt: row.grant_access_expires_at,
     nurseryNames: row.nursery_names,
+    ...(row.let_in_from && { approvableFrom: row.let_in_from }),
     canDecide: mayDecide(actor, row)
   }))
 }

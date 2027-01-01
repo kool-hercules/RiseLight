@@ -27,6 +27,7 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { runChecks } from '../scripts/lib/family-access-checks.mjs'
 import { CLAIM_HAS_NURSERIES, CLAIM_HAS_PHONES, CLAIM_HAS_PHONES_THERE, type DeviceCredential, type NurseryClaimState, type NurseryList } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
+import { transactionsOn } from './helpers/transactionsOn'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `claims_test_${randomUUID().replace(/-/g, '')}`
@@ -99,7 +100,7 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
   })
   afterAll(async () => {
     const { failures } = await runChecks(pool)
