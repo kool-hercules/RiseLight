@@ -246,6 +246,19 @@ describe('sound straight from the iPad over the home Wi-Fi', () => {
   })
 })
 
+// Only the real app against a LiveKit server shows that it works (ios/alarm-check
+// quick-reconnect), which CI doesn't run.
+describe('the app\'s sound connection to LiveKit', () => {
+  const source = read('ios/App/App/RoomSoundSource.swift').replace(/^\s*\/\/.*$/gm, '')
+  const body = (name: string): string => source.match(new RegExp(`\\n    (?:private )?func ${name}\\([^\\n]*\\{\\n[\\s\\S]*?\\n    \\}\\n`))?.[0] ?? ''
+
+  it('refuses the picture once it has joined, and again whenever something changes', () => {
+    expect(body('refusePictures')).toMatch(/where publication\.kind != \.audio \{\s*Task \{ try\? await publication\.set\(subscribed: false\) \}/)
+    expect(body('join')).toMatch(/await room\.connect\([\s\S]*autoSubscribe: false[\s\S]*\)\s+refusePictures\(\)\s+\}\n$/)
+    expect(body('report')).toMatch(/\n        refusePictures\(\)\s+onEvent\?\(event\)\s+\}\n$/)
+  })
+})
+
 describe('the sound of other apps on the same iPhone', () => {
   it('is not taken by opening the app, only by what plays or listens in it', () => {
     const launch = read('ios/App/App/AppDelegate.swift')
