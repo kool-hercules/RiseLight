@@ -1,3 +1,4 @@
+import { createAllowance } from './allowance'
 import type { LoudSound } from './loudRule'
 
 // When a room is worth a notification, so that they never pile up. For sound as in
@@ -18,7 +19,7 @@ const MOTION_AFTER_SOUND = 300
 interface Spell { toldAt: number | null; times: number; last: number }
 const fresh = (): Spell => ({ toldAt: null, times: 0, last: -Infinity })
 
-export const createNoticeLimits = () => {
+export const createNoticeLimits = (allowance = createAllowance()) => {
   /** Any sound, crying too. */
   let any = fresh()
   let crying = fresh()
@@ -36,6 +37,7 @@ export const createNoticeLimits = () => {
     if (spell.toldAt !== null) {
       if (spell.times === 1 ? now - spell.toldAt < REMIND_AFTER : heard !== 'crying' || now - spell.toldAt < CRYING_AGAIN_AFTER) return false
     }
+    if (!allowance.take(heard)) return false
     lastSound = now
     any = told(any, now)
     if (heard === 'crying') crying = told(crying, now)
@@ -46,7 +48,7 @@ export const createNoticeLimits = () => {
     /** Once a second, with what is there now. `now` in seconds. */
     look: (heard: LoudSound | null, moves: boolean, now: number): Notice | null => {
       if (heard && sound(heard, now)) return 'sound'
-      if (!moves || now - lastMotion < MOTION_AGAIN_AFTER || now - lastSound < MOTION_AFTER_SOUND) return null
+      if (!moves || now - lastMotion < MOTION_AGAIN_AFTER || now - lastSound < MOTION_AFTER_SOUND || !allowance.take('motion')) return null
       lastMotion = now
       return 'motion'
     },

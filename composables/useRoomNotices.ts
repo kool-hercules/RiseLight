@@ -3,7 +3,8 @@ import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { Notice } from '../utils/roomNotice/noticeLimits'
 import type { NoticeChoice, NoticesHere } from '../utils/roomNotice/noticeSign'
 import { createRoomNotice, type NoticeState, type RoomNotice } from '../utils/roomNotice/roomNotice'
-import { canRead, getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import type { NoticesReport } from '../utils/roomNotice/noticeReport'
+import { getBrowserStorage, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 /** How often it looks whether something it needs can be opened, while it needs it. */
 const LOOK_EVERY_MS = 5_000
@@ -17,11 +18,17 @@ const READ_AGAIN_MS = 1_000
 
 /** Turned off by hand on this device. Outlives a reload, and whatever phones choose. */
 export const OFF_HERE_STORAGE_KEY = 'riselight-room-notices-off-v1'
-/** Null while storage gives no answer. */
+/** Null while storage gives no answer. One look: a second could fail where the first didn't, and "no answer" would become "on". */
 const readOffHere = (): boolean | null => {
-  const storage = getBrowserStorage()
-  return canRead(storage, OFF_HERE_STORAGE_KEY) ? safeGetItem(storage, OFF_HERE_STORAGE_KEY) !== null : null
+  try {
+    const storage = getBrowserStorage()
+    return storage && storage.getItem(OFF_HERE_STORAGE_KEY) !== null
+  } catch {
+    return null
+  }
 }
+const saveOffHere = (off: boolean): boolean =>
+  off ? safeSetItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY, '1') : safeRemoveItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY)
 
 /**
  * Listens to and looks at this nursery's room for phones that want to be told, on
@@ -143,27 +150,44 @@ export const useRoomNotices = (options: {
   /** By hand, on this device, and for every phone. Needs no internet: what is on goes off at once. */
   const turnHere = (on: boolean): void => {
     offHere.value = !on
-    offForgotten.value = on ? false : !safeSetItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY, '1')
-    if (on) safeRemoveItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY)
+    save()
     apply()
     if (on) again()
   }
-  const reading = setInterval(() => {
-    offHere.value ??= readOffHere()
+  // Until storage answers: what was saved, or the last tap made meanwhile, which a reload must find.
+  let storing: ReturnType<typeof setInterval> | null = null
+  const stored = (): void => {
+    if (storing) clearInterval(storing)
+    storing = null
+  }
+  const save = (): void => {
+    const saved = saveOffHere(offHere.value === true)
+    offForgotten.value = !saved && offHere.value === true
+    if (saved) stored()
+    else storing ??= setInterval(storeAgain, READ_AGAIN_MS)
+  }
+  const storeAgain = (): void => {
+    if (offHere.value !== null) return save()
+    offHere.value = readOffHere()
     if (offHere.value === null) return
-    clearInterval(reading)
+    stored()
     apply()
-  }, READ_AGAIN_MS)
-  if (offHere.value !== null) clearInterval(reading)
+  }
+  if (offHere.value === null) storing = setInterval(storeAgain, READ_AGAIN_MS)
   // Another tab of this device: the nursery may be running in either.
   const elsewhere = ({ key }: StorageEvent): void => {
     if (key !== OFF_HERE_STORAGE_KEY) return
-    offHere.value = readOffHere() ?? offHere.value
+    const there = readOffHere()
+    if (there === null) return
+    // Newer than a tap here that couldn't be saved.
+    stored()
+    offForgotten.value = false
+    offHere.value = there
     apply()
   }
   window.addEventListener('storage', elsewhere)
   onScopeDispose(() => {
-    clearInterval(reading)
+    stored()
     window.removeEventListener('storage', elsewhere)
   }, true)
 
@@ -185,8 +209,16 @@ export const useRoomNotices = (options: {
     }
   })
 
+  /** For phones. Off here is said also while none wants anything, so that they know before they choose. */
+  const report = computed<NoticesReport>(() => {
+    if (offHere.value !== false) return 'off'
+    const { waits, hears, sees } = here.value
+    return choice.value !== 'off' && waits ? 'waits' : { hears, sees }
+  })
+
   return {
     choice,
+    report,
     /** For the button here: null while there is nothing to turn off, 'unread' while storage doesn't say whether it is. */
     switchHere: computed(() => offHere.value ? 'off' as const : wanted.value === 'off' ? null : offHere.value === null ? 'unread' as const : 'on' as const),
     offForgotten: readonly(offForgotten),

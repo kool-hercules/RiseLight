@@ -1,3 +1,5 @@
+import type { NoticesReport } from '../utils/roomNotice/noticeReport'
+
 export type MonitorDeviceRole = 'monitor' | 'owner' | 'viewer'
 /** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called.
  * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
@@ -142,6 +144,9 @@ export interface MediaTokenResponse {
   idle?: true
   /** This iPad may tell phones of sound or movement while nobody watches: what they want between them. Absent when none does. */
   notices?: 'sound' | 'sound and movement'
+  /** And how soon it must ask again (utils/roomNotice/askChoices.ts). */
+  noticesAskInMs?: number
+  noticesUnknown?: true
 }
 
 export interface Nursery {
@@ -157,6 +162,10 @@ export interface Nursery {
   asleep?: boolean
   /** It is still out of LiveKit, but on its way there. */
   returning?: boolean
+  /** It has only just connected, and may not have said yet. */
+  arriving?: boolean
+  /** What its device says of alerts there. Absent where the family has none, or the device's page is from before them. */
+  notices?: NoticesReport
 }
 
 /** POST /nurseries/:id { identify } */

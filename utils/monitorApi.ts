@@ -1,5 +1,6 @@
 import { directIsOff } from './direct/grant'
 import { createPatience, inLimit, TOKEN_LIMIT_MS } from './inLimit'
+import type { ChoicesAnswer } from './roomNotice/askChoices'
 import type { SentNotice } from './roomNotice/sendNotice'
 import type {
   CreatedFamilyInvite,
@@ -187,13 +188,17 @@ export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Pr
   credential
 )
 
-/** From a nursery: phones that chose it are told of sound or movement in its room. Only the word is sent, never what was heard or seen. */
-export const sendRoomNotice = async (credential: DeviceCredential, notice: SentNotice, signal: AbortSignal): Promise<void> => {
+/** From a nursery: phones that chose it are told of sound or movement in its room. Only the word is sent, never what was heard or seen. Answers what phones want now. */
+export const sendRoomNotice = async (credential: DeviceCredential, notice: SentNotice, signal: AbortSignal): Promise<ChoicesAnswer> => {
   const body = JSON.stringify({ nurseryId: credential.monitorId, ...notice })
-  const { taken } = await request<{ taken?: boolean }>('/room-notice', { method: 'POST', body, signal }, credential)
+  const { taken, ...answer } = await request<ChoicesAnswer & { taken?: boolean }>('/room-notice', { method: 'POST', body, signal }, credential)
   // A site without this answers every address with its page.
   if (taken !== true) throw new Error('The notice was not taken')
+  return answer
 }
+/** From a nursery: what its phones want to be told of now. */
+export const getNoticeChoice = (credential: DeviceCredential, signal: AbortSignal): Promise<ChoicesAnswer> =>
+  request('/room-notice', { signal }, credential)
 
 export const getMediaToken = (
   credential: DeviceCredential,

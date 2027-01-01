@@ -1,14 +1,16 @@
 import { computed, onBeforeUnmount, readonly, ref, shallowReactive, watch, type Ref } from 'vue'
 import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
-import type { MonitorConnectionState } from '../types/monitor'
+import type { DeviceCredential, MonitorConnectionState } from '../types/monitor'
 import { createIdleRest } from '../utils/connection/idleRest'
 import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
-import { checkConnection, getMediaToken, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
+import { checkConnection, getMediaToken, getNoticeChoice, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
+import { createChoiceAsk, hasAlerts } from '../utils/roomNotice/askChoices'
+import { encodeNotices, NOTICES_ATTRIBUTE, withNotices } from '../utils/roomNotice/noticeReport'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
@@ -116,8 +118,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // that room even after `room` has moved on.
   let publishedTo: Room | null = null
 
-  // Direct streaming on the home Wi-Fi is on for this family, or a phone wants to
-  // be told of sound here. LiveKit then sends copies of the camera and
+  // Direct streaming on the home Wi-Fi is on for this family, or alerts are, which
+  // a phone may choose at any moment. LiveKit then sends copies of the camera and
   // microphone; otherwise it opens and owns them.
   let shared = false
   // Every camera and microphone that is sent anywhere is opened by openFresh().
@@ -193,7 +195,35 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return watching.value === 0 && from?.role === 'monitor' && now?.monitorId === from.monitorId && now.householdId === from.householdId &&
         (notice === 'motion' ? notices.choice.value === 'sound and movement' : notices.choice.value !== 'off')
     },
-    send: async (from, notice, signal) => { if (from) await sendRoomNotice(from, notice, signal) }
+    send: async (from, notice, signal) => {
+      if (!from) return
+      const answered = choices.begin()
+      const answer = await sendRoomNotice(from, notice, signal)
+      if (isStill(from)) answered(answer)
+    }
+  })
+  /** This is still the same room. */
+  const isStill = (from: DeviceCredential): boolean => {
+    const now = credentials.credential.value
+    return now?.role === 'monitor' && now.deviceId === from.deviceId && now.monitorId === from.monitorId && now.householdId === from.householdId
+  }
+  /** This family has alerts at all. Only then does this iPad say anything of them. */
+  const alertsHere = ref(false)
+  const choices = createChoiceAsk({
+    ask: async signal => {
+      const from = credentials.credential.value
+      if (from?.role !== 'monitor') throw new Error('Not set up')
+      const answer = await getNoticeChoice(from, signal)
+      if (!isStill(from)) throw new Error('In another room by now')
+      return answer
+    },
+    heard: answer => {
+      const own = credentials.credential.value?.role === 'monitor'
+      alertsHere.value = own && hasAlerts(answer)
+      // What LiveKit opened for itself would be in the way: it starts over with copies.
+      if (own && answer.notices && !shared) return void connect()
+      if (!own || !answer.noticesUnknown) notices.choose(own ? answer.notices ?? 'off' : 'off')
+    }
   })
   watch(notices.choice, choice => {
     if (choice !== 'off') return
@@ -215,7 +245,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     inLiveKit: () => room?.state === 'connected',
     lineOpen: streams.lineOpen,
     say: streams.say,
-    trouble: () => reported.value === 'ready' ? null : reported.value,
+    trouble: () => alertsHere.value ? withNotices(reported.value, notices.report.value) : reported.value === 'ready' ? null : reported.value,
     check: checkConnection,
     leave: () => {
       const closing = room
@@ -631,6 +661,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => [...prompts.values()].some(kind => kind !== 'video'), asks => streams.asking(asks))
   watch(asking, asks => { if (asks && watching.value > 0) tellWatching() })
   watch([reported, state], announceCapture)
+  let announced = false
+  const announceNotices = (): void => {
+    if (room?.state !== 'connected' || (!alertsHere.value && !announced)) return
+    announced = alertsHere.value
+    // An empty one takes it away.
+    void room.localParticipant.setAttributes?.({ [NOTICES_ATTRIBUTE]: alertsHere.value ? encodeNotices(notices.report.value) : '' }).catch(() => undefined)
+  }
+  watch([() => encodeNotices(notices.report.value), alertsHere, state], announceNotices)
 
   const unpublish = async (from: Room, tracks: (Track | null)[]): Promise<void> => {
     for (const track of tracks) {
@@ -878,6 +916,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     forgetRequests()
     rest.stop()
     streams.stop()
+    choices.stop()
     notices.choose('off')
     // Whoever still has a copy, or is about to get one.
     owner.closeAll()
@@ -926,17 +965,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const { DisconnectReason, Room, RoomEvent } = await liveKit()
       if (!current()) return abandon()
       const asking = new AbortController()
+      const answered = choices.begin()
       const media = await inLimit(getMediaToken(credential, 'video', undefined, asking.signal), TOKEN_LIMIT_MS, () => asking.abort())
       if (!current()) return abandon()
       const direct = media.direct === true
-      const choice = (media.nursery && media.notices) ?? 'off'
-      shared = direct || choice !== 'off'
+      shared = direct || Boolean(media.nursery && hasAlerts(media))
       const idle = media.idle === true
       if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle })
       else streams.stop()
       // Its setup may have been cleared while our server answered. Before what
       // follows: trouble that only alerts had is over with them.
-      notices.choose(credentials.credential.value?.role === 'monitor' ? choice : 'off')
+      answered(media.nursery ? media : {})
       if (!shared || !media.nursery) {
         // Switched off for this family: LiveKit opens its own from here on, and what
         // `owner` found out is kept here.
@@ -961,7 +1000,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       }))
       opened.on(RoomEvent.RoomMetadataChanged, own((metadata: string) => {
         const news = parseNurseryNews(metadata)
-        if (news) identity.announced(news)
+        if (!news) return
+        identity.announced(news)
+        choices.news(news.notices)
       }))
       opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; rest.unseen(); streams.recheck() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
@@ -1005,6 +1046,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
+      // Something may have changed since our server answered, before this iPad was there to hear it.
+      choices.news(parseNurseryNews(opened.metadata)?.notices)
       streams.arrived()
       streams.online()
       updateViewers()
@@ -1018,6 +1061,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
         rest.stop()
         streams.stop()
+        choices.stop()
         notices.choose('off')
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'
@@ -1052,7 +1096,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     letGo?.()
     letGo = nursery ? holdNursery() : null
     // Set up no longer: nobody may be told of this room, and nothing stays on for it.
-    if (!nursery) notices.choose('off')
+    if (!nursery) {
+      choices.stop()
+      notices.choose('off')
+    }
     // The iPhone app rings by itself, and has to know at once.
     void useLostSoundRing().recheck().catch(() => undefined)
   }, { immediate: true })

@@ -12,7 +12,11 @@ export const parseNurseryNews = (metadata: string | undefined): NurseryNews | nu
   try {
     const news = JSON.parse(metadata ?? '') as Partial<NurseryNews> | null
     if (typeof news?.displayName !== 'string' || !news.displayName) return null
-    return { displayName: news.displayName, ...(typeof news.identify === 'string' ? { identify: news.identify } : {}) }
+    return {
+      displayName: news.displayName,
+      ...(typeof news.identify === 'string' ? { identify: news.identify } : {}),
+      ...(typeof news.notices === 'string' ? { notices: news.notices } : {})
+    }
   } catch {
     return null
   }

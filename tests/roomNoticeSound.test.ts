@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createLoudRule, isCryLike, soundMoment, type LoudSound, type SoundMoment } from '../utils/roomNotice/loudRule'
 import { createHearing } from '../utils/roomNotice/hearing'
+import { createAllowance, forgetAllowanceForTests, MOST_AN_HOUR } from '../utils/roomNotice/allowance'
 import { createNoticeLimits, type Notice } from '../utils/roomNotice/noticeLimits'
 import { createSound, seeded } from './helpers/roomSounds'
 
@@ -202,9 +203,11 @@ describe('whether the room is heard', () => {
 
 describe('how often a parent is told', () => {
   const told = (until: number, heard: (now: number) => LoudSound | null, moves: (now: number) => boolean = () => false): Record<number, Notice> => {
-    const limits = createNoticeLimits()
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000))
     const found: Record<number, Notice> = {}
-    for (let now = 0; now < until; now++) {
+    for (; now < until; now++) {
       const notice = limits.look(heard(now), moves(now), now)
       if (notice) found[now] = notice
     }
@@ -232,6 +235,20 @@ describe('how often a parent is told', () => {
   })
   it('movement never holds up a sound', () => {
     expect(told(100, now => now >= 10 ? 'crying' : null, () => true)).toEqual({ 0: 'motion', 10: 'sound' })
+  })
+  it('other noise that comes and goes: three times within an hour, so that crying is still told', () => {
+    // A new one every six minutes, and crying after 40.
+    const found = told(7200, now => now >= 2400 && now < 2420 ? 'crying' : now % 360 < 20 ? 'noise' : null)
+    expect(at(found)).toEqual([0, 360, 720, 2400, 3600, 3960, 4320, 7200].filter(time => time < 7200))
+  })
+  it('crying that comes and goes: six times within an hour, as our server passes on', () => {
+    const times = at(told(3600, now => now % 400 < 20 ? 'crying' : null))
+    expect(times).toEqual([0, 400, 800, 1200, 1600, 2000])
+    expect(times).toHaveLength(MOST_AN_HOUR)
+  })
+  it('noise never takes the place of crying, also where the crying came first', () => {
+    const found = told(3600, now => now < 20 || (now >= 400 && now < 420) ? 'crying' : now >= 3000 && now < 3020 ? 'crying' : now >= 800 && now % 400 < 20 ? 'noise' : null)
+    expect(at(found)).toEqual([0, 400, 800, 1200, 1600, 3000])
   })
   it('nothing comes in a pile, whatever happens all night', () => {
     const random = seeded(7)

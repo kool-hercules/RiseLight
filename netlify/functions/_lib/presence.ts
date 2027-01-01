@@ -1,5 +1,6 @@
 import { deviceIdFromIdentity } from '../../../utils/monitorIdentity'
 import { CAPTURE_ATTRIBUTE, captureReport, type CaptureReport } from '../../../utils/nurseryStatus'
+import { apart, decodeNotices, NOTICES_ATTRIBUTE, type NoticesReport } from '../../../utils/roomNotice/noticeReport'
 import { outsideLiveKit } from './connection'
 import { query } from './db'
 import { before, PRESENCE_LIMIT_MS } from './rooms'
@@ -18,7 +19,10 @@ export interface NurseryPresence {
   asleep?: boolean
   /** Still out of LiveKit, but on its way there. */
   returning?: boolean
+  /** What it says of alerts. Absent where the family has none, or its page is from before them. */
+  notices?: NoticesReport
 }
+const withReport = (notices: NoticesReport | null): { notices?: NoticesReport } => notices ? { notices } : {}
 
 /** A nursery says how its camera is as soon as it connects. */
 const ARRIVING_MS = 15_000
@@ -51,15 +55,16 @@ export const nurseryPresence = async (
         const known = away?.get(nursery.id)
         if (away && !known) return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
         if (!known || !camera || known.connectedDevice !== camera.id) return [nursery.id, { online: false, lastSeenAt: seen, capture: null }]
+        const said = known.capture === undefined ? null : apart(known.capture)
         return [nursery.id, {
           online: true, lastSeenAt: new Date().toISOString(),
           // Called, or going back by itself, it isn't ready until it is there.
-          ...(known.asleep ? { capture: known.capture === undefined ? 'ready' : captureReport(known.capture) ?? 'failed', asleep: true } : { capture: null, returning: true })
+          ...(known.asleep ? { capture: said ? captureReport(said.capture) ?? 'failed' : 'ready', asleep: true, ...withReport(said?.notices ?? null) } : { capture: null, returning: true })
         }]
       }
       const capture = captureReport(device.attributes?.[CAPTURE_ATTRIBUTE])
       const arriving = !capture && Date.now() - Number(device.joinedAt ?? 0) * 1000 < ARRIVING_MS
-      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture, ...(arriving ? { arriving } : {}) }]
+      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture, ...(arriving ? { arriving } : {}), ...withReport(decodeNotices(device.attributes?.[NOTICES_ATTRIBUTE])) }]
     } catch {
       return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
     }

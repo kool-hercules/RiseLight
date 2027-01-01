@@ -1,6 +1,7 @@
 import type { Nursery } from '../../types/monitor'
 import type { Staleness } from '../nurseryStatus'
-import type { NoticeChoice, NoticesHere } from './noticeSign'
+import type { NoticesReport } from './noticeReport'
+import type { NoticeChoice } from './noticeSign'
 
 // What a parent's phone says of alerts from a room that no phone watches.
 
@@ -14,18 +15,14 @@ export const NOTICE_CHOICES: readonly { value: NoticeChoice; label: string }[] =
  */
 export type PhoneToTell = 'ready' | 'blocked' | 'unknown'
 
-export interface RoomToTellOf extends Pick<Nursery, 'id' | 'displayName' | 'online' | 'capture'> {
+export interface RoomToTellOf extends Pick<Nursery, 'id' | 'displayName' | 'online' | 'capture' | 'returning' | 'arriving'> {
   /** What this phone chose. */
   choice: NoticeChoice
-  /** Somebody turned alerts off on the iPad itself, for every phone. */
-  offOnIPad?: boolean
   /**
-   * What the iPad itself says it hears and sees for alerts, as on its sign. None
-   * if its page is too old for them. No iPad reports this yet: it knows it
-   * (`noticesHere`), and has to send it along with `capture`, which can't say
-   * "too dark" or "starting". That comes with the part that connects this setting.
+   * What the iPad itself says of alerts there, as on its sign. None if its page is too
+   * old for them. 'off': somebody turned them off on it, for every phone.
    */
-  gives?: Pick<NoticesHere, 'hears' | 'sees'> | null
+  notices?: NoticesReport | null
   /** The last choice is on its way to our server, or didn't get there. */
   save?: 'saving' | 'failed' | null
 }
@@ -34,19 +31,21 @@ export interface NoticeLine { tone: 'on' | 'plain' | 'problem'; text: string }
 const problem = (text: string): NoticeLine => ({ tone: 'problem', text })
 
 /** That alerts are on only if the iPad says so itself, and this phone can get them. Null where Off is all there is to say. */
-export const noticeLine = ({ choice, offOnIPad, save, online, capture, gives }: RoomToTellOf, phone: PhoneToTell, stale: Staleness = false): NoticeLine | null => {
+export const noticeLine = ({ choice, save, online, capture, returning, arriving, notices }: RoomToTellOf, phone: PhoneToTell, stale: Staleness = false): NoticeLine | null => {
   if (save === 'saving') return { tone: 'plain', text: 'Saving…' }
   if (save === 'failed') return problem('That wasn’t saved. Try again.')
-  if (offOnIPad) return choice === 'off' ? { tone: 'plain', text: 'Off on the iPad.' } : problem('Off on the iPad. Turn alerts on there to get them.')
+  if (notices === 'off') return choice === 'off' ? { tone: 'plain', text: 'Off on the iPad.' } : problem('Off on the iPad. Turn alerts on there to get them.')
   if (choice === 'off') return null
   if (phone === 'blocked') return problem('This phone can’t show alerts yet.')
   if (phone !== 'ready') return problem('No alerts yet. This phone isn’t set up for them.')
   if (stale === 'checking') return { tone: 'plain', text: 'Checking the iPad…' }
   if (stale || online === null) return problem('Can’t check the iPad right now. Alerts may not come.')
   if (!online) return problem('No alerts. The iPad is off, or RiseLight is closed there.')
-  if (!gives) return problem('No alerts yet. Reload RiseLight on the iPad to update it.')
-  const { hears, sees } = gives
+  if (!notices && (returning || arriving)) return { tone: 'plain', text: 'Alerts are starting up on the iPad…' }
+  if (!notices) return problem('No alerts yet. Reload RiseLight on the iPad to update it.')
   const moves = choice === 'sound and movement'
+  if (notices === 'waits' && capture !== 'ask' && capture !== 'blocked') return problem('Alerts may not come. Check the sign on the iPad.')
+  const { hears, sees } = notices === 'waits' ? { hears: null, sees: null } : notices
   if (!hears && (capture === 'ask' || capture === 'blocked')) return problem('No alerts until somebody allows the microphone on the iPad.')
   if (hears === false && moves && sees === true) return problem('Motion alerts only. The iPad can’t hear the room.')
   if (hears === false || capture === 'failed') return problem('The iPad can’t hear the room right now. Alerts may not come.')
