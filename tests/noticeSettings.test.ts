@@ -321,6 +321,44 @@ describe('"Check again"', () => {
     expect(sheet.text()).not.toContain('Saving')
   })
 
+  it.each(['coming back to the app', '"Check again"'])('never takes Off back for choices that were read before it was saved: %s', async how => {
+    api.getNurseries.mockResolvedValue(list(silent))
+    const sheet = await open()
+    await settle(FRESH_FOR_MS + 1_000)
+    api.saveNoticeSetting.mockClear()
+    let saved = (): void => undefined
+    let loaded = (): void => undefined
+    api.saveNoticeSetting.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve(true) }))
+    api.getNoticeSettings.mockImplementationOnce(() => new Promise(resolve => { loaded = () => resolve(settings('sound', true)) }))
+    await tap(sheet, 0)
+    if (how === '"Check again"') await button(sheet)!.trigger('click')
+    else document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    expect(api.getNoticeSettings).toHaveBeenCalledTimes(2)
+    saved()
+    await settle()
+    loaded()
+    await settle(60_000)
+    expect(chosenNow(sheet)).toBe(0)
+    expect(sent()).toEqual([{ nurseryId: 'a', choice: 'off' }])
+  })
+
+  it('goes on saying that a choice wasn’t saved when older choices arrive after that', async () => {
+    const sheet = await open()
+    let fails = (): void => undefined
+    let loaded = (): void => undefined
+    api.saveNoticeSetting.mockImplementationOnce(() => new Promise((_resolve, reject) => { fails = () => reject(new Error('offline')) }))
+    api.getNoticeSettings.mockImplementationOnce(() => new Promise(resolve => { loaded = () => resolve(settings('sound', true)) }))
+    await tap(sheet, 0)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    fails()
+    await settle()
+    loaded()
+    await settle()
+    expect(line(sheet)).toBe('That wasn’t saved. Try again.')
+  })
+
   it('says so if the Off tapped meanwhile wasn’t saved', async () => {
     api.getNurseries.mockResolvedValue(list(silent))
     const sheet = await open()

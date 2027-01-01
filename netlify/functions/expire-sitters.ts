@@ -160,12 +160,15 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (!daily && !needsChecking(connected, now)) return { expired: 0, closed: 0 }
 
   const [{ expired, families }] = await query<{ expired: number; families: string[] }>(RETIRE_EXPIRED)
+  // Beside the rest, which may take all the time there is. Not before or beside the above: both may
+  // delete the same rows, and ending access must neither wait for this nor fail with it.
+  const tidied = daily ? logged('Forgetting old notices', forgetOldNotices()) : undefined
   try {
     return { expired, closed: await closeWrongRooms(connected, later) }
   } finally {
     // Only now: ending live views comes first, and LiveKit may take its time here too.
     await before(startedAt + GO_ON_UNTIL_MS, Promise.all(families.map(family => accessEnded(family))).then(() => Promise.all(goingOn))).catch(() => undefined)
-    if (daily) await logged('Forgetting old notices', forgetOldNotices())
+    await tidied
   }
 }
 

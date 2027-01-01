@@ -665,6 +665,27 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     for (const gone of [phone, sitter]) expect(await left(gone)).toEqual({ addresses: 0, choices: 0 })
   })
 
+  it('tidies up every day while ending live views still takes its time, and only after access has ended', async () => {
+    const ipad = await newNursery()
+    list(ipad.household)
+    const sitter = await phoneWith(ipad, 'sound', { ends: new Date(Date.now() + 3_600_000) }, 'sitter')
+    await pool.query(`update members set access_expires_at = now() - interval '1 second' where id = (select member_id from devices where id = $1)`, [sitter.id])
+    await pool.query(`insert into room_notices (id, monitor_id, notice, created_at) values ($1, $2, 'sound', now() - interval '2 hours')`, [randomUUID(), ipad.nursery])
+    const old = async () => (await pool.query('select 1 from room_notices where monitor_id = $1', [ipad.nursery])).rows.length
+    listRooms.mockResolvedValue([{ name: 'room' }])
+    inside.mockResolvedValue([{ identity: `${sitter.id}:video`, metadata: '{}' }])
+    let close = (): void => undefined
+    deleteRoom.mockImplementation(() => new Promise(resolve => { close = resolve }))
+    queries.mockClear()
+    const run = expireSitters(new Date('2026-06-01T09:00:00Z'))
+    await vi.waitFor(async () => { expect(deleteRoom).toHaveBeenCalled(); expect(await old()).toBe(0) })
+    const at = (what: string) => queries.mock.calls.findIndex(([text]) => text.includes(what))
+    expect(at('sitter_expired')).toBeGreaterThanOrEqual(0)
+    expect(at('forget_old_notices')).toBeGreaterThan(at('sitter_expired'))
+    close()
+    expect(await run).toEqual({ expired: 1, closed: 1 })
+  })
+
   it('calls back only the iPads of the family whose sitter’s access ended', async () => {
     const [ipad, other] = [await newNursery(), await newNursery()]
     list(ipad.household, other.household)

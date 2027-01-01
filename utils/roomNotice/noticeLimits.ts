@@ -36,6 +36,8 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
   let failed = false
   /** It didn't get as far as our server. */
   let cutOff = false
+  /** The internet came back since the last sound was told, perhaps while that was still being tried. */
+  let returned = false
 
   const goesOn = (spell: Spell, now: number): Spell => ({ ...(now - spell.last >= CALM ? fresh() : spell), last: now })
   const told = (spell: Spell, now: number): Spell => ({ ...spell, toldAt: now, times: spell.times + 1 })
@@ -60,12 +62,20 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
     }
     if (!allowance.take(heard)) return false
     if (!failed) triedAgain = 0
-    failed = cutOff = false
+    failed = cutOff = returned = false
     before = { heard, any, crying }
     lastSound = now
     any = told(any, now)
     if (heard === 'crying') crying = told(crying, now)
     return true
+  }
+
+  const backOnline = (): void => {
+    returned = true
+    if (!cutOff) return
+    cutOff = returned = false
+    triedAgain = 0
+    takeBack()
   }
 
   return {
@@ -85,16 +95,12 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
     untold: (noAnswer = false): void => {
       failed = true
       cutOff = noAnswer
+      if (noAnswer && returned) return backOnline()
       if (!before || triedAgain === TRIES_AGAIN) return
       triedAgain++
       takeBack()
     },
     /** The internet is back: what it kept from our server is told now, if it still goes on. */
-    backOnline: (): void => {
-      if (!cutOff) return
-      cutOff = false
-      triedAgain = 0
-      takeBack()
-    }
+    backOnline
   }
 }

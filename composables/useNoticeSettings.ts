@@ -231,6 +231,9 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
       return true
     } catch {
       return false
+    } finally {
+      // Nor does what was asked for meanwhile count, which may have been read before this was saved.
+      loads++
     }
   }
   /** One at a time for each room, and then whatever was tapped meanwhile. True if the last one was saved. */
