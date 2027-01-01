@@ -20,10 +20,14 @@ vi.mock('livekit-server-sdk', async original => ({
     deleteRoom = liveKit.deleteRoom
     updateRoomMetadata = liveKit.updateRoomMetadata
     listRooms = async () => [...liveKit.rooms.keys()].map(name => ({ name }))
-    listParticipants = async (room: string) =>
-      (liveKit.rooms.get(room) ?? []).map(([identity, role, capture, since]) => ({
+    listParticipants = async (room: string) => {
+      const inside = liveKit.rooms.get(room)
+      // As LiveKit Cloud does once everybody has left.
+      if (!inside) throw Object.assign(new Error('requested room does not exist'), { status: 404, code: 'not_found' })
+      return inside.map(([identity, role, capture, since]) => ({
         identity, metadata: JSON.stringify({ role }), ...(capture && { attributes: { capture } }), ...(since && { joinedAt: BigInt(since.getTime() / 1000) })
       }))
+    }
   }
 }))
 
