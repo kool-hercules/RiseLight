@@ -25,7 +25,7 @@ const FINGERPRINTED = /^\/_nuxt\/[\w.-]+\.(?:js|css)$/
 const CORE_SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/favicon.ico',
+  '/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/apple-touch-icon.png'
@@ -38,7 +38,7 @@ const OPTIONAL_SHELL_URLS = ['/monitor/']
 const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|family-invites|media-token|connection-ticket|connection-check|direct-grant|direct-access|room-control|nurseries|nursery-claims|account|account-sign-in|sign-in\/callback)(?:\/|$))/
 const SECRET_HEADERS = ['authorization', 'x-pairing-device-secret']
 const STATIC_PREFIXES = ['/_nuxt/', '/icons/', '/sounds/']
-const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/'))
+const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/').concat(['/icon-maskable.svg', '/favicon.ico']))
 
 const isStaticAsset = pathname => STATIC_FILES.has(pathname) || STATIC_PREFIXES.some(prefix => pathname.startsWith(prefix))
 

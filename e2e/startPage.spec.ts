@@ -472,7 +472,7 @@ for (const [device, [width, height]] of Object.entries(SIZES)) {
     await first(page).getByRole('button', { name: /Set tonight/ }).click()
     await page.getByLabel('Bedtime').fill('20:00')
     await page.getByLabel('Okay to get up').fill('06:45')
-    await page.getByLabel('Story time before bed').selectOption('0')
+    await page.getByLabel('Story time before bed').fill('0')
     await page.getByRole('button', { name: 'Save times' }).click()
     await expect(first(page)).toHaveCount(0)
     const controls = page.locator(PARENT_CONTROLS)
@@ -605,7 +605,7 @@ for (const [width, height] of [[320, 568], [568, 320], [390, 844], [844, 390], [
     await fits(page, '.help', '.help button')
     await page.getByTestId('how-it-works').getByRole('button', { name: 'Got it' }).click()
     await first(page).getByRole('button', { name: /Set tonight/ }).click()
-    await fits(page, '.first', '.tonight button, .tonight input, .tonight select')
+    await fits(page, '.first', '.tonight button, .tonight input')
   })
 }
 

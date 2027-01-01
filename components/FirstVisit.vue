@@ -79,11 +79,11 @@ const back = async (): Promise<void> => {
   background: #f6d9a4;
   box-shadow: 0 0 clamp(3rem, 14vmin, 9rem) rgb(255 179 71 / .5);
 }
-.first__words { @apply text-center; max-width: 26rem; }
+.first__words { @apply text-center; max-width: 26rem; overflow-wrap: anywhere; }
 .first__title { @apply font-semibold; font-size: 1.625rem; line-height: 1.2; text-wrap: balance; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .first__text { @apply mt-1; font-size: 1.0625rem; }
 .first__actions { @apply mt-5 flex flex-wrap justify-center gap-3; }
-.first__main, .first__other { @apply rounded-2xl px-5 font-semibold transition-colors; min-height: 48px; }
+.first__main, .first__other { @apply rounded-2xl font-semibold transition-colors; padding-inline: min(1.25rem, 3vw); min-height: 48px; }
 .first__main { @apply bg-[#ffe6c7] text-[#27180e] hover:bg-white; }
 .first__other { @apply border border-[#ffe6c7]/50 hover:bg-white/10; }
 .first__note { @apply mt-3 text-sm text-[#fff3e2]/80; }

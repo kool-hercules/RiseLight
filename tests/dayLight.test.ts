@@ -181,7 +181,7 @@ describe('the very first visit in a browser', () => {
     expect(first()).toBe(true)
     await bedtime.setValue('20:00')
     await okay.setValue('06:45')
-    await page.findAll('select')[0].setValue('0')
+    await page.findAll('input[type="range"]')[0].setValue('0')
     await vi.advanceTimersByTimeAsync(1_000)
     expect(settings().schedule[3]).toEqual({ okayTime: '07:00', bedtime: '19:30' })
     expect(page.get('[data-stage="bedtime"]').text()).toContain('Skipped')
@@ -218,6 +218,28 @@ describe('a dark room stays dark by day', () => {
     expect(first()).toBe(false)
     if (!native.on) expect(controls().exists()).toBe(false)
     expect(offered()).toBe(offers)
+  })
+
+  it('storage that refuses to save: dark, and still dark after a reload', async () => {
+    const full = { length: 0, key: () => null, getItem: () => null, removeItem: () => undefined, clear: () => undefined, setItem: () => { throw new DOMException('full', 'QuotaExceededError') } }
+    const refusing = vi.spyOn(window, 'localStorage', 'get').mockReturnValue(full as never)
+    try {
+      for (const clear of [true, false]) {
+        const { lit, first } = await open({}, clear)
+        expect(lit() || first()).toBe(false)
+        expect(sessionStorage.length).toBe(0)
+      }
+    } finally {
+      refusing.mockRestore()
+    }
+  })
+
+  it('a locked nursery without a phone offers nothing a child could tap', async () => {
+    credential.value = NURSERY
+    noPhones()
+    const locked = { 'riselight-lock-default-v2': '1', 'nightlight-settings': JSON.stringify({ version: 3, settings: { monitorEnabled: true, childLock: true } }) }
+    const { lit, first, offered } = await open({ onboarded: true, more: locked })
+    expect(lit() || first() || offered()).toBe(false)
   })
 
   it('storage that throws: no light, no intro, and Turn on', async () => {

@@ -505,7 +505,8 @@ const offersLight = computed(() => {
   if (light.state.value !== 'inactive' || previewMode.value || dayLight.shining.value || isFirstVisit.value) return false
   if (parentVisible.value || isSettingsOpen.value || showHelp.value || nurserySetUp.isOpen.value) return false
   // A nursery that is known, and can be watched, is never touched.
-  if (credential.value) return unwatched.value
+  // Nor is one with its child lock on: a tap there does nothing.
+  if (credential.value) return unwatched.value && !settings.value.childLock
   return settingsUnread.value || credentialError.value !== null || (inBrowser && isOnlyLight.value && isNewHere.value)
 })
 const saveFirstTimes = (times: Times): void => {

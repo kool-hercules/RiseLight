@@ -24,7 +24,7 @@ describe('the icons', () => {
   it('the offline worker asks for no file that isn’t there', () => {
     const list = readFileSync('public/sw.js', 'utf8').match(/CORE_SHELL_URLS = \[([^\]]+)\]/)![1]
     const files = [...list.matchAll(/'(\/[^']+)'/g)].map(match => match[1])
-    expect(files).toContain('/favicon.ico')
+    expect(files).toContain('/icons/icon-192.png')
     for (const file of files) expect(existsSync(`public${file}`), file).toBe(true)
   })
 

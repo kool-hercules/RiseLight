@@ -35,14 +35,16 @@ const look = (): void => {
     const visit = window.sessionStorage
     // The same visit, loaded again.
     if (visit.getItem(KEY) === 'on') {
-      active.value = !hasKey(local, LINKED) && !readMonitorOn(local)
+      active.value = local.getItem(KEY) === '1' && !hasKey(local, LINKED) && !readMonitorOn(local)
       return
     }
     // The offline worker is there from an earlier visit, whatever became of the rest.
     if (hasKey(local, OURS) || hasKey(visit, OURS) || navigator.serviceWorker?.controller) return
+    // Never again by itself. Without a note of that it doesn't begin, and
+    // nothing may say that it did: a reload would light up.
+    if (!safeSetItem(getBrowserStorage(), KEY, '1') || safeGetItem(getBrowserStorage(), KEY) !== '1') return
     visit.setItem(KEY, 'on')
-    // Never again by itself. Without a note of that, it doesn't begin.
-    active.value = safeSetItem(getBrowserStorage(), KEY, '1') && safeGetItem(getBrowserStorage(), KEY) === '1'
+    active.value = true
   } catch {
     // No answer: dark.
   }

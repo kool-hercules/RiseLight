@@ -26,6 +26,21 @@ const at = (time: string, before = 0): Date => {
   const [hours, minutes] = time.split(':').map(Number)
   return new Date(2000, 0, 2, hours, minutes - before)
 }
+// Sliders, as in Settings: Safari gives every drop-down list an inline style,
+// which the security policy blocks.
+const CHOICES = { windDown: [0, 10, 20, 30], wake: [5, 10, 15, 20, 30, 45, 60], hold: [30, 60, 120] }
+type Choice = keyof typeof CHOICES
+const said = (key: Choice): string => {
+  const minutes = times[key]
+  if (minutes === 0) return 'Skip it'
+  return minutes >= 60 ? `${minutes / 60} hour${minutes > 60 ? 's' : ''}` : `${minutes} minutes`
+}
+const slider = (key: Choice) => ({
+  type: 'range', min: 0, max: CHOICES[key].length - 1, step: 1, class: 'slider',
+  value: Math.max(0, CHOICES[key].indexOf(times[key])), 'aria-valuetext': said(key),
+  onInput: (event: Event) => { times[key] = CHOICES[key][Number((event.target as HTMLInputElement).value)] }
+})
+
 const problem = computed(() => scheduleTimeError('bedtime', times.bedtime) ?? scheduleTimeError('okayTime', times.okayTime))
 // While a time is half typed, its card shows the one from before.
 const shown = computed(() => {
@@ -45,30 +60,21 @@ const save = (): void => { if (!problem.value) emit('save', { ...times }) }
     <p class="tonight__text">The same every day. You can change single days later in Settings.</p>
     <StagePictures :stages="shown">
       <template #default="{ stage }">
-        <label v-if="stage.key === 'bedtime'" class="tonight__field">Story time before bed
-          <select v-model.number="times.windDown">
-            <option :value="0">Skip it</option>
-            <option v-for="minutes in [10, 20, 30]" :key="minutes" :value="minutes">{{ minutes }} minutes</option>
-          </select>
+        <label v-if="stage.key === 'bedtime'" class="tonight__field"><span>Story time before bed: <b>{{ said('windDown') }}</b></span>
+          <input v-bind="slider('windDown')" aria-label="Story time before bed">
         </label>
         <label v-else-if="stage.key === 'night'" class="tonight__field">Bedtime
           <input v-model="times.bedtime" type="time" min="15:00" max="23:59" required>
         </label>
-        <label v-else-if="stage.key === 'wake'" class="tonight__field">Almost time before getting up
-          <select v-model.number="times.wake">
-            <option v-for="minutes in [5, 10, 15, 20, 30, 45, 60]" :key="minutes" :value="minutes">{{ minutes }} minutes</option>
-          </select>
+        <label v-else-if="stage.key === 'wake'" class="tonight__field"><span>Almost time before getting up: <b>{{ said('wake') }}</b></span>
+          <input v-bind="slider('wake')" aria-label="Almost time before getting up">
         </label>
         <template v-else>
           <label class="tonight__field">Okay to get up
             <input v-model="times.okayTime" type="time" :min="OKAY_TIME_EARLIEST" :max="OKAY_TIME_LATEST" required>
           </label>
-          <label class="tonight__field">Light stays on
-            <select v-model.number="times.hold">
-              <option :value="30">30 minutes</option>
-              <option :value="60">1 hour</option>
-              <option :value="120">2 hours</option>
-            </select>
+          <label class="tonight__field"><span>Light stays on: <b>{{ said('hold') }}</b></span>
+            <input v-bind="slider('hold')" aria-label="Light stays on">
           </label>
         </template>
       </template>
@@ -91,7 +97,8 @@ const save = (): void => { if (!problem.value) emit('save', { ...times }) }
 .tonight__title { @apply font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .tonight__text { @apply mb-4 mt-1 text-sm text-[#fff3e2]/80; }
 .tonight__field { @apply mt-3 block text-sm text-white/80; }
-.tonight__field input, .tonight__field select { @apply mt-1 block w-full min-w-0 rounded-lg border border-white/30 bg-[#05070d] px-2 text-base text-white; min-height: 48px; color-scheme: dark; }
+.tonight__field input[type='time'] { @apply mt-1 block w-full min-w-0 rounded-lg border border-white/30 bg-[#05070d] px-2 text-base text-white; min-height: 48px; color-scheme: dark; }
+.tonight__field b { @apply font-semibold text-white; }
 .tonight__problem { @apply mt-4 text-amber-300; }
 .tonight__actions { @apply mt-5 flex flex-wrap gap-3; }
 .tonight__save, .tonight__back { @apply rounded-2xl px-5 font-semibold transition-colors; min-height: 48px; }
