@@ -47,6 +47,7 @@ import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import ListeningLine from '../components/monitor/ListeningLine.vue'
 import TapToListen from '../components/monitor/TapToListen.vue'
 import TryAgain from '../components/monitor/TryAgain.vue'
+import PictureWindowRows from '../components/monitor/PictureWindowRows.vue'
 import RoomPicture from '../components/monitor/RoomPicture.vue'
 import RoomStrip from '../components/monitor/RoomStrip.vue'
 import DimScreen from '../components/monitor/DimScreen.vue'
@@ -1116,6 +1117,7 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">Picture and sound</h3>
         <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
         <button v-for="(room, at) in crowded" :key="at" class="more__row" :disabled="!savable(room)" @click="savable(room)?.save(); showMore = false"><span>Save a picture of {{ room.name }}</span></button>
+        <PictureWindowRows :background-sound="viewer.backgroundSound.value" @opened="showMore = false" />
         <button class="more__row" :disabled="night.gone" @click="dim"><span>Dim the screen for the night</span></button>
         <p class="more__note">{{ night.gone ? 'Not now: a room here isn’t being monitored, and that has to stay in sight.' : `Almost black, with RiseLight open. ${LOCKED_WORDS[locked].more}` }}</p>
         <template v-if="viewer.nativeAudio">

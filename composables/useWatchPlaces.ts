@@ -7,6 +7,9 @@ import { inject, provide, ref, shallowReactive, type InjectionKey, type Ref } fr
 /** A room's camera button. Where it doesn't fit beside the name it stands under ••• instead. */
 export interface Snapshot { name: string; fits: boolean; fresh: boolean; save: () => void }
 
+/** A room's picture, for a small window over other apps. */
+export interface WindowPicture { name: string; ready: boolean; open: () => Promise<boolean> }
+
 interface WatchPlaces {
   alerts: Ref<HTMLElement | null>
   /** Under the warnings; sheets cover the rest of the page. */
@@ -20,9 +23,10 @@ interface WatchPlaces {
   /** Almost black for the night (DimScreen.vue). */
   dimmed: Ref<boolean>
   snapshots: Map<symbol, Snapshot>
+  windows: Map<symbol, WindowPicture>
 }
 const KEY: InjectionKey<WatchPlaces> = Symbol('watch places')
-const places = (): WatchPlaces => ({ alerts: ref(null), sheets: ref(null), lostSoundOpen: ref(false), opener: ref(null), more: ref(null), dimmed: ref(false), snapshots: shallowReactive(new Map()) })
+const places = (): WatchPlaces => ({ alerts: ref(null), sheets: ref(null), lostSoundOpen: ref(false), opener: ref(null), more: ref(null), dimmed: ref(false), snapshots: shallowReactive(new Map()), windows: shallowReactive(new Map()) })
 
 export const provideWatchPlaces = (): WatchPlaces => {
   const own = places()

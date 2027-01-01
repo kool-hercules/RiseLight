@@ -9,6 +9,7 @@ import { createCallGate } from '../../utils/callGate'
 import { pollDelay } from '../../utils/pollPace'
 import type { NurseryStatus } from '../../utils/nurseryStatus'
 import SettingsIcon from './SettingsIcon.vue'
+import { isPageSeen } from '../../utils/pictureWindow'
 import bunnyThumb from '../../assets/settings/bunny-thumb.webp'
 
 // The settings frame. Wide screens (iPad) get a sidebar of sections and a pane
@@ -106,7 +107,7 @@ let waitingSince = Date.now()
 watch(() => family.pending.value.map(request => request.id).join(), () => { waitingSince = Date.now() })
 const isDue = (): boolean => {
   const inviteOpen = Boolean(family.invite.value && !family.inviteExpired.value)
-  if (document.visibilityState !== 'visible' || !(inviteOpen || family.pending.value.length > 0)) return false
+  if (!isPageSeen() || !(inviteOpen || family.pending.value.length > 0)) return false
   // Either way: the clock may have been set back.
   return inviteOpen || Math.abs(Date.now() - askedAt) >= pollDelay(waitingSince, 0)
 }

@@ -6,7 +6,8 @@ import {
   RemoteVideoTrack,
   Room,
   RoomEvent,
-  Track
+  Track,
+  VideoQuality
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
 import { parseNurseryNews } from './nurseryNews'
@@ -67,6 +68,8 @@ export interface LiveKitOptions {
   /** Something else plays the sound (native audio on iOS): never receive it here. */
   pictureOnly: boolean
   pictureWanted: () => boolean
+  /** It is shown in a small window only (pictureWindow.ts). Looked at with each setPictureWanted(). */
+  pictureSmall?: () => boolean
   /**
    * Picture pixels asked for per CSS pixel of the video element. LiveKit's own
    * choice (undefined) is 2 on phones, which is the full 720p even at half size.
@@ -96,6 +99,18 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     if (publication.kind === Track.Kind.Video && options.pictureWanted()) void publication.setSubscribed(true)
   }
 
+  // The iPad sends LiveKit smaller copies as well, for two rooms on one screen. The middle one, 640x360,
+  // is enough for a small window, and about a quarter of the data. LiveKit goes on with the one it has
+  // until the other is here. Where the iPad sends only one, that one still comes.
+  const reduced = new WeakSet<RemoteTrackPublication>()
+  const fitPicture = (publication: RemoteTrackPublication): void => {
+    const small = options.pictureSmall?.() === true
+    if (small === reduced.has(publication)) return
+    publication.setVideoQuality(small ? VideoQuality.MEDIUM : VideoQuality.HIGH)
+    if (small) reduced.add(publication)
+    else reduced.delete(publication)
+  }
+
   if (pictureOnly) room.on(RoomEvent.TrackPublished, own(publication => subscribeToPicture(publication)))
   room.on(RoomEvent.TrackSubscribed, own((track: RemoteTrack, publication: RemoteTrackPublication) => {
     if (track.kind === Track.Kind.Audio) {
@@ -106,6 +121,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       sound = track as RemoteAudioTrack
     } else {
       picture = track as RemoteVideoTrack
+      fitPicture(publication)
     }
     events.track(track as unknown as RoomTrack)
   }))
@@ -152,7 +168,9 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     },
     setPictureWanted: wanted => {
       for (const publication of publications()) {
-        if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
+        if (publication.kind !== Track.Kind.Video) continue
+        void publication.setSubscribed(wanted)
+        if (wanted) fitPicture(publication)
       }
     },
     soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null,

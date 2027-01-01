@@ -32,7 +32,7 @@ const nursery = () => {
       if (options.broken[kind]) throw options.broken[kind]
       on.push(kind)
       goneOf[kind] = gone
-      return { track: { kind } as MediaStreamTrack, shape: options.shape, giveBack: () => { on.splice(on.indexOf(kind), 1) } }
+      return { track: Object.assign(new EventTarget(), { kind }) as MediaStreamTrack, shape: options.shape, giveBack: () => { on.splice(on.indexOf(kind), 1) } }
     })
   }
   let phones: string[] = []
