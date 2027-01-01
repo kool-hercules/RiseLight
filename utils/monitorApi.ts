@@ -39,7 +39,7 @@ export class MonitorApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it',
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it' | 'some_told',
     /** With 'nursery_removed': the name it had. */
     public nurseryName?: string,
     /** With 'connected_with_less': who has the account. */

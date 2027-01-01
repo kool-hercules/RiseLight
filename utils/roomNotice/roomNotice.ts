@@ -4,6 +4,7 @@ import { soundMoment, type LoudSound } from './loudRule'
 import { createMotionRule, LOOK_MS, MOTION_HEIGHT, MOTION_WIDTH } from './motionRule'
 import { createNoticeLimits, type Notice } from './noticeLimits'
 import { createPace, LOST_MS } from './pace'
+import type { Told } from './sendNotice'
 
 // Listens and looks on the nursery iPad itself while no phone watches. Nothing it
 // hears or sees leaves this file: only the word 'sound' or 'motion' does.
@@ -46,8 +47,8 @@ export interface RoomNoticeOptions {
   watched: () => boolean
   /** A parent's voice sounds in the room, or did until a moment ago. */
   ownVoice: () => boolean
-  /** Whether our server took it. */
-  tell: (notice: Notice) => Promise<boolean>
+  /** What became of it. */
+  tell: (notice: Notice) => Promise<Told>
   /** At first, and whenever it changes. */
   onState: (state: NoticeState) => void
 }
@@ -64,6 +65,8 @@ export interface RoomNotice {
   relearn: () => void
   /** The camera was changed: what it gives now can't be compared with what it gave before. */
   lookAfresh: () => void
+  /** The internet is back: a sound it kept from phones is told now, if it goes on. */
+  backOnline: () => void
   stop: () => void
 }
 
@@ -185,7 +188,7 @@ export const createRoomNotice = ({ watched, ownVoice, tell, onState }: RoomNotic
     const { hears, sees, sound } = say()
     if (watched()) return limits.startAfresh()
     const notice = limits.look(hears ? sound : null, Boolean(sees) && motion.moves(), now() / 1_000)
-    if (notice) void tell(notice).then(taken => { if (!taken && notice === 'sound') limits.untold() })
+    if (notice) void tell(notice).then(told => { if (told !== 'told' && notice === 'sound') limits.untold(told === 'no answer') })
   }
   const timer = setInterval(decide, 1_000)
 
@@ -201,6 +204,7 @@ export const createRoomNotice = ({ watched, ownVoice, tell, onState }: RoomNotic
     use,
     relearn: hearing.relearn,
     lookAfresh: motion.forgetRecent,
+    backOnline: limits.backOnline,
     stop: () => {
       clearInterval(timer)
       use('audio', null)

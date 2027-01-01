@@ -37,7 +37,7 @@ afterEach(() => { room.at = () => 0; vi.useRealTimers(); vi.unstubAllGlobals() }
 
 it('doesn’t take what the last microphone gave for proof that the next one hears', async () => {
   let state!: NoticeState
-  const notice = createRoomNotice({ watched: () => false, ownVoice: () => false, tell: async () => true, onState: next => { state = next } })
+  const notice = createRoomNotice({ watched: () => false, ownVoice: () => false, tell: async () => 'told', onState: next => { state = next } })
   const track = (muted: boolean) => ({ readyState: 'live', muted }) as MediaStreamTrack
   notice.use('audio', track(false))
   await vi.advanceTimersByTimeAsync(10_000)
@@ -57,7 +57,7 @@ it('says that the light changed only once that has lasted a minute, but at once 
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
   vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
   vi.spyOn(HTMLMediaElement.prototype, 'srcObject', 'set').mockReturnValue(undefined)
-  const tell = vi.fn(async () => true)
+  const tell = vi.fn(async () => 'told' as const)
   Object.assign(light, { dark: true, moves: false })
   const notice = createRoomNotice({ watched: () => false, ownVoice: () => false, tell, onState: ({ sees }) => { if (states.at(-1) !== sees) states.push(sees) } })
   notice.use('video', { readyState: 'live', muted: false } as MediaStreamTrack)
@@ -83,7 +83,7 @@ it('says that the light changed only once that has lasted a minute, but at once 
 
 it.each([['a parent’s voice, however long, is never told of, and the microphone still counts as heard', true], ['the same sound from the room is', false]])('%s', async (_what, ownVoice) => {
   const states: NoticeState['hears'][] = []
-  const tell = vi.fn(async () => true)
+  const tell = vi.fn(async () => 'told' as const)
   let talks = false
   const notice = createRoomNotice({ watched: () => false, ownVoice: () => ownVoice && talks, tell, onState: ({ hears }) => { states.push(hears) } })
   notice.use('audio', { readyState: 'live', muted: false } as MediaStreamTrack)
@@ -101,7 +101,7 @@ it.each([['a parent’s voice, however long, is never told of, and the microphon
   notice.stop()
 }, 30_000)
 
-it.each([['nobody, and then tries again after a minute', false, 2], ['somebody, and then waits five', true, 1]])('tells of crying to %s', async (_what, taken, times) => {
+it.each([['nobody, and then tries again after a minute', 'nobody', 2], ['nobody it can ask, and the same', 'no answer', 2], ['somebody, and then waits five', 'told', 1]] as const)('tells of crying to %s', async (_what, taken, times) => {
   const tell = vi.fn(async () => taken)
   const notice = createRoomNotice({ watched: () => false, ownVoice: () => false, tell, onState: () => undefined })
   notice.use('audio', { readyState: 'live', muted: false } as MediaStreamTrack)

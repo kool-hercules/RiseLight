@@ -149,6 +149,14 @@ export const useNoticesOffered = (credential: () => Pick<DeviceCredential, 'devi
 
 /** For each room, the last look at the iPads that had begun when a choice was saved. What it says is from before. */
 const savedDuring = reactive(new Map<string, number>())
+/** An iPad gets so long to start after a choice, before this phone finds anything wrong with it. */
+export const STARTS_WITHIN_MS = 60_000
+/** Rooms chosen for less than that ago. */
+const justChosen = reactive(new Map<string, ReturnType<typeof setTimeout>>())
+const noteChosen = (id: string): void => {
+  clearTimeout(justChosen.get(id))
+  justChosen.set(id, setTimeout(() => justChosen.delete(id), STARTS_WITHIN_MS))
+}
 
 /** For the setting while it is open. */
 export const useNoticeSettings = (credential: () => DeviceCredential | null) => {
@@ -156,11 +164,14 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
   const failed = ref(false)
   const phone = ref<PhoneToTell>('checking')
   const saves = reactive(new Map<string, RoomToTellOf['save']>())
+  /** Tapped while another choice for the same room was still being sent. The last one counts. */
+  const tapped = reactive(new Map<string, NoticeChoice>())
   const choices = computed(() => new Map(settings.value?.offered ? settings.value.rooms.map(({ id, choice }) => [id, choice]) : []))
   const wantsAny = (): boolean => [...choices.value.values()].some(choice => choice !== 'off')
   const { looks, answeredLook } = useNurseries()
   /** The iPad hasn't been heard since this phone's last choice for the room. */
   const isStarting = (id: string): boolean => (savedDuring.get(id) ?? -1) >= answeredLook.value
+  const isJustChosen = (id: string): boolean => justChosen.has(id)
   let loads = 0
   let reaches = 0
   let reaching = false
@@ -207,12 +218,9 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
     }
   }
 
-  const choose = async (id: string, choice: NoticeChoice): Promise<boolean> => {
-    const from = credential()
-    if (!from || saves.get(id) === 'saving') return false
+  const send = async (from: DeviceCredential, id: string, choice: NoticeChoice): Promise<boolean> => {
     // What is being loaded may be from before this.
     loads++
-    saves.set(id, 'saving')
     try {
       // First, so that the iPad is asked once, for a phone that can be told. With iOS's question, if it was never asked.
       if (choice !== 'off' && !wantsAny()) await reach(from, true)
@@ -220,23 +228,42 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
       savedDuring.set(id, looks())
       const now = settings.value
       if (now?.offered) settings.value = { ...now, reachable: now.reachable || phone.value === 'ready', rooms: now.rooms.map(room => room.id === id ? { id, choice } : room) }
-      saves.delete(id)
       return true
     } catch {
-      saves.set(id, 'failed')
       return false
     }
   }
+  /** One at a time for each room, and then whatever was tapped meanwhile. True if the last one was saved. */
+  const sendAll = async (id: string, choice: NoticeChoice, byHand: boolean): Promise<boolean> => {
+    const from = credential()
+    if (!from) return false
+    if (saves.get(id) === 'saving') {
+      tapped.set(id, choice)
+      return false
+    }
+    saves.set(id, 'saving')
+    let saved = await send(from, id, choice)
+    for (let next = tapped.get(id); next !== undefined && next !== choice; next = tapped.get(id)) {
+      [choice, byHand] = [next, true]
+      saved = await send(from, id, choice)
+    }
+    tapped.delete(id)
+    if (saved && byHand) noteChosen(id)
+    // Sent again, our server has it already: one that doesn't get there changes nothing.
+    if (saved || !byHand) saves.delete(id)
+    else saves.set(id, 'failed')
+    return saved
+  }
+  const choose = (id: string, choice: NoticeChoice): Promise<boolean> => sendAll(id, choice, true)
 
   let sentAgain = ''
   /** For the iPads that show nothing on: one may have missed the news of a choice. Sends one a tap, and another one the next time. */
-  const sendAgain = async (ids: readonly string[]): Promise<void> => {
+  const sendAgain = async (ids: readonly string[]): Promise<boolean> => {
     const id = ids[(ids.indexOf(sentAgain) + 1) % ids.length]
     const choice = id && choices.value.get(id)
-    if (!choice || choice === 'off' || phone.value !== 'ready' || saves.has(id)) return
+    if (!choice || choice === 'off' || phone.value !== 'ready' || saves.has(id)) return false
     sentAgain = id
-    // Our server has this choice already: one that doesn't get there changes nothing.
-    if (!await choose(id, choice)) saves.delete(id)
+    return sendAll(id, choice, false)
   }
 
   /** iOS's own question, or, once that was answered, this app's page in Settings. */
@@ -247,5 +274,5 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
     await reach(from, true)
   }
 
-  return { settings: readonly(settings), failed: readonly(failed), phone: readonly(phone), saves: readonly(saves), choices, isStarting, load, choose, sendAgain, allow }
+  return { settings: readonly(settings), failed: readonly(failed), phone: readonly(phone), saves: readonly(saves), tapped: readonly(tapped), choices, isStarting, isJustChosen, load, choose, sendAgain, allow }
 }

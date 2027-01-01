@@ -126,12 +126,13 @@ const forgetGone = async (deviceId: string, address: string, since: number | nul
 
 /**
  * Tells the phones that want to know, as they are listed and chose at this moment.
- * 'again' if some couldn't be told: the same alert, sent again, goes only to those.
+ * 'again' if none could be told, and 'some' if not all: the same alert, sent again, goes
+ * only to those who weren't.
  * 'limited' if this room had too many, and nobody was told.
  */
 export const tellPhones = async (
   household: string, nursery: { id: string; display_name: string }, { id, notice }: { id: string; notice: Notice }, later?: Later
-): Promise<'over' | 'again' | 'limited'> => {
+): Promise<'over' | 'again' | 'some' | 'limited'> => {
   const nurseryId = nursery.id
   const key = isListed(process.env.NOTICE_HOUSEHOLDS, household) ? pushKey() : null
   const phones = key ? (await phonesOf(nurseryId)).filter(({ choice }) => notice === 'sound' || choice === 'sound and movement') : []
@@ -167,7 +168,7 @@ export const tellPhones = async (
   // Without a record of who was told, trying again would tell them twice. If this function
   // dies before it gets here that can still happen, 15 seconds on: better than nobody
   // being told. The second then takes the place of the first on the screen.
-  return over || (!saved && told.length) ? 'over' : 'again'
+  return over || (!saved && told.length) ? 'over' : told.length || taken.told?.length ? 'some' : 'again'
 }
 
 /** What this phone chose for each room it may watch. */

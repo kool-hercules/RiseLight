@@ -238,6 +238,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     mayAskAgain: kind => canOpenQuietly(kind),
     inLiveKit: () => room?.state === 'connected',
     control: (line, message) => heardPhone(line, message),
+    lineOpened: () => notices.backOnline(),
     line: { pass: pass => rest.pass(pass), heard: (news, capture) => rest.heard(news, capture), lost: () => rest.lineLost() }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
@@ -299,6 +300,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return taken
     }
   })
+  // The internet is back. Out of LiveKit, the line to the connection service says so (`lineOpened`).
+  watch(state, now => { if (now === 'connected') notices.backOnline() })
   /** This is still the same room. */
   const isStill = (from: DeviceCredential): boolean => {
     const now = credentials.credential.value

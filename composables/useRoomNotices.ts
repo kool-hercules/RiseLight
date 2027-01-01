@@ -3,6 +3,7 @@ import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { Notice } from '../utils/roomNotice/noticeLimits'
 import type { NoticeChoice, NoticesHere } from '../utils/roomNotice/noticeSign'
 import { createRoomNotice, type NoticeState, type RoomNotice } from '../utils/roomNotice/roomNotice'
+import type { Told } from '../utils/roomNotice/sendNotice'
 import type { NoticesReport } from '../utils/roomNotice/noticeReport'
 import { getBrowserStorage, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
@@ -46,7 +47,7 @@ export const useRoomNotices = (options: {
   watched: () => boolean
   /** A parent talks to the room through this iPad. */
   ownVoice: () => boolean
-  tell: (notice: Notice) => Promise<boolean>
+  tell: (notice: Notice) => Promise<Told>
 }) => {
   /** What phones want, and whether somebody here turned it off for all of them. Not known yet keeps it off too. */
   const wanted = ref<NoticeChoice>('off')
@@ -258,6 +259,7 @@ export const useRoomNotices = (options: {
     again,
     relearn: (): void => own?.relearn(),
     /** The camera was changed: no movement is told from the change itself. */
-    lookAfresh: (): void => own?.lookAfresh()
+    lookAfresh: (): void => own?.lookAfresh(),
+    backOnline: (): void => own?.backOnline()
   }
 }

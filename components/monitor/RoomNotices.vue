@@ -13,6 +13,8 @@ const props = defineProps<{
   /** What is known of the iPads may be over. */
   /** 'old': it was fine, and nobody has asked since. */
   stale?: Staleness | 'old'
+  /** An iPad shows no alerts although they were chosen a while ago. */
+  stuck?: boolean
 }>()
 /** `allow`: iOS asks only once. After a no, this has to lead to the Settings app instead. */
 const emit = defineEmits<{ choose: [roomId: string, choice: NoticeChoice]; allow: []; again: [] }>()
@@ -27,8 +29,8 @@ const showChosen = (): void => {
 }
 onUpdated(showChosen)
 const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
-  // Not `disabled` while saving: that would take the focus away.
-  if (room.save !== 'saving') emit('choose', room.id, choice)
+  // Also while another is being saved: the last tap counts, and above all Off.
+  emit('choose', room.id, choice)
   void nextTick(showChosen)
 }
 </script>
@@ -44,13 +46,13 @@ const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
       <legend>{{ room.displayName }}</legend>
       <div class="room-notices__choices">
         <label v-for="{ value, label } in NOTICE_CHOICES" :key="value" :class="{ 'is-chosen': room.choice === value }">
-          <input type="radio" :name="`notices-${room.id}`" :value="value" :checked="room.choice === value" :aria-disabled="room.save === 'saving'" @change="choose(room, value)">
+          <input type="radio" :name="`notices-${room.id}`" :value="value" :checked="room.choice === value" @change="choose(room, value)">
           {{ label }}
         </label>
       </div>
       <p v-for="line in [noticeLine(room, phone, stale)]" :key="room.id" role="status" :class="`room-notices__line room-notices__line--${line?.tone ?? 'plain'}`">{{ line?.text }}</p>
     </fieldset>
-    <button v-if="stale === 'old' || stale === true || phone === 'unknown'" class="room-notices__again" @click="emit('again')">Check again</button>
+    <button v-if="stale === 'old' || stale === true || phone === 'unknown' || stuck" class="room-notices__again" @click="emit('again')">Check again</button>
     <p><strong>No alert doesn’t mean all is well.</strong> This is a help, not a safety device. It can miss things.</p>
     <p class="room-notices__more">Sleep or another Focus can hide alerts. Motion needs some light in the room. While alerts are on, the iPad shows a sign.</p>
   </div>

@@ -77,7 +77,7 @@ vi.mock('../utils/direct/nursery', () => ({
 }))
 
 // Listening itself is tested in roomNotice*.test.ts and e2e/roomNotice.spec.ts.
-const notice = vi.hoisted(() => ({ made: 0, stopped: 0, used: { audio: null, video: null } as Record<string, { readyState: string } | null>, state: (_state: object): void => undefined, tell: (_notice: string): void => undefined }))
+const notice = vi.hoisted(() => ({ made: 0, stopped: 0, used: { audio: null, video: null } as Record<string, { readyState: string } | null>, state: (_state: object): void => undefined, tell: (_notice: string): void => undefined, backOnline: vi.fn() }))
 vi.mock('../utils/roomNotice/roomNotice', () => ({
   createRoomNotice: ({ onState, tell }: { onState: (state: object) => void; tell: (notice: string) => void }) => {
     notice.made++
@@ -88,7 +88,7 @@ vi.mock('../utils/roomNotice/roomNotice', () => ({
       notice.used[kind] = track
       // As the real one: none gives nothing, and nothing is known of a new one.
       notice.state({ ...last, [kind === 'audio' ? 'hears' : 'sees']: track ? null : false })
-    }, relearn: vi.fn(), lookAfresh: vi.fn(), stop: () => { notice.stopped++ } }
+    }, relearn: vi.fn(), lookAfresh: vi.fn(), backOnline: notice.backOnline, stop: () => { notice.stopped++ } }
   }
 }))
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))
@@ -925,6 +925,31 @@ describe('an iPad that phones want to be told by', () => {
       expect(api.sendRoomNotice.mock.calls).toEqual([[NURSERY, { id: expect.any(String), notice: 'sound' }, expect.anything()]])
       expect(publisher.state.value).toBe('asleep')
       expect(liveKit.FakeRoom.all).toHaveLength(1)
+    })
+
+    it.each([['', false], [', also where phones are streamed to directly', true]])('once more when the internet is back, in LiveKit or out of it%s', async (_where, direct) => {
+      if (direct) vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => { throw new Error('not needed here') } })
+      chosen('sound')
+      if (direct) api.getMediaToken.mockResolvedValue({ ...await api.getMediaToken(), direct: true })
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      notice.backOnline.mockClear()
+      room().emit('reconnecting')
+      await pass(0)
+      expect(notice.backOnline).not.toHaveBeenCalled()
+      room().emit('reconnected')
+      await pass(0)
+      expect(notice.backOnline).toHaveBeenCalled()
+      await pass(UNSEEN_MS + 2 * TICK_MS)
+      expect(publisher.state.value).toBe('asleep')
+      notice.backOnline.mockClear()
+      // Before it is in LiveKit again, which takes longer.
+      liveKit.FakeRoom.hold = new Promise(() => undefined)
+      Service.last.crash()
+      expect(notice.backOnline).not.toHaveBeenCalled()
+      await pass(3_000)
+      expect(publisher.state.value).not.toBe('connected')
+      expect(notice.backOnline).toHaveBeenCalled()
     })
 
     it.each<[string, (pad: Awaited<ReturnType<typeof nursery>>) => void]>([

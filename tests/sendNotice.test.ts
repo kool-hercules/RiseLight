@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createNoticeSender, TOO_OLD_MS, type SentNotice } from '../utils/roomNotice/sendNotice'
+import { createNoticeSender, SAME_FOR_MS, TOO_OLD_MS, type SentNotice } from '../utils/roomNotice/sendNotice'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => vi.useRealTimers())
@@ -97,12 +97,45 @@ it('tries only the newest again: a sound replaces a movement', async () => {
   expect(send.mock.calls.length).toBeGreaterThan(2)
 })
 
-it('says whether it was taken: not when our server has passed on too many, or nothing gets through', async () => {
-  expect(await sender(async () => true).tell('sound')).toBe(true)
+it('says whether anybody was told: not when our server has passed on too many, or nothing gets through', async () => {
+  expect(await sender(async () => true).tell('sound')).toBe('told')
   const full = sender(async () => false)
-  expect(await full.tell('sound')).toBe(false)
+  expect(await full.tell('sound')).toBe('nobody')
   expect(full.send).toHaveBeenCalledTimes(1)
   const lost = sender(async () => { throw new Error('offline') }).tell('sound')
   await pass(60_000)
-  expect(await lost).toBe(false)
+  expect(await lost).toBe('no answer')
+  const failing = sender(async () => { throw refused(503) }).tell('sound')
+  await pass(60_000)
+  expect(await failing).toBe('nobody')
+})
+
+it('counts one that reached some phones as told, whatever comes of the others', async () => {
+  const some = Object.assign(refused(503), { reason: 'some_told' })
+  const causes = [refused(503), some, refused(503), new Error('offline')]
+  const { send, tell } = sender(async () => { throw causes[Math.min(send.mock.calls.length, causes.length) - 1] })
+  const told = tell('sound')
+  await pass(60_000)
+  expect(send.mock.calls.length).toBeGreaterThan(2)
+  expect(await told).toBe('told')
+  // The next one is for everybody.
+  void tell('sound')
+  await pass(0)
+  expect(send.mock.calls.at(-1)![1].id).not.toBe(send.mock.calls[0][1].id)
+})
+
+it('tries an unanswered sound again as the same notice, which our server may have passed on, but not for long', async () => {
+  const { send, tell, drop } = sender(async () => { throw new Error('offline') })
+  const ids = () => [...new Set(send.mock.calls.map(([, { id }]) => id))]
+  const after = async (ms: number) => { await pass(ms); void tell('sound'); await pass(0); return ids().length }
+  expect(await after(0)).toBe(1)
+  expect(await after(60_000)).toBe(1)
+  expect(await after(SAME_FOR_MS - 60_000)).toBe(2)
+  // Somebody looked in between: another matter.
+  drop()
+  expect(await after(60_000)).toBe(3)
+  // Movement never goes by the name of a sound.
+  void tell('motion')
+  await pass(0)
+  expect(ids()).toHaveLength(4)
 })

@@ -127,12 +127,17 @@ describe('the setting', () => {
     expect(document.activeElement).toBe(sheet.findAll('input')[1].element)
   })
 
-  it('takes no other choice while one is on its way', async () => {
+  it('passes on a tap while another choice is on its way: whoever uses it sends the last one', async () => {
     const sheet = open({ rooms: [{ ...room, save: 'saving' }] })
-    expect(sheet.findAll('input').every(input => input.attributes('aria-disabled') === 'true')).toBe(true)
-    await tap(sheet, 2)
-    expect(sheet.emitted('choose')).toBeUndefined()
-    expect(state(sheet)).toEqual([[false, false], [true, true], [false, false]])
+    await tap(sheet, 0)
+    expect(sheet.emitted('choose')).toEqual([[room.id, 'off']])
+  })
+
+  it('offers to check again for an iPad that stays without alerts, also while the list is new', async () => {
+    const sheet = open({ rooms: [{ ...room, notices: null }] })
+    expect(sheet.text()).not.toContain('Check again')
+    await sheet.setProps({ stuck: true })
+    expect(sheet.findAll('button').map(button => button.text())).toContain('Check again')
   })
 
   it.each<[string, Parameters<typeof open>[0]]>([

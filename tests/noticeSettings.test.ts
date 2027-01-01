@@ -10,7 +10,7 @@ const plugin = vi.hoisted(() => ({ allowNotifications: vi.fn(async () => undefin
 vi.mock('../utils/nativeMonitorAudio', () => ({ MonitorAudio: plugin }))
 
 import NoticeSettings from '../components/monitor/NoticeSettings.vue'
-import { LEAVE_LIMIT_MS, leaveNotices, noteNoticesOffered, PUSH_ADDRESS_STORAGE_KEY, refreshAddress, SAVES_LIMIT_MS, stayInNotices, stopLeftoverAlerts, USED_STORAGE_KEY, useNoticesOffered } from '../composables/useNoticeSettings'
+import { LEAVE_LIMIT_MS, leaveNotices, noteNoticesOffered, PUSH_ADDRESS_STORAGE_KEY, refreshAddress, SAVES_LIMIT_MS, STARTS_WITHIN_MS, stayInNotices, stopLeftoverAlerts, USED_STORAGE_KEY, useNoticesOffered } from '../composables/useNoticeSettings'
 import { FRESH_FOR_MS, useNurseries, useNurseriesRefresh } from '../composables/useNurseries'
 import type { DeviceCredential } from '../types/monitor'
 import { MonitorApiError } from '../utils/monitorApi'
@@ -48,7 +48,11 @@ beforeEach(() => {
   api.forgetNoticeSettings.mockReset().mockResolvedValue(undefined)
   api.getNurseries.mockReset().mockResolvedValue(list({ notices: { hears: null, sees: null } }))
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  // What was just chosen is kept for the whole page.
+  vi.advanceTimersByTime(STARTS_WITHIN_MS)
+  vi.useRealTimers()
+})
 
 describe('the alerts sheet', () => {
   it('asks only when it is opened, and sends no address while nothing is chosen', async () => {
@@ -293,6 +297,72 @@ describe('"Check again"', () => {
     api.saveNoticeSetting.mockRejectedValue(new Error('offline'))
     await check(sheet)
     expect(line(sheet)).toBe('Alerts are starting up on the iPad…')
+  })
+
+  const button = (sheet: Awaited<ReturnType<typeof open>>) => sheet.findAll('button').find(one => one.text() === 'Check again')
+  const chosenNow = (sheet: Awaited<ReturnType<typeof open>>) => sheet.findAll('input').findIndex(({ element }) => element.checked)
+
+  it.each([['gets there', true], ['doesn’t', false]])('never costs an Off tapped meanwhile, whether the choice sent again %s', async (_what, arrives) => {
+    api.getNurseries.mockResolvedValue(list(silent))
+    const sheet = await open()
+    api.saveNoticeSetting.mockClear()
+    let over = (): void => undefined
+    api.saveNoticeSetting.mockImplementationOnce(() => new Promise((resolve, reject) => { over = () => arrives ? resolve(true) : reject(new Error('offline')) }))
+    await check(sheet)
+    await tap(sheet, 2)
+    await tap(sheet, 0)
+    expect(chosenNow(sheet)).toBe(0)
+    expect(sent()).toHaveLength(1)
+    over()
+    await settle()
+    // One after the other, so that Off is what our server hears last.
+    expect(sent().map(({ choice }) => choice)).toEqual(['sound', 'off'])
+    expect(chosenNow(sheet)).toBe(0)
+    expect(sheet.text()).not.toContain('Saving')
+  })
+
+  it('says so if the Off tapped meanwhile wasn’t saved', async () => {
+    api.getNurseries.mockResolvedValue(list(silent))
+    const sheet = await open()
+    let over = (): void => undefined
+    api.saveNoticeSetting.mockReset().mockRejectedValue(new Error('offline')).mockImplementationOnce(() => new Promise(resolve => { over = () => resolve(true) }))
+    await check(sheet)
+    await tap(sheet, 0)
+    over()
+    await settle()
+    expect(line(sheet)).toBe('That wasn’t saved. Try again.')
+    expect(chosenNow(sheet)).toBe(1)
+  })
+
+  it.each([['Alerts stopped. The iPad couldn’t reach RiseLight.', { notices: 'stopped' }], ['No alerts yet. Reload RiseLight on the iPad to update it.', {}]])('looks once more 8 seconds later, and then says what is true: %s', async (text, room) => {
+    api.getNurseries.mockResolvedValue(list(room))
+    const sheet = await open()
+    expect(line(sheet)).toBe(text)
+    await button(sheet)!.trigger('click')
+    await settle(1_000)
+    expect(line(sheet)).toBe('Alerts are starting up on the iPad…')
+    const looks = api.getNurseries.mock.calls.length
+    await settle(8_000)
+    expect(line(sheet)).toBe(text)
+    await settle(50_000)
+    expect(api.getNurseries).toHaveBeenCalledTimes(looks + 1)
+  })
+
+  it('is offered for an iPad that shows no alerts a minute after the choice, also while the list stays new', async () => {
+    api.getNoticeSettings.mockResolvedValue(settings())
+    api.getNurseries.mockResolvedValue(list(silent))
+    mount({ setup: () => { useNurseriesRefresh(() => phone); return () => null } })
+    const sheet = await open()
+    await settle(STARTS_WITHIN_MS)
+    expect(button(sheet)).toBeUndefined()
+    await tap(sheet, 1)
+    await settle(STARTS_WITHIN_MS - 5_000)
+    expect(button(sheet)).toBeUndefined()
+    await settle(10_000)
+    expect(button(sheet)).toBeDefined()
+    api.getNurseries.mockResolvedValue(list({ notices: { hears: true, sees: null } }))
+    await settle(61_000)
+    expect(button(sheet)).toBeUndefined()
   })
 
   it('sends nothing without an answer about the iPad', async () => {

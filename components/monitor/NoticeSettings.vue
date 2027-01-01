@@ -13,7 +13,7 @@ import RoomNotices from './RoomNotices.vue'
 
 const props = defineProps<{ credential: DeviceCredential | null }>()
 const credential = (): DeviceCredential | null => props.credential
-const { settings, failed, phone, saves, choices, isStarting, load, choose, sendAgain, allow } = useNoticeSettings(credential)
+const { settings, failed, phone, saves, tapped, choices, isStarting, isJustChosen, load, choose, sendAgain, allow } = useNoticeSettings(credential)
 const nurseries = useNurseries()
 const looking = ref(0)
 const lookFailed = ref(false)
@@ -41,7 +41,8 @@ const loadBoth = async (): Promise<void> => { await Promise.all([lookAtIPads(), 
 const again = async (): Promise<void> => {
   await loadBoth()
   if (nurseries.stale.value || failed.value) return
-  await sendAgain(rooms.value.filter(isSilent).map(({ id }) => id))
+  // Only that look says whether it helped.
+  if (await sendAgain(rooms.value.filter(isSilent).map(({ id }) => id))) lookSoon(1)
 }
 const onVisible = (): void => { if (document.visibilityState === 'visible') void loadBoth() }
 onMounted(() => {
@@ -55,16 +56,18 @@ onBeforeUnmount(() => {
 })
 
 const save = async (id: string, choice: NoticeChoice): Promise<void> => {
-  if (await choose(id, choice)) lookSoon(choice === 'off' ? 1 : undefined)
+  if (await choose(id, choice)) lookSoon(choices.value.get(id) === 'off' ? 1 : undefined)
 }
 
 const rooms = computed<RoomToTellOf[]>(() => (nurseries.list.value?.nurseries ?? []).flatMap(room => {
-  const choice = choices.value.get(room.id)
+  const choice = tapped.get(room.id) ?? choices.value.get(room.id)
   return choice ? [{ ...room, choice, save: saves.get(room.id) ?? null, starting: isStarting(room.id) }] : []
 }))
 /** Neither on nor in trouble: the iPad doesn't know that this phone wants alerts, or has given up asking. */
 const isSilent = ({ choice, online, notices }: RoomToTellOf): boolean => choice !== 'off' && online === true &&
   (!notices || notices === 'stopped' || (typeof notices === 'object' && (notices.hears === null || (choice === 'sound and movement' && notices.sees === null))))
+/** The list may be new all the time, as for more than one room, and that alone would offer no way to try again. */
+const isStuck = computed(() => phone.value === 'ready' && rooms.value.some(room => isSilent(room) && !isJustChosen(room.id)))
 </script>
 
 <template>
@@ -75,7 +78,7 @@ const isSilent = ({ choice, online, notices }: RoomToTellOf): boolean => choice 
       <button class="notice-settings__again" @click="again">Try again</button>
     </template>
     <p v-else-if="!settings || !nurseries.list.value" role="status">Loading…</p>
-    <RoomNotices v-else :rooms="rooms" :phone="phone" :stale="stale" @choose="save" @allow="allow" @again="again" />
+    <RoomNotices v-else :rooms="rooms" :phone="phone" :stale="stale" :stuck="isStuck" @choose="save" @allow="allow" @again="again" />
   </div>
 </template>
 

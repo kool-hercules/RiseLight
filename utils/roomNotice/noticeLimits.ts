@@ -34,9 +34,20 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
   let before: { heard: LoudSound; any: Spell; crying: Spell } | null = null
   let triedAgain = 0
   let failed = false
+  /** It didn't get as far as our server. */
+  let cutOff = false
 
   const goesOn = (spell: Spell, now: number): Spell => ({ ...(now - spell.last >= CALM ? fresh() : spell), last: now })
   const told = (spell: Spell, now: number): Spell => ({ ...spell, toldAt: now, times: spell.times + 1 })
+
+  /** As if the last sound had never been told. */
+  const takeBack = (): void => {
+    if (!before) return
+    allowance.giveBack(before.heard)
+    any = { ...before.any, last: any.last }
+    crying = { ...before.crying, last: crying.last }
+    before = null
+  }
 
   const sound = (heard: LoudSound, now: number): boolean => {
     any = goesOn(any, now)
@@ -49,7 +60,7 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
     }
     if (!allowance.take(heard)) return false
     if (!failed) triedAgain = 0
-    failed = false
+    failed = cutOff = false
     before = { heard, any, crying }
     lastSound = now
     any = told(any, now)
@@ -70,15 +81,20 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
       [any, crying] = [fresh(), fresh()]
       before = null
     },
-    /** The last sound reached nobody. If it goes on it is tried again after a minute, a few times. */
-    untold: (): void => {
+    /** The last sound reached nobody. If it goes on it is tried again after a minute, a few times. `noAnswer`: nor our server. */
+    untold: (noAnswer = false): void => {
       failed = true
+      cutOff = noAnswer
       if (!before || triedAgain === TRIES_AGAIN) return
       triedAgain++
-      allowance.giveBack(before.heard)
-      any = { ...before.any, last: any.last }
-      crying = { ...before.crying, last: crying.last }
-      before = null
+      takeBack()
+    },
+    /** The internet is back: what it kept from our server is told now, if it still goes on. */
+    backOnline: (): void => {
+      if (!cutOff) return
+      cutOff = false
+      triedAgain = 0
+      takeBack()
     }
   }
 }

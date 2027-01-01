@@ -54,7 +54,7 @@ const notices = vi.hoisted(() => ({ relearn: vi.fn(), ownVoice: (): boolean => f
 vi.mock('../composables/useRoomNotices', () => ({
   useRoomNotices: ({ ownVoice }: { ownVoice: () => boolean }) => {
     notices.ownVoice = ownVoice
-    return { choice: ref('off'), report: ref('off'), lapse: () => undefined, passedOn: () => undefined, here: ref({}), choose: () => undefined, look: () => undefined, again: () => undefined, relearn: notices.relearn, lookAfresh: () => undefined }
+    return { choice: ref('off'), report: ref('off'), lapse: () => undefined, backOnline: () => undefined, passedOn: () => undefined, here: ref({}), choose: () => undefined, look: () => undefined, again: () => undefined, relearn: notices.relearn, lookAfresh: () => undefined }
   }
 }))
 

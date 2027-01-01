@@ -2,7 +2,7 @@
 import { effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-const own = vi.hoisted(() => ({ use: vi.fn(), relearn: vi.fn(), lookAfresh: vi.fn(), stop: vi.fn(), state: (_state: object): void => undefined }))
+const own = vi.hoisted(() => ({ use: vi.fn(), relearn: vi.fn(), lookAfresh: vi.fn(), backOnline: vi.fn(), stop: vi.fn(), state: (_state: object): void => undefined }))
 vi.mock('../utils/roomNotice/roomNotice', () => ({ createRoomNotice: ({ onState }: { onState: (state: object) => void }) => { own.state = onState; return own } }))
 
 import { noticeSign } from '../utils/roomNotice/noticeSign'
@@ -18,7 +18,7 @@ it.each(['the last phone chose Off', 'it may no longer run'])('hands back a micr
   let mayRun = true
   let opens!: (copy: Copy) => void
   const borrow = vi.fn(() => new Promise<Copy>(resolve => { opens = resolve }))
-  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, ownVoice: () => false, tell: async () => true })
+  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, ownVoice: () => false, tell: async () => 'told' })
   notices.choose('sound')
   await vi.advanceTimersByTimeAsync(0)
   expect(borrow).toHaveBeenCalledTimes(1)
@@ -39,7 +39,7 @@ it.each([['on a hidden page, it is no trouble', true], ['on a page that shows, i
     stops = gone
     return { track: {} as MediaStreamTrack, giveBack: vi.fn() }
   })
-  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, ownVoice: () => false, tell: async () => true })
+  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, ownVoice: () => false, tell: async () => 'told' })
   notices.choose('sound')
   await vi.advanceTimersByTimeAsync(0)
   own.state({ hears: true, sees: false })
@@ -59,7 +59,7 @@ describe('turned off by hand', () => {
   const start = () => {
     const scope = effectScope()
     onTestFinished(() => scope.stop())
-    const notices = scope.run(() => useRoomNotices({ mayRun: () => true, mayOpen: async () => true, borrow: async () => ({ track: {} as MediaStreamTrack, giveBack: vi.fn() }), watched: () => false, ownVoice: () => false, tell: async () => true }))!
+    const notices = scope.run(() => useRoomNotices({ mayRun: () => true, mayOpen: async () => true, borrow: async () => ({ track: {} as MediaStreamTrack, giveBack: vi.fn() }), watched: () => false, ownVoice: () => false, tell: async () => 'told' }))!
     notices.choose('sound')
     return { notices, scope }
   }

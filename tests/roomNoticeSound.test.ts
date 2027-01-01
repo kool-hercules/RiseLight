@@ -321,6 +321,19 @@ describe('how often a parent is told', () => {
     }
     expect(found).toEqual([0, 1, 2, 3, 8, 13, 14, 15, 16])
   })
+  it.each([['as soon as the internet is back, where that kept it from our server', true, 20, [0, 1, 2, 3, 8, 13, 20, 35]], ['no sooner where our server answered', false, 20, [0, 1, 2, 3, 8, 13, 28, 43]], ['only what still goes on', true, 50, [0, 1, 2, 3, 8, 13, 28, 43]]])('tries again %s', (_what, noAnswer, back, expected) => {
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    const found: number[] = []
+    for (; now < 50 * 60; now++) {
+      if (now === back * 60) limits.backOnline()
+      if (!limits.look(back === 50 && now >= 45 * 60 ? null : 'crying', false, now)) continue
+      found.push(now / 60)
+      if (now < back * 60) limits.untold(noAnswer)
+    }
+    expect(found).toEqual(expected)
+  })
   it('doesn’t try again for a parent who has looked meanwhile', () => {
     let now = 0
     forgetAllowanceForTests()
