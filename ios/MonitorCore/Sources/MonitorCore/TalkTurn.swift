@@ -29,7 +29,8 @@ public struct TalkTurn: Equatable {
     /// WebKit lets go of the microphone a moment after it is told to, so a sound
     /// that is back at once may go again: it is taken back at these times in any case.
     static let always: [TimeInterval] = [1, 3]
-    /// As long as it isn't back, it is tried every second, and then told.
+    /// As long as it isn't back, it is tried every second, and then told, which takes
+    /// another 15 seconds unless iOS said that the sound was taken (`warnInterrupted`).
     static let patience: TimeInterval = 10
     /// A talk that ended this recently may still be what took the sound.
     static let aftermath: TimeInterval = 5

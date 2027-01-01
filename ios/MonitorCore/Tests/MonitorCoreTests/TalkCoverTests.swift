@@ -17,35 +17,28 @@ private struct Ear {
     init() { loss.begin(now: 0) }
 
     /// `level`: what is decoded; nil: nothing arrives.
-    mutating func hear(_ seconds: Int, _ level: Double?, talk: Bool = false) {
+    /// `talk`: what the iPad says.
+    mutating func hear(_ seconds: Int, _ level: Double?, talk: NurseryTalk = .nobody) {
         for _ in 0 ..< seconds {
             second += 1
             let now = TimeInterval(second)
             if level != nil { bytes += 1_000 }
-            cover.look(isBusy: talk, now: now)
-            if cover.isCovered {
-                evidence.recordCovered(received: ["a": bytes], now: now)
-            } else {
-                evidence.record(received: ["a": bytes], level: level, now: now)
-            }
+            cover.look(talk, now: now)
+            evidence.record(received: ["a": bytes], level: level, cover: cover, now: now)
             let snapshot = ListeningSnapshot(
                 connected: true, microphonePublished: true, microphoneSubscribed: true, microphoneMuted: false,
                 soundArriving: evidence.isArriving(now: now), microphoneAlive: evidence.isMicrophoneAlive(now: now),
                 playoutRunning: true, interrupted: false
             )
-            let finding = cover.judge(
-                isHearing: snapshot.isHearingNursery,
-                isArriving: evidence.isArriving(now: now) && !evidence.isMicrophoneSilent(now: now),
-                isLost: drop.isAlerting
-            )
-            isHeard = finding != .lost && snapshot.isHearingNursery
-            if finding == .held { loss.hold(now: now) } else { loss.look(sound: isHeard ? evidence.lastLiveSound : nil, now: now) }
+            let isHeld = cover.holds(isArriving: evidence.isArriving(now: now))
+            isHeard = snapshot.isHearingNursery && !(isHeld && drop.isAlerting)
+            if isHeld { loss.hold(now: now) } else { loss.look(sound: isHeard ? evidence.lastLiveSound : nil, now: now) }
             if snapshot.expectsSound { drop.arm() }
-            if finding == .held {
+            if isHeld {
                 drop.hold(now: now)
             } else {
                 switch drop.update(healthy: isHeard, now: now) {
-                case .alarmStarted: warnedAt = second
+                case .alarmStarted: warnedAt = warnedAt ?? second
                 case .alarmCleared: clearedAt = second
                 case nil: break
                 }
@@ -65,22 +58,28 @@ final class TalkCoverTests: XCTestCase {
 
     func testCoversFromTheWordUntilAMomentAfterIt() {
         var cover = TalkCover()
-        cover.look(isBusy: false, now: 1)
+        cover.look(.nobody, now: 1)
         XCTAssertFalse(cover.isCovered)
-        cover.look(isBusy: true, now: 2)
+        cover.look(.unknown, now: 2)
         XCTAssertTrue(cover.isCovered && cover.isTalkedTo)
-        cover.look(isBusy: false, now: 3)
-        XCTAssertTrue(cover.isCovered)
+        XCTAssertFalse(cover.isVouchedFor)
+        cover.look(.alive, now: 3)
+        XCTAssertTrue(cover.isVouchedFor)
+        XCTAssertFalse(cover.holds(isArriving: false))
+        cover.look(.nobody, now: 4)
+        XCTAssertTrue(cover.isCovered && cover.isVouchedFor)
         XCTAssertFalse(cover.isTalkedTo)
-        cover.look(isBusy: false, now: 4.5)
-        XCTAssertFalse(cover.isCovered)
+        cover.look(.nobody, now: 5.5)
+        XCTAssertFalse(cover.isCovered || cover.isVouchedFor)
     }
 
     func testAnIPadThatLostCountDoesNotHideItsRoom() {
         ear.hear(60, room)
-        ear.hear(100, dead, talk: true)
-        XCTAssertFalse(ear.cover.isCovered)
-        ear.hear(60, dead, talk: true)
+        ear.hear(70, hiss, talk: .alive)
+        XCTAssertNil(ear.warnedAt)
+        // Whatever it goes on sending.
+        ear.hear(60, hiss, talk: .alive)
+        XCTAssertFalse(ear.cover.isTalkedTo || ear.cover.isVouchedFor)
         XCTAssertNotNil(ear.warnedAt)
     }
 
@@ -90,7 +89,7 @@ final class TalkCoverTests: XCTestCase {
             var ear = Ear()
             ear.hear(60, room)
             ear.hear(50, dead)
-            ear.hear(15, talk ? hiss : dead, talk: talk)
+            ear.hear(15, talk ? hiss : dead, talk: talk ? .unknown : .nobody)
             ear.hear(200, dead)
             return ear
         }
@@ -103,35 +102,70 @@ final class TalkCoverTests: XCTestCase {
 
     func testARoomThatIsHeardStaysSo() {
         ear.hear(60, room)
-        ear.hear(60, hiss, talk: true)
+        ear.hear(60, hiss, talk: .alive)
         XCTAssertTrue(ear.isHeard)
         ear.hear(60, room)
         XCTAssertTrue(ear.isHeard)
         XCTAssertNil(ear.warnedAt)
     }
 
-    func testSilenceInPlaceOfTheMicrophoneIsNoLossEither() {
+    /// What it sounds like says nothing, and the iPad needs a moment to hear its microphone.
+    func testSilenceInPlaceOfAWorkingMicrophoneIsNoLossEither() {
         ear.hear(60, room)
-        ear.hear(60, dead, talk: true)
+        ear.hear(2, dead, talk: .unknown)
+        ear.hear(58, dead, talk: .alive)
+        XCTAssertTrue(ear.isHeard)
         ear.hear(60, room)
         XCTAssertNil(ear.warnedAt)
     }
 
-    /// The hiss must not make it pass for alive: only the talk itself doesn't count.
-    func testAMicrophoneThatDiesDuringATalkIsToldAfterIt() {
-        ear.hear(60, room)
-        ear.hear(20, hiss, talk: true)
-        ear.hear(200, dead)
-        XCTAssertEqual(Double(ear.warnedAt ?? 0), 80 + 41, accuracy: 3)
-        XCTAssertEqual(Double(ear.rangAt ?? 0), 80 + 120, accuracy: 3)
+    /// Dead at 100 seconds, and the iPad knows two seconds later. `talks`: from and until when.
+    private func dies(_ talks: [Range<Int>]) -> Ear {
+        var ear = Ear()
+        for second in 0 ..< 400 {
+            let talk = talks.contains { $0.contains(second) }
+            ear.hear(1, talk ? hiss : second < 100 ? room : dead, talk: !talk ? .nobody : second < 102 ? .alive : .unknown)
+        }
+        return ear
+    }
+
+    func testAMicrophoneThatDiesAroundATalkIsToldNoLater() {
+        let without = dies([])
+        XCTAssertEqual(without.warnedAt, 141)
+        XCTAssertEqual(without.rangAt, 220)
+        for talks in [[103 ..< 163], [99 ..< 159], (0 ..< 15).map { 95 + $0 * 23 ..< 115 + $0 * 23 }] {
+            let with = dies(talks)
+            XCTAssertEqual(Double(with.warnedAt ?? 0), 141, accuracy: 4, "\(talks)")
+            XCTAssertEqual(Double(with.rangAt ?? 0), 220, accuracy: 4, "\(talks)")
+        }
+    }
+
+    /// The sound drops out, or the phone moves from the home Wi-Fi to LiveKit, which
+    /// starts its evidence afresh. It is back while somebody still talks.
+    func testAShortDropoutDuringALongTalkIsNoLoss() {
+        for (seconds, moves) in [(4, false), (8, false), (8, true)] {
+            var ear = Ear()
+            ear.hear(60, room)
+            ear.hear(5, hiss, talk: .alive)
+            if moves {
+                ear.evidence.reset()
+                ear.cover.look(.nobody, now: 65)
+            }
+            ear.hear(seconds, nil, talk: moves ? .nobody : .alive)
+            ear.hear(50, hiss, talk: .alive)
+            XCTAssertEqual(ear.isHeard, !moves, "\(seconds)")
+            ear.hear(60, room)
+            XCTAssertNil(ear.warnedAt, "\(seconds) \(moves)")
+            XCTAssertTrue(ear.isHeard)
+        }
     }
 
     func testAConnectionThatEndsDuringATalkIsToldAtOnceAsEver() {
         ear.hear(60, room)
-        ear.hear(5, hiss, talk: true)
-        ear.hear(40, nil, talk: true)
+        ear.hear(5, hiss, talk: .alive)
+        ear.hear(40, nil, talk: .alive)
         XCTAssertEqual(Double(ear.warnedAt ?? 0), 65 + 34, accuracy: 2)
-        ear.hear(20, hiss, talk: true)
+        ear.hear(20, hiss, talk: .alive)
         XCTAssertNil(ear.clearedAt)
         ear.hear(20, room)
         XCTAssertNotNil(ear.clearedAt)
@@ -147,28 +181,47 @@ final class TalkCoverTests: XCTestCase {
         XCTAssertNotNil(ear.warnedAt)
         ear.hear(3, room)
         XCTAssertNil(ear.clearedAt)
-        ear.hear(20, hiss, talk: true)
+        ear.hear(20, hiss, talk: .alive)
         XCTAssertFalse(ear.isHeard)
         XCTAssertNil(ear.clearedAt)
     }
 
     func testARoomOpenedDuringATalkIsNeitherHeardNorLost() {
         ear.drop.arm()
-        ear.hear(50, hiss, talk: true)
+        ear.hear(50, hiss, talk: .alive)
         XCTAssertFalse(ear.isHeard)
         XCTAssertNil(ear.warnedAt)
         ear.hear(5, room)
         XCTAssertTrue(ear.isHeard)
     }
 
+    /// Just connected, while the iPad needed a moment to hear its microphone.
+    func testItsMicrophoneIsNotCalledDeadForThatMoment() {
+        ear.hear(2, hiss, talk: .unknown)
+        ear.hear(50, hiss, talk: .alive)
+        XCTAssertFalse(ear.evidence.isMicrophoneSilent(now: 52))
+        ear.hear(20, hiss, talk: .unknown)
+        XCTAssertTrue(ear.evidence.isMicrophoneSilent(now: 72))
+    }
+
     func testOnlyTheIPadsOwnWordCounts() {
-        let says = { (text: String) in saysTalking(Data(text.utf8)) }
-        XCTAssertEqual(says(#"{"type":"talk-ready","busy":true}"#), true)
-        XCTAssertEqual(says(#"{"type":"talk-ready","busy":false,"pause":true}"#), false)
+        let says = { (text: String) in NurseryTalk(Data(text.utf8)) }
+        XCTAssertEqual(says(#"{"type":"talk-ready","busy":true,"alive":true}"#), .alive)
+        // One that doesn't say so counts as one whose microphone is dead.
+        XCTAssertEqual(says(#"{"type":"talk-ready","busy":true}"#), .unknown)
+        XCTAssertEqual(says(#"{"type":"talk-ready","busy":false,"pause":true}"#), NurseryTalk.nobody)
+        XCTAssertEqual(says(#"{"type":"talk-off"}"#), NurseryTalk.nobody)
         XCTAssertNil(says(#"{"type":"talk-heard","id":"1","heard":true}"#))
         XCTAssertNil(says("nothing"))
-        XCTAssertTrue(saysTalking(["talk": "busy"]))
-        XCTAssertFalse(saysTalking(["talk": "pause"]))
-        XCTAssertFalse(saysTalking([:]))
+        XCTAssertEqual(NurseryTalk(["talk": "busy-alive"]), .alive)
+        XCTAssertEqual(NurseryTalk(["talk": "busy"]), .unknown)
+        XCTAssertEqual(NurseryTalk(["talk": "pause"]), .nobody)
+        XCTAssertEqual(NurseryTalk([:]), .nobody)
+    }
+
+    func testAnIPadThatFallsSilentNoLongerVouchesForItsMicrophone() {
+        XCTAssertEqual(NurseryTalk.alive.said(4), .alive)
+        XCTAssertEqual(NurseryTalk.alive.said(5), .unknown)
+        XCTAssertEqual(NurseryTalk.nobody.said(60), .nobody)
     }
 }

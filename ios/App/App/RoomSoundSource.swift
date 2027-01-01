@@ -23,7 +23,7 @@ struct SoundReading {
     /// nobody says that the nursery itself is cut off.
     var canArrive = false
     /// A parent talks to the room, and its iPad sends something else instead of its sound.
-    var isTalkedTo = false
+    var talk = NurseryTalk.nobody
     /// Bytes of encoded sound so far, by stream.
     var received: [String: UInt64] = [:]
 }
@@ -130,7 +130,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             // either, which rejoining from here can't change. It doesn't always
             // know (a republished microphone looks fine).
             canArrive: nursery.audioTracks.contains { $0.track != nil && !$0.isMuted } && nursery.connectionQuality != .lost,
-            isTalkedTo: saysTalking(nursery.attributes),
+            talk: NurseryTalk(nursery.attributes),
             received: received
         )
     }

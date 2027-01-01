@@ -59,13 +59,17 @@ public struct SoundEvidence: Equatable {
         }
     }
 
-    /// One look while a parent talks to the room (`TalkCover`). That something
-    /// arrives counts. What it sounds like doesn't: for the microphone it is as if
-    /// that time hadn't passed.
-    public mutating func recordCovered(received: [String: UInt64], now: TimeInterval) {
+    /// The same where a parent may talk to the room. What it sounds like says nothing
+    /// then: with the iPad's word that its microphone works, it is as if that time
+    /// hadn't passed. Without it, it counts as one that gives nothing.
+    public mutating func record(received: [String: UInt64], level: Double?, cover: TalkCover, now: TimeInterval) {
+        guard cover.isVouchedFor else {
+            return record(received: received, level: cover.isCovered ? level.map { _ in 0 } : level, now: now)
+        }
         let passed = now - looked
         looked = now
         count(received, now: now)
+        guard isArriving(now: now) else { return silentSince = nil }
         lastLiveSound = lastLiveSound.map { $0 + passed }
         silentSince = silentSince.map { $0 + passed }
     }

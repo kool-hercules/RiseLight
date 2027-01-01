@@ -526,7 +526,7 @@ final class RoomMonitor {
     }
 
     private func lookAtTalk(now: TimeInterval) {
-        cover.look(isBusy: status.state == .connected && source?.reading.isTalkedTo == true, now: now)
+        cover.look(status.state == .connected ? source?.reading.talk ?? .nobody : .nobody, now: now)
         status.talks = !cover.isTalkedTo ? nil : isHushed || now - lastHush < Self.ownTalkEnds ? .you : .someone
     }
 
@@ -539,11 +539,7 @@ final class RoomMonitor {
         guard reading.nurseryPresent else { return }
         let now = ProcessInfo.processInfo.systemUptime
         lookAtTalk(now: now)
-        if cover.isCovered {
-            evidence.recordCovered(received: reading.received, now: now)
-        } else {
-            evidence.record(received: reading.received, level: level, now: now)
-        }
+        evidence.record(received: reading.received, level: level, cover: cover, now: now)
         // The level comes only through the meter, so a track that somehow lost it
         // must not read as a dead microphone. Adding it twice does nothing.
         if level == nil { source.reattachMeter() }
@@ -571,12 +567,8 @@ final class RoomMonitor {
         }
         missingSince = status.state == .connected && snapshot?.microphonePublished != true ? missingSince ?? now : nil
         // While a parent talks to the room, what arrives neither ends nor starts a loss.
-        let finding = cover.judge(
-            isHearing: snapshot?.isHearingNursery ?? false,
-            isArriving: snapshot != nil && evidence.isArriving(now: now) && !evidence.isMicrophoneSilent(now: now),
-            isLost: drop.isAlerting
-        )
-        let present = finding != .lost && snapshot?.isHearingNursery ?? false
+        let isHeld = cover.holds(isArriving: snapshot != nil && evidence.isArriving(now: now))
+        let present = snapshot?.isHearingNursery ?? false && !(isHeld && drop.isAlerting)
         status.nurseryPresent = present
         // During a call nothing is heard, so it doesn't count as having been.
         let heard = present && !host.isInterrupted
@@ -595,13 +587,13 @@ final class RoomMonitor {
         guard host.isRunning else { return }
         if !drop.isArmed {
             loss.begin(now: now)
-        } else if host.isInterrupted || finding == .held {
+        } else if host.isInterrupted || isHeld {
             loss.hold(now: now)
         } else {
             loss.look(sound: heard ? evidence.lastLiveSound : nil, now: now)
         }
         if snapshot?.expectsSound == true { drop.arm() }
-        if finding == .held { return drop.hold(now: now) }
+        if isHeld { return drop.hold(now: now) }
         // A call doesn't end a loss, so the ring goes on right after it.
         if host.isInterrupted, drop.isAlerting, snapshot?.provesSound != true { return }
         switch drop.update(healthy: present, now: now) {
