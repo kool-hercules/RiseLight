@@ -575,7 +575,10 @@ describe('who a nursery streams to directly', () => {
     const { sender } = picture.transceivers[0]!
     await vi.advanceTimersByTimeAsync(6_000)
     expect(sender.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({ encodings: [{ maxBitrate: 2_500_000 }] }))
-    locked.stats = new Map([['r', { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.2 }]])
+    const report = (timestamp: number) => { locked.stats = new Map([['r', { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.2, timestamp }]]) }
+    report(1)
+    await vi.advanceTimersByTimeAsync(6_000)
+    report(2)
     await vi.advanceTimersByTimeAsync(6_000)
     expect(sender.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 1_700_000 }], degradationPreference: 'maintain-framerate' })
   })

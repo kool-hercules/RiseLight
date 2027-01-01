@@ -251,6 +251,23 @@ describe('one owner for the camera and microphone', () => {
     expect(hardware.on()).toEqual([])
   })
 
+  it('sets a camera that a call has taken back once it is given back, and opens nothing afresh', async () => {
+    const { capture } = owner()
+    const gone = vi.fn()
+    const [changed] = [await capture.borrow('video', vi.fn()), await capture.borrow('video', gone)]
+    const [source] = hardware.opened[0].tracks as Set<InstanceType<typeof hardware.FakeTrack>>
+    await changed.shape!({ width: 1280, height: 720, frameRate: 5 })
+    source.muted = true
+    source.applyConstraints.mockRejectedValueOnce(new Error('no answer'))
+    changed.giveBack()
+    await vi.waitFor(() => expect(source.applyConstraints).toHaveBeenCalledOnce())
+    await new Promise(resolve => setTimeout(resolve))
+    expect(gone).not.toHaveBeenCalled()
+    source.muted = false
+    source.dispatchEvent(new Event('unmute'))
+    expect(source.applyConstraints).toHaveBeenCalledTimes(2)
+  })
+
   it('doesn’t wait for ever for a camera that never answers a change, and says when each is over', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const reshaped = vi.fn()

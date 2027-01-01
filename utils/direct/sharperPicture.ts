@@ -46,8 +46,8 @@ export const STEADY_MS = 20_000
 /** A connection finds out what it can carry in its first seconds. */
 const SETTLES_MS = 10_000
 const POOR_TICKS = 3
-/** Nobody's sound waits for that. */
-const POOR_SOUND_TICKS = 2
+/** Different ones in a row, from one phone: it says how it hears about every 5 seconds, and one may just be late. */
+const POOR_SOUND_REPORTS = 2
 const FIRST_REST_MS = 5 * 60_000
 const LONGEST_REST_MS = 60 * 60_000
 /** Good for so long, a phone starts with the shortest rest again. */
@@ -87,7 +87,8 @@ interface Sent {
   copy: Copy
   sender: RTCRtpSender
   step: StepName
-  shape: CameraShape
+  /** Null while it isn't known: the system silenced the camera during a change. */
+  shape: CameraShape | null
   since: number
   changedAt: number
   detailAt: number
@@ -106,9 +107,11 @@ const counted = (count: Count, frames: number | null): void => {
 
 interface Health { camera: number | null; encoder: number | null; poor: boolean }
 /** How the phone says its sound arrives. Null before it has said anything. Exported for its test. */
-export const soundOf = (stats: Stats): { lost: boolean; delay: number } | null => {
+export const soundOf = (stats: Stats): { lost: boolean; delay: number; at: number } | null => {
   for (const stat of stats) {
-    if (stat.type === 'remote-inbound-rtp' && stat.kind === 'audio') return { lost: stat.fractionLost > POOR_SOUND_LOSS, delay: (stat.roundTripTime ?? 0) + (stat.jitter ?? 0) }
+    if (stat.type === 'remote-inbound-rtp' && stat.kind === 'audio') {
+      return { lost: stat.fractionLost > POOR_SOUND_LOSS, delay: (stat.roundTripTime ?? 0) + (stat.jitter ?? 0), at: stat.timestamp }
+    }
   }
   return null
 }
@@ -144,10 +147,9 @@ export const createSharperPicture = (options: {
   const sent = new Map<string, Sent>()
   /** By phone: a connection that broke under the sharper picture is a new one afterwards. */
   const rests = new Map<string, { count: number; until: number }>()
-  const bestDelay = new WeakMap<Peer, number>()
+  const heard = new WeakMap<Peer, { best: number; at: number; poor: number }>()
   const room = { slow: false, proven: false, looks: 0, since: 0, before: 0, notBefore: 0 }
   let cameraRestsUntil = -Infinity
-  let poorSound = 0
   let stopped = false
   let busy = false
   let ticks = 0
@@ -165,7 +167,7 @@ export const createSharperPicture = (options: {
     shown.length === 1 && !shown[0]!.copy.others?.() && now() >= restsUntil(shown[0]!.device)
 
   const look = async (shown: ShownPicture[]): Promise<void> => {
-    if (!mayBeSlow(shown)) return
+    if (!mayBeSlow(shown) || shown[0]!.copy.track.muted) return
     const level = await brightness(shown[0]!.copy.track)
     if (level === null) return
     if (!room.slow) {
@@ -187,23 +189,27 @@ export const createSharperPicture = (options: {
     const poor = await Promise.all(listeners.map(async ({ peer }) => {
       const sound = soundOf(await statsOf(peer).catch(() => []))
       if (!sound) return false
-      const best = Math.min(sound.delay, bestDelay.get(peer) ?? Infinity)
-      bestDelay.set(peer, best)
-      return sound.lost || sound.delay - best > POOR_SOUND_DELAY_S
+      const last = heard.get(peer) ?? { best: Infinity, at: -1, poor: 0 }
+      // Still the same report as at the last look.
+      if (sound.at === last.at) return false
+      const best = Math.min(sound.delay, last.best)
+      const count = sound.lost || sound.delay - best > POOR_SOUND_DELAY_S ? last.poor + 1 : 0
+      heard.set(peer, { best, at: sound.at, poor: count })
+      return count >= POOR_SOUND_REPORTS
     }))
-    poorSound = poor.includes(true) ? poorSound + 1 : 0
-    if (poorSound < POOR_SOUND_TICKS) return
+    if (!poor.includes(true)) return
     for (const { id, device } of shown) if (sent.get(id)!.step !== 'before') rest(device)
   }
 
   const watch = async ({ device, peer, copy }: ShownPicture, own: Sent): Promise<void> => {
     const { camera, encoder, poor } = healthOf(await statsOf(peer))
+    // A call or another app has the camera: nobody's fault, and it starts counting afresh.
+    if (copy.track.muted) return void Object.assign(own, { camera: noCount(), encoder: noCount(), poor: 0 })
     counted(own.camera, camera)
     counted(own.encoder, encoder)
     if (own.step === 'before') {
-      // Silenced by the system, for a call, is no fault of the change.
       const { stalled } = camera === null ? own.encoder : own.camera
-      if (!own.reshaped || stalled < STILL_STALLED_TICKS || copy.track.muted) return
+      if (!own.reshaped || stalled < STILL_STALLED_TICKS) return
       own.reshaped = false
       void copy.reopen?.().catch(() => undefined)
       return
@@ -243,7 +249,19 @@ export const createSharperPicture = (options: {
     own.shape = shape
     own.reshaped = true
     // Refused, or not answered in time (nurseryCapture.ts).
-    await own.copy.shape?.(shape).catch(cameraFailed)
+    await own.copy.shape?.(shape).catch(() => {
+      if (own.copy.track.muted) own.shape = null
+      else cameraFailed()
+    })
+  }
+  /** As it always was, for whoever else has a copy. */
+  const setBack = (copy: Copy): void => {
+    void copy.shape?.(USUAL_SHAPE).catch(() => {
+      if (!copy.track.muted) return copy.reopen?.()
+      copy.track.addEventListener('unmute', () => {
+        if (![...sent.values()].some(own => own.copy === copy && own.shape !== USUAL_SHAPE)) setBack(copy)
+      }, { once: true })
+    }).catch(() => undefined)
   }
 
   const tick = async (): Promise<void> => {
@@ -254,7 +272,7 @@ export const createSharperPicture = (options: {
       sent.delete(id)
       // Hidden, but its connection stays, and so may the camera.
       if (own.step !== 'before') await limit(own.sender, 'before')
-      if (own.shape !== USUAL_SHAPE) void own.copy.shape?.(USUAL_SHAPE).catch(() => own.copy.reopen?.()).catch(() => undefined)
+      if (own.shape !== USUAL_SHAPE) setBack(own.copy)
     }
     if (!shown.length) return endSlow()
     for (const { id, copy, sender } of shown) {
@@ -272,6 +290,8 @@ export const createSharperPicture = (options: {
     const alone = new Set([...shown, ...listeners].map(({ device }) => device)).size === 1
     for (const picture of shown) {
       const own = sent.get(picture.id)!
+      // It answers no change now.
+      if (picture.copy.track.muted) continue
       await take(picture, own, stepFor(picture, own, alone))
     }
   }

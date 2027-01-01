@@ -10,20 +10,22 @@ const phone = (id = 'one', mimeType = 'video/H264', device = id) => {
   const stats = {
     camera: { type: 'media-source', kind: 'video', frames: 0 }, video: { type: 'outbound-rtp', kind: 'video', framesEncoded: 0, qualityLimitationReason: 'none' },
     pair: { type: 'candidate-pair', nominated: true, state: 'succeeded', availableOutgoingBitrate: 9e6, currentRoundTripTime: 0.01 },
-    sound: { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0, roundTripTime: 0.01, jitter: 0.005 }
+    sound: { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0, roundTripTime: 0.01, jitter: 0.005, timestamp: 0 }
   }
   const set: { maxBitrate?: number; keeps?: string } = {}
   const shape = vi.fn(async () => undefined)
   const reopen = vi.fn(async () => undefined)
   const own = {
     id, device, detail: false, others: 0, films: true, encodes: true, stats, set, shape, reopen,
-    copy: { track: { muted: false } as { muted: boolean } & MediaStreamTrack, giveBack: () => undefined, shape, reopen, others: () => own.others },
+    copy: { track: Object.assign(new EventTarget(), { muted: false }) as { muted: boolean } & MediaStreamTrack, giveBack: () => undefined, shape, reopen, others: () => own.others },
     sender: {
       getParameters: () => ({ encodings: [{}], codecs: [{ mimeType }] }),
       setParameters: async (given: any) => { set.maxBitrate = given.encodings[0].maxBitrate; set.keeps = given.degradationPreference }
     } as unknown as RTCRtpSender,
     peer: { getStats: async () => {
       if (own.films) stats.camera.frames++
+      // The phone reports every 5 seconds.
+      stats.sound.timestamp = Math.floor(performance.now() / 5_000)
       if (own.films && own.encodes) stats.video.framesEncoded++
       return new Map(Object.entries(stats)) as unknown as RTCStatsReport
     } }
@@ -251,7 +253,7 @@ describe('how sharp a picture is sent', () => {
       await seconds(2)
       expect(stepOf(one)).toBe('usual')
       Object.assign(two.stats.sound, trouble)
-      await seconds(4)
+      await seconds(11)
       expect(stepOf(one)).toBe('before')
     })
 
@@ -260,8 +262,54 @@ describe('how sharp a picture is sent', () => {
       listening = [own]
       await sharp()
       own.stats.sound.fractionLost = 0.2
-      await seconds(4)
+      await seconds(11)
       expect(stepOf(phones[0])).toBe('before')
+    })
+
+    it('but not to one late report, however often it is looked at', async () => {
+      const [one] = phones
+      await sharp()
+      // In the middle of one report, for as long as the next one lasts.
+      await seconds(7.5 - performance.now() / 1_000 % 5)
+      one.stats.sound.jitter = 0.3
+      await seconds(5)
+      one.stats.sound.jitter = 0.005
+      await seconds(20)
+      expect(stepOf(one)).toBe('sharp')
+    })
+
+    it('for no longer than the system has the camera, for a call', async () => {
+      const [one] = phones
+      await sharp()
+      const { track } = one.copy
+      one.films = false
+      track.muted = true
+      // It wouldn't answer now, and isn't asked.
+      one.shape.mockClear()
+      one.detail = false
+      await seconds(DETAIL_HOLDS_MS / 1_000 + 20)
+      expect(one.shape).not.toHaveBeenCalled()
+      track.muted = false
+      await seconds(2)
+      one.films = true
+      await seconds(4)
+      expect(stepOf(one)).toBe('usual')
+      one.detail = true
+      await seconds(4)
+      expect(stepOf(one)).toBe('sharp')
+      expect(one.reopen).not.toHaveBeenCalled()
+    })
+
+    it('not for a change the system cut short, which is made afterwards', async () => {
+      const [one] = phones
+      one.detail = true
+      one.shape.mockImplementationOnce(async () => { one.copy.track.muted = true; throw new Error('no answer') })
+      await seconds(40)
+      expect(one.shape).toHaveBeenCalledOnce()
+      one.copy.track.muted = false
+      await seconds(4)
+      expect(one.shape).toHaveBeenCalledTimes(2)
+      expect(stepOf(one)).toBe('sharp')
     })
 
     it('for every phone when the camera gives nothing at the new size, and opens it afresh if it stays so', async () => {
@@ -316,6 +364,23 @@ describe('how sharp a picture is sent', () => {
     await seconds(2)
     expect(one.shape).toHaveBeenLastCalledWith(STEPS.before.shape)
     expect(stepOf(one)).toBe('before')
+  })
+
+  it('waits for a silenced camera to come back before it is set back, and doesn’t open it afresh', async () => {
+    const [one] = phones
+    one.detail = true
+    await seconds(STEADY_MS / 1_000 + 4)
+    one.copy.track.muted = true
+    one.shape.mockClear()
+    one.shape.mockRejectedValueOnce(new Error('no answer') as never)
+    phones = []
+    await seconds(10)
+    expect(one.shape).toHaveBeenCalledOnce()
+    one.copy.track.muted = false
+    one.copy.track.dispatchEvent(new Event('unmute'))
+    await seconds(0)
+    expect(one.shape).toHaveBeenCalledTimes(2)
+    expect(one.reopen).not.toHaveBeenCalled()
   })
 
   it('remembers what a phone couldn’t take while the picture is hidden', async () => {

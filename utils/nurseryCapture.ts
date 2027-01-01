@@ -282,13 +282,21 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       const reopen = async (): Promise<void> => {
         if (await options.mayReopen(kind) && devices.get(kind) === from) stopForEveryone(kind, from, true)
       }
+      const setBack = (): void => {
+        if (devices.get(kind) !== from) return
+        void reshape(from.source, USUAL_SHAPE).catch(() => {
+          // A call or another app has the camera, which answers nothing until it is given back.
+          if (from.source.muted) from.source.addEventListener('unmute', setBack, { once: true })
+          else return reopen()
+        }).catch(() => undefined).finally(() => options.reshaped?.())
+      }
       const giveBack = (): void => {
         forget()
         track.stop()
         if (!from.copies.delete(track)) return
         if (from.copies.size === 0) return turnOff(kind, from)
         // Whoever opens the next copy, LiveKit for one, gets the camera as it was opened.
-        if (shaped) void reshape(from.source, USUAL_SHAPE).catch(reopen).catch(() => undefined).finally(() => options.reshaped?.())
+        if (shaped) setBack()
       }
       // Only this copy: the device may still be fine for the others.
       const onEnded = (): void => {
