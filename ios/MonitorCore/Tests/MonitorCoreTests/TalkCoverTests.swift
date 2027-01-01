@@ -219,6 +219,23 @@ final class TalkCoverTests: XCTestCase {
         XCTAssertEqual(NurseryTalk([:]), .nobody)
     }
 
+    func testThroughLiveKitItsWordCountsOnlyWhileItIsRepeated() {
+        var beat = TalkBeat()
+        let says = { (now: TimeInterval, number: String) in beat.look(["talk": "busy-alive", "talkBeat": number], now: now) }
+        XCTAssertEqual(says(0, "1"), .alive)
+        XCTAssertEqual(says(14, "1"), .alive)
+        XCTAssertEqual(says(14.5, "2"), .alive)
+        XCTAssertEqual(says(29, "2"), .alive)
+        XCTAssertEqual(says(30, "2"), .unknown)
+        XCTAssertEqual(says(31, "3"), .alive)
+        XCTAssertEqual(beat.look(["talk": "busy", "talkBeat": "3"], now: 32), .unknown)
+        XCTAssertEqual(beat.look(["talk": "ready", "talkBeat": "3"], now: 90), .nobody)
+        XCTAssertEqual(says(91, "3"), .alive)
+        // One that never repeats it.
+        XCTAssertEqual(beat.look(["talk": "busy-alive"], now: 100), .alive)
+        XCTAssertEqual(beat.look(["talk": "busy-alive"], now: 115), .unknown)
+    }
+
     func testAnIPadThatFallsSilentNoLongerVouchesForItsMicrophone() {
         XCTAssertEqual(NurseryTalk.alive.said(4), .alive)
         XCTAssertEqual(NurseryTalk.alive.said(5), .unknown)

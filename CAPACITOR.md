@@ -228,7 +228,8 @@ native apps are an additional target that reuses 100% of it.
   sound returns, and where nothing said that the sound was taken, only once those 10 seconds have passed.
   While anybody talks, the iPad sends a hiss instead of its microphone and says so. What arrives then
   (and 1.5 seconds after) says nothing about the room (`TalkCover`). The iPad goes on listening to its own
-  microphone and says whether it works. While it does and something arrives, the room's clocks wait: nothing
+  microphone and says whether it works, again and again (`TalkBeat` for LiveKit, where a word older than 15
+  seconds no longer counts). While it does and something arrives, the room's clocks wait: nothing
   is lost or proven. Otherwise, also where the iPad can't tell, they go on as for a dead microphone, so a loss is
   told no more than a few seconds later than without the talk. The rule for loud rooms learns nothing meanwhile.
 - **Straight from the iPad on the home Wi-Fi** (off until a family is switched on

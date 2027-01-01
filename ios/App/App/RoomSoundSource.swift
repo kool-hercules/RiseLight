@@ -80,6 +80,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
     private let meter: BoostMeter
     private lazy var room = Room(delegate: self)
     private var hasLeft = false
+    private var talkBeat = TalkBeat()
 
     init(url: String, token: String, meter: BoostMeter) {
         self.url = url
@@ -131,7 +132,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             // either, which rejoining from here can't change. It doesn't always
             // know (a republished microphone looks fine).
             canArrive: nursery.audioTracks.contains { $0.track != nil && !$0.isMuted } && nursery.connectionQuality != .lost,
-            talk: NurseryTalk(nursery.attributes),
+            talk: talkBeat.look(nursery.attributes, now: ProcessInfo.processInfo.systemUptime),
             received: received
         )
     }

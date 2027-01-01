@@ -47,6 +47,29 @@ public struct TalkCover: Equatable {
     public var isVouchedFor: Bool { isCovered && isAlive }
 }
 
+/// What a room's iPad says in LiveKit, which keeps an attribute for as long as it believes
+/// in the iPad. That its microphone works is repeated every 5 seconds, with another
+/// `talkBeat` each time. One that is too old no longer vouches for it
+/// (createTalkBeat in utils/talk/talkCover.ts).
+public struct TalkBeat {
+    static let lasts: TimeInterval = 15
+    private var last: (beat: String?, at: TimeInterval)?
+
+    public init() {}
+
+    public mutating func look(_ attributes: [String: String], now: TimeInterval) -> NurseryTalk {
+        let says = NurseryTalk(attributes)
+        guard says == .alive else {
+            last = nil
+            return says
+        }
+        let beat = attributes["talkBeat"]
+        let since = last.flatMap { $0.beat == beat ? $0.at : nil } ?? now
+        last = (beat, since)
+        return now - since < Self.lasts ? .alive : .unknown
+    }
+}
+
 /// What a room's iPad says of somebody talking to it (utils/talk/talkMessages.ts).
 public enum NurseryTalk: Equatable {
     case nobody
