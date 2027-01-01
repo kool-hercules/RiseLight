@@ -103,7 +103,7 @@ vi.mock('../composables/useMonitorCredential', () => ({
 }))
 let devices: Record<'cameraId' | 'microphoneId', { value: string | null }>
 vi.mock('../composables/useMonitorDevices', () => ({
-  useMonitorDevices: () => (devices = { cameraId: ref(null), microphoneId: ref(null) }) && ({ ...devices, refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
+  useMonitorDevices: () => (devices = { cameraId: ref(null), microphoneId: ref(null) }) && ({ ...devices, cameras: ref([]), refresh: vi.fn(async () => undefined), selectCamera: vi.fn() })
 }))
 vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),

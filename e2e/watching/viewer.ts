@@ -9,7 +9,7 @@ import { isBusy, type RoomTalkState } from '../../utils/talk/talkMessages'
 import { AMBIENT_SOUNDS } from '../../utils/ambient'
 import { createRoomControl } from '../../utils/roomControl/nursery'
 import { colorsFor } from '../../utils/roomControl/lightColors'
-import { decodeControl, encodeControl, readLightChange, readSoundChange, type LightNow, type SoundNow } from '../../utils/roomControl/messages'
+import { decodeControl, encodeControl, readCameraChange, readLightChange, readSoundChange, type CameraNow, type LightNow, type SoundNow } from '../../utils/roomControl/messages'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
 // browser can show the real watching page in every state without a camera, a
@@ -40,6 +40,9 @@ export interface Facts {
   light: LightNow
   /** Null for a page that can change only the light. */
   sound: SoundNow | null
+  camera: CameraNow
+  /** The other camera gives no picture. */
+  cameraFails: boolean
   /** The iPad's browser plays nothing before a tap there. */
   needsTap: boolean
 }
@@ -65,6 +68,15 @@ const iPadOf = (id: string) => {
         else Object.assign(light, next)
         return null
       }
+    }, camera: {
+      now: () => ({ ...room(id).camera }),
+      change: async (set: unknown) => {
+        const next = readCameraChange(set)
+        if (!next) return 'value' as const
+        if (room(id).cameraFails) return 'failed' as const
+        room(id).camera.facing = next.facing
+        return null
+      }
     }, ...(room(id).sound && { sound: {
       now: () => ({ ...room(id).sound! }),
       change: async (set: unknown) => {
@@ -78,7 +90,7 @@ const iPadOf = (id: string) => {
       }
     } }) }
   })
-  watch(() => [room(id).light, room(id).sound], control.changed, { deep: true })
+  watch(() => [room(id).light, room(id).sound, room(id).camera], control.changed, { deep: true })
   return control
 }
 const iPads: Record<string, ReturnType<typeof iPadOf>> = {}
@@ -87,7 +99,7 @@ const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, camera: { facing: 'user', can: true }, cameraFails: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
