@@ -32,7 +32,7 @@ export class Room extends Emitter {
 }
 export const RoomEvent = {
   ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected',
-  Disconnected: 'disconnected', RoomMetadataChanged: 'metadata', LocalTrackUnpublished: 'unpublished', ConnectionStateChanged: 'state'
+  Disconnected: 'disconnected', RoomMetadataChanged: 'metadata', LocalTrackUnpublished: 'unpublished', ConnectionStateChanged: 'state', DataReceived: 'data'
 }
 export const DisconnectReason = { CLIENT_INITIATED: 1 }
 export const Track = { Source: { Camera: 'camera', Microphone: 'microphone' } }

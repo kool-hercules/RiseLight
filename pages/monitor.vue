@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { refAutoReset } from '@vueuse/core'
 import { Capacitor } from '@capacitor/core'
 import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
-import { getPairingStatus, redeemPairingInvite } from '../utils/monitorApi'
+import { inLimit } from '../utils/inLimit'
+import { getPairingStatus, MonitorApiError, redeemPairingInvite, signOutDevice } from '../utils/monitorApi'
+import { canSignInHere } from '../composables/useAccountSignIn'
+import { PROVIDER_LABEL } from '../utils/signIn'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
 import { useLoudAlerts } from '../composables/useLoudAlerts'
@@ -16,12 +20,15 @@ import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFam
 import { useFamilyRooms } from '../composables/useFamilyRooms'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
+import { tappedRoom } from '../utils/roomNotice/tappedRoom'
 import { addNurseryWanted, ipadCodeUnused, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
 import type { DeviceCredential } from '../types/monitor'
 import { scannerProblem } from '../utils/capturePermission'
 import { readCode } from '../utils/riseLightCode'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
+import AccountCard from '../components/family/AccountCard.vue'
+import NewConnectionNotice from '../components/family/NewConnectionNotice.vue'
 import NotLinked from '../components/family/NotLinked.vue'
 import SignedOut from '../components/family/SignedOut.vue'
 import { useStartPage } from '../composables/useStartPage'
@@ -39,6 +46,8 @@ import RoomAlarm from '../components/monitor/RoomAlarm.vue'
 import ListeningLine from '../components/monitor/ListeningLine.vue'
 import TapToListen from '../components/monitor/TapToListen.vue'
 import TryAgain from '../components/monitor/TryAgain.vue'
+import RoomControl from '../components/monitor/RoomControl.vue'
+import PictureWindowRows from '../components/monitor/PictureWindowRows.vue'
 import RoomPicture from '../components/monitor/RoomPicture.vue'
 import RoomStrip from '../components/monitor/RoomStrip.vue'
 import DimScreen from '../components/monitor/DimScreen.vue'
@@ -202,7 +211,9 @@ const savable = ({ id, name }: { id: symbol; name: string }) => {
   const room = snapshots.get(id)
   return room?.fresh && room.name === name ? room : null
 }
-const showFamily = ref<'rooms' | 'people' | null>(null)
+/** This person's account, once the list has said so. */
+const signsInWith = computed(() => nurseries.list.value?.signsInWith ?? null)
+const showFamily = ref<'rooms' | 'people' | 'account' | null>(null)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 // Which nursery that invitation says it is from. Null from an older nursery.
@@ -435,6 +446,10 @@ const soundOnly = computed(() => {
   if (sounding.value === 'live') return 'Sound only, no picture'
   return sounding.value === 'muted' && (viewer.nativeAudio || heard.value === 'live') ? 'Muted, no picture' : null
 })
+/** Whether the room of a tapped notification can be opened is being asked. */
+const askingForTapped = ref(false)
+/** Why it wasn't opened. */
+const notOpened = refAutoReset<string | null>(null, 30_000)
 const statusLabel = computed(() => {
   if (viewer.error.value === viewer.accessRemovedMessage) return 'Signed out'
   if (viewer.nurseryUnavailable.value) return 'Not monitoring'
@@ -448,6 +463,7 @@ const statusLabel = computed(() => {
       muted: 'Muted', blocked: viewer.soundHold.value ? 'Sound interrupted' : 'Picture only, no sound yet'
     }[sounding.value]
   }
+  if (askingForTapped.value && viewer.state.value === 'disabled') return 'Connecting'
   const { state } = viewer
   return state.value === 'connected' ? 'Live' : state.value.charAt(0).toUpperCase() + state.value.slice(1)
 })
@@ -736,12 +752,17 @@ const leaveFromSheet = async (next: string): Promise<void> => {
     confirmingLeave.value = true
   }
 }
+/** Of a person with an account: their next phone comes from that, so this one isn't kept. Without an answer it stays in their list. */
+const endAccess = (credential: DeviceCredential): Promise<unknown> => signOutDevice(credential).catch(() => undefined)
 const leaveFamily = async (next = '/link/'): Promise<void> => {
   stopScan()
   cancelPairing()
   leaveError.value = null
+  // Its own secret is needed to end its access; it is given up below either way.
+  const leaving = signsInWith.value ? { ...viewer.credential.value } as DeviceCredential : null
   try {
     await viewer.leave()
+    if (leaving) void endAccess(leaving)
   } catch (cause) {
     if (cause instanceof AlreadyInFamilyError) {
       // Another tab had moved this phone: that family is shown now, and kept.
@@ -781,16 +802,75 @@ const leaveFamily = async (next = '/link/'): Promise<void> => {
   if (!linkInvite.value) await navigateTo(next)
 }
 
-const openFamily = async (part: 'rooms' | 'people'): Promise<void> => {
+const openFamily = async (part: 'rooms' | 'people' | 'account'): Promise<void> => {
   showMore.value = false
   showFamily.value = part
-  await family.refresh()
+  if (part !== 'account') await family.refresh()
 }
 
+let roomsOpened = false
 const openRooms = async (): Promise<void> => {
   if (!viewer.credential.value || viewer.credential.value.role === 'monitor') return
-  if (!twoRooms.restore(viewer.credential.value.deviceId)) await viewer.connect()
+  const two = twoRooms.restore(viewer.credential.value.deviceId)
+  roomsOpened = true
+  if (!await openTapped() && !two) await viewer.connect()
 }
+const TAPPED_LIMIT_MS = 5_000
+/** Whether this phone may open it now, or null without an answer. */
+const canOpen = async (room: NurseryChoice, credential: DeviceCredential): Promise<boolean | null> => {
+  try {
+    await inLimit(nurseries.refreshNow(credential), TAPPED_LIMIT_MS, () => undefined)
+    return nurseries.list.value?.nurseries.some(({ id }) => id === room.id) ?? null
+  } catch (cause) {
+    return cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403) ? false : null
+  }
+}
+/** Also while it reconnects: the sound and alarm of the iPhone app may still be going. */
+const somethingOn = (): boolean => twoRooms.rooms.value !== null || !['disabled', 'error'].includes(viewer.state.value)
+let taps = 0
+/**
+ * From a notification of sound or motion. What is on goes on until it is known
+ * that this room can be opened, and after if it can't or nobody answers. Two
+ * rooms on screen stay, if it is about one of them. False if there is nothing new to open.
+ */
+const openTapped = async (): Promise<boolean> => {
+  const room = tappedRoom.value
+  tappedRoom.value = null
+  const credential = viewer.credential.value
+  if (!room || !credential) return false
+  const tap = ++taps
+  showMore.value = false
+  closeAdding()
+  showFamily.value = null
+  notOpened.value = null
+  askingForTapped.value = false
+  const shown = twoRooms.rooms.value
+  if (shown?.some(({ id }) => id === room.id)) return false
+  const before = viewer.nurseryId.value
+  if (!shown && before === room.id && somethingOn()) {
+    await seeRoom(room)
+    return true
+  }
+  askingForTapped.value = true
+  const opens = await canOpen(room, credential)
+  // Another was tapped or chosen meanwhile, or the family was left.
+  if (tap !== taps) return true
+  askingForTapped.value = false
+  if (viewer.credential.value?.deviceId !== credential.deviceId || twoRooms.rooms.value !== shown || (before && viewer.nurseryId.value && viewer.nurseryId.value !== before)) return true
+  // With nothing on there is nothing to lose, and connecting says what is wrong.
+  if (opens ?? !somethingOn()) {
+    await seeRoom(room)
+    return true
+  }
+  notOpened.value = opens === null ? `Couldn’t check ${room.displayName}. What was on stays on.` : `This phone can’t open ${room.displayName} any more.`
+  return false
+}
+// The one that opened the app waits until its rooms are open.
+watch(tappedRoom, async room => {
+  if (!room || !roomsOpened) return
+  // Tapped while the first was still being asked about: then nothing is open yet.
+  if (!await openTapped() && !twoRooms.rooms.value && viewer.state.value === 'disabled') await viewer.connect()
+})
 
 onMounted(async () => {
   const url = new URL(window.location.href)
@@ -939,6 +1019,7 @@ onBeforeUnmount(() => {
       <div class="watch" :class="notch && `watch--notch-${notch}`">
       <!-- Outside everything that scrolls or opens: nothing covers it or pushes it away. -->
       <div ref="alerts" class="watch__alerts">
+        <p v-if="notOpened && viewer.error.value !== viewer.accessRemovedMessage" class="monitor-audio-notice" role="alert" data-testid="not-opened">{{ notOpened }}</p>
         <template v-if="!twoRooms.rooms.value">
           <RoomAlarm v-if="alarmOn || watchesSound" :key="visit" ref="roomAlarm" :viewer="viewer" :on="alarmOn" @sound="value => { lastHeard = value }" @received="heardBefore = true" @blocked="value => { alarmBlocked = value }" />
           <p v-if="soundNotice" class="monitor-audio-notice" :class="{ 'monitor-audio-notice--same': soundNotice.startsWith('No sound from') }" :role="noSound ? 'alert' : 'status'">{{ soundNotice }}</p>
@@ -965,6 +1046,7 @@ onBeforeUnmount(() => {
             <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
           </button>
         </header>
+        <NewConnectionNotice :credential="viewer.credential.value" />
         <TwoRooms
           v-if="twoRooms.rooms.value"
           ref="twoRoomsView"
@@ -996,6 +1078,7 @@ onBeforeUnmount(() => {
             <p v-else-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
           </div>
+          <RoomControl v-if="!viewer.nurseryUnavailable.value && viewer.error.value !== viewer.accessRemovedMessage" class="watch__control" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" />
           <WatchNotices
             class="watch__notices"
             :in-app="viewer.nativeAudio"
@@ -1034,6 +1117,7 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">Picture and sound</h3>
         <button class="more__row" :aria-pressed="nightView.enabled.value" @click="nightView.cycle"><span>Night view</span> <span>{{ nightView.label.value }}</span></button>
         <button v-for="(room, at) in crowded" :key="at" class="more__row" :disabled="!savable(room)" @click="savable(room)?.save(); showMore = false"><span>Save a picture of {{ room.name }}</span></button>
+        <PictureWindowRows :background-sound="viewer.backgroundSound.value" @opened="showMore = false" />
         <button class="more__row" :disabled="night.gone" @click="dim"><span>Dim the screen for the night</span></button>
         <p class="more__note">{{ night.gone ? 'Not now: a room here isn’t being monitored, and that has to stay in sight.' : `Almost black, with RiseLight open. ${LOCKED_WORDS[locked].more}` }}</p>
         <template v-if="viewer.nativeAudio">
@@ -1048,22 +1132,23 @@ onBeforeUnmount(() => {
           <button class="more__row" @click="openFamily('rooms')"><span>Rooms</span> <span>›</span></button>
         </template>
         <button class="more__row" @click="openFamily('people')"><span>People and invitations</span> <span>{{ familyInvites.waitingCount.value ? `${familyInvites.waitingCount.value} waiting` : '' }} ›</span></button>
+        <button v-if="nurseries.list.value?.accounts" class="more__row" @click="openFamily('account')"><span>Account</span> <span>{{ signsInWith ? PROVIDER_LABEL[signsInWith] : '' }} ›</span></button>
         <h3 class="more__heading">This phone</h3>
         <NuxtLink to="/" class="more__row"><span>Use as a night light</span> <span>›</span></NuxtLink>
-        <button class="more__row more__row--leave" @click="askToLeave">Leave this family</button>
+        <button class="more__row more__row--leave" @click="askToLeave">{{ signsInWith ? 'Sign out this phone' : 'Leave this family' }}</button>
       </WatchSheet>
 
       <Transition name="dim" @after-leave="afterDark">
         <DimScreen v-if="dimmed" :status="night.status" :well="night.well" :held="screenHeld" :may-sleep="screenMaySleep" :locked="locked" @back="brighten" />
       </Transition>
 
-      <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
+      <div v-if="confirmingLeave" class="monitor-leave" role="group" :aria-label="signsInWith ? 'Sign out this phone' : 'Leave this family'">
         <div class="monitor-leave__text" tabindex="0">
-          <p class="font-medium">Leave this family?</p>
-          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. To watch again, it has to be invited again.</p>
+          <p class="font-medium">{{ signsInWith ? 'Sign out this phone?' : 'Leave this family?' }}</p>
+          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. {{ signsInWith ? `Your other phones stay as they are. To watch here again, ${canSignInHere() ? `sign in with ${PROVIDER_LABEL[signsInWith]}` : 'link it with a code from one of them'}.` : 'To watch again, it has to be invited again.' }}</p>
         </div>
         <div class="flex gap-2 mt-3">
-          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily()">Leave</button>
+          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily()">{{ signsInWith ? 'Sign out' : 'Leave' }}</button>
           <button class="monitor-round-button flex-1" @click="confirmingLeave = false; leaveError = null">Cancel</button>
         </div>
         <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
@@ -1091,10 +1176,11 @@ onBeforeUnmount(() => {
 
       <aside v-if="showFamily" class="family-sheet">
         <div class="flex justify-between items-center mb-4">
-          <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
+          <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : showFamily === 'account' ? 'Account' : 'People and invitations' }}</h2>
           <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
         <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" @allowed="letIn" />
+        <AccountCard v-else-if="showFamily === 'account'" :credential="viewer.credential.value" />
         <template v-else>
           <FamilyInvites @changed="family.refresh" />
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
@@ -1162,7 +1248,7 @@ onBeforeUnmount(() => {
   .watch__more { @apply h-11 w-11 rounded-xl; }
   .watch__bar { @apply p-0; }
   /* One picture as high as the page, and beside it what is left of the width, or what its words need. */
-  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture listening' auto 'picture bar' auto 'picture strip' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
+  .watch__view--one { @apply grid gap-x-1; grid-template: 'picture listening' auto 'picture bar' auto 'picture strip' auto 'picture control' auto 'picture notices' 1fr / minmax(0, 1fr) max(12rem, min(18rem, 100cqw - 100cqh * 16 / 9)); }
   .watch__view--one > .watch__picture, .watch__view--one > .watch__empty { @apply sticky top-0; grid-area: picture; aspect-ratio: auto; height: 100cqh; min-height: 0; }
   /* Words longer than the page is high start at the top, and scroll. */
   .watch__view--one > .watch__empty { @apply overflow-y-auto; justify-content: safe center; }
@@ -1171,6 +1257,7 @@ onBeforeUnmount(() => {
   .watch__view--one :deep(.nursery-switcher--many) { @apply flex-wrap overflow-y-auto; max-height: 5.75rem; }
   .watch__view--one > .watch__strip { grid-area: strip; @apply flex-wrap py-1; }
   .watch__view--one > .watch__strip :deep(.room-strip__title) { flex-basis: 100%; }
+  .watch__view--one > .watch__control { grid-area: control; }
   .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
   /* Two pictures side by side, with the other rooms and ••• in the line under them. */
   .watch__view--two { @apply grid gap-x-1 gap-y-0.5; grid-template: 'tiles tiles' 1fr 'listening bar' auto 'notices bar' auto / minmax(0, 1fr) minmax(0, max-content); }

@@ -415,7 +415,7 @@ describe.skipIf(!url)('adding a nursery on Postgres', () => {
       await holder.query('commit')
       // Nothing was left behind, so running it again works, and the limit
       // didn't outlive the migration.
-      expect(await migrate(client)).toEqual(['0004_nursery_claim.sql'])
+      expect(await migrate(client, { through: '0004_nursery_claim.sql' })).toEqual(['0004_nursery_claim.sql'])
       expect((await client.query('show lock_timeout')).rows).toEqual([{ lock_timeout: '0' }])
     } finally {
       await holder.end()

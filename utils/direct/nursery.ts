@@ -1,8 +1,10 @@
 import type { CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
+import type { PhoneLine } from '../roomControl/nursery'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import type { CaptureKind, Copy } from '../nurseryCapture'
+import { createSharperPicture } from './sharperPicture'
 import { kindsIn, LINK_CHANNEL, parseMessage, sayApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
 
 // The nursery's side of direct streaming: answers phones our server vouches
@@ -50,6 +52,10 @@ export interface DirectNurseryOptions {
   allowed: () => Promise<string[]>
   /** The phones being streamed to, and whether each has all it asked for of the camera and the microphone. */
   onPhones: (devices: string[], complete: boolean, sound: boolean) => void
+  /** A phone says something about the room's light. */
+  control?: (line: PhoneLine, message: unknown) => void
+  /** Whether a sharper picture may be sent where it shows (sharperPicture.ts). */
+  sharper?: () => boolean
 }
 
 interface Session {
@@ -66,6 +72,8 @@ interface Session {
   link: RTCDataChannel | null
   answer: NurseryMessage | null
   picture: boolean
+  /** It shows the picture larger than the usual one is. */
+  detail: boolean
   connected: boolean
   heardAt: number
   timers: { connect?: ReturnType<typeof setTimeout>; grant?: ReturnType<typeof setTimeout> }
@@ -185,6 +193,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const hear = async (session: Session, data: unknown): Promise<void> => {
     const message = parseMessage<LinkMessage>(data)
     session.heardAt = performance.now()
+    if (message?.type === 'here') session.detail = message.detail === true
     if (message?.type === 'here' && session.picture !== (message.picture === true)) {
       // Nobody sees it: don't keep encoding it.
       session.picture = message.picture === true
@@ -194,8 +203,19 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       const fingerprint = await grantedTo.get(session)
       const grant = await checkGrant(message.grant, { publicKey, kind: 'member', nursery: nurseryId, device: session.device, session: session.id, fingerprint, now: now() })
       if (grant && sessions.get(session.id) === session) endWith(session, grant.exp, now())
+    } else if (message?.type === 'control') {
+      options.control?.({ id: session.id, device: session.device, say: reply => sayTo(session, reply) }, message)
     } else if (message?.type === 'bye') {
       drop(session, false)
+    }
+  }
+  const sayTo = (session: Session, message: LinkMessage): boolean => {
+    try {
+      if (sessions.get(session.id) !== session || session.link?.readyState !== 'open') return false
+      session.link.send(JSON.stringify(message))
+      return true
+    } catch {
+      return false
     }
   }
   /** The certificate each session was allowed for. */
@@ -229,7 +249,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
     const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', certificates: [own.certificate] })
     const session: Session = {
-      id: offer.session, device, peer, asks, media: { audio: null, video: null }, wake: {}, energy: null, link: null, answer: null, picture: true, connected: false, heardAt: performance.now(), timers: {}
+      id: offer.session, device, peer, asks, media: { audio: null, video: null }, wake: {}, energy: null, link: null, answer: null, picture: true, detail: false, connected: false, heardAt: performance.now(), timers: {}
     }
     sessions.set(session.id, session)
     grantedTo.set(session, grant.fingerprint)
@@ -287,7 +307,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       for (const [kind, limits] of [['audio', AUDIO], ['video', VIDEO]] as const) {
         for (const sender of senders(session, kind)) {
           const parameters = sender.getParameters()
-          if (parameters.encodings?.[0]) Object.assign(parameters.encodings[0], limits)
+          if (parameters.encodings?.[0]) Object.assign(parameters.encodings[0], limits, kind === 'audio' && options.sharper?.() ? { priority: 'high' } : {})
           await sender.setParameters(parameters).catch(() => undefined)
         }
       }
@@ -377,6 +397,16 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     }
   }, 1_000)
 
+  const sharper = createSharperPicture({
+    on: () => options.sharper?.() === true,
+    shown: () => [...sessions.values()].flatMap(session => {
+      const { id, device, media, peer, detail } = session
+      const [sender] = session.connected && session.picture && media.video ? senders(session, 'video') : []
+      return sender ? [{ id, device, copy: media.video!, sender, peer, detail }] : []
+    }),
+    listeners: () => [...sessions.values()].filter(({ connected, media }) => connected && media.audio)
+  })
+
   const dropAll = (): void => { for (const session of [...sessions.values()]) drop(session) }
 
   return {
@@ -417,6 +447,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       clearInterval(recheckTimer)
       clearTimeout(retryTimer)
       clearInterval(watchTimer)
+      sharper.stop()
       dropAll()
     }
   }

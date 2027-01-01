@@ -1,7 +1,7 @@
 import { readonly, ref } from 'vue'
 import type { DeviceCredential } from '../types/monitor'
 import { createIdentity } from '../utils/direct/grant'
-import { createDirectNursery, type DirectNursery } from '../utils/direct/nursery'
+import { createDirectNursery, type DirectNursery, type DirectNurseryOptions } from '../utils/direct/nursery'
 import { openNurserySignal, type NurserySignal, type NurserySignalEvents } from '../utils/direct/signal'
 import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 import type { CaptureReport } from '../utils/nurseryStatus'
@@ -23,6 +23,7 @@ export const useDirectStreams = (options: {
   inLiveKit: () => boolean
   openMedia: (kind: CaptureKind, gone: () => void) => Promise<Copy>
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
+  control?: DirectNurseryOptions['control']
   /** What utils/connection/idleRest.ts needs to know of the line. */
   line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'>
 }) => {
@@ -34,6 +35,8 @@ export const useDirectStreams = (options: {
   const sound = ref(false)
   interface Running { nurseryId: string; deviceId: string; direct: boolean; nursery: DirectNursery | null; signal: NurserySignal; sayReady: () => void }
   let running: Running | null = null
+  /** A sharper picture is on for this family (utils/direct/sharperPicture.ts). */
+  let sharper = false
 
   // Until an attempt fails, there is no reason to think it won't work.
   let microphoneWorks = true
@@ -73,7 +76,8 @@ export const useDirectStreams = (options: {
   }
 
   /** On for this nursery, as our server just said. Does nothing if it already is. */
-  const start = (credential: DeviceCredential, nurseryId: string, { direct: wanted = true, idle = false } = {}): void => {
+  const start = (credential: DeviceCredential, nurseryId: string, { direct: wanted = true, idle = false, sharper: sharp = false } = {}): void => {
+    sharper = sharp
     // Without WebRTC certificates (or the connection service), LiveKit alone.
     const direct = wanted && typeof RTCPeerConnection !== 'undefined' && 'generateCertificate' in RTCPeerConnection
     if (running?.nurseryId === nurseryId && running.deviceId === credential.deviceId && running.direct === direct) return
@@ -107,6 +111,8 @@ export const useDirectStreams = (options: {
       wanted: () => options.wanted() && running?.nursery === own,
       openMedia,
       mayAskAgain: options.mayAskAgain,
+      control: options.control,
+      sharper: () => sharper,
       allowed: async () => (await getDirectAccess(credential)).devices,
       onPhones: (devices, both, hearing) => {
         if (running?.nursery !== own) return

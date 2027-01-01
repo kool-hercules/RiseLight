@@ -1,15 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
+import { useAccountSignIn } from '../../composables/useAccountSignIn'
+import type { SignInProvider } from '../../types/monitor'
 import { offerJoinInvite, parseJoinPayload } from '../../utils/joinInvite'
 import { getBrowserStorage } from '../../utils/safeStorage'
 import { writeOpensOn } from '../../utils/startPage'
+import SignInButtons from './SignInButtons.vue'
 
 // For a phone that is in no family here: the way in from a phone that is.
 
 const router = useRouter()
 const typed = ref('')
 const problem = ref<string | null>(null)
+/** Shown once we know: codes don't wait for it. */
+const providers = ref<SignInProvider[]>([])
+onMounted(async () => { providers.value = await useAccountSignIn().providers() })
 const firstIPad = ref(router.currentRoute.value.hash === '#first')
 
 // On an iPhone or iPad the Home Screen icon has storage of its own, so the
@@ -53,6 +59,12 @@ const useAsLight = (): void => {
       <button type="submit" class="join-primary" :disabled="!typed.trim()">Continue</button>
     </form>
     <NuxtLink v-if="!homeScreenIcon" to="/monitor/" class="join-secondary">Scan the code instead</NuxtLink>
+
+    <!-- Below the code: it comes a moment later, and must not move what is being typed or tapped. -->
+    <div v-if="providers.length" class="link-other" data-testid="link-sign-in">
+      <p class="join-text mb-0 mt-2">Connected an account on your other phone? Then you need no code.</p>
+      <SignInButtons :providers="providers" verb="Sign in" />
+    </div>
 
     <div class="link-other">
       <button class="join-secondary" :aria-expanded="firstIPad" @click="firstIPad = !firstIPad">I’m setting up our first iPad</button>

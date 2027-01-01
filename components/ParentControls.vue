@@ -52,7 +52,14 @@ const props = defineProps<{
   /** What to do when the browser refuses without asking again. */
   captureHelp?: string | null
   /** The baby monitor on this device; without a title it isn't set up. Null where it has none to speak of. */
-  monitor?: { name: string | null; title: string | null } | null
+  monitor?: {
+    name: string | null
+    title: string | null
+    /** Whether phones may be told of sound or motion here. Null while none wants to be. */
+    alerts?: 'on' | 'off' | 'unread' | null
+    /** Turned off, but this device can't store that. */
+    alertsForgotten?: boolean
+  } | null
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -62,6 +69,7 @@ const emit = defineEmits<{
   'toggle-sound': []
   'open-settings': []
   'set-up': []
+  'turn-alerts': [on: boolean]
   'allow-capture': []
   'check-capture': []
   'open-help': []
@@ -77,6 +85,11 @@ const soundLevels = useSoundLevels(computed(() => props.isSoundPlaying && Boolea
 // Each browser, and the app, keeps its own setup.
 const inApp = Capacitor.isNativePlatform()
 const device = useStartPage().isPhoneHere() ? 'phone' : 'iPad'
+const ALERTS_LINE = {
+  on: 'Alerts can be sent from here.',
+  off: 'Alerts are turned off here, for every phone.',
+  unread: 'Alerts are off for every phone, because what was saved here can’t be read.'
+} as const
 
 const sliderValue = (event: Event): number => Number((event.target as HTMLInputElement).value)
 
@@ -151,7 +164,14 @@ onBeforeUnmount(() => {
 
         <section v-if="monitor" class="monitor-line mb-6" aria-label="Baby monitor" data-testid="monitor-line">
           <p class="eyebrow">Baby monitor</p>
-          <p v-if="monitor.title" class="font-medium break-words">{{ monitor.name ? `${monitor.name}: ` : '' }}{{ monitor.title }}</p>
+          <template v-if="monitor.title">
+            <p class="font-medium break-words">{{ monitor.name ? `${monitor.name}: ` : '' }}{{ monitor.title }}</p>
+            <div v-if="monitor.alerts" data-testid="alerts-here">
+              <p class="mt-1 text-sm text-white/80" role="status">{{ ALERTS_LINE[monitor.alerts] }}</p>
+              <p v-if="monitor.alertsForgotten" class="mt-1 text-sm text-amber-300">This {{ device }} can’t remember that. After a reload they may be on again.</p>
+              <button class="control-button mt-3 w-full" @click="emit('turn-alerts', monitor.alerts !== 'on')">{{ monitor.alerts === 'on' ? 'Turn off alerts' : 'Turn on alerts' }}</button>
+            </div>
+          </template>
           <template v-else>
             <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
             <p class="mt-1 text-sm text-white/80">Nobody can watch through it. {{ inApp ? `Used a browser on this ${device} before? The app` : `Used another browser on this ${device} before? Each one` }} needs its own setup. Your rooms and phones stay.</p>

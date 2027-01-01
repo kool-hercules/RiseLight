@@ -5,6 +5,7 @@ import { describeAs, FakePeer, print } from './helpers/fakePeer'
 import { signGrant } from './helpers/signGrant'
 import { CONNECT_LIMIT_MS, createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD_AFTER_MS } from '../utils/direct/nursery'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import type { PhoneLine } from '../utils/roomControl/nursery'
 import type { CaptureKind } from '../utils/nurseryCapture'
 
 // The iPad's rules for who is streamed to, with connections that always work.
@@ -21,16 +22,19 @@ const nursery = () => {
   const goneOf = {} as Record<CaptureKind, () => void>
   const options = {
     on: true,
+    sharper: false,
+    shape: vi.fn(async () => undefined),
     allowed: vi.fn(async (): Promise<string[]> => ['one', 'two', 'three']),
     /** Devices that won't open, and why. */
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
+    control: vi.fn((_line: PhoneLine, _message: unknown): void => undefined),
     asking: () => {},
     openMedia: vi.fn(async (kind: CaptureKind, gone: () => void) => {
       if (options.broken[kind]) throw options.broken[kind]
       on.push(kind)
       goneOf[kind] = gone
-      return { track: { kind } as MediaStreamTrack, giveBack: () => { on.splice(on.indexOf(kind), 1) } }
+      return { track: Object.assign(new EventTarget(), { kind }) as MediaStreamTrack, shape: options.shape, giveBack: () => { on.splice(on.indexOf(kind), 1) } }
     })
   }
   let phones: string[] = []
@@ -42,8 +46,10 @@ const nursery = () => {
     identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() }),
     wanted: () => options.on,
     openMedia: options.openMedia,
+    control: (line, message) => options.control(line, message),
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
+    sharper: () => options.sharper,
     onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
@@ -86,6 +92,18 @@ describe('who a nursery streams to directly', () => {
     maya.bye('one', 'one-1')
     expect(maya.phones()).toEqual([])
     expect(maya.devices()).toBe(0)
+  })
+
+  it('passes on what a phone asks to change, as the device our server vouched for, and answers only while it is there', async () => {
+    const peer = await maya.join('one')
+    peer.channel.hear({ type: 'control', ask: 'state', device: 'two' })
+    const [line, message] = maya.options.control.mock.calls[0]!
+    expect(line).toMatchObject({ id: 'one-1', device: 'one' })
+    expect(message).toMatchObject({ ask: 'state' })
+    expect(line.say({ type: 'control', refused: 'access' })).toBe(true)
+    expect(peer.channel.sent).toContainEqual({ type: 'control', refused: 'access' })
+    maya.bye('one', 'one-1')
+    expect(line.say({ type: 'control', refused: 'access' })).toBe(false)
   })
 
   it('refuses, with the camera off, a grant that is not for this phone, room, end or certificate', async () => {
@@ -532,6 +550,52 @@ describe('who a nursery streams to directly', () => {
     // With none but public ones there is no way at home.
     const sent = await maya.offer('two', 'two-1', undefined, `v=0\r\na=fingerprint:sha-256 ${print('BB')}\r\nm=audio 9 x\r\n${outside}`)
     expect(JSON.stringify(sent)).not.toContain('203.0.113.7')
+  })
+
+  it('sends a sharper picture only where that is on, to a phone that shows it large', async () => {
+    const watchLarge = async (sharper: boolean, device: string) => {
+      maya.options.sharper = sharper
+      const peer = await maya.join(device)
+      const [sound, picture] = peer.transceivers.map(({ sender }) => sender)
+      const set = vi.fn(async () => undefined)
+      Object.assign(picture, { getParameters: () => ({ encodings: [{}], codecs: [{ mimeType: 'video/H264' }] }), setParameters: set })
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true, detail: true }), 1_000))
+      await vi.advanceTimersByTimeAsync(26_000)
+      return { sound, set }
+    }
+    const before = await watchLarge(false, 'one')
+    expect(before.set).not.toHaveBeenCalled()
+    expect(before.sound.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 48_000 }] })
+    expect(maya.options.shape).not.toHaveBeenCalled()
+    maya.bye('one', 'one-1')
+    const after = await watchLarge(true, 'two')
+    // The sound first, where both don't fit.
+    expect(after.sound.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 48_000, priority: 'high' }] })
+    expect(after.set).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 4_000_000 }], codecs: expect.anything(), degradationPreference: 'maintain-resolution' })
+    expect(maya.options.shape).toHaveBeenLastCalledWith({ width: 1920, height: 1080, frameRate: 15 })
+  })
+
+  it('gives way with the picture when a locked phone, which only listens, loses sound', async () => {
+    maya.options.sharper = true
+    const ask = async (device: string, kind: CaptureKind) => {
+      await maya.offer(device, `${device}-${kind}`, grantFor(device).grant, describeAs(print('BB'), [kind]))
+      const peer = FakePeer.all.at(-1)!
+      peer.connect()
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000))
+      return peer
+    }
+    await ask('one', 'audio')
+    const picture = await ask('one', 'video')
+    const locked = await ask('two', 'audio')
+    const { sender } = picture.transceivers[0]!
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(sender.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({ encodings: [{ maxBitrate: 2_500_000 }] }))
+    const report = (timestamp: number) => { locked.stats = new Map([['r', { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.2, timestamp }]]) }
+    report(1)
+    await vi.advanceTimersByTimeAsync(6_000)
+    report(2)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(sender.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 1_700_000 }], degradationPreference: 'maintain-framerate' })
   })
 
   it('tells the phone every second how loud the microphone is, with 0 only for one that gives nothing', async () => {

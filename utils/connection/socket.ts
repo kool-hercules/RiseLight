@@ -1,5 +1,6 @@
 import { CLOSE, PING, PONG, SOCKET_PROTOCOL, TICKET_PROTOCOL_PREFIX } from '../connectionProtocol'
 import { MonitorApiError } from '../monitorApi'
+import { isPageSeen, onPageSeen } from '../pictureWindow'
 
 // One device's line to the connection service (services/connection): opened
 // with a ticket from our server, kept open, and opened again whenever it ends.
@@ -165,10 +166,10 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     else hurry()
     wentOffline = false
   }
-  const visible = (): void => { if (document.visibilityState === 'visible') hurry() }
+  const visible = (): void => { if (isPageSeen()) hurry() }
   window.addEventListener('offline', offline)
   window.addEventListener('online', online)
-  document.addEventListener('visibilitychange', visible)
+  const stopSeen = onPageSeen(visible)
 
   const close = (): void => {
     closed = true
@@ -176,7 +177,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     clearInterval(pingTimer)
     window.removeEventListener('offline', offline)
     window.removeEventListener('online', online)
-    document.removeEventListener('visibilitychange', visible)
+    stopSeen()
     drop()
   }
 
