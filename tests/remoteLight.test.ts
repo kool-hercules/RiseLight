@@ -169,8 +169,8 @@ describe('the light, changed from a phone', () => {
       await room.go(at(16, 13, 10))
       expect(room.change({ on: false })).toBeNull()
       expect(room.runtime.currentState.value).toBe('inactive')
-      await room.go(at(16, 13, 20))
-      if (reload) room = start(at(16, 13, 20), {}, room.storage)
+      await room.go(at(16, 13, 15))
+      if (reload) room = start(at(16, 13, 15), {}, room.storage)
       expect(room.change({ on: true })).toBeNull()
       expect(room.runtime.override.value).toEqual({ kind: 'nap', start: at(16, 13).getTime(), minutes: 60 })
       for (const [time, state] of [[at(16, 13, 57), 'wake'], [at(16, 14, 1), 'awake'], [at(16, 14, 20), 'inactive']] as const) {
@@ -180,13 +180,66 @@ describe('the light, changed from a phone', () => {
     }
   })
 
-  it('is a light as any other once the nap is over', async () => {
+  it('takes up the latest nap, not one before it', async () => {
     const room = nap()
-    await room.go(at(16, 13, 10))
+    await room.go(at(16, 13, 2))
     room.change({ on: false })
-    await room.go(at(16, 15))
+    room.light.here()
+    room.runtime.startNap(30)
+    await room.go(at(16, 13, 3))
+    room.change({ on: false })
+    await room.go(at(16, 13, 4))
     room.change({ on: true })
-    expect(room.runtime.override.value).toEqual({ kind: 'on', start: at(16, 15).getTime() })
+    expect(room.runtime.override.value).toEqual({ kind: 'nap', start: at(16, 13, 2).getTime(), minutes: 30 })
+    // And without anybody at the iPad in between.
+    room.change({ on: false })
+    room.runtime.startNap(45)
+    room.change({ on: false })
+    room.change({ on: true })
+    expect(room.runtime.override.value).toMatchObject({ minutes: 45 })
+  })
+
+  // What "on" does at the iPad, as on main before phones could change anything.
+  const MAIN = [[at(17, 6, 30), 'night'], [at(17, 7), 'wake'], [at(17, 8), 'awake'], [at(17, 9), 'inactive']] as const
+  const PLANNED = [[at(16, 19, 10), 'night'], [at(16, 19, 30), 'bedtime'], ...MAIN] as const
+  type Room = ReturnType<typeof start>
+  type Nap = [hours: number, minutes: number, lasts: number]
+  describe.each<[string, boolean, Nap, Date, Date, Nap?]>([
+    ['hours later, for an early night', true, [16, 30, 120], at(16, 16, 45), at(16, 18)],
+    ['hours later, without a plan', false, [16, 30, 120], at(16, 16, 45), at(16, 18)],
+    ['in what would be its green', true, [17, 30, 60], at(16, 17, 40), at(16, 18, 32)],
+    ['after an "off" in its green', true, [13, 0, 60], at(16, 14, 5), at(16, 14, 6)],
+    ['after another nap ran out', true, [13, 0, 120], at(16, 13, 10), at(16, 14, 5), [13, 15, 30]],
+    ['20 minutes later, without a plan', false, [18, 30, 90], at(16, 19, 15), at(16, 19, 35)],
+    ['5 minutes and a second later', true, [16, 30, 120], at(16, 16, 45), new Date(2026, 9, 16, 16, 50, 1)],
+    ['soon, but in its sunrise', true, [16, 0, 60], at(16, 16, 54), at(16, 16, 56)]
+  ])('a nap is switched off, and the light on %s', (_, autoSchedule, first, off, on, second) => {
+    it.each<[string, (room: Room, lit: boolean) => void, boolean]>([
+      ['at the iPad', (room, lit) => { room.light.here(); if (lit) room.runtime.startNow(); else room.runtime.turnOffForNow() }, false],
+      ['from a phone', (room, lit) => { expect(room.change({ on: lit })).toBeNull() }, true]
+    ])('%s: a night, minute by minute', async (_, press, phone) => {
+      const [hours, minutes, lasts] = first
+      const room = start(at(16, hours, minutes), { autoSchedule })
+      room.runtime.startNap(lasts)
+      await room.go(off)
+      press(room, false)
+      expect(room.runtime.currentState.value).toBe('inactive')
+      if (second) {
+        await room.go(at(16, second[0], second[1]))
+        room.light.here()
+        room.runtime.startNap(second[2])
+      }
+      await room.go(on)
+      press(room, true)
+      // One that a phone switched on by day makes way for story time, unless it took over from the night of a nap.
+      const tookOver = !second && on.getTime() < at(16, hours, minutes + lasts - 5).getTime()
+      const expected = phone && autoSchedule && !tookOver ? PLANNED : MAIN
+      for (let time = on.getTime(); time < at(17, 9).getTime(); time += 60_000) {
+        await room.go(new Date(time))
+        expect(`${new Date(time).toTimeString().slice(0, 5)} ${room.runtime.currentState.value}`)
+          .toBe(`${new Date(time).toTimeString().slice(0, 5)} ${expected.find(([until]) => time < until.getTime())![1]}`)
+      }
+    })
   })
 
   it('goes on from where it was when the page is loaded again on the way, and never jumps up', async () => {
@@ -283,7 +336,7 @@ describe('sound', () => {
     room.runtime.startNap(60)
     await nextTick()
     room.change({ on: false })
-    await room.go(at(16, 13, 20))
+    await room.go(at(16, 13, 4))
     room.change({ on: true })
     await room.go(at(16, 13, 57))
     await room.go(at(16, 14, 1))

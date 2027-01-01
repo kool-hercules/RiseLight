@@ -100,13 +100,8 @@ export const createNightLightRuntime = (
   // the usual ramp and hold. Used with auto-schedule off, or for an early night.
   // Over a lit schedule (only reachable after Off for now) it is an undo: the
   // schedule resumes, so story time comes back as story time, not as night.
-  // A nap that was switched off and is still running goes on, with its wake-up.
-  const startNow = (before: Override | null = null): void => {
+  const startNow = (): void => {
     refresh()
-    if (before?.kind === 'nap' && isOverrideActive(before, currentTime.value.getTime(), settings.value)) {
-      setOverride(before)
-      return
-    }
     if (isLitState(resolvePhase(currentTime.value, settings.value, null).state)) {
       setOverride(null)
       return
@@ -117,6 +112,15 @@ export const createNightLightRuntime = (
   const startNap = (minutes: number): void => {
     refresh()
     setOverride({ kind: 'nap', start: currentTime.value.getTime(), minutes })
+  }
+
+  /** A nap that was just switched off goes on, with its wake-up, if it is still night in it. False: nothing changed. */
+  const resumeNap = (nap: Override): boolean => {
+    refresh()
+    const then = resolvePhase(currentTime.value, settings.value, nap)
+    if (nap.kind !== 'nap' || then.override !== nap || then.state !== 'night') return false
+    setOverride(nap)
+    return true
   }
 
   const cancelOverride = (): void => {
@@ -220,6 +224,7 @@ export const createNightLightRuntime = (
     restore,
     startNow,
     startNap,
+    resumeNap,
     turnOffForNow,
     cancelOverride,
     startPreview,

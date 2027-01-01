@@ -18,12 +18,16 @@ import { isRecord } from '../utils/settings'
 
 export const REMOTE_LIGHT_KEY = 'riselight-remote-light-v1'
 const STEP_MS = 200
+/** For this long, "on" undoes the "off" of a nap. Later it means a night, as at the iPad. */
+const UNDO_MS = 5 * 60_000
 
 interface Kept {
   /** Brightness and colour, for this one part of the plan. */
   phase?: { key: string; level?: number; color?: string }
   /** A phone switched the light: what was in force before, which sound still follows. */
   before?: { override: Override | null }
+  /** The nap that a phone's last "off" ended, and when. */
+  undo?: { nap: Override; at: number }
   /** A phone changed the light since anybody was here: the screen, and with it the monitor, stays on. */
   awake: true
 }
@@ -53,6 +57,10 @@ const read = (storage: StorageLike | null): Stored | null => {
       kept.phase = { key: stored.phase.key, level, color }
     }
     if (isRecord(stored.before)) kept.before = { override: parseOverride(stored.before.override) }
+    if (isRecord(stored.undo) && typeof stored.undo.at === 'number') {
+      const nap = parseOverride(stored.undo.nap)
+      if (nap) kept.undo = { nap, at: stored.undo.at }
+    }
     return { kept, shown: readShown(stored.shown) }
   } catch {
     return null
@@ -142,9 +150,12 @@ export const useRemoteLight = (
     try {
       if (wanted.on !== undefined) {
         const before = kept.value?.before ?? { override: runtime.override.value as Override | null }
-        if (wanted.on) runtime.startNow(before.override)
-        else runtime.turnOffForNow()
-        keep({ awake: true, before })
+        const at = runtime.currentTime.value.getTime()
+        const ended = runtime.override.value as Override | null
+        const last = kept.value?.undo
+        if (!wanted.on) runtime.turnOffForNow()
+        else if (!last || at < last.at || at - last.at > UNDO_MS || !runtime.resumeNap(last.nap)) runtime.startNow()
+        keep({ awake: true, before, ...(!wanted.on && ended?.kind === 'nap' && { undo: { nap: ended, at } }) })
       } else {
         keep({ ...kept.value, awake: true, phase: { ...chosen.value, ...wanted, key: keyOf(runtime.phase.value) } })
       }
