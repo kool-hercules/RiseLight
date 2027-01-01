@@ -3,6 +3,7 @@ import { query } from './_lib/db'
 import { familyChanges } from './_lib/familyMark'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
+import { describeHomeFamilies } from './_lib/homeFamilies'
 import { describeLiveKitRule, liveKitFamilies, liveKitIsLimited } from './_lib/liveKitAccess'
 import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
@@ -205,6 +206,7 @@ export const runScheduled = async (now = new Date()): Promise<void> => {
   if (isDaily(now)) console.log(describeLiveKitRule())
   await Promise.all([
     logged('Expiring sitters', expireSitters(now)),
+    isDaily(now) && liveKitIsLimited() ? logged('Counting families', describeHomeFamilies().then(console.log)) : undefined,
     isHourly(now) ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.
     isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,

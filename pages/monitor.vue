@@ -25,6 +25,7 @@ import { addNurseryWanted, ipadCodeUnused, offerJoinInvite, reconnectIPad, roomT
 import type { DeviceCredential, MonitorConnectionState } from '../types/monitor'
 import { scannerProblem } from '../utils/capturePermission'
 import { readCode } from '../utils/riseLightCode'
+import FamilyCode from '../components/family/FamilyCode.vue'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import AccountCard from '../components/family/AccountCard.vue'
@@ -1194,6 +1195,7 @@ onBeforeUnmount(() => {
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
           <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
           <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
+          <FamilyCode v-if="nurseries.list.value?.homeOnly && nurseries.list.value.canManage && viewer.credential.value" :code="viewer.credential.value.householdId" />
         </template>
       </aside>
       <div v-if="firstTouch" class="watch__first-touch" aria-hidden="true" data-testid="first-touch" @pointerdown="touchBegins" @click="endFirstTouch" />
