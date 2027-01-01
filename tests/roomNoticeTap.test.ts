@@ -298,13 +298,13 @@ describe('the page of the rooms', () => {
   })
 
   it('has the alerts row under ••• only where our server offers them, and its sheet closes for a tapped alert', async () => {
-    onTestFinished(() => noteNoticesOffered(false))
+    onTestFinished(() => noteNoticesOffered({ deviceId: 'p' }, false))
     phone.platform = 'ios'
     await open()
     const row = () => page.find('[data-testid="open-notices"]')
     await page.get('.watch__more').trigger('click')
     expect(row().exists()).toBe(false)
-    noteNoticesOffered(true)
+    noteNoticesOffered({ deviceId: 'p' }, true)
     await flushPromises()
     await row().trigger('click')
     expect(page.find('[data-testid="notice-settings"]').exists()).toBe(true)

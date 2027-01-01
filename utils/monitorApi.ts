@@ -238,7 +238,10 @@ export type ConnectionTicket = { enabled: false } | {
   enabled: true; url: string; ticket: string; grant?: string; publicKey?: string; devices?: string[]
   /** For an iPad: what it asks checkConnection() with. */
   pass?: string
+  /** For the iPhone app: as in the media token. */
+  alerts?: true
 }
+export type OpenTicket = Extract<ConnectionTicket, { enabled: true }>
 
 /** How this device connects to the connection service, if its family has it. A phone says for which nursery. */
 export const getConnectionTicket = (

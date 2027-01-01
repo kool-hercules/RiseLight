@@ -25,13 +25,15 @@ export interface RoomToTellOf extends Pick<Nursery, 'id' | 'displayName' | 'onli
   notices?: NoticesReport | null
   /** The last choice is on its way to our server, or didn't get there. */
   save?: 'saving' | 'failed' | null
+  /** What is known of the iPad is from before the last choice. */
+  starting?: boolean
 }
 
 export interface NoticeLine { tone: 'on' | 'plain' | 'problem'; text: string }
 const problem = (text: string): NoticeLine => ({ tone: 'problem', text })
 
 /** That alerts are on only if the iPad says so itself, and this phone can get them. Null where Off is all there is to say. */
-export const noticeLine = ({ choice, save, online, capture, returning, arriving, notices }: RoomToTellOf, phone: PhoneToTell, stale: Staleness | 'old' = false): NoticeLine | null => {
+export const noticeLine = ({ choice, save, online, capture, returning, arriving, notices, starting }: RoomToTellOf, phone: PhoneToTell, stale: Staleness | 'old' = false): NoticeLine | null => {
   if (save === 'saving') return { tone: 'plain', text: 'Saving…' }
   if (save === 'failed') return problem('That wasn’t saved. Try again.')
   if (notices === 'off') return choice === 'off' ? { tone: 'plain', text: 'Off on the iPad.' } : problem('Off on the iPad. Turn alerts on there to get them.')
@@ -43,7 +45,7 @@ export const noticeLine = ({ choice, save, online, capture, returning, arriving,
   if (stale === 'old') return { tone: 'plain', text: 'This was a while ago. Check again to see how it is now.' }
   if (stale || online === null) return problem('Can’t check the iPad right now. Alerts may not come.')
   if (!online) return problem('No alerts. The iPad is off, or RiseLight is closed there.')
-  if (!notices && (returning || arriving)) return { tone: 'plain', text: 'Alerts are starting up on the iPad…' }
+  if (starting || (!notices && (returning || arriving))) return { tone: 'plain', text: 'Alerts are starting up on the iPad…' }
   if (!notices) return problem('No alerts yet. Reload RiseLight on the iPad to update it.')
   const moves = choice === 'sound and movement'
   if (notices === 'waits' && capture !== 'ask' && capture !== 'blocked') return problem('Alerts may not come. Check the sign on the iPad.')

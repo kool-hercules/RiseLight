@@ -20,6 +20,27 @@ export const mayAskForPush = async (): Promise<boolean> => {
   }
 }
 
+/** Whether this phone shows alerts. Yes if it can't say. */
+export const showsAlerts = async (): Promise<boolean> => {
+  if (!canHavePush()) return false
+  try {
+    const { PushNotifications } = await import('@capacitor/push-notifications')
+    return (await PushNotifications.checkPermissions()).receive === 'granted'
+  } catch {
+    return true
+  }
+}
+
+/** Takes what this app still shows off the lock screen. The push plugin does that only after register(), this one always. */
+export const clearDeliveredAlerts = async (): Promise<void> => {
+  try {
+    const { LocalNotifications } = await import('@capacitor/local-notifications')
+    await LocalNotifications.removeAllDeliveredNotifications()
+  } catch {
+    // They stay until somebody swipes them away.
+  }
+}
+
 /** Nothing reaches this phone any more, whatever address our server still has. Until pushAddress() is asked again. */
 export const stopPush = async (): Promise<void> => {
   const { PushNotifications } = await import('@capacitor/push-notifications')

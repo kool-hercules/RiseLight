@@ -13,7 +13,7 @@ import RoomNotices from './RoomNotices.vue'
 
 const props = defineProps<{ credential: DeviceCredential | null }>()
 const credential = (): DeviceCredential | null => props.credential
-const { settings, failed, phone, saves, choices, load, choose, allow } = useNoticeSettings(credential)
+const { settings, failed, phone, saves, choices, isStarting, load, choose, allow } = useNoticeSettings(credential)
 const nurseries = useNurseries()
 const looking = ref(0)
 const lookFailed = ref(false)
@@ -25,13 +25,13 @@ const lookAtIPads = async (): Promise<void> => {
 /** Nobody may have asked since it opened, which is not the same as no answer. */
 const stale = computed(() => !nurseries.stale.value ? false : looking.value ? 'checking' : lookFailed.value ? true : nurseries.stale.value === true ? 'old' : 'checking')
 
-/** An iPad needs a moment to start, and only says so when it is asked. So twice after a choice, and no more. */
+/** An iPad needs a moment to start, and only says so when it is asked. So twice after a choice, once after Off, and no more. */
 const LOOK_AFTER_MS = [8_000, 25_000]
 let looks: ReturnType<typeof setTimeout>[] = []
 const stopLooking = (): void => { looks.forEach(clearTimeout); looks = [] }
-const lookSoon = (): void => {
+const lookSoon = (times = LOOK_AFTER_MS.length): void => {
   stopLooking()
-  looks = LOOK_AFTER_MS.map(after => setTimeout(() => void lookAtIPads(), after))
+  looks = LOOK_AFTER_MS.slice(0, times).map(after => setTimeout(() => void lookAtIPads(), after))
 }
 // The iPads start only now that alerts can get here.
 watch(phone, (now, before) => { if (now === 'ready' && before !== 'checking') lookSoon() })
@@ -52,12 +52,12 @@ onBeforeUnmount(() => {
 })
 
 const save = async (id: string, choice: NoticeChoice): Promise<void> => {
-  if (await choose(id, choice) && choice !== 'off') lookSoon()
+  if (await choose(id, choice)) lookSoon(choice === 'off' ? 1 : undefined)
 }
 
 const rooms = computed<RoomToTellOf[]>(() => (nurseries.list.value?.nurseries ?? []).flatMap(room => {
   const choice = choices.value.get(room.id)
-  return choice ? [{ ...room, choice, save: saves.get(room.id) ?? null }] : []
+  return choice ? [{ ...room, choice, save: saves.get(room.id) ?? null, starting: isStarting(room.id) }] : []
 }))
 </script>
 

@@ -22,6 +22,8 @@ const stale = ref<Staleness>(false)
 /** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
 const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
+/** The look that the list is from. They are counted as they begin. */
+const answeredLook = ref(0)
 // Bumped by forget(), so that nothing is asked, or believed, for a family this phone has left.
 let generation = 0
 /** Every look at the list goes through this, whoever wants it. */
@@ -137,7 +139,9 @@ const ask = async (credential: DeviceCredential, current: number): Promise<void>
   if (current !== latestRefresh) return
   heardList(next)
   // A server from before nurseries answers with something else entirely.
-  if (Array.isArray(next.nurseries)) list.value = next
+  if (!Array.isArray(next.nurseries)) return
+  list.value = next
+  answeredLook.value = current
 }
 
 /** `confirms`: the second look after a refusal, which is not a failure of its own. */
@@ -280,7 +284,7 @@ const forget = (moved = false): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, refreshNow, checkAccess, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), answeredLook: readonly(answeredLook), looks: () => latestRefresh, refresh, refreshNow, checkAccess, rename, remove, forget })
 
 // One timer for every component that shows the list, however many are on screen.
 interface Watcher {

@@ -13,7 +13,7 @@ import { useLoudAlerts } from '../composables/useLoudAlerts'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { isMadeUpName, nurseryNameIn } from '../utils/nurseryNames'
-import { refreshAddress, useNoticesOffered } from '../composables/useNoticeSettings'
+import { refreshAddress, stopLeftoverAlerts, useNoticesOffered } from '../composables/useNoticeSettings'
 import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
@@ -210,7 +210,7 @@ const savable = ({ id, name }: { id: symbol; name: string }) => {
 const showFamily = ref<'rooms' | 'people' | null>(null)
 /** Alerts from rooms nobody watches: only where our server says this phone may choose them. */
 const showNotices = ref(false)
-const noticesOffered = useNoticesOffered()
+const noticesOffered = useNoticesOffered(() => viewer.credential.value)
 watch(noticesOffered, offers => { if (offers && viewer.credential.value) void refreshAddress(viewer.credential.value as DeviceCredential) }, { immediate: true })
 const openNotices = (): void => {
   showMore.value = false
@@ -870,6 +870,7 @@ watch(tappedRoom, async room => {
 })
 
 onMounted(async () => {
+  void stopLeftoverAlerts()
   const url = new URL(window.location.href)
   const invited = url.searchParams.get('invite')
   const claimed = url.searchParams.has('claim')

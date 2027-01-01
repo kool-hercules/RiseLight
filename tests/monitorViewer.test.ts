@@ -93,7 +93,7 @@ vi.mock('../composables/useMonitorCredential', () => ({
   })
 }))
 
-const notices = vi.hoisted(() => ({ forget: vi.fn(async (): Promise<void> => undefined), unregister: vi.fn(async () => undefined) }))
+const notices = vi.hoisted(() => ({ forget: vi.fn(async (): Promise<void> => undefined), unregister: vi.fn(async () => undefined), save: vi.fn(async () => true) }))
 vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: { unregister: notices.unregister } }))
 const api = vi.hoisted(() => ({
   getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' })),
@@ -104,9 +104,12 @@ vi.mock('../utils/monitorApi', async original => ({
   getMediaToken: api.getMediaToken,
   getNurseries: api.getNurseries,
   forgetNoticeSettings: notices.forget,
+  saveNoticeSetting: notices.save,
   monitorApiBase: () => 'https://riselight.test'
 }))
 
+import type { DeviceCredential } from '../types/monitor'
+import { USED_STORAGE_KEY, useNoticeSettings } from '../composables/useNoticeSettings'
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { CONFIRM_REFUSAL_MS, useNurseries } from '../composables/useNurseries'
 import { ROOM_LIMIT_MS } from '../utils/inLimit'
@@ -533,8 +536,11 @@ describe('parent viewer on native iOS', () => {
   })
 
   it('has our server forget its alerts while it still knows this phone, and leaves also when that fails', async () => {
+    // It has chosen some.
+    onTestFinished(() => localStorage.clear())
     for (const fails of [false, true]) {
       credential.value = { ...original }
+      localStorage.setItem(USED_STORAGE_KEY, original.deviceId)
       storage.clear.mockClear()
       notices.forget.mockReset().mockImplementation(async () => { if (fails) throw new MonitorApiError(503, 'no table yet') })
       const { viewer } = mountViewer()
@@ -569,6 +575,8 @@ describe('parent viewer on native iOS', () => {
     expect(liveKit.FakeRoom.last!.connect).toHaveBeenCalled()
     // Native audio, stopped for the leave, starts again too.
     await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+    // And it may choose alerts again.
+    expect(await useNoticeSettings(() => original as DeviceCredential).choose('a', 'off')).toBe(true)
   })
 
   it('leave from the access-removed state clears the credential and resets state', async () => {

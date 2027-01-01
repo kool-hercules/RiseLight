@@ -1,6 +1,6 @@
 import type { DeviceCredential } from '../../types/monitor'
 import type { NurseryChoice } from '../../composables/useNurseries'
-import { getDirectGrant } from '../monitorApi'
+import { getDirectGrant, type OpenTicket } from '../monitorApi'
 import { usesNativeMonitorAudio } from '../nativeMonitorAudio'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../safeStorage'
 import type { RoomSource, RoomSourceEvents } from '../roomSource'
@@ -82,10 +82,12 @@ export const openHomeRoom = (options: {
   /** Join LiveKit right away rather than wait for direct: its token is here already, or direct didn't work last time. */
   liveKitNow: boolean
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
+  /** Each ticket for the connection service, which also says what this family has. */
+  ticket?: (ticket: OpenTicket) => void
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
-  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.ticket)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,

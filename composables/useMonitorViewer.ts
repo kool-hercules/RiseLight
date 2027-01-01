@@ -26,7 +26,7 @@ import {
 import { useLostSoundRing } from './useLostSoundRing'
 import { useLoudAlerts } from './useLoudAlerts'
 import { useMonitorCredential } from './useMonitorCredential'
-import { leaveNotices, noteNoticesOffered } from './useNoticeSettings'
+import { leaveNotices, noteNoticesOffered, stayInNotices } from './useNoticeSettings'
 import { usePictureWatch } from './usePictureWatch'
 import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
@@ -740,7 +740,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
     let moved: AlreadyInFamilyError | null = null
     // While our server still knows this phone. Whatever comes of it, the phone leaves.
-    if (credentials.credential.value) await leaveNotices(credentials.credential.value)
+    const leaving = credentials.credential.value
+    if (leaving) await leaveNotices(leaving)
     try {
       await credentials.clear()
     } catch (cause) {
@@ -750,6 +751,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       // go back to watching (native audio included) if it was, and let the
       // caller say that leaving failed.
       if (!moved) {
+        if (leaving) stayInNotices(leaving)
         nativeStarted = false
         nativeStatus.value = null
         nativeError.value = null
@@ -817,7 +819,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         live.value = media.nursery ?? null
         nurseryCount.value = media.nurseryCount ?? 1
         nurseryUnavailable.value = false
-        noteNoticesOffered(media.alerts === true)
+        noteNoticesOffered(credential, media.alerts === true)
         rememberDirect(credential.deviceId, isDirect(media), wanted ? undefined : media.nursery)
         return media
       }
@@ -861,6 +863,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           pictureWanted,
           pictureOnly: nativeAudio,
           liveKitNow: media !== null || remembered?.away === true,
+          // At home it may never ask for a token, which says the same.
+          ticket: ({ alerts }) => { if (!stale()) noteNoticesOffered(credential, alerts === true) },
           liveKit: async events => {
             const token = media ?? await askForToken()
             // It lets one connection in; the next needs a new one.

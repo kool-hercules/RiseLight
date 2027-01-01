@@ -5,7 +5,10 @@ const plugin = vi.hoisted(() => ({ requestPermissions: vi.fn(), checkPermissions
 vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: () => phone.platform } }))
 vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: plugin }))
 
-import { pushAddress } from '../utils/pushAddress'
+const local = vi.hoisted(() => ({ removeAllDeliveredNotifications: vi.fn(async () => undefined) }))
+vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: local }))
+
+import { clearDeliveredAlerts, pushAddress, showsAlerts } from '../utils/pushAddress'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -62,4 +65,19 @@ it.each(['web', 'android'])('is nothing for %s', async platform => {
   phone.platform = platform
   expect(await pushAddress(true)).toBeNull()
   expect(plugin.requestPermissions).not.toHaveBeenCalled()
+})
+
+it.each([['granted', true], ['denied', false], ['prompt', false]])('knows by itself whether alerts are shown: %s', async (receive, shown) => {
+  phone.receive = receive
+  expect(await showsAlerts()).toBe(shown)
+  expect(plugin.requestPermissions).not.toHaveBeenCalled()
+  expect(plugin.register).not.toHaveBeenCalled()
+})
+
+it('takes delivered alerts off the lock screen without asking Apple for anything, and never fails', async () => {
+  await clearDeliveredAlerts()
+  expect(local.removeAllDeliveredNotifications).toHaveBeenCalledTimes(1)
+  expect(plugin.register).not.toHaveBeenCalled()
+  local.removeAllDeliveredNotifications.mockRejectedValueOnce(new Error('no'))
+  await expect(clearDeliveredAlerts()).resolves.toBeUndefined()
 })
