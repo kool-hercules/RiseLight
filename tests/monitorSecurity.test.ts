@@ -73,7 +73,7 @@ describe('monitor API client', () => {
     await getMediaToken(nursery)
     await sendRoomNotice(nursery, { id: 'one', notice: 'sound' }, new AbortController().signal)
     const [asked, told] = (fetchMock.mock.calls as unknown as [string, { body: string }][]).map(([path, { body }]) => [path, JSON.parse(body)])
-    expect(asked).toEqual(['/media-token', { purpose: 'video', reportsTrouble: true }])
+    expect(asked).toEqual(['/media-token', { purpose: 'video', followsChoices: true }])
     expect(told).toEqual(['/room-notice', { nurseryId: nursery.monitorId, id: 'one', notice: 'sound' }])
   })
 

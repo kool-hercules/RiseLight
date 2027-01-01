@@ -102,7 +102,7 @@ describe('monitor media token endpoint', () => {
     expect(await response.json()).not.toHaveProperty('token')
   })
 
-  it.each([['{}', false], ['{"reportsTrouble":"yes"}', false], ['{"reportsTrouble":true}', true], [undefined, false]])('believes only a page that says it can report trouble (%j)', async (body, can) => {
+  it.each([['{}', false], ['{"followsChoices":"yes"}', false], ['{"followsChoices":true}', true], ['{"reportsTrouble":true}', false], [undefined, false]])('asks only a page that says it follows later choices, and none from before that (%j)', async (body, can) => {
     server.authenticate.mockResolvedValue(parent)
     expect((await requestToken(body)).status).toBe(200)
     expect(notices.noticesFor.mock.calls).toEqual([[parentDevice, can]])

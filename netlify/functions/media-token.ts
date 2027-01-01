@@ -9,7 +9,7 @@ import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/mo
 // The body is optional: older clients post `{}`, which means video (the web
 // viewer's connection, which also carries audio off iOS), and name no nursery,
 // which means the device's home one.
-const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nurseryId?: string; reportsTrouble?: boolean }> => {
+const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nurseryId?: string; followsChoices?: boolean }> => {
   const text = await request.text()
   if (!text.trim()) return { purpose: 'video' }
   let body: unknown
@@ -18,18 +18,18 @@ const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose; nur
   } catch {
     throw new HttpError(400, 'Invalid JSON')
   }
-  const { purpose = 'video', nurseryId, reportsTrouble } = (body ?? {}) as { purpose?: unknown; nurseryId?: unknown; reportsTrouble?: unknown }
+  const { purpose = 'video', nurseryId, followsChoices } = (body ?? {}) as { purpose?: unknown; nurseryId?: unknown; followsChoices?: unknown }
   if (!isMediaPurpose(purpose)) throw new HttpError(400, "purpose must be 'audio' or 'video'")
   // A malformed choice is an error, never quietly the home nursery.
   if (nurseryId !== undefined && !isUuid(nurseryId)) throw new HttpError(400, 'nurseryId must be a nursery ID')
-  return { purpose, nurseryId, reportsTrouble: reportsTrouble === true }
+  return { purpose, nurseryId, followsChoices: followsChoices === true }
 }
 
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
   const auth = await authenticate(request)
   const { device, member } = auth
-  const { purpose, nurseryId, reportsTrouble = false } = await optionsOf(request)
+  const { purpose, nurseryId, followsChoices = false } = await optionsOf(request)
   await enforceRateLimit(`media:${device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth, nurseryId).catch(async error => {
     // Refused because the device lost access since the check above? Then say
@@ -67,7 +67,7 @@ export default endpoint(async (request, context) => {
     directService(device.household_id),
     device.kind === 'member' && isPhoneApp(request) ? directServiceFor(request, device) : null,
     device.kind === 'nursery' ? idleService(device.household_id) : null,
-    noticesFor(device, reportsTrouble),
+    noticesFor(device, followsChoices),
     device.kind === 'member' ? wakeNursery(device.household_id, nursery.id, context) : undefined
   ])
 

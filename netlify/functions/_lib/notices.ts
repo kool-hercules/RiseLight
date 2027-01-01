@@ -58,11 +58,11 @@ export interface NoticesAnswer {
 
 /**
  * What an iPad is asked to listen and look for, as every answer to it says. Nothing for a
- * page that doesn't say it can report trouble: it would listen, but phones would read
- * Ready for a room that can't be heard. Never keeps the iPad from its token.
+ * page that doesn't say it follows later choices: an older one, open for weeks, would go on
+ * listening after every phone chose Off, and couldn't tell phones how it goes. Never keeps the iPad from its token.
  */
-export const noticesFor = async (device: NurseryDevice, reportsTrouble: boolean, chosen = chosenFor): Promise<NoticesAnswer> => {
-  if (device.kind !== 'nursery' || !reportsTrouble || !noticesOn(device.household_id)) return {}
+export const noticesFor = async (device: NurseryDevice, followsChoices: boolean, chosen = chosenFor): Promise<NoticesAnswer> => {
+  if (device.kind !== 'nursery' || !followsChoices || !noticesOn(device.household_id)) return {}
   try {
     const { choice, endsInMs } = await inLimit(chosen(device), CHOICE_LIMIT_MS, () => undefined)
     return { ...(choice !== 'off' && { notices: choice }), noticesAskInMs: Math.min(endsInMs ?? Infinity, ASK_AT_LEAST_EVERY_MS) }

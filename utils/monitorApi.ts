@@ -224,8 +224,8 @@ export const getMediaToken = (
   /** For whoever gives up by itself; otherwise it fails without an answer in time. */
   signal?: AbortSignal
 ): Promise<MediaTokenResponse> => {
-  // An iPad's page from before it could report trouble is never asked to listen for phones.
-  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { reportsTrouble: true }) })
+  // An iPad's page from before it heard of a later Off, or told phones how it goes, is never asked to listen for them.
+  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { followsChoices: true }) })
   const options = { method: 'POST', body }
   return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential, nurseryId)
 }

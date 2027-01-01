@@ -24,9 +24,9 @@ it.each<[string, string | undefined, typeof ipad, boolean]>([
   ['anybody while the setting is missing', undefined, ipad, true],
   ['a page that can’t report trouble', 'family', ipad, false],
   ['a phone', 'family', { ...ipad, kind: 'member' }, true]
-])('gives %s nothing, and doesn’t even look', async (_who, households, device, reportsTrouble) => {
+])('gives %s nothing, and doesn’t even look', async (_who, households, device, followsChoices) => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', households)
-  expect(await noticesFor(device, reportsTrouble, sound)).toEqual({})
+  expect(await noticesFor(device, followsChoices, sound)).toEqual({})
   expect(sound).not.toHaveBeenCalled()
 })
 
