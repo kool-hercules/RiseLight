@@ -27,6 +27,8 @@ export interface DirectLinkOptions {
   signal: Signal<PhoneMessage, NurseryMessage | Presence>
   identity: () => Promise<Identity>
   pictureWanted: () => boolean
+  /** Shown so large that a sharper one would look better. */
+  detailWanted?: () => boolean
   /** Something else plays the sound, on a connection of its own (native audio on iOS). */
   pictureOnly?: boolean
   track: (track: MediaStreamTrack) => void
@@ -73,7 +75,7 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       // Closing; whoever watches the sound will notice.
     }
   }
-  const sayHere = (): void => say({ type: 'here', picture: options.pictureWanted() })
+  const sayHere = (): void => say({ type: 'here', picture: options.pictureWanted(), ...(options.detailWanted?.() && { detail: true }) })
 
   const close = (tell = true): void => {
     if (over) return

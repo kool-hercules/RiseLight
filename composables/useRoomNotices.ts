@@ -254,6 +254,8 @@ export const useRoomNotices = (options: {
     /** Something that mayRun() goes by has changed. */
     look,
     again,
-    relearn: (): void => own?.relearn()
+    relearn: (): void => own?.relearn(),
+    /** The camera was changed: no movement is told from the change itself. */
+    lookAfresh: (): void => own?.lookAfresh()
   }
 }

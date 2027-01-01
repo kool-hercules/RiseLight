@@ -2,7 +2,7 @@ import { AccessToken } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
-import { directService, directServiceFor, idleService, isPhoneApp, wakeNursery } from './_lib/connection'
+import { directService, directServiceFor, idleService, isPhoneApp, isSharper, wakeNursery } from './_lib/connection'
 import { noticesFor, noticesOn } from './_lib/notices'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
@@ -90,6 +90,8 @@ export default endpoint(async (request, context) => {
     // So the iPhone app offers alerts only where they are on. Asks the database nothing.
     ...(device.kind === 'member' && isPhoneApp(request) && noticesOn(device.household_id) && { alerts: true }),
     // So an iPad listens and looks only for what a phone chose.
-    ...notices
+    ...notices,
+    // So an iPad sends a sharper picture only where it may, and only directly.
+    ...(direct && device.kind === 'nursery' && isSharper(device.household_id) && { sharper: true })
   })
 })

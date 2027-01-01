@@ -77,6 +77,7 @@ export const openHomeRoom = (options: {
   credential: DeviceCredential
   nurseryId: string
   pictureWanted: () => boolean
+  detailWanted?: () => boolean
   /** Native audio plays the sound, and finds its own way (HomeSoundSource.swift). */
   pictureOnly?: boolean
   /** Join LiveKit right away rather than wait for direct: its token is here already, or direct didn't work last time. */
@@ -95,6 +96,7 @@ export const openHomeRoom = (options: {
     grant: accepted => accepted ? identity.accepted() : identity.outdated(),
     trust,
     pictureWanted: options.pictureWanted,
+    detailWanted: options.detailWanted,
     pictureOnly: options.pictureOnly,
     liveKitNow: options.liveKitNow,
     liveKit: options.liveKit,

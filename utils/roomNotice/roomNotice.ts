@@ -60,6 +60,8 @@ export interface RoomNotice {
   use: (kind: Kind, track: MediaStreamTrack | null) => void
   /** This iPad's own sound started, stopped or changed: gets to know the room afresh, or it would tell of itself. */
   relearn: () => void
+  /** The camera was changed: what it gives now can't be compared with what it gave before. */
+  lookAfresh: () => void
   stop: () => void
 }
 
@@ -196,6 +198,7 @@ export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions):
   return {
     use,
     relearn: hearing.relearn,
+    lookAfresh: motion.forgetRecent,
     stop: () => {
       clearInterval(timer)
       use('audio', null)

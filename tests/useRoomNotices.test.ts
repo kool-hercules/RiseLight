@@ -2,7 +2,7 @@
 import { effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-const own = vi.hoisted(() => ({ use: vi.fn(), relearn: vi.fn(), stop: vi.fn(), state: (_state: object): void => undefined }))
+const own = vi.hoisted(() => ({ use: vi.fn(), relearn: vi.fn(), lookAfresh: vi.fn(), stop: vi.fn(), state: (_state: object): void => undefined }))
 vi.mock('../utils/roomNotice/roomNotice', () => ({ createRoomNotice: ({ onState }: { onState: (state: object) => void }) => { own.state = onState; return own } }))
 
 import { noticeSign } from '../utils/roomNotice/noticeSign'

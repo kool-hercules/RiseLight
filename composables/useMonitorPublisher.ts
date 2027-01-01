@@ -131,6 +131,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     mayReopen: kind => canOpenQuietly(kind),
     opens: kind => opens(kind),
     silenced: (kind, silent) => { if (silent) silenced.add(kind); else silenced.delete(kind) },
+    reshaped: () => notices.lookAfresh(),
     allOff: () => {
       // After leaving the page, another publisher may have opened them again.
       if (!disposed) released()
@@ -996,7 +997,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const direct = media.direct === true
       shared = direct || Boolean(media.nursery && hasAlerts(media))
       const idle = media.idle === true
-      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle })
+      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle, ...(media.sharper && { sharper: true }) })
       else streams.stop()
       // Its setup may have been cleared while our server answered. Before what
       // follows: trouble that only alerts had is over with them.
