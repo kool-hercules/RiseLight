@@ -8,8 +8,10 @@ import type { SignInProblem } from '../../types/monitor'
 const back = (result: { c: string } | { e: SignInProblem }): Response => new Response(null, {
   status: 303,
   headers: {
-    // After the #, so that it reaches no server and no log.
-    location: `${siteOrigin() ?? ''}/sign-in/#${new URLSearchParams(result)}`,
+    // After the #, so that it reaches no server and no log. The query is there
+    // for Netlify: to a redirect without one it adds the query of the request,
+    // which here is what the provider sent (`state` and `code`).
+    location: `${siteOrigin() ?? ''}/sign-in/?back=1#${new URLSearchParams(result)}`,
     'cache-control': 'no-store',
     'referrer-policy': 'no-referrer'
   }

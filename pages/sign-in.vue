@@ -27,8 +27,8 @@ const PROBLEM: Record<ReturnProblem, { title: string; detail: string }> = {
 
 onMounted(async () => {
   // Through the router, so that its copy of the address leaves history too.
-  const { hash } = router.currentRoute.value
-  if (hash) await router.replace({ path: '/sign-in/', hash: '' })
+  const { hash, query } = router.currentRoute.value
+  if (hash || Object.keys(query).length) await router.replace({ path: '/sign-in/', query: {}, hash: '' })
   if (!await back.start(hash)) await router.replace('/')
 })
 const stop = async (to: string): Promise<void> => {

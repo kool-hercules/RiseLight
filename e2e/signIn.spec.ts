@@ -16,7 +16,7 @@ const stub = async (page: Page, list: Partial<Omit<typeof IN_FAMILY, 'accounts'>
     : route.fulfill({ json: { status: 'started', url: 'https://accounts.google.com/o/oauth2/v2/auth?state=x' } }))
   // The provider sends the browser straight back, as the callback would.
   await page.route('https://accounts.google.com/**', route => route.fulfill({
-    contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(new URL('/sign-in/#c=once', page.url()).href)})</script>`
+    contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(new URL('/sign-in/?back=1#c=once', page.url()).href)})</script>`
   }))
 }
 const seed = (page: Page, items: Record<string, unknown>) => page.addInitScript(items => {
@@ -45,6 +45,16 @@ test('a new browser signs in and shows the rooms, without a code', async ({ page
   expect(await page.evaluate(key => localStorage.getItem(key), PENDING)).toBeNull()
   await page.getByRole('link', { name: 'Watch my rooms' }).click()
   await expect(page.getByRole('button', { name: 'More' })).toBeVisible()
+})
+
+test('the address keeps nothing of a sign-in, also what shouldn’t be there', async ({ page }) => {
+  await stub(page)
+  for (const left of ['?state=secret&code=secret#e=failed', '?state=secret&code=secret', '?back=1#e=cancelled']) {
+    await page.goto(`/sign-in/${left}`)
+    await expect.poll(() => page.url()).not.toMatch(/[?#]/)
+    expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain('secret')
+    if (left.includes('#')) await expect(page.getByRole('heading')).toBeVisible()
+  }
 })
 
 test('codes still work while nobody can say whether signing in is offered', async ({ page }) => {

@@ -114,6 +114,15 @@ export const createNightLightRuntime = (
     setOverride({ kind: 'nap', start: currentTime.value.getTime(), minutes })
   }
 
+  /** A nap that was just switched off goes on, with its wake-up, if it is still night in it. False: nothing changed. */
+  const resumeNap = (nap: Override): boolean => {
+    refresh()
+    const then = resolvePhase(currentTime.value, settings.value, nap)
+    if (nap.kind !== 'nap' || then.override !== nap || then.state !== 'night') return false
+    setOverride(nap)
+    return true
+  }
+
   const cancelOverride = (): void => {
     setOverride(null)
   }
@@ -215,6 +224,7 @@ export const createNightLightRuntime = (
     restore,
     startNow,
     startNap,
+    resumeNap,
     turnOffForNow,
     cancelOverride,
     startPreview,
