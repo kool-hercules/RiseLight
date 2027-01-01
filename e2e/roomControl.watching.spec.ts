@@ -112,7 +112,9 @@ for (const size of PHONES) {
       expect(await onTop(page)).toEqual([])
       expect(await outOfReach(page, '.room-control__panel')).toEqual([])
       await opener(page, 'Blue room', 'Sound').click()
-      if (letters === 1) await shot(page, `sound-${size.width}`)
+      await shot(page, `sound-${size.width}${letters === 1 ? '' : '-larger'}`)
+      await expect(page.locator('.room-picture')).toBeInViewport({ ratio: 1 })
+      await expect(controls(page).getByRole('button', { name: 'Stop' })).toBeInViewport({ ratio: 1 })
       expect(await onTop(page)).toEqual([])
       expect(await outOfReach(page, '.room-control__panel')).toEqual([])
     }

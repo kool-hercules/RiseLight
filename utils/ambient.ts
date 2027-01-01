@@ -82,7 +82,8 @@ export const defaultAmbientContextFactory: AmbientContextFactory = () => {
 export interface AmbientPlayer {
   prime: () => Promise<boolean>
   // `fadeSeconds`: come in that slowly, while what played before goes out.
-  play: (id: AmbientSoundId, fadeSeconds?: number) => Promise<boolean>
+  /** `to`: the volume from the moment it begins. What played before goes out as loud as it was. */
+  play: (id: AmbientSoundId, fadeSeconds?: number, to?: number) => Promise<boolean>
   stop: () => Promise<void>
   setVolume: (volume: number) => void
   fadeOutAndStop: (seconds: number) => Promise<void>
@@ -523,7 +524,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
 
   // Ramp a voice to silence over `fadeSeconds`, then stop its sources. A short
   // fade (≈40ms) de-clicks a switch; a long one is the sleep-timer fade-out.
-  const stopVoice = (ctx: AmbientAudioContext, voice: Voice, fadeSeconds: number): void => {
+  const stopVoice = (ctx: AmbientAudioContext, voice: Voice, fadeSeconds: number, louder = 1): void => {
     const now = ctx.currentTime
     const endAt = now + Math.max(0.001, fadeSeconds)
     // Stopped while it came in, it goes out from where it had got to.
@@ -531,7 +532,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     const risen = rises ? Math.min(1, Math.max(0, (now - rises.from) / (rises.to - rises.from))) : 1
     try {
       voice.gain.gain.cancelScheduledValues(now)
-      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.baseGain * risen), now)
+      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.baseGain * risen * louder), now)
       voice.gain.gain.linearRampToValueAtTime(0.0001, endAt)
     } catch {
       // Ignore scheduling errors — we still stop the sources below.
@@ -555,7 +556,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     return ctx.state === 'running'
   }
 
-  const play = async (id: AmbientSoundId, fadeSeconds = 0): Promise<boolean> => {
+  const play = async (id: AmbientSoundId, fadeSeconds = 0, to?: number): Promise<boolean> => {
     const ctx = ensureContext()
     if (!ctx) {
       return true
@@ -602,7 +603,13 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
       voice.gain.gain.linearRampToValueAtTime(voice.baseGain, now + fadeSeconds)
     }
     if (current) {
-      stopVoice(ctx, current.voice, Math.max(0.04, fadeSeconds))
+      // Both go through the master: what goes out makes up for what that loses.
+      stopVoice(ctx, current.voice, Math.max(0.04, fadeSeconds), to ? Math.max(1, volume / to) : 1)
+    }
+    if (to !== undefined) {
+      volume = to
+      masterGain?.gain.cancelScheduledValues(ctx.currentTime)
+      masterGain?.gain.setValueAtTime(to, ctx.currentTime)
     }
     current = { id, voice }
     return true

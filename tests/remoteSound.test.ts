@@ -13,7 +13,15 @@ const player = vi.hoisted(() => {
   return {
     blocked: false,
     volumes: [] as number[],
-    play: vi.fn(async (id: string, _fade?: number) => { if (player.blocked) return false; current = id; return true }),
+    /** The volume each sound began at. */
+    began: [] as [string, number][],
+    play: vi.fn(async (id: string, _fade?: number, to?: number) => {
+      if (player.blocked) return false
+      if (to !== undefined) player.volumes.push(to * 100)
+      current = id
+      player.began.push([id, player.volumes.at(-1)!])
+      return true
+    }),
     isPlaying: () => current !== null,
     currentId: () => current,
     stop: vi.fn(async () => { current = null }),
@@ -71,6 +79,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   player.blocked = false
   player.volumes.length = 0
+  player.began.length = 0
 })
 afterEach(() => {
   for (const page of pages.splice(0)) page.unmount()
@@ -132,6 +141,102 @@ describe('the sound, changed from a phone', () => {
     await room.go(at(17, 19, 11))
     expect(player.play).toHaveBeenLastCalledWith('rain', 4)
     expect(room.now().playing).toBe('rain')
+  })
+
+  /** One step after the other, as a phone does. */
+  const turnTo = async (room: Awaited<ReturnType<typeof load>>, volume: number) => {
+    while (room.now().volume !== volume) {
+      const at = room.now().volume
+      expect(await room.change({ volume: at + Math.max(-10, Math.min(10, volume - at)) })).toBeNull()
+    }
+  }
+  const loud = 90
+  it.each<[string, Partial<Settings>, (room: Awaited<ReturnType<typeof load>>) => Promise<unknown>]>([
+    ['a phone played it loud and stopped it', {}, async room => { await room.change({ play: 'fan' }); await turnTo(room, loud); await vi.advanceTimersByTimeAsync(20_000); await room.change({ play: null }) }],
+    ['a phone stopped it while it still got louder', {}, async room => { await room.change({ play: 'fan' }); await turnTo(room, loud); await room.change({ play: null }) }],
+    ['a phone turned it up in silence', {}, room => turnTo(room, 100)],
+    ['the sleep timer ended it', { sleepTimerMinutes: 30 }, async room => { await room.change({ play: 'fan' }); await turnTo(room, loud); await vi.advanceTimersByTimeAsync(31 * 60_000) }],
+    ['a phone still plays another one loud', {}, async room => { await room.change({ play: 'fan' }); await turnTo(room, loud); await vi.advanceTimersByTimeAsync(20_000) }],
+    ['a phone stopped it just before', {}, async room => { await room.change({ play: 'fan' }); await turnTo(room, loud); await vi.advanceTimersByTimeAsync(20_000); await room.go(at(16, 19, 9)); await room.change({ play: null }) }]
+  ])('the plan’s sound begins no louder than the saved volume when %s', async (_, change, before) => {
+    const room = await load(at(16, 14), { ambientVolume: 30, ...change })
+    await before(room)
+    await room.go(at(16, 19, 10))
+    expect(player.began.at(-1)).toEqual(['rain', 30])
+    player.volumes.length = 0
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(Math.max(30, ...player.volumes)).toBe(30)
+    expect(room.now()).toMatchObject({ playing: 'rain', volume: 30 })
+  })
+
+  it('has a volume that nobody hears there at once', async () => {
+    const room = await load(at(16, 14), { ambientVolume: 50 })
+    await room.change({ volume: 40 })
+    expect(player.volumes.at(-1)).toBe(40)
+  })
+
+  it('hands a quieter phone’s sound over to the plan’s with a volume that rises slowly', async () => {
+    const room = await load(at(16, 14), { ambientVolume: 50 })
+    await room.change({ play: 'fan' })
+    await turnTo(room, 20)
+    await vi.advanceTimersByTimeAsync(20_000)
+    await room.go(at(16, 19, 10))
+    expect(player.began.at(-1)).toEqual(['rain', 20])
+    player.volumes.length = 0
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(player.volumes.at(-1)).toBe(35)
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(player.volumes.at(-1)).toBe(50)
+    expect(Math.max(...player.volumes.map((volume, at) => volume - (player.volumes[at - 1] ?? 20)))).toBeLessThanOrEqual(.51)
+  })
+
+  it('starts from the lower volume and rises slowly when the page is loaded again on the way', async () => {
+    const reloaded = async (saved: number, before: (room: Awaited<ReturnType<typeof load>>) => Promise<unknown>) => {
+      window.localStorage.clear()
+      const room = await load(at(16, 21), { ambientVolume: saved })
+      await before(room)
+      room.close()
+      vi.clearAllTimers()
+      player.volumes.length = 0
+      player.began.length = 0
+      const again = await load(at(16, 21, 1), { ambientVolume: saved }, room.storage)
+      return { again, began: player.began[0]! }
+    }
+    // A phone turned it up.
+    const up = await reloaded(30, async room => { await turnTo(room, loud); await vi.advanceTimersByTimeAsync(1_000) })
+    expect(up.began).toEqual(['rain', 30])
+    expect(player.play).toHaveBeenLastCalledWith('rain', 4)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(player.volumes.at(-1)).toBeCloseTo(60, 0)
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(player.volumes.at(-1)).toBe(90)
+    // It had got there.
+    const arrived = await reloaded(30, async room => { await turnTo(room, loud); await vi.advanceTimersByTimeAsync(20_000) })
+    expect(arrived.began).toEqual(['rain', 30])
+    await vi.advanceTimersByTimeAsync(13_000)
+    expect(player.volumes.at(-1)).toBe(90)
+    // Down and up again, below the saved one.
+    const back = await reloaded(90, async room => {
+      await turnTo(room, 20)
+      await vi.advanceTimersByTimeAsync(20_000)
+      await turnTo(room, 90)
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    expect(back.began).toEqual(['rain', 20])
+    // On its way down: there at once.
+    const down = await reloaded(90, async room => { await turnTo(room, 20); await vi.advanceTimersByTimeAsync(1_000) })
+    expect(down.began).toEqual(['rain', 20])
+    // The plan had taken over, and was on its way up to the saved one.
+    const plan = await reloaded(90, async room => {
+      await room.change({ play: 'fan' })
+      await turnTo(room, 30)
+      await vi.advanceTimersByTimeAsync(20_000)
+      await room.ambient.selectSound('rain')
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(plan.began).toEqual(['rain', 30])
+    await vi.advanceTimersByTimeAsync(13_000)
+    expect(player.volumes.at(-1)).toBe(90)
   })
 
   it('still ends with the sleep timer', async () => {

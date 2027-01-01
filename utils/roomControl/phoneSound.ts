@@ -15,6 +15,7 @@ export interface PhoneSound {
   until: number
 }
 const KEY = 'riselight-remote-sound-v1'
+const LEVEL_KEY = 'riselight-sound-level-v1'
 /** With no plan ahead. */
 export const HOLDS_AT_MOST_MS = 12 * 60 * 60_000
 
@@ -38,6 +39,16 @@ export const readPhoneSound = (now = Date.now()): PhoneSound | null => {
   } catch {
     return null
   }
+}
+
+/** Where the volume set out from, while it is on its way to another. */
+export const keepLevel = (level: number | null): void => {
+  if (level === null) safeRemoveItem(getBrowserStorage(), LEVEL_KEY)
+  else safeSetItem(getBrowserStorage(), LEVEL_KEY, String(level))
+}
+export const readLevel = (): number | null => {
+  const level = Number(safeGetItem(getBrowserStorage(), LEVEL_KEY) ?? NaN)
+  return level >= 0 && level <= 100 ? level : null
 }
 
 export interface PlannedSound { at: number; what: 'starts' | 'stops' }

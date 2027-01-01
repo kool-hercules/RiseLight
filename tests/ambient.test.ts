@@ -371,4 +371,17 @@ describe('a sound that comes in slowly', () => {
     expect(voice.setValueAtTime.mock.lastCall![0]).toBeCloseTo(0.15)
     expect(voice.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 5)
   })
+
+  it('begins at a lower volume of its own, while the one before goes out as loud as it was', async () => {
+    const context = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => context as never })
+    player.setVolume(0.9)
+    await player.play('white')
+    const master = context.gains[0]!.gain
+    const before = context.gains.at(-1)!.gain
+    await player.play('pink', 4, 0.3)
+    expect(master.setValueAtTime).toHaveBeenLastCalledWith(0.3, 0)
+    expect(before.setValueAtTime.mock.lastCall![0]).toBeCloseTo(0.6 * 3)
+    expect(before.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 4)
+  })
 })

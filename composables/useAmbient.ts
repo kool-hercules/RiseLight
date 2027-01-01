@@ -2,7 +2,7 @@ import { computed, readonly, ref, shallowRef, watch } from 'vue'
 import type { AmbientSoundId } from '../types'
 import { createAmbientPlayer, isResumableState } from '../utils/ambient'
 import { noteLightSound } from '../utils/lightSound'
-import { keepPhoneSound, readPhoneSound, type PhoneSound } from '../utils/roomControl/phoneSound'
+import { keepLevel, keepPhoneSound, readLevel, readPhoneSound, type PhoneSound } from '../utils/roomControl/phoneSound'
 import { useSettings } from './useSettings'
 
 // Stateful, module-singleton wrapper around the ambient engine — mirrors the
@@ -46,20 +46,35 @@ const setPhone = (next: PhoneSound | null): void => {
 // The volume the player has now, which may be on its way.
 let level = 50
 let gliding: ReturnType<typeof setInterval> | null = null
-const setLevel = (to: number): void => {
-  if (gliding) clearInterval(gliding)
+/** Without telling the player. */
+const arriveAt = (to: number): void => {
+  if (gliding) {
+    clearInterval(gliding)
+    keepLevel(null)
+  }
   gliding = null
   level = to
+}
+const setLevel = (to: number): void => {
+  arriveAt(to)
   player.setVolume(to / 100)
 }
-const glideTo = (to: number): void => {
+const glide = (to: number): void => {
   if (gliding) clearInterval(gliding)
+  // A page that is loaded again on the way starts from the lower of the two.
+  keepLevel(level)
   const step = GLIDE_PER_SECOND * GLIDE_STEP_MS / 1_000
   gliding = setInterval(() => {
     if (Math.abs(to - level) <= step) return setLevel(to)
     level += Math.sign(to - level) * step
     player.setVolume(level / 100)
   }, GLIDE_STEP_MS)
+}
+
+/** What nobody hears is there at once. */
+const glideTo = (to: number): void => {
+  if (isPlaying.value || fading) glide(to)
+  else setLevel(to)
 }
 
 let sleepHandle: ReturnType<typeof setTimeout> | null = null
@@ -90,7 +105,14 @@ let fading: ReturnType<typeof setTimeout> | null = null
 /** Once the fade of a sound that was stopped is over, unless another begins before. */
 const fadesFor = (seconds: number): void => {
   if (fading) clearTimeout(fading)
-  fading = setTimeout(() => noteLightSound('ambient', false), seconds * 1_000 + 500)
+  fading = setTimeout(() => {
+    fading = null
+    noteLightSound('ambient', false)
+  }, seconds * 1_000 + 500)
+}
+const endFading = (): void => {
+  if (fading) clearTimeout(fading)
+  fading = null
 }
 
 const armSleepTimer = (minutes: number): void => {
@@ -163,7 +185,11 @@ export const useAmbient = () => {
     hasInitialized = true
 
     phone.value = readPhoneSound()
-    setLevel(phone.value?.volume ?? settings.settings.value.ambientVolume)
+    const from = readLevel()
+    const to = phone.value?.volume ?? settings.settings.value.ambientVolume
+    setLevel(Math.min(from ?? to, to))
+    if (level < to) glide(to)
+    else if (from !== null) keepLevel(null)
     // Keep the engine's master volume synced to the persisted setting. Changed
     // here, it counts at once.
     watch(
@@ -236,10 +262,21 @@ export const useAmbient = () => {
     if (volume !== undefined) glideTo(settings.settings.value.ambientVolume)
   }
 
+  /** Begins no louder than what counts now, whatever the volume was on its way from. */
+  const begin = async (id: AmbientSoundId, fadeSeconds: number): Promise<boolean> => {
+    const most = phone.value?.volume ?? settings.settings.value.ambientVolume
+    if (level <= most) return await (fadeSeconds ? player.play(id, fadeSeconds) : player.play(id))
+    arriveAt(most)
+    const unlocked = await player.play(id, fadeSeconds, most / 100)
+    // Also if it didn't begin.
+    player.setVolume(level / 100)
+    return unlocked
+  }
+
   // Resolves false when audio is blocked pending a user gesture.
   const selectSound = async (id: AmbientSoundId): Promise<boolean> => {
     // From a phone's sound to the plan's own, asleep children hear no jump.
-    const fades = phone.value?.sound != null && isPlaying.value
+    const fades = phone.value !== null && isPlaying.value
     endPhone()
     settings.updateAmbientSound(id)
     return start(id, fades ? PHONE_FADE_SECONDS : 0)
@@ -247,16 +284,22 @@ export const useAmbient = () => {
   /** The sound that was to play, after a reload or once a tap allows it: a phone's stays a phone's. */
   const playAgain = (id: AmbientSoundId): Promise<boolean> => {
     if (phone.value?.sound !== id) settings.updateAmbientSound(id)
-    return start(id, 0)
+    if (!phone.value) return start(id, 0)
+    // From the lower of a phone's volume and the saved one, and slowly.
+    const saved = settings.settings.value.ambientVolume
+    const to = phone.value.volume ?? saved
+    setLevel(Math.min(level, saved, to))
+    if (level < to) glide(to)
+    return start(id, PHONE_FADE_SECONDS)
   }
   const start = async (id: AmbientSoundId, fadeSeconds: number): Promise<boolean> => {
     const resumeEndsAt = (interruptedSound.value === id ? sleepTimerEndsAt.value : null)
       ?? (blockedResume?.id === id ? blockedResume.endsAt : null)
     blockedResume = null
     interruptedSound.value = null
-    if (fading) clearTimeout(fading)
+    endFading()
     noteLightSound('ambient', true)
-    const unlocked = await (fadeSeconds ? player.play(id, fadeSeconds) : player.play(id))
+    const unlocked = await begin(id, fadeSeconds)
     activeSoundId.value = id
     isPlaying.value = player.isPlaying()
     if (!isPlaying.value) fadesFor(0)
@@ -291,12 +334,12 @@ export const useAmbient = () => {
   const playFromPhone = async (id: AmbientSoundId, until: number): Promise<boolean | null> => {
     if (isPlaying.value && activeSoundId.value === id) return true
     noteLightSound('ambient', true)
-    const unlocked = await player.play(id, PHONE_FADE_SECONDS)
+    const unlocked = await begin(id, PHONE_FADE_SECONDS)
     if (!unlocked || player.currentId() !== id) {
       if (!isPlaying.value) fadesFor(0)
       return unlocked ? null : false
     }
-    if (fading) clearTimeout(fading)
+    endFading()
     blockedResume = null
     interruptedSound.value = null
     setPhone({ ...phone.value, sound: id, until })

@@ -88,7 +88,10 @@ const nameOf = (color: string): string => color === light.value?.colors[0] ? `Us
 const show = async (part: Part): Promise<void> => {
   open.value = open.value === part ? null : part
   await nextTick()
-  panel.value?.scrollIntoView({ block: 'nearest' })
+  // As much of it as there is room for under the whole picture, but always its first buttons.
+  let around = tabs.value?.parentElement
+  while (around && !around.querySelector('.room-picture')) around = around.parentElement
+  for (const part of [panel.value, around?.querySelector('.room-picture'), panel.value?.querySelector('button')]) part?.scrollIntoView({ block: 'nearest' })
 }
 const close = (): void => {
   const at = open.value ? parts.value.indexOf(open.value) : -1
