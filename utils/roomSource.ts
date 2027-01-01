@@ -6,13 +6,15 @@ import {
   RemoteVideoTrack,
   Room,
   RoomEvent,
-  Track
+  Track,
+  VideoQuality
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
-import { isNurseryMetadata, talkingDevice } from './monitorIdentity'
+import { talkingDevice } from './monitorIdentity'
 import { createTalkEars, type TalkLine } from './talk/talkLine'
 import { decodeTalk, TALK_ATTRIBUTE, TALK_TOPIC } from './talk/talkMessages'
 import { parseNurseryNews } from './nurseryNews'
+import { CONTROL_TOPIC, decodeControl, encodeControl, roleOf, type PhoneSays } from './roomControl/messages'
 import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from './nurseryStatus'
 
 // Where one nursery's picture and sound come from. A viewer knows nothing else
@@ -40,6 +42,10 @@ export interface RoomSourceEvents {
   /** Some device left the room, perhaps the nursery's own. */
   someoneLeft(): void
   renamed(name: string): void
+  /** The iPad's word about the room's light (utils/roomControl). */
+  controlSays?(message: unknown): void
+  /** Without a break, it goes another way now: the iPad knows this phone only by the way before. */
+  moved?(): void
 }
 
 export interface RoomSource {
@@ -48,6 +54,8 @@ export interface RoomSource {
   leave(): void
   /** Whether the picture is wanted (not while the page is hidden). */
   setPictureWanted(wanted: boolean): void
+  /** Asks the iPad something about the room's light. False if it isn't there or this phone may not. */
+  tell?(message: PhoneSays): boolean
   /** Bytes of encoded sound received so far; null while no sound track is there. */
   soundBytes(): Promise<number | null>
   /** The same for the picture, whether or not it is shown. */
@@ -72,6 +80,8 @@ export interface LiveKitOptions {
   /** Something else plays the sound (native audio on iOS): never receive it here. */
   pictureOnly: boolean
   pictureWanted: () => boolean
+  /** It is shown in a small window only (pictureWindow.ts). Looked at with each setPictureWanted(). */
+  pictureSmall?: () => boolean
   /**
    * Picture pixels asked for per CSS pixel of the video element. LiveKit's own
    * choice (undefined) is 2 on phones, which is the full 720p even at half size.
@@ -96,7 +106,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       Array.from(participant.trackPublications.values()) as RemoteTrackPublication[])
 
   const ears = createTalkEars()
-  const nursery = () => Array.from(room.remoteParticipants.values()).find(({ attributes, metadata }) => attributes?.[TALK_ATTRIBUTE] && isNurseryMetadata(metadata))
+  const nursery = () => Array.from(room.remoteParticipants.values()).find(participant => participant.attributes?.[TALK_ATTRIBUTE] && roleOf(participant) === 'monitor')
   const talkLine: TalkLine = {
     path: 'livekit',
     iPad: () => {
@@ -111,6 +121,18 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   // is never played twice (or echoed) by the web view.
   const subscribeToPicture = (publication: RemoteTrackPublication): void => {
     if (publication.kind === Track.Kind.Video && options.pictureWanted()) void publication.setSubscribed(true)
+  }
+
+  // The iPad sends LiveKit smaller copies as well, for two rooms on one screen. The middle one, 640x360,
+  // is enough for a small window, and about a quarter of the data. LiveKit goes on with the one it has
+  // until the other is here. Where the iPad sends only one, that one still comes.
+  const reduced = new WeakSet<RemoteTrackPublication>()
+  const fitPicture = (publication: RemoteTrackPublication): void => {
+    const small = options.pictureSmall?.() === true
+    if (small === reduced.has(publication)) return
+    publication.setVideoQuality(small ? VideoQuality.MEDIUM : VideoQuality.HIGH)
+    if (small) reduced.add(publication)
+    else reduced.delete(publication)
   }
 
   if (pictureOnly) room.on(RoomEvent.TrackPublished, own(publication => subscribeToPicture(publication)))
@@ -128,6 +150,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       sound = track as RemoteAudioTrack
     } else {
       picture = track as RemoteVideoTrack
+      fitPicture(publication)
     }
     events.track(track as unknown as RoomTrack)
   }))
@@ -141,10 +164,13 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   room.on(RoomEvent.Disconnected, own(reason => {
     if (reason !== DisconnectReason.CLIENT_INITIATED) events.lost()
   }))
+  // Phones may send data too, to the iPad (media-token.ts): what the room says comes from the iPad alone.
   room.on(RoomEvent.DataReceived, own((payload, participant, _kind, topic) => {
-    if (topic === CAPTURE_TOPIC) events.nurserySays(decodeCapture(payload))
-    // Only the iPad's own word counts, should anybody else ever be allowed to send data (media-token.ts).
-    const talk = topic === TALK_TOPIC && isNurseryMetadata(participant?.metadata) ? decodeTalk(payload) : null
+    const role = roleOf(participant)
+    if (topic === CAPTURE_TOPIC && (role === null || role === 'monitor')) events.nurserySays(decodeCapture(payload))
+    if (role !== 'monitor') return
+    if (topic === CONTROL_TOPIC) events.controlSays?.(decodeControl(payload))
+    const talk = topic === TALK_TOPIC ? decodeTalk(payload) : null
     if (talk) ears.tell(talk)
   }))
   room.on(RoomEvent.ParticipantDisconnected, own(() => events.someoneLeft()))
@@ -176,10 +202,18 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     },
     setPictureWanted: wanted => {
       for (const publication of publications()) {
-        if (publication.kind === Track.Kind.Video) void publication.setSubscribed(wanted)
+        if (publication.kind !== Track.Kind.Video) continue
+        void publication.setSubscribed(wanted)
+        if (wanted) fitPicture(publication)
       }
     },
     talk: () => left || room.state !== 'connected' ? null : talkLine,
+    tell: message => {
+      const pads = [...room.remoteParticipants.values()].filter(participant => roleOf(participant) === 'monitor').map(({ identity }) => identity)
+      if (left || !pads.length || room.state !== 'connected' || !room.localParticipant.permissions?.canPublishData) return false
+      void room.localParticipant.publishData(encodeControl(message), { reliable: true, topic: CONTROL_TOPIC, destinationIdentities: pads }).catch(() => undefined)
+      return true
+    },
     soundBytes: async () => (await sound?.getReceiverStats())?.bytesReceived ?? null,
     pictureBytes: async () => (await picture?.getReceiverStats())?.bytesReceived ?? null
   }

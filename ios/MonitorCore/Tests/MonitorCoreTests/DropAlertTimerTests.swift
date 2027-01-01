@@ -192,6 +192,48 @@ final class ReconnectBackoffTests: XCTestCase {
         backoff.reset()
         XCTAssertEqual(backoff.nextDelay(), 1)
     }
+
+    /// Each wait is at most this long, and at most a fifth shorter.
+    private func assertWaits(_ waits: [TimeInterval], _ longest: [TimeInterval], line: UInt = #line) {
+        XCTAssertEqual(waits.count, longest.count, line: line)
+        for (wait, longest) in zip(waits, longest) {
+            XCTAssertLessThanOrEqual(wait, longest, line: line)
+            XCTAssertGreaterThanOrEqual(wait, longest * 0.8, line: line)
+        }
+    }
+
+    func testShortWaitsWithoutReception() {
+        var backoff = ReconnectBackoff()
+        assertWaits((0 ..< 6).map { _ in backoff.nextDelay(reached: false) }, [1, 2, 4, 5, 5, 5])
+        XCTAssertEqual((0 ..< 6).map { _ in backoff.nextDelay() }, [1, 2, 4, 8, 16, 30])
+    }
+
+    func testAServerThatHangsWhileTheNetworkWorksIsLeftAloneMoreAndMore() {
+        var backoff = ReconnectBackoff()
+        assertWaits((0 ..< 7).map { _ in backoff.nextDelay(reached: false, networkWorks: true) }, [1, 2, 4, 8, 10, 10, 10])
+    }
+
+    func testPhonesDontAskASilentServerAllAtOnce() {
+        for networkWorks in [false, true] {
+            let waits = (0 ..< 50).map { _ -> TimeInterval in
+                var backoff = ReconnectBackoff()
+                for _ in 0 ..< 8 { _ = backoff.nextDelay(reached: false, networkWorks: networkWorks) }
+                return backoff.nextDelay(reached: false, networkWorks: networkWorks)
+            }
+            XCTAssertGreaterThan(waits.max()! / waits.min()!, 1.05)
+        }
+    }
+
+    func testTriesThatGetThroughStayApartWhateverIsBetweenThem() {
+        var backoff = ReconnectBackoff()
+        for _ in 0 ..< 10 { _ = backoff.nextDelay() }
+        for _ in 0 ..< 10 {
+            XCTAssertLessThanOrEqual(backoff.nextDelay(reached: false), 1)
+            XCTAssertEqual(backoff.nextDelay(), 4)
+        }
+        backoff.reset()
+        XCTAssertEqual(backoff.nextDelay(), 1)
+    }
 }
 
 final class MediaTokenResultTests: XCTestCase {

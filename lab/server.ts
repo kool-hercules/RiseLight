@@ -13,6 +13,7 @@ import familyDevices from '../netlify/functions/family-devices'
 import familyInvites from '../netlify/functions/family-invites'
 import mediaToken from '../netlify/functions/media-token'
 import nurseries from '../netlify/functions/nurseries'
+import roomControl from '../netlify/functions/room-control'
 import { useQueryForTests } from '../netlify/functions/_lib/db'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import { migrate } from '../scripts/lib/migrations.mjs'
@@ -20,7 +21,7 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 type Handler = (request: Request, context: never) => Promise<Response>
 const handlers = {
   'connection-check': connectionCheck, 'connection-ticket': connectionTicket, 'direct-access': directAccess, 'direct-grant': directGrant,
-  'family-devices': familyDevices, 'family-invites': familyInvites, 'media-token': mediaToken, nurseries
+  'family-devices': familyDevices, 'family-invites': familyInvites, 'media-token': mediaToken, nurseries, 'room-control': roomControl
 } as unknown as Record<string, Handler>
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })

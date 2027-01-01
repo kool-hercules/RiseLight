@@ -1,6 +1,7 @@
 import type { CaptureKind } from '../nurseryCapture'
 import type { CaptureReport } from '../nurseryStatus'
 import type { TalkAnswer, TalkRequest } from '../talk/talkMessages'
+import type { PhoneSays, RoomSays } from '../roomControl/messages'
 import type { NurseryMessage as ToService, PhoneServiceMessage } from '../connectionProtocol'
 
 // What a phone and a nursery iPad say to each other to set up a direct
@@ -31,8 +32,8 @@ export interface Signal<Out, In> {
 
 /** On the direct connection itself, once a second and whenever something changes. */
 export type LinkMessage =
-  /** The phone is still there, and whether it shows the picture. */
-  | { type: 'here'; picture: boolean }
+  /** The phone is still there, whether it shows the picture, and whether so large that more detail would show. */
+  | { type: 'here'; picture: boolean; detail?: boolean }
   /** A fresh grant, well before the last one ends. */
   | { type: 'grant'; grant: string }
   /** Once a second from the iPad: how loud its microphone is, before encoding. 0 is a dead one, not a quiet room. */
@@ -41,6 +42,9 @@ export type LinkMessage =
   | { type: 'picture'; sent: boolean }
   /** Why the picture or sound is missing, as phones in the LiveKit room are told. */
   | { type: 'capture'; capture: CaptureReport }
+  /** About the room's light: see utils/roomControl/messages.ts. */
+  | PhoneSays
+  | RoomSays
   /** The iPad ends the stream: don't wait to miss the sound. */
   | { type: 'bye' }
   /** A parent talks to the room (utils/talk). */

@@ -123,7 +123,11 @@ final class DirectLine {
     var onAccessChanged: (() -> Void)?
     /// Our server says that direct streaming is off.
     var onOff: (() -> Void)?
+    /// Stays true for up to half a minute after reception is lost.
     private(set) var isOpen = false
+    /// The last `probe` was answered quickly, so the network worked at that moment.
+    private(set) var didAnswerProbe = false
+    private var probedAt = -TimeInterval.infinity
 
     private let ticket: () async -> DirectAnswer
     private var socket: URLSessionWebSocketTask?
@@ -178,6 +182,15 @@ final class DirectLine {
     func check() {
         if socket != nil { return doubt(within: Self.checkLimit) }
         if mayHurry { open() }
+    }
+
+    /// Only asks. What becomes of a line that doesn't answer is for `check` and the pings.
+    func probe() {
+        didAnswerProbe = false
+        probedAt = -.infinity
+        guard isOpen, let socket else { return }
+        probedAt = ProcessInfo.processInfo.systemUptime
+        socket.send(.string("ping")) { _ in }
     }
 
     func close() {
@@ -236,6 +249,7 @@ final class DirectLine {
                     }
                     self.receive(on: socket)
                     self.answer?.cancel()
+                    if ProcessInfo.processInfo.systemUptime - self.probedAt <= Self.checkLimit { self.didAnswerProbe = true }
                     if case let .string(text) = message, let said = LineMessage(text) { self.heard(said) }
                 }
             }

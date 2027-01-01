@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures'
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const builtAssets = join(process.cwd(), '.output/public/_nuxt')
@@ -56,7 +56,8 @@ test('a pending pairing request can be cancelled to use another invitation', asy
 
 test('the optional media engine is not loaded by the bedside light', async ({ page }) => {
   const optionalMediaChunks = readdirSync(builtAssets)
-    .filter(file => file.endsWith('.js') && statSync(join(builtAssets, file)).size > 500_000)
+    // By a name only LiveKit has. Its size says nothing: the light's own code is as large by now.
+    .filter(file => file.endsWith('.js') && readFileSync(join(builtAssets, file), 'utf8').includes('livekit.SignalRequest'))
   expect(optionalMediaChunks.length).toBeGreaterThan(0)
 
   await page.addInitScript(() => localStorage.setItem('riselight-opens-on-v1', 'light'))

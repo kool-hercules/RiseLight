@@ -53,7 +53,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
     backgroundSound: ref(true), accessRemovedMessage: 'removed',
     loadCredential: vi.fn(async () => undefined),
     connect: vi.fn(async () => undefined),
-    setVideoElement: vi.fn(),
+    tellRoom: vi.fn(() => false), listenToRoom: vi.fn(), setVideoElement: vi.fn(),
     setAudioElement: vi.fn(),
     setMuted: vi.fn(),
     soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }),

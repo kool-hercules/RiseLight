@@ -19,7 +19,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       audioBlocked: room.blocked, talkLine: () => null, hush: () => undefined, talks: ref(null), soundHold: room.hold, soundLevel: async () => .01, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
       nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed',
-      switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), setVideoElement: nothing(),
+      switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), tellRoom: nothing(), listenToRoom: nothing(), setVideoElement: nothing(),
       setAudioElement: nothing(), setMuted: nothing(), setBackgroundSound: nothing(), enableAudio: () => room.enableAudio(),
       soundReceived: async () => ({ bytes: room.arriving ? room.bytes += 100 : room.bytes, peak: room.peak, speaker: { plays: !room.silent, silent: room.silent } })
     }

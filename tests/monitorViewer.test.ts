@@ -1517,6 +1517,16 @@ describe('switching nurseries', () => {
       expect(viewer.nurseryRemoved.value).toBe(false)
     })
 
+    it('says so too where a room is chosen before anything was opened', async () => {
+      const first = await watching()
+      await refuse(first.viewer, () => first.viewer.connect())
+      first.wrapper.unmount()
+      const { viewer } = mountViewer()
+      expect(viewer.state.value).toBe('disabled')
+      await viewer.switchNursery(maya)
+      expect(viewer.error.value).toBe(viewer.accessRemovedMessage)
+    })
+
     it('still says so when opened again, rather than show the home room, until one is picked', async () => {
       const first = await watching()
       api.getMediaToken.mockRejectedValueOnce(removed())

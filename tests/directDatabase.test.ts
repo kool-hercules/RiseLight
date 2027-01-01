@@ -20,6 +20,8 @@ import connectionTicket from '../netlify/functions/connection-ticket'
 import directAccess from '../netlify/functions/direct-access'
 import directGrant from '../netlify/functions/direct-grant'
 import mediaToken from '../netlify/functions/media-token'
+import nurseries from '../netlify/functions/nurseries'
+import roomControl from '../netlify/functions/room-control'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { GRANT_LIFETIME_MS } from '../utils/connectionProtocol'
 import { checkGrant } from '../utils/direct/grant'
@@ -139,6 +141,28 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     expect((await call(connectionTicket, '/connection-ticket', owner, {})).body).not.toHaveProperty('talk')
   })
 
+  it('names to the iPad exactly the phones that may change its light, and offers it to no other', async () => {
+    const soon = new Date(Date.now() + 3_600_000)
+    const [owner, admin, caregiver] = [await phone('owner'), await phone('admin'), await phone('caregiver')]
+    const elsewhere = await phone('caregiver', { rooms: [leo] })
+    const sitter = await phone('sitter', { ends: soon, rooms: [maya] })
+    const revoked = await phone('caregiver')
+    await pool.query('update devices set revoked_at = now() where id = $1', [revoked.id])
+    const removed = await phone('admin')
+    await pool.query('update members set removed_at = now() where id = (select member_id from devices where id = $1)', [removed.id])
+    const offered = async (device: Device) => (await call(nurseries, '/nurseries', device)).body.canControl
+
+    expect((await call(roomControl, '/room-control', ipad)).body).toEqual({ devices: [] })
+    expect(await offered(owner)).toBeUndefined()
+
+    vi.stubEnv('CONTROL_HOUSEHOLDS', household)
+    expect((await call(roomControl, '/room-control', ipad)).body.devices.sort()).toEqual([owner.id, admin.id, caregiver.id].sort())
+    for (const device of [owner, admin, caregiver, elsewhere]) expect(await offered(device)).toBe(true)
+    for (const device of [sitter, ipad]) expect(await offered(device)).toBeUndefined()
+    expect((await call(roomControl, '/room-control', owner)).status).toBe(403)
+    expect((await call(roomControl, '/room-control', { ...ipad, secret: randomSecret() })).status).toBe(401)
+  })
+
   it('keeps the iPhone app on LiveKit until the family is listed for it too', async () => {
     const app = 'riselight-ios; api=2'
     const owner = await phone('owner')
@@ -163,6 +187,17 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     vi.stubEnv('DIRECT_HOUSEHOLDS', '')
     expect(await token(app)).not.toHaveProperty('directInApp')
     expect(await ticket(owner, app)).toEqual({ enabled: false })
+  })
+
+  it('lets an iPad, and only an iPad, send a sharper picture where the family is listed for it too', async () => {
+    const token = async (device: Device) => (await call(mediaToken, '/media-token', device, { purpose: 'video' })).body
+    expect(await token(ipad)).not.toHaveProperty('sharper')
+    vi.stubEnv('SHARPER_HOUSEHOLDS', household)
+    expect(await token(ipad)).toMatchObject({ direct: true, sharper: true })
+    expect(await token(await phone('owner'))).not.toHaveProperty('sharper')
+    // It does nothing by itself.
+    vi.stubEnv('DIRECT_HOUSEHOLDS', '')
+    expect(await token(ipad)).not.toHaveProperty('sharper')
   })
 
   it('changes nothing for a family without it', async () => {

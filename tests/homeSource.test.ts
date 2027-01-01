@@ -5,6 +5,7 @@ import type { RoomSourceEvents } from '../utils/roomSource'
 
 // Which path a room plays on, with both paths played by the test.
 
+const asked = vi.hoisted(() => [] as string[])
 const links = vi.hoisted(() => [] as { options: DirectLinkOptions; sound: boolean; packets: number; closed: boolean }[])
 const lines = vi.hoisted(() => ({ direct: { path: 'direct' }, liveKit: { path: 'livekit' } as object | null }))
 vi.mock('../utils/direct/phone', () => ({
@@ -14,37 +15,39 @@ vi.mock('../utils/direct/phone', () => ({
     links.push(link)
     return {
       arrived: async () => (link.sound ? { packets: ++link.packets, samples: link.packets * 960 } : { packets: link.packets, samples: link.packets * 960 }),
-      soundBytes: async () => link.packets * 100, pictureBytes: async () => link.packets * 1000, talk: () => link.closed ? null : lines.direct, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
+      soundBytes: async () => link.packets * 100, pictureBytes: async () => link.packets * 1000, talk: () => link.closed ? null : lines.direct, microphoneLevel: () => 0.25, tell: () => { asked.push('direct'); return true }, pictureChanged: vi.fn(), close: () => { link.closed = true }
     }
   }
 }))
 import { createHomeSource, DIRECT_FIRST_MS } from '../utils/direct/homeSource'
 import { createTrust } from '../utils/direct/soundPath'
+import { isPictureSeen } from '../utils/pictureWindow'
 
 const track = (id: string) => ({ kind: 'audio', id }) as unknown as MediaStreamTrack
 vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false, pictureOnly = false) => {
-  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn() }
+  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn(), controlSays: vi.fn(), moved: vi.fn() }
   const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, token: async (): Promise<unknown> => null, join: async (): Promise<unknown> => null, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
   const grant = vi.fn()
   const check = vi.fn()
   const line = { open: false }
+  const seen = { picture: (): boolean => isPictureSeen(null) }
   const off = vi.fn()
   let say: (message: { type: 'presence'; nursery: boolean; direct: boolean }) => void = () => undefined
   const sent: string[] = []
   const source = createHomeSource({
     nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check, open: () => line.open },
-    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, pictureOnly, liveKitNow, playing, closed, off,
+    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => seen.picture(), pictureOnly, liveKitNow, playing, closed, off,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
       await liveKit.token()
       liveKit.events = told
       return {
         join: async () => { await liveKit.join(); liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
-        leave: () => { liveKit.left++ }, startAudio: async () => undefined, setPictureWanted: vi.fn(),
+        leave: () => { liveKit.left++ }, startAudio: async () => undefined, setPictureWanted: vi.fn(), tell: () => { asked.push('livekit'); return true },
         soundBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
         pictureBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
         talk: () => lines.liveKit as never
@@ -53,7 +56,7 @@ const room = (liveKitNow = false, pictureOnly = false) => {
   }, events)
   const joining = source.join()
   joining.catch(() => undefined)
-  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, line, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
+  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, line, seen, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const directSound = () => {
@@ -73,6 +76,39 @@ it('passes on what the iPad says of its camera, by either path', async () => {
   liveKit.events.renamed('Leo')
   expect(events.renamed).toHaveBeenCalledWith('Leo')
   source.leave()
+})
+it('asks the iPad on the path that plays, and hears it on either', async () => {
+  vi.useFakeTimers()
+  asked.length = 0
+  const home = room(true)
+  expect(home.source.tell!({ type: 'control', ask: 'state' })).toBe(false)
+  await pass(500)
+  home.source.tell!({ type: 'control', ask: 'state' })
+  directSound()
+  await pass(8_000)
+  home.source.tell!({ type: 'control', ask: 'state' })
+  expect(asked).toEqual(['livekit', 'direct'])
+  links.at(-1)!.options.controlSays!('one')
+  expect(home.events.controlSays).toHaveBeenLastCalledWith('one')
+  home.source.leave()
+})
+it('says so when it goes another way without a break, and only then', async () => {
+  vi.useFakeTimers()
+  const home = room(true)
+  const ways: boolean[] = []
+  home.events.moved.mockImplementation(() => ways.push(home.source.direct!()))
+  await pass(500)
+  expect(ways).toEqual([])
+  const link = directSound()
+  await pass(8_000)
+  expect(ways).toEqual([true])
+  // With a break, `switching` and `reconnected` say it.
+  link.sound = false
+  await pass(8_000)
+  expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  expect(home.events.reconnected).toHaveBeenCalled()
+  expect(ways).toEqual([true])
+  home.source.leave()
 })
 /** An iPad whose direct stream is there for `on` and gone for `off`, over and over. */
 const comeAndGo = async (home: ReturnType<typeof room>, on: number, off: number, lasting: number) => {
@@ -543,6 +579,7 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
     sleep(60_000)
     await pass(200)
     expect(links).toHaveLength(2)
+    expect(home.events.moved).toHaveBeenCalledOnce()
     directSound()
     await pass(5_000)
     expect(home.liveKit.joined).toBe(0)
@@ -555,6 +592,7 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
     link.options.ended('ended')
     await pass(200)
     expect(links).toHaveLength(2)
+    expect(home.events.moved).toHaveBeenCalledOnce()
     expect(home.liveKit.joined).toBe(0)
   })
 
@@ -585,6 +623,14 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
     stop()
     await pass(6_000)
     expect(home.liveKit.joined).toBe(1)
+  })
+
+  it('joins no LiveKit for a picture nobody sees, though WebKit calls the page visible', async () => {
+    home.seen.picture = () => false
+    links.at(-1)!.options.ended('ended')
+    await pass(20 * 60_000)
+    expect(document.visibilityState).toBe('visible')
+    expect(home.liveKit.joined).toBe(0)
   })
 
   it('leaves an iPad that cannot send them apart alone for half an hour', async () => {

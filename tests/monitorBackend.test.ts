@@ -185,6 +185,39 @@ describe('monitor media token endpoint', () => {
     else expect(body).not.toHaveProperty('notices')
   })
 
+  describe('sending data in the room', () => {
+    const household = '1b0c3e52-3c61-4a8e-9f0e-3f6b1c2d4e5f'
+    const token = async (who: { kind: string; role?: string }, purpose = 'video') => {
+      server.authenticate.mockResolvedValue({ ...auth({ ...parentDevice, kind: who.kind, household_id: household }), actor: who })
+      return claims((await (await requestToken(JSON.stringify({ purpose }))).json() as { token: string }).token).video as { canPublish: boolean; canPublishData: boolean }
+    }
+    afterEach(() => vi.unstubAllEnvs())
+
+    it('is for the nursery alone while the family isn’t listed', async () => {
+      for (const listed of [undefined, '', 'another-family']) {
+        vi.stubEnv('CONTROL_HOUSEHOLDS', listed)
+        for (const role of ['owner', 'admin', 'caregiver', 'sitter']) expect(await token({ kind: 'member', role })).toMatchObject({ canPublishData: false })
+        expect(await token({ kind: 'nursery' })).toMatchObject({ canPublishData: true })
+      }
+    })
+
+    it('is for phones that may control the room, on their picture’s connection only, and never sound or picture', async () => {
+      vi.stubEnv('CONTROL_HOUSEHOLDS', `other, ${household}`)
+      for (const role of ['owner', 'admin', 'caregiver']) {
+        expect(await token({ kind: 'member', role })).toMatchObject({ canPublishData: true, canPublish: false })
+        expect(await token({ kind: 'member', role }, 'audio')).toMatchObject({ canPublishData: false })
+      }
+      expect(await token({ kind: 'member', role: 'sitter' })).toMatchObject({ canPublishData: false })
+    })
+
+    it('is not for the connection somebody talks on, whatever they may control', async () => {
+      vi.stubEnv('CONTROL_HOUSEHOLDS', household)
+      vi.stubEnv('TALK_HOUSEHOLDS', household)
+      expect(await token({ kind: 'member', role: 'owner' })).toMatchObject({ canPublishData: true, canPublish: false, canSubscribe: true })
+      expect(await token({ kind: 'member', role: 'owner' }, 'talk')).toMatchObject({ canPublishData: false, canPublish: true, canPublishSources: ['microphone'], canSubscribe: false })
+    })
+  })
+
   it('turns away an unauthenticated caller before reading its body', async () => {
     const { HttpError } = await import('../netlify/functions/_lib/http')
     server.authenticate.mockRejectedValue(new HttpError(401, 'Device authorization required'))

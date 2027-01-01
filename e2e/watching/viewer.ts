@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { useMonitorViewer as RealViewer, MonitorViewerOptions } from '../../composables/useMonitorViewer'
 import type { SoundHold } from '../../utils/soundHold'
 import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
@@ -6,6 +6,10 @@ import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { createTalkEars, type TalkLine } from '../../utils/talk/talkLine'
 import { isBusy, type RoomTalkState } from '../../utils/talk/talkMessages'
+import { AMBIENT_SOUNDS } from '../../utils/ambient'
+import { createRoomControl } from '../../utils/roomControl/nursery'
+import { colorsFor } from '../../utils/roomControl/lightColors'
+import { decodeControl, encodeControl, readLightChange, readSoundChange, type LightNow, type SoundNow } from '../../utils/roomControl/messages'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
 // browser can show the real watching page in every state without a camera, a
@@ -31,12 +35,59 @@ export interface Facts {
   talk: RoomTalkState | null
   /** The iPad plays the voice that a phone sends it. */
   hearsTalk: boolean
+  /** Of what a phone asks about the light: an iPad that answers, one whose page is from before, one that can't check the phone, one that is slow: until this says otherwise. */
+  control: 'answers' | 'old' | 'unsure' | 'slow'
+  light: LightNow
+  /** Null for a page that can change only the light. */
+  sound: SoundNow | null
+  /** The iPad's browser plays nothing before a tap there. */
+  needsTap: boolean
 }
+const COLORS = { bedtime: '#ffb347', night: '#ffb347', wake: '#ffd166', awake: '#7bd88f' }
+const NIGHT: LightNow = { phase: 'night', level: 35, color: COLORS.night, colors: colorsFor('night', COLORS.night, COLORS), next: new Date('2027-01-12T06:30:00').getTime() }
+
+const RAIN: SoundNow = { playing: 'rain', usual: 'rain', volume: 50, sounds: AMBIENT_SOUNDS.map(({ id }) => id), next: { at: new Date('2027-01-12T07:00:00').getTime(), what: 'stops' } }
+
+/** The iPad's own rules, with a made-up light and sound. */
+const iPadOf = (id: string) => {
+  const control = createRoomControl({
+    access: { may: async () => room(id).control === 'unsure' ? null : true, forget: () => undefined },
+    on: () => true,
+    parts: { light: {
+      now: () => ({ ...room(id).light }),
+      change: async set => {
+        const { light } = room(id)
+        const next = readLightChange(set)
+        if (!next) return 'value'
+        if (next.on === false) Object.assign(light, { phase: 'inactive', level: null, color: null, colors: [] })
+        else if (next.on) Object.assign(light, { ...NIGHT })
+        else if (light.phase === 'inactive') return 'not-now'
+        else Object.assign(light, next)
+        return null
+      }
+    }, ...(room(id).sound && { sound: {
+      now: () => ({ ...room(id).sound! }),
+      change: async (set: unknown) => {
+        const { sound, needsTap } = room(id)
+        const next = readSoundChange(set)
+        if (!next) return 'value' as const
+        if (next.volume !== undefined) sound!.volume = next.volume
+        else if (next.play && needsTap) return 'tap' as const
+        else Object.assign(sound!, { playing: next.play, next: next.play ? RAIN.next : { at: new Date('2027-01-12T19:00:00').getTime(), what: 'starts' } })
+        return null
+      }
+    } }) }
+  })
+  watch(() => [room(id).light, room(id).sound], control.changed, { deep: true })
+  return control
+}
+const iPads: Record<string, ReturnType<typeof iPadOf>> = {}
+
 const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -93,7 +144,26 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
       return true
     }
   }
+  let controlSays = (_message: unknown): void => undefined
   const viewer = {
+    tellRoom: (message: Parameters<ReturnType<typeof RealViewer>['tellRoom']>[0]) => {
+      if (state.value !== 'connected') return false
+      const asked = id.value
+      // As it is on the way: bytes, and never at once.
+      const say = (answer: Parameters<typeof encodeControl>[0]): void => { const sent = encodeControl(answer); setTimeout(() => { if (id.value === asked) controlSays(decodeControl(sent)) }, 20) }
+      if (facts.value.control === 'old') return true
+      const ask = (): void => (iPads[asked] ??= iPadOf(asked)).heard({ id: 'phone', device: 'phone', say: answer => { say(answer); return true } }, decodeControl(encodeControl(message)))
+      if (facts.value.control !== 'slow') setTimeout(ask, 20)
+      else {
+        const stop = watch(() => room(asked).control, now => {
+          if (now === 'slow') return
+          stop()
+          ask()
+        })
+      }
+      return true
+    },
+    listenToRoom: (heard: typeof controlSays) => { controlSays = heard },
     credential: credentials.credential, credentialReady: credentials.ready, loadCredential: credentials.load, saveCredential: credentials.save,
     state, muted,
     error: computed(() => facts.value.error),

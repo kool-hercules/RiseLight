@@ -53,6 +53,12 @@ describe('the sign in the room', () => {
     expect(nurseryStatus({ ...ready, notice: null })).toEqual(nurseryStatus(ready))
   })
 
+  it('says that it was turned off here, next to what is true without it', () => {
+    const notice = noticeSign({ ...sound, choice: 'off', offHere: true, microphone: false }, false)!
+    expect(notice).toBe('Alerts are turned off here.')
+    expect(nurseryStatus({ ...ready, notice, noticeOff: true })).toEqual({ ...nurseryStatus(ready), notice })
+  })
+
   it.each([
     [{ ...sound, hears: false }, 'Can’t hear the room'],
     [{ ...both, hears: false }, 'Can’t hear the room'],
