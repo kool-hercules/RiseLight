@@ -3,6 +3,7 @@ import { isDirectOff, type Identity } from './grant'
 import type { NurseryMessage, PhoneMessage, Presence, Signal } from './messages'
 import type { RoomSource, RoomSourceEvents, RoomTrack } from '../roomSource'
 import { createArrival, type Trust } from './soundPath'
+import { isPageSeen, onPageSeen } from '../pictureWindow'
 
 // One room's picture and sound, from the iPad directly while that works and
 // through LiveKit while it doesn't. LiveKit is joined only when direct fails,
@@ -56,6 +57,7 @@ export interface HomeSourceOptions {
   grant: (accepted: boolean) => void
   trust: Trust
   pictureWanted: () => boolean
+  detailWanted?: () => boolean
   /** Only the picture, which decides the path in the sound's place. The app that shows it sleeps whenever it isn't open. */
   pictureOnly?: boolean
   /** Asks for a token and makes a source from it, not yet joined. */
@@ -150,6 +152,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (moving) {
       moving = false
       events.reconnected()
+    } else if (from && from !== path) {
+      events.moved?.()
     }
   }
 
@@ -199,14 +203,18 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       signal,
       identity: options.identity,
       pictureWanted: options.pictureWanted,
+      detailWanted: options.detailWanted,
       pictureOnly,
       track: track => {
         options.grant(true)
         arrived('direct', directTrack(track))
       },
       nurserySays: report => events.nurserySays(report),
+      controlSays: message => events.controlSays?.(message),
       ended: linkEnded
     })
+    // In place of one that plays, or did while nobody looked.
+    if (playing === 'direct' && !moving) events.moved?.()
   }
   const directStopped = (): void => {
     if (moving) return
@@ -248,9 +256,10 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (iPadReady && (!before || playing === 'livekit')) online()
     else if (!iPadReady && !playing) needLiveKit()
   })
+  let stopSeen: (() => void) | null = null
   // While the page was away nothing was looked at: look first, then judge.
   const visible = (): void => {
-    if (document.visibilityState !== 'visible') return
+    if (!isPageSeen()) return
     // It may also have gone on in the background, and lost direct there.
     if (!wokeUp() && pictureOnly && playing === 'direct' && !moving && !arrival.fresh(now())) startAfresh()
     setTimeout(online, LOOK_MS * 5)
@@ -276,7 +285,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     openLink()
   }
   /** A picture that nobody sees isn't worth moving to LiveKit. */
-  const unseen = (): boolean => pictureOnly && document.visibilityState === 'hidden'
+  const unseen = (): boolean => pictureOnly && !options.pictureWanted()
 
   // --- LiveKit
   const needLiveKit = (): void => {
@@ -328,6 +337,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
         },
         lost: () => { if (current()) liveKitLost() },
         nurserySays: report => { if (current()) events.nurserySays(report) },
+        controlSays: message => { if (current()) events.controlSays?.(message) },
         someoneLeft: () => { if (current()) events.someoneLeft() },
         renamed: name => { if (current()) events.renamed(name) }
       })
@@ -472,7 +482,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (left) return
     left = true
     window.removeEventListener('online', online)
-    document.removeEventListener('visibilitychange', visible)
+    stopSeen?.()
     if (timer) clearTimeout(timer)
     stopListening()
     settle?.resolve()
@@ -487,7 +497,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       settle = { resolve, reject }
       startedAt = now()
       window.addEventListener('online', online)
-      document.addEventListener('visibilitychange', visible)
+      stopSeen = onPageSeen(visible)
       openLink()
       if (options.liveKitNow) needLiveKit()
       void run()
@@ -497,6 +507,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       link?.pictureChanged()
       liveKit?.setPictureWanted(wanted)
     },
+    tell: message => (playing === 'direct' ? link?.tell(message) : liveKit?.tell?.(message)) ?? false,
     microphoneLevel: () => playing === 'direct' ? link?.microphoneLevel() ?? null : null,
     direct: () => playing === 'direct',
     soundEnergy: async () => playing === 'direct' ? await link?.soundEnergy() ?? null : null,

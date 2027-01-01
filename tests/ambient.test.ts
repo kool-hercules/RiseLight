@@ -354,3 +354,68 @@ describe('ambient player after an iOS audio interruption', () => {
     expect(listener).not.toHaveBeenCalled()
   })
 })
+
+describe('a sound that comes in slowly', () => {
+  it('rises from silence while the one before goes out, and goes out from where it had got to', async () => {
+    const context = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => context as never })
+    await player.play('white')
+    const before = context.gains.at(-1)!.gain
+    await player.play('pink', 4)
+    const voice = context.gains.at(-1)!.gain
+    expect(voice.setValueAtTime).toHaveBeenLastCalledWith(0.0001, 0)
+    expect(voice.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.6, 4)
+    expect(before.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 4)
+    context.currentTime = 1
+    await player.fadeOutAndStop(4)
+    expect(voice.setValueAtTime.mock.lastCall![0]).toBeCloseTo(0.15)
+    expect(voice.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 5)
+  })
+
+  it('begins at a lower volume of its own, while the one before goes out as loud as it was', async () => {
+    const context = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => context as never })
+    player.setVolume(0.9)
+    await player.play('white')
+    const [master] = context.gains
+    const before = context.gains.at(-1)!.gain
+    await player.play('pink', 4, 0.3)
+    const [own, , voice] = context.gains.slice(3)
+    expect(own!.gain.value).toBe(0.3)
+    expect(voice!.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.6, 4)
+    expect(before.setValueAtTime.mock.lastCall![0]).toBeCloseTo(0.6)
+    expect(before.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.0001, 4)
+    // Louder meanwhile, for the new one alone; quiet at once, for both.
+    player.setVolume(1)
+    expect([master!.gain.value, own!.gain.value]).toEqual([0.9, 1])
+    player.setVolume(0.5, true)
+    expect([master!.gain.value, own!.gain.value]).toEqual([0.9, 0.5])
+    player.setVolume(0.2)
+    expect([master!.gain.value, own!.gain.value]).toEqual([0.2, 0.2])
+  })
+
+  it('begins at its volume at once after silence, also while the volume is still on its way there', async () => {
+    const context = new FakeAudioContext('running')
+    const player = createAmbientPlayer({ factory: () => context as never })
+    await player.play('white')
+    await player.stop()
+    context.currentTime = 1
+    player.setVolume(0.3)
+    await player.play('pink', 0, 0.3)
+    const master = context.gains[0]!.gain
+    expect(master.cancelScheduledValues).toHaveBeenLastCalledWith(1)
+    expect(master.setValueAtTime).toHaveBeenLastCalledWith(0.3, 1)
+  })
+
+  it('begins at the volume that somebody chose while its recording was loading', async () => {
+    const context = new FakeAudioContext('running')
+    let loaded!: (bytes: ArrayBuffer) => void
+    const player = createAmbientPlayer({ factory: () => context as never, assetUrlFor: () => '/rain.m4a', loadArrayBuffer: () => new Promise(done => { loaded = done }) })
+    const plays = player.play('rain', 0, 0.9)
+    await vi.waitFor(() => expect(loaded).toBeDefined())
+    player.setVolume(0.1)
+    loaded(new ArrayBuffer(8))
+    await plays
+    expect(context.gains[0]!.gain.value).toBe(0.1)
+  })
+})

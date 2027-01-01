@@ -12,8 +12,23 @@ import { isSilent } from './silentSound'
 
 export type CaptureKind = 'audio' | 'video'
 
+/** Always as if the iPad lay on its side: Safari turns the picture by itself. */
+export interface CameraShape { width: number; height: number; frameRate: number }
+/** As useMonitorPublisher.ts opens the camera. */
+export const USUAL_SHAPE: CameraShape = { width: 1280, height: 720, frameRate: 15 }
+
 export interface Copy {
   readonly track: MediaStreamTrack
+  /**
+   * Another size or rate for this copy of the camera. Safari turns the camera itself up for it and
+   * scales it down again for the other copies; it turns it down only where no other copy is in use.
+   * Giving the copy back sets the camera back.
+   */
+  shape?(shape: CameraShape): Promise<void>
+  /** How many others have a copy of the same device now. */
+  others?(): number
+  /** Opens the device afresh for everyone, unless that could put a question on the screen. */
+  reopen?(): Promise<void>
   /** Stops this copy, and the device if it was the last one. May be called twice. */
   giveBack(): void
 }
@@ -29,6 +44,8 @@ export interface CaptureOptions {
   opens?(kind: CaptureKind): Promise<boolean>
   /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it was found to work. Turning it off changes neither. */
   silenced?(kind: CaptureKind, silent: boolean): void
+  /** The camera was asked for another size or rate, and has answered or not: its picture looks different for a moment. */
+  reshaped?(): void
   /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
   allOff?(): void
 }
@@ -73,6 +90,16 @@ interface Device {
   forget: () => void
   /** Each copy, and what to do when the device stops. */
   copies: Map<MediaStreamTrack, (renewed: boolean) => void>
+}
+
+/** A camera that doesn't answer a change by then won't. Everything that watches over it would wait with it. */
+export const RESHAPE_LIMIT_MS = 5_000
+const reshape = async (track: MediaStreamTrack, { width, height, frameRate }: CameraShape): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    track.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: frameRate, max: frameRate } }),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The camera did not answer')), RESHAPE_LIMIT_MS) })
+  ]).finally(() => clearTimeout(timer))
 }
 
 /** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
@@ -250,11 +277,26 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       }
       signal.throwIfAborted()
       const track = from.source.clone()
+      let shaped = false
       const forget = (): void => track.removeEventListener('ended', onEnded)
+      const reopen = async (): Promise<void> => {
+        if (await options.mayReopen(kind) && devices.get(kind) === from) stopForEveryone(kind, from, true)
+      }
+      const setBack = (): void => {
+        if (devices.get(kind) !== from) return
+        void reshape(from.source, USUAL_SHAPE).catch(() => {
+          // A call or another app has the camera, which answers nothing until it is given back.
+          if (from.source.muted) from.source.addEventListener('unmute', setBack, { once: true })
+          else return reopen()
+        }).catch(() => undefined).finally(() => options.reshaped?.())
+      }
       const giveBack = (): void => {
         forget()
         track.stop()
-        if (from.copies.delete(track) && from.copies.size === 0) turnOff(kind, from)
+        if (!from.copies.delete(track)) return
+        if (from.copies.size === 0) return turnOff(kind, from)
+        // Whoever opens the next copy, LiveKit for one, gets the camera as it was opened.
+        if (shaped) setBack()
       }
       // Only this copy: the device may still be fine for the others.
       const onEnded = (): void => {
@@ -264,7 +306,12 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       }
       track.addEventListener('ended', onEnded)
       from.copies.set(track, renewed => { forget(); gone(renewed) })
-      return { track, giveBack }
+      const shape = async (wanted: CameraShape): Promise<void> => {
+        if (!from.copies.has(track)) return
+        shaped = true
+        await reshape(track, wanted).finally(() => options.reshaped?.())
+      }
+      return { track, shape, others: () => from.copies.size - 1, reopen, giveBack }
     },
     renew: kind => {
       renewals[kind]++

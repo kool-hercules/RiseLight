@@ -26,6 +26,8 @@ export interface Scene {
   off?: string[]
   /** Rooms whose iPad can't promise that the camera starts by itself. */
   unsure?: string[]
+  /** Our server lets this phone change its rooms. */
+  canControl?: boolean
   facts?: Record<string, Partial<Facts>>
 }
 
@@ -45,7 +47,7 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
     })
   })
   await page.route('**/nurseries', route => route.fulfill({ json: {
-    familyName: '', homeNurseryId: BLUE, canManage: true,
+    familyName: '', homeNurseryId: BLUE, canManage: true, ...(scene.canControl && { canControl: true }),
     nurseries: family.map(room => ({ ...room, online: !scene.off?.includes(room.id), capture: scene.off?.includes(room.id) ? null : scene.unsure?.includes(room.id) ? 'unsure' : 'ready', lastSeenAt: new Date(Date.now() - 300_000).toISOString() }))
   } }))
   await page.route('**/family-invites', route => route.fulfill({ status: 503, json: { error: 'down' } }))
@@ -59,14 +61,12 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
       return lock
     } } })
     // Playwright's own commands count as a touch, and now and then WebKit starts the sound with one. Only a real one may:
-    // until then the sound is stopped as soon as it is made, and asking for it waits.
+    // until then the sound is stopped as soon as it is made, and asking for it waits. As in a real browser, the touch
+    // itself starts nothing: the page has to ask again. Sound that started between a touch and its click took the
+    // button away from under it, and the click opened the other room.
     let touched = false
     const waiting: (() => void)[] = []
-    const touch = (event: Event): void => {
-      if (!event.isTrusted) return
-      touched = true
-      for (const go of waiting.splice(0)) go()
-    }
+    const touch = (event: Event): void => { touched ||= event.isTrusted }
     for (const type of ['mousedown', 'pointerup', 'touchend', 'click', 'keydown']) window.addEventListener(type, touch, true)
     window.AudioContext = class extends AudioContext {
       constructor(options?: AudioContextOptions) {
@@ -75,7 +75,9 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
       }
 
       override resume(): Promise<void> {
-        return touched ? super.resume() : new Promise((done, fail) => { waiting.push(() => { super.resume().then(done, fail) }) })
+        if (!touched) return new Promise((done, fail) => { waiting.push(() => { super.resume().then(done, fail) }) })
+        for (const go of waiting.splice(0)) go()
+        return super.resume()
       }
     }
     if (sessionStorage.getItem('seeded')) return

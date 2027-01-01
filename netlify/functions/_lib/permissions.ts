@@ -21,6 +21,8 @@ export type FamilyAction =
   | 'media.publish'
   // Being heard in the room from a phone, while watching it.
   | 'media.talk'
+  // Changing a room's light from a phone.
+  | 'room.control'
   // The in-person QR code the nursery shows today (role decided at approval).
   | 'invite.pairing_code'
   // Adding another phone for yourself.
@@ -63,6 +65,8 @@ const MEMBER_RULES: Record<FamilyAction, (role: MemberRole) => boolean> = {
   'media.publish': () => false,
   // Whoever may watch, babysitters too, until their access ends.
   'media.talk': role => MEMBER_RULES['media.watch'](role),
+  // A babysitter is let in to watch and listen, for a while.
+  'room.control': role => role !== 'sitter',
   'invite.pairing_code': role => role === 'owner' || role === 'admin',
   'invite.own_device': role => role !== 'sitter',
   'request.decide': role => role === 'owner' || role === 'admin',

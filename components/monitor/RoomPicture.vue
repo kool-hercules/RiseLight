@@ -4,6 +4,7 @@ import type { useMonitorViewer } from '../../composables/useMonitorViewer'
 import { nightViewCurveOf } from '../../composables/useNightView'
 import { usePictureZoom } from '../../composables/usePictureZoom'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
+import { openPictureWindow } from '../../utils/pictureWindow'
 import { SAVE_WORDS, savePicture } from '../../utils/savePicture'
 
 // One room's picture with nothing over it, except the way out when it is stuck,
@@ -25,7 +26,7 @@ const onPictureSize = (): void => {
   if (video.value?.videoWidth && video.value.videoHeight) ratio.value = video.value.videoWidth / video.value.videoHeight
 }
 const frame = ref<HTMLElement | null>(null)
-const { dimmed } = useWatchPlaces()
+const { dimmed, windows } = useWatchPlaces()
 const zoom = usePictureZoom({ frame, ratio, large: () => props.large, unseen: () => dimmed.value, tap: () => emit('resize') })
 watch(() => props.viewer.nurseryId.value, zoom.reset)
 // Old, or never came although the track did. A tap may start it again.
@@ -35,6 +36,12 @@ const tap = (event: MouseEvent): void => {
   props.viewer.resumePicture()
   zoom.on.click(event)
 }
+
+const windowId = Symbol('window')
+watch([() => props.name, () => props.viewer.state.value === 'connected' && props.viewer.videoAvailable.value && props.viewer.picture.value === 'moving'], ([name, ready]) => {
+  windows.set(windowId, { name, ready, open: async () => video.value !== null && openPictureWindow(video.value) })
+}, { immediate: true })
+onBeforeUnmount(() => { windows.delete(windowId) })
 
 const SAID_MS = 6_000
 const said = ref<string | null>(null)
@@ -76,6 +83,7 @@ defineExpose({ save })
           class="room-picture__video"
           :class="{ 'room-picture__video--stuck': stuck, 'room-picture__video--glides': zoom.glides.value }"
           :style="[zoom.style.value, { filter }]"
+          :data-unseen="dimmed || undefined"
           autoplay
           playsinline
           muted

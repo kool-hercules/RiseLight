@@ -42,7 +42,9 @@ public struct HomePath {
     /// Doubling, so a phone away from home soon stops trying. Any sign of another
     /// network tries at once.
     static let longestRetry: TimeInterval = 30 * 60
-    static let longestLiveKitRetry: TimeInterval = 60
+    /// While our server answers; without reception the waits are shorter (`ReconnectBackoff`).
+    /// Both unlike homeSource.ts, which waits up to a minute: a locked phone has nobody to try again.
+    static let longestLiveKitRetry: TimeInterval = 30
     static let goodLiveKit: TimeInterval = 30
     /// Hints that the network is back come in bunches.
     static let hurryEvery: TimeInterval = 2
@@ -61,6 +63,9 @@ public struct HomePath {
     private var isLiveKitWanted = false
     private var liveKitSince: TimeInterval = 0
     private var liveKitArrival = SoundArrival(stale: HomePath.liveKitStale)
+    private var liveKitBackoff = ReconnectBackoff(maximum: HomePath.longestLiveKitRetry)
+    /// All of them in a row, whatever the reason, for the calls to the iPad: those go through
+    /// another service, which may well work while our server doesn't answer.
     private var liveKitFailures = 0
     private var liveKitAt: TimeInterval = 0
     /// LiveKit ended, and a new connection to it replaces the one that plays.
@@ -148,7 +153,7 @@ public struct HomePath {
         trust.failed()
         isMoving = true
         liveKitAt = 0
-        liveKitFailures = 0
+        forgetLiveKitFailures()
         actions += [.moving, .checkLine]
         needLiveKit(now)
     }
@@ -169,7 +174,7 @@ public struct HomePath {
         hurriedAt = now
         actions.append(.checkLine)
         liveKitAt = 0
-        liveKitFailures = 0
+        forgetLiveKitFailures()
         guard !arrival.isFresh(now: now) else { return }
         // One just begun may be about to work. An older one belongs to the network before.
         if isLinkOpen, now - linkSince > Self.hurryEvery { closeLink() }
@@ -214,9 +219,14 @@ public struct HomePath {
         actions.append(.leaveLiveKit)
     }
 
-    private mutating func liveKitWaits(_ now: TimeInterval) {
+    private mutating func liveKitWaits(_ now: TimeInterval, reached: Bool = true, networkWorks: Bool = false) {
         liveKitFailures += 1
-        liveKitAt = now + min(Self.longestLiveKitRetry, pow(2, Double(min(liveKitFailures, 16) - 1)))
+        liveKitAt = now + liveKitBackoff.nextDelay(reached: reached, networkWorks: networkWorks)
+    }
+
+    private mutating func forgetLiveKitFailures() {
+        liveKitFailures = 0
+        liveKitBackoff.reset()
     }
 
     public mutating func liveKitJoined(now: TimeInterval) -> [Action] {
@@ -232,12 +242,13 @@ public struct HomePath {
         }
     }
 
-    /// No token, or it could not be joined.
-    public mutating func liveKitFailed(now: TimeInterval) -> [Action] {
+    /// No token, or it could not be joined. `reached`: our server answered.
+    /// `networkWorks`: the connection service did, when this try began.
+    public mutating func liveKitFailed(reached: Bool = true, networkWorks: Bool = false, now: TimeInterval) -> [Action] {
         answer {
             guard $0.liveKit == .joining else { return }
             $0.liveKit = .left
-            $0.liveKitWaits(now)
+            $0.liveKitWaits(now, reached: reached, networkWorks: networkWorks)
         }
     }
 
@@ -261,7 +272,7 @@ public struct HomePath {
     private mutating func replaceLiveKit(_ now: TimeInterval) {
         guard liveKit != .left else { return }
         // Joining only to be lost again must not turn into a stream of new tokens.
-        if liveKit == .joined, now - liveKitSince >= Self.goodLiveKit { liveKitFailures = 0 }
+        if liveKit == .joined, now - liveKitSince >= Self.goodLiveKit { forgetLiveKitFailures() }
         liveKitWaits(now)
         closeLiveKit()
         guard playing == .liveKit else {
@@ -279,13 +290,15 @@ public struct HomePath {
     // MARK: - Four times a second
 
     private mutating func play(_ path: Path, _ now: TimeInterval) {
-        let isFirst = playing == nil
-        if playing != path { actions.append(.play(path)) }
+        // Also of a path that LiveKit was still trying to get back by itself, which
+        // the room was told and this wasn't.
+        let isOther = playing != path
+        if isOther { actions.append(.play(path)) }
         playing = path
         isRejoining = false
         leaveOtherAt = now + Self.overlap
         if path == .direct { trust.started(now: now) }
-        guard isMoving || isFirst else { return }
+        guard isMoving || isOther else { return }
         isMoving = false
         actions.append(.settled)
     }

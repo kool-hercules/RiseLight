@@ -9,6 +9,8 @@ import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentit
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
+import { CONTROL_TOPIC, decodeControl, encodeControl } from '../utils/roomControl/messages'
+import type { PhoneLine } from '../utils/roomControl/nursery'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
@@ -129,6 +131,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     mayReopen: kind => canOpenQuietly(kind),
     opens: kind => opens(kind),
     silenced: (kind, silent) => { if (silent) silenced.add(kind); else silenced.delete(kind) },
+    reshaped: () => notices.lookAfresh(),
     allOff: () => {
       // After leaving the page, another publisher may have opened them again.
       if (!disposed) released()
@@ -177,6 +180,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     // With phones streamed to, the same answer says both.
     if (!streams.phones.value.length) talk.recheck()
   }
+  /** What phones ask about the light, whichever way it comes (useRoomControl.ts). */
+  let heardPhone = (_line: PhoneLine, _message: unknown): void => undefined
   const streams = useDirectStreams({
     talk: talk.direct,
     mayTalk: on => talk.stillOn(on),
@@ -184,6 +189,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
     inLiveKit: () => room?.state === 'connected',
+    control: (line, message) => heardPhone(line, message),
     line: { pass: pass => rest.pass(pass), heard: (news, capture) => rest.heard(news, capture), lost: () => rest.lineLost() }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
@@ -200,6 +206,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const mayNotice = (): boolean => wantsDirect() && document.visibilityState === 'visible' && !previewElement
   /** One being opened for that, until it is lent or closed again. */
   let borrowing: Promise<unknown> | null = null
+  /** Last opened for that alone. What is wrong with them then is no trouble any more once alerts are off. */
+  const onlyForNotices = new Set<CaptureKind>()
   const notices = useRoomNotices({
     mayRun: mayNotice,
     mayOpen: kind => canOpenQuietly(kind),
@@ -207,6 +215,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // What LiveKit opened for itself is closed first: Safari won't open a microphone beside it.
       await queue
       if (!mayNotice()) throw new Error('Monitoring is off')
+      if (!owner.inUse(kind) && !failures.has(kind) && !refused.has(kind) && !silenced.has(kind)) onlyForNotices.add(kind)
       const taking = owner.borrow(kind, gone).then(copy => {
         if (mayNotice()) return copy
         copy.giveBack()
@@ -215,11 +224,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       borrowing = taking
       const copy = await taking
       // Nobody is here at night to tap Allow after a refusal that was only a passing one.
-      if (refusedHere && refused.size === 0) {
-        refusedHere = false
-        captureWorked()
-        void checkCapture()
-      }
+      refusalOver()
       return copy
     },
     watched: () => watching.value > 0,
@@ -235,6 +240,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     },
     send: async (from, notice, signal) => { if (from) await sendRoomNotice(from, notice, signal) }
   })
+  watch(notices.choice, choice => {
+    if (choice !== 'off') return
+    for (const kind of onlyForNotices) for (const trouble of [failures, refused, silenced]) trouble.delete(kind)
+    refusalOver()
+  }, { flush: 'sync' })
 
   // Out of LiveKit while nobody watches, where our server allows it. Only while
   // this screen would say Ready, so that is what a sleeping iPad always is.
@@ -365,7 +375,16 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
   /** The refusal came while it was allowed, and not from an earlier visit. */
   let refusedHere = false
+  /** It was only a passing one, if none is left. The browser is asked what is so now. */
+  const refusalOver = (): void => {
+    if (!refusedHere || refused.size > 0) return
+    refusedHere = false
+    captureWorked()
+    void checkCapture()
+  }
   const captureFailed = (kind: CaptureKind, cause: unknown): void => {
+    // Asked for alerts, which were turned off meanwhile.
+    if (onlyForNotices.has(kind) && notices.choice.value === 'off') return
     if (!isRefusal(cause)) {
       failures.add(kind)
       return
@@ -477,6 +496,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   let sharedAnswered = (): void => tryCapture()
   /** For LiveKit: a copy while phones may be sent the same one directly. */
   const openDevice = async (kind: CaptureKind, answered = tryCapture): Promise<Track> => {
+    onlyForNotices.delete(kind)
     if (!shared) return openFresh(kind, answered)
     sharedAnswered = answered
     try {
@@ -487,8 +507,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     }
   }
   /** For the preview on this screen, which changes camera by itself and is never shared. */
-  const openPreview = (open: () => Promise<LocalVideoTrack>): Promise<LocalVideoTrack> =>
-    inTime('video', recorded('video', open), opened => opened.stop(), tryCapture)
+  const openPreview = (open: () => Promise<LocalVideoTrack>): Promise<LocalVideoTrack> => {
+    onlyForNotices.delete('video')
+    return inTime('video', recorded('video', open), opened => opened.stop(), tryCapture)
+  }
   /** For one that is open already, not shared, and changes to another device. */
   const reopenDevice = (kind: CaptureKind, track: Track, reopen: () => Promise<unknown>): Promise<unknown> =>
     inTime(kind, recorded(kind, reopen), () => { if (track !== videoTrack && track !== audioTrack && track !== previewTrack) track.stop() }, tryCapture)
@@ -855,6 +877,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const openForDirect = async (kind: CaptureKind, gone: () => void): Promise<Copy> => {
     if (!await mayOpen(kind)) throw new Error(WAITING_FOR_PERMISSION)
     if (!wantsDirect()) throw new Error('Monitoring is off')
+    onlyForNotices.delete(kind)
     const copy = await owner.borrow(kind, gone)
     if (wantsDirect()) return copy
     copy.giveBack()
@@ -958,8 +981,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       shared = direct || choice !== 'off'
       const idle = media.idle === true
       talk.permit(media.talk === true)
-      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle })
+      if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle, ...(media.sharper && { sharper: true }) })
       else streams.stop()
+      // Its setup may have been cleared while our server answered. Before what
+      // follows: trouble that only alerts had is over with them.
+      notices.choose(credentials.credential.value?.role === 'monitor' ? choice : 'off')
       if (!shared || !media.nursery) {
         // Switched off for this family: LiveKit opens its own from here on, and what
         // `owner` found out is kept here.
@@ -968,8 +994,6 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         silenced.clear()
         owner.closeAll()
       }
-      // Its setup may have been cleared while our server answered.
-      notices.choose(credentials.credential.value?.role === 'monitor' ? choice : 'off')
       if (media.nursery) identity.heard(media.nursery)
       const opened = new Room({ adaptiveStream: true, dynacast: true })
       nextRoom = opened
@@ -987,6 +1011,20 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       opened.on(RoomEvent.RoomMetadataChanged, own((metadata: string) => {
         const news = parseNurseryNews(metadata)
         if (news) identity.announced(news)
+      }))
+      opened.on(RoomEvent.DataReceived, own((payload, phone, _kind, topic) => {
+        // Our server put the device's ID in the token, so nobody can send as another.
+        const identity = phone?.identity
+        if (topic !== CONTROL_TOPIC || !identity) return
+        heardPhone({
+          id: identity,
+          device: deviceIdFromIdentity(identity),
+          say: message => {
+            if (room !== opened || !opened.remoteParticipants.has(identity)) return false
+            void opened.localParticipant.publishData(encodeControl(message), { reliable: true, topic: CONTROL_TOPIC, destinationIdentities: [identity] }).catch(() => undefined)
+            return true
+          }
+        }, decodeControl(payload))
       }))
       opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; rest.unseen(); recheckAccess() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
@@ -1295,8 +1333,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     allowCapture,
     /** What phones want to be told of here, and what is on for it. */
     noticesHere: notices.here,
+    /** The button that turns that off here, for every phone, and on again. */
+    noticeSwitch: notices.switchHere,
+    noticeSwitchForgotten: notices.offForgotten,
+    turnNotices: notices.turnHere,
     /** This iPad's own sound started, stopped or changed. */
     ownSoundChanged: notices.relearn,
+    /** What phones ask to change here goes to this one listener. */
+    listenToPhones: (heard: typeof heardPhone): void => { heardPhone = heard },
     connect,
     disconnect,
     flipCamera,

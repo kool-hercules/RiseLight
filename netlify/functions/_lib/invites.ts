@@ -16,7 +16,7 @@ export const MEMBER_REQUEST_LIFETIME_SECONDS = 86_400
 /** Codes an approver may try on one request before it is turned down. */
 export const APPROVAL_CODE_TRIES = 5
 // Longer than any request can wait, so the tries never start over.
-const APPROVAL_CODE_WINDOW_SECONDS = 8 * 86_400
+export const APPROVAL_CODE_WINDOW_SECONDS = 8 * 86_400
 
 /** Counts a try at a request's six-digit code. Which try it was; more than APPROVAL_CODE_TRIES is one too many. */
 export const countApprovalTry = async (requestId: string): Promise<number> => {
