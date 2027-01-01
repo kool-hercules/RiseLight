@@ -23,7 +23,7 @@ const failed = ref(false)
 const noticeSwitch = ref<'on' | 'off' | 'unread' | null>(null)
 const turnNotices = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
-  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), camera: ref({ facing: 'user', can: true }), turnCamera: async () => null, publishing: no, direct, directSound: no, capture,
+  state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), camera: ref({ facing: 'user', can: true }), turnCamera: async () => null, lookForCameras: async () => undefined, publishing: no, direct, directSound: no, capture,
   captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined,
   listenToPhones: (heard: typeof say) => { say = heard }
 }) }))

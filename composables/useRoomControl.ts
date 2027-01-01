@@ -12,7 +12,7 @@ import { createRoomControl, type ControlledPart, type PhoneLine } from '../utils
 export const useRoomControl = (options: {
   light: RemoteLight
   sound: ReturnType<typeof useRemoteSound>
-  camera: Pick<ReturnType<typeof useMonitorPublisher>, 'camera' | 'turnCamera'>
+  camera: Pick<ReturnType<typeof useMonitorPublisher>, 'camera' | 'turnCamera' | 'lookForCameras'>
   credential: Readonly<Ref<DeviceCredential | null>>
   /** Monitoring is on here. */
   on: () => boolean
@@ -27,6 +27,7 @@ export const useRoomControl = (options: {
   watch(() => { const { deviceId, householdId, monitorId } = options.credential.value ?? {}; return `${deviceId}/${householdId}/${monitorId}` }, access.forget)
   const camera: ControlledPart<CameraNow> = {
     now: () => ({ ...options.camera.camera.value }),
+    asked: () => { void options.camera.lookForCameras() },
     change: set => {
       const wanted = readCameraChange(set)
       if (!wanted) return 'value'

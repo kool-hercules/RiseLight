@@ -100,6 +100,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   let turn: { over: boolean; chosen: boolean; done: Promise<unknown> } | null = null
   /** Opened for that, and to be sent now. */
   let proven: LocalVideoTrack | null = null
+  /** What was chosen here when a phone last turned it. */
+  let chosenThen: string | null = null
+  const cameraCount = ref(0)
+  let phoneAsked = false
+  /** A phone that may change this room asks about it. Until then nothing looks for a second camera. */
+  const lookForCameras = async (): Promise<void> => {
+    phoneAsked = true
+    if (cameraCount.value <= 1) cameraCount.value = await devices.countCameras().catch(() => 0)
+  }
+  // Browsers tell only once the camera has been on.
+  watch(facing, () => { if (phoneAsked) void lookForCameras() })
   const noteFacing = (track: MediaStreamTrack | undefined): void => {
     facesNow = facingOf(track)
     if (!turning) facing.value = facesNow
@@ -354,12 +365,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     void checkCapture()
     notices.again()
   }
-  watch(streams.complete, both => {
-    if (!both) return
-    captured()
-    // How many cameras there are is known only now.
-    void devices.refresh()
-  })
+  watch(streams.complete, both => { if (both) captured() })
   /** This one opened, whatever the other does. Earlier requests for it no longer matter. */
   const timesOpened: Record<CaptureKind, number> = { audio: 0, video: 0 }
   const deviceOpened = (kind: CaptureKind): void => {
@@ -1215,6 +1221,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         const last = turned.value
         let shown = false
         turning = true
+        chosenThen = devices.chosenCamera.value
         turned.value = to
         try {
           await inTurn(serial(async () => { if (!late) await stopPublishingNow(false, 'video') }))
@@ -1224,8 +1231,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
           if (!mine.chosen) turned.value = last
           for (const wait of [0, 1_000, 3_000]) {
             await inTurn(new Promise(resolve => setTimeout(resolve, wait)))
-            if (shown || late || mine.over || !on()) break
+            if (late || mine.over || !on()) break
             shown = await show(null)
+            if (shown) break
           }
           return mine.chosen ? 'changed' : 'failed'
         } finally {
@@ -1233,8 +1241,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
           facing.value = facesNow
           // Alerts go on with this one once nobody watches: the other view is no movement.
           notices.lookAfresh()
-          // If none of them works, it is tried again as after any other failure.
-          if (!shown && !mine.chosen && on()) void syncPublishing().catch(() => undefined)
+          // If none of them works, it is tried again as after any other failure. And a phone that
+          // joined LiveKit meanwhile was sent only the sound.
+          if ((!shown || (viewerCount.value > 0 && !videoTrack)) && !mine.chosen && on()) void syncPublishing().catch(() => undefined)
         }
       } finally {
         clearTimeout(limit)
@@ -1373,6 +1382,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     void serial(change).catch(cause => { error.value = cause instanceof Error ? cause.message : `Could not switch ${kind}` })
   }
   watch(devices.cameraId, async () => {
+    // Nobody chose: the list of cameras was only read now, and what a phone turned to stays.
+    if ((turn || turned.value) && devices.chosenCamera.value === chosenThen) return
     turned.value = null
     if (turn) await endTurn(true)
     const live = videoTrack
@@ -1432,7 +1443,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     error: readonly(error),
     cameraFacing: computed(() => turned.value ?? cameraFacing.value),
     /** For phones: which one is on, if it says so, and whether there is another. */
-    camera: computed(() => ({ facing: facing.value, can: facing.value !== null && devices.cameras.value.length > 1 })),
+    camera: computed(() => ({ facing: facing.value, can: facing.value !== null && (devices.cameras.value.length || cameraCount.value) > 1 })),
+    lookForCameras,
     turnCamera,
     publishing: sending,
     /** Phones are watching over the home Wi-Fi, which needs no internet. */

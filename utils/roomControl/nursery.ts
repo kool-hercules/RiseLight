@@ -16,6 +16,8 @@ export interface PhoneLine {
 
 export interface ControlledPart<Now> {
   now(): Now
+  /** A phone that may change the room has said something. */
+  asked?(): void
   /** Null once it is done; otherwise nothing was changed. */
   change(set: unknown): Refusal | null | Promise<Refusal | null>
 }
@@ -86,6 +88,7 @@ export const createRoomControl = (options: {
       return
     }
     lines.set(line.id, { line, at: now() })
+    for (const part of Object.values(options.parts)) part.asked?.()
     // The plan may have moved on since anybody looked.
     changed()
     if (message.ask) {

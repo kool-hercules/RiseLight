@@ -79,9 +79,11 @@ vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => ({ credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'N' }), load: async () => undefined })
 }))
 const chosen = ref<string | null>(null)
+/** The real ones, where a test wants them. */
+let devices: ReturnType<typeof import('../composables/useMonitorDevices').useMonitorDevices> | null = null
 const cameras = ref<object[]>([])
 vi.mock('../composables/useMonitorDevices', () => ({
-  useMonitorDevices: () => ({ cameras, cameraId: computed(() => chosen.value), microphoneId: ref(null), refresh: async () => undefined, selectCamera: (id: string | null) => { chosen.value = id } })
+  useMonitorDevices: () => devices ?? ({ cameras, cameraId: computed(() => chosen.value), chosenCamera: chosen, countCameras: async () => cameras.value.length, microphoneId: ref(null), refresh: async () => undefined, selectCamera: (id: string | null) => { chosen.value = id } })
 }))
 const shared: { on: boolean; notices?: string } = { on: false }
 // Listening and looking itself is tested in roomNotice*.test.ts.
@@ -98,9 +100,10 @@ vi.mock('../utils/monitorApi', async original => ({
 }))
 // A phone that is streamed to directly, which borrows as utils/direct/nursery.ts does.
 let borrow: (kind: CaptureKind, gone: () => void) => Promise<Copy>
+const complete = ref(false)
 vi.mock('../composables/useDirectStreams', () => ({ useDirectStreams: (options: { openMedia: typeof borrow }) => {
   borrow = options.openMedia
-  return new Proxy({ phones: ref([]), complete: ref(false), sound: ref(false), lineOpen: () => false, say: () => false }, { get: (own, name) => name in own ? own[name as keyof typeof own] : () => undefined })
+  return new Proxy({ phones: ref([]), complete, sound: ref(false), lineOpen: () => false, say: () => false }, { get: (own, name) => name in own ? own[name as keyof typeof own] : () => undefined })
 } }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
@@ -110,7 +113,22 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 /** What LiveKit sends now. */
 const sent = () => [...world.FakeRoom.last.trackPublications.keys()].map(one => (one as { mediaStreamTrack: { kind: string; facing?: string; readyState: string } }).mediaStreamTrack)
 const picture = () => sent().filter(({ kind, readyState }) => kind === 'video' && readyState === 'live').map(({ facing }) => facing)
-const watched = async (permission = 'granted') => {
+/** One more phone, through LiveKit. */
+const join = async () => {
+  world.FakeRoom.last.remoteParticipants.set('7837fa47-f652-44dd-8347-9b94a192692a:video', {})
+  world.FakeRoom.last.handlers.get('join')!()
+  await pass(100)
+}
+/** One at home, which asks for the camera again whenever it is changed. */
+const atHome = async () => {
+  const phone = { has: null as Copy | null, facing: () => (phone.has?.track as unknown as { facing: string } | undefined)?.facing }
+  const take = async (): Promise<void> => {
+    for (;;) try { phone.has = await borrow('video', () => { phone.has = null; void take() }); return } catch { await new Promise(resolve => setTimeout(resolve, 1_000)) }
+  }
+  await take()
+  return phone
+}
+const watched = async (permission = 'granted', throughLiveKit = true) => {
   // Where a permission that was given lasts. Safari’s own rules are in capturePermission.test.ts.
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Chrome')
   vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: permission } as PermissionStatus)
@@ -118,9 +136,7 @@ const watched = async (permission = 'granted') => {
   const settings = ref({ monitorEnabled: true })
   mount(defineComponent({ setup: () => { publisher = useMonitorPublisher(settings as never); return () => null } }))
   await pass(100)
-  world.FakeRoom.last.remoteParticipants.set('7837fa47-f652-44dd-8347-9b94a192692a:video', {})
-  world.FakeRoom.last.handlers.get('join')!()
-  await pass(100)
+  if (throughLiveKit) await join()
   return { publisher, settings }
 }
 const turn = async (publisher: ReturnType<typeof useMonitorPublisher>, to: 'user' | 'environment', ms = 20_000) => {
@@ -137,6 +153,8 @@ beforeEach(() => {
   notice.seen = []
   Object.assign(world.state, { ways: { user: 'works', environment: 'works' }, on: [], waiting: [], most: 0, asked: [], says: true, microphones: 0, reshaped: [], answers: true })
   chosen.value = null
+  devices = null
+  complete.value = false
   cameras.value = [{}, {}]
 })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
@@ -350,6 +368,88 @@ it.each([true, false])('turns a camera that a phone at home had made sharper or 
   expect(world.state.reshaped.map(([facing]) => facing)).toEqual(['user'])
   expect(picture()).toEqual(['environment'])
   expect(world.state.most).toBe(1)
+})
+
+it.each((['busy', 'black', 'hangs'] as const).flatMap(way => [0, 500, 1_500, 3_500].map(after => [way, after] as const)))('sends the picture to a phone that joins LiveKit after the old camera came back (new one %s, %s ms later)', async (way, after) => {
+  shared.on = true
+  const { publisher } = await watched('granted', false)
+  const home = await atHome()
+  world.state.ways.environment = way
+  const turning = publisher.turnCamera('environment')
+  for (let waited = 0; waited < 20_000 && world.state.asked.length < 3; waited += 10) await pass(10)
+  expect(world.state.asked).toEqual(['user', 'environment', 'user'])
+  await pass(after)
+  await join()
+  // At once, where it was back already.
+  if (after) expect(picture()).toEqual(['user'])
+  await pass(20_000)
+  expect(await turning).toBe('failed')
+  expect(picture()).toEqual(['user'])
+  expect(home.facing()).toBe('user')
+  expect(world.running('video').map(({ copies }) => copies.size)).toEqual([3])
+})
+
+describe.each([
+  ['a back camera saved', '{"camera":"back"}', ['Front Camera', 'Back Camera']],
+  ['a virtual camera first', '{}', ['OBS Virtual Camera', 'Front Camera', 'Back Camera']],
+  ['nothing saved', '{}', ['Front Camera', 'Back Camera']]
+])('while phones watch only at home, with %s', (_name, saved, labels) => {
+  const read = vi.fn(async () => labels.map(label => ({ kind: 'videoinput', deviceId: label.split(' ')[0]!.toLowerCase(), label })))
+  const begin = async (askedBefore = false) => {
+    shared.on = true
+    localStorage.setItem('riselight-monitor-devices-v1', saved)
+    read.mockClear()
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { enumerateDevices: read, addEventListener: vi.fn() } })
+    vi.resetModules()
+    devices = (await vi.importActual<typeof import('../composables/useMonitorDevices')>('../composables/useMonitorDevices')).useMonitorDevices()
+    const { publisher } = await watched('granted', false)
+    if (askedBefore) {
+      read.mockResolvedValueOnce([])
+      await publisher.lookForCameras()
+    }
+    const home = await atHome()
+    complete.value = true
+    await pass(60_000)
+    return { publisher, home }
+  }
+  // Back to what the browser itself has.
+  afterEach(() => { Reflect.deleteProperty(navigator, 'mediaDevices') })
+
+  it('doesn’t even look for other cameras until a phone that may change it asks', async () => {
+    const { publisher, home } = await begin()
+    expect(read).not.toHaveBeenCalled()
+    expect(publisher.camera.value.can).toBe(false)
+    const had = home.has
+    await publisher.lookForCameras()
+    await pass(60_000)
+    expect(publisher.camera.value).toEqual({ facing: 'user', can: true })
+    // The same one goes on, never opened afresh.
+    expect(home.has).toBe(had)
+    expect(had!.track.readyState).toBe('live')
+    expect(world.state.asked).toEqual(['user'])
+  })
+
+  it('finds the other one once the camera is on, if a phone asked before', async () => {
+    const { publisher } = await begin(true)
+    expect(publisher.camera.value).toEqual({ facing: 'user', can: true })
+    expect(world.state.asked).toEqual(['user'])
+  })
+
+  it('stays with the one a phone turned to, also once the list is read for LiveKit', async () => {
+    const { publisher, home } = await begin()
+    await publisher.lookForCameras()
+    expect(await turn(publisher, 'environment')).toBeNull()
+    const asked = world.state.asked.length
+    await join()
+    await pass(60_000)
+    expect(devices!.cameras.value).toHaveLength(labels.length)
+    expect(world.state.asked).toHaveLength(asked)
+    expect([picture(), home.facing()]).toEqual([['environment'], 'environment'])
+    // Somebody who chooses one here still goes first.
+    devices!.selectCamera(devices!.cameraId.value === 'front' ? 'back' : 'front')
+    await pass(20_000)
+    expect(world.state.asked.at(-1)).toBe('chosen')
+  })
 })
 
 it('offers nothing where the camera doesn’t say which way it faces', async () => {

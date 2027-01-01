@@ -232,6 +232,21 @@ describe('the iPad', () => {
     expect(room.made).toEqual([])
   })
 
+  it('looks for a second camera only once a phone that may change the room says something', async () => {
+    const asked = vi.fn()
+    const light: LightNow = { phase: 'night', level: 20, color: null, colors: [], next: null }
+    const control = createRoomControl({ now, on: () => true, access: createControlAccess(async () => ['mom'], now), parts: {
+      light: { now: () => light, change: () => null }, camera: { now: () => ({ facing: 'user', can: false }), change: () => null, asked }
+    } })
+    control.changed()
+    control.heard({ id: 'sitter', device: 'sitter', say: () => true }, { type: 'control', ask: 'state' })
+    await settled()
+    expect(asked).not.toHaveBeenCalled()
+    control.heard({ id: 'mom', device: 'mom', say: () => true }, { type: 'control', ask: 'state' })
+    await settled()
+    expect(asked).toHaveBeenCalledOnce()
+  })
+
   it('stops obeying a phone within minutes of our server leaving it out', async () => {
     const room = iPad()
     await change(room, 'dad', { level: 25 })
