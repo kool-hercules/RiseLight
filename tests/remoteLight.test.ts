@@ -158,9 +158,81 @@ describe('the light, changed from a phone', () => {
     expect(room.light.keepsAwake.value).toBe(false)
   })
 
+  const nap = (time = at(16, 13)) => {
+    const room = start(time)
+    room.runtime.startNap(60)
+    return room
+  }
+  it('gives a nap its wake-up back when it comes on again, also after the page is loaded again', async () => {
+    for (const reload of [false, true]) {
+      let room = nap()
+      await room.go(at(16, 13, 10))
+      expect(room.change({ on: false })).toBeNull()
+      expect(room.runtime.currentState.value).toBe('inactive')
+      await room.go(at(16, 13, 20))
+      if (reload) room = start(at(16, 13, 20), {}, room.storage)
+      expect(room.change({ on: true })).toBeNull()
+      expect(room.runtime.override.value).toEqual({ kind: 'nap', start: at(16, 13).getTime(), minutes: 60 })
+      for (const [time, state] of [[at(16, 13, 57), 'wake'], [at(16, 14, 1), 'awake'], [at(16, 14, 20), 'inactive']] as const) {
+        await room.go(time)
+        expect(room.runtime.currentState.value).toBe(state)
+      }
+    }
+  })
+
+  it('is a light as any other once the nap is over', async () => {
+    const room = nap()
+    await room.go(at(16, 13, 10))
+    room.change({ on: false })
+    await room.go(at(16, 15))
+    room.change({ on: true })
+    expect(room.runtime.override.value).toEqual({ kind: 'on', start: at(16, 15).getTime() })
+  })
+
+  it('goes on from where it was when the page is loaded again on the way, and never jumps up', async () => {
+    const room = start(at(16, 22), { brightness: { ...createDefaultSettings().brightness, night: 5 } })
+    for (let level = 15; level <= 55; level += 10) expect(room.change({ level })).toBeNull()
+    await room.pass(2_000)
+    const before = room.shown().level
+    expect(before).toBeLessThan(20)
+    const again = start(at(16, 22, 0, 5), {}, room.storage)
+    expect(again.shown().level).toBe(before)
+    await smooth(again, 12)
+    expect(again.shown().level).toBe(55)
+    expect(start(at(16, 22, 1), {}, room.storage).shown().level).toBe(55)
+  })
+
+  it('takes the darker of the two when it was on its way down, or off', async () => {
+    const room = start(at(16, 22))
+    for (const level of [30, 40, 50, 60]) room.change({ level })
+    await room.pass(20_000)
+    for (const level of [50, 40, 30]) room.change({ level })
+    await room.pass(1_000)
+    expect(room.shown().level).toBeGreaterThan(50)
+    expect(start(at(16, 22, 0, 30), {}, room.storage).shown().level).toBe(30)
+    room.change({ on: false })
+    await room.pass(1_000)
+    const dark = start(at(16, 22, 1), {}, room.storage)
+    expect(dark.shown().level).toBe(0)
+    await dark.pass(5_000)
+    expect(dark.shown().state).toBe('inactive')
+  })
+
+  it('comes on slowly also when the page is loaded again on the way', async () => {
+    const room = start(at(16, 22))
+    room.change({ on: false })
+    await room.pass(8_000)
+    room.change({ on: true })
+    const again = start(at(16, 22, 0, 10), {}, room.storage)
+    expect(again.shown().level).toBe(0)
+    await smooth(again, 6)
+    expect(again.shown()).toMatchObject({ state: 'night', level: 20 })
+  })
+
   it('is the same after the page is loaded again', async () => {
     const room = start(at(16, 22))
     room.change({ level: 30 })
+    await room.pass(3_000)
     const again = start(at(16, 23), {}, room.storage)
     expect(again.shown().level).toBe(30)
     expect(again.light.keepsAwake.value).toBe(true)
@@ -203,6 +275,18 @@ describe('sound', () => {
     await room.go(at(17, 6, 35))
     await room.go(at(17, 7, 1))
     expect(room.isPlaying.value).toBe(false)
+    expect(room.chime.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('plays the chime of a nap that was switched off and on again', async () => {
+    const room = withSound(at(16, 13))
+    room.runtime.startNap(60)
+    await nextTick()
+    room.change({ on: false })
+    await room.go(at(16, 13, 20))
+    room.change({ on: true })
+    await room.go(at(16, 13, 57))
+    await room.go(at(16, 14, 1))
     expect(room.chime.play).toHaveBeenCalledTimes(1)
   })
 

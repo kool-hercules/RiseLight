@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { computed, ref, type DefineComponent } from 'vue'
+import { computed, ref, type DefineComponent, type Ref } from 'vue'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { MonitorConnectionState } from '../types/monitor'
 import type { NoticesHere } from '../utils/roomNotice/noticeSign'
@@ -34,6 +34,12 @@ vi.mock('../composables/useNurserySetUp', () => ({ useNurserySetUp: () => ({ isO
 const devices = vi.hoisted(() => ({ list: ['phone'] }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<object>(), getRoomControl: async () => ({ devices: devices.list }) }))
 
+const chimed = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('../composables/useChime', () => ({ useChime: () => ({ prime: async () => true, play: chimed }) }))
+let staysOn = ref(false) as Readonly<Ref<boolean>>
+vi.mock('../composables/useWakeLock', () => ({ useWakeLock: (active: typeof staysOn) => { staysOn = active; return { supported: ref(true), held: ref(true) } } }))
+
+import { useSettings } from '../composables/useSettings'
 import NightLight from '../components/NightLight.vue'
 import Page from '../pages/index.vue'
 
@@ -51,6 +57,7 @@ beforeEach(() => {
   noticesHere.value = works
   capture.value = 'ready'
   localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false } }))
+  useSettings().loadSettings()
   page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
 })
 afterEach(() => {
@@ -119,4 +126,64 @@ it('a phone that may changes the light, the slider here shows it, and whoever us
   controls.vm.$emit('toggle-light')
   await flushPromises()
   expect(said.at(-1)).toMatchObject({ now: { light: { phase: 'inactive', level: null } } })
+})
+
+const nightWithPhone = async (time: Date, more: object = {}) => {
+  page.unmount()
+  vi.useFakeTimers()
+  vi.setSystemTime(time)
+  onTestFinished(() => { vi.useRealTimers() })
+  localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false, chimeEnabled: true, ...more } }))
+  useSettings().loadSettings()
+  chimed.mockClear()
+  page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
+  const settle = () => vi.advanceTimersByTimeAsync(10)
+  const from = async (message: object): Promise<RoomSays> => {
+    const said: RoomSays[] = []
+    say({ id: 'phone', device: 'phone', say: reply => { said.push(reply); return true } }, { type: 'control', ...message })
+    await settle()
+    return said.at(-1)!
+  }
+  return {
+    from,
+    switchLight: async (on: boolean) => {
+      const { now } = await from({ ask: 'state' }) as { now: RoomNow }
+      return from({ id: '1', epoch: now.epoch, rev: now.light.rev, part: 'light', set: { on } })
+    },
+    go: async (later: Date) => { vi.setSystemTime(later); await vi.advanceTimersByTimeAsync(1_100) }
+  }
+}
+
+it('chimes in the morning, but not while a phone has the light off', async () => {
+  for (const off of [false, true]) {
+    const room = await nightWithPhone(new Date(2026, 9, 17, 6, 40))
+    if (off) expect(await room.switchLight(false)).toMatchObject({ now: { light: { phase: 'inactive' } } })
+    await room.go(new Date(2026, 9, 17, 7, 1))
+    expect(chimed).toHaveBeenCalledTimes(off ? 0 : 1)
+  }
+})
+
+it('keeps the screen on after a phone switched the light off, until somebody at the iPad does', async () => {
+  const room = await nightWithPhone(new Date(2026, 9, 16, 15), { autoSchedule: false })
+  expect(staysOn.value).toBe(false)
+  await room.switchLight(true)
+  await room.switchLight(false)
+  expect(staysOn.value).toBe(true)
+  page.getComponent(NightLight).vm.$emit('reveal')
+  await vi.advanceTimersByTimeAsync(10)
+  const controls = page.getComponent<DefineComponent>('parent-controls-stub')
+  for (let time = 0; time < 2; time++) { controls.vm.$emit('toggle-light'); await vi.advanceTimersByTimeAsync(10) }
+  expect(staysOn.value).toBe(false)
+})
+
+it('forgets who may change the room once the iPad is another family’s', async () => {
+  const room = await nightWithPhone(new Date(2026, 9, 16, 22))
+  expect(await room.from({ ask: 'state' })).toHaveProperty('now')
+  const before = credential.value
+  onTestFinished(() => { credential.value = before; devices.list = ['phone'] })
+  devices.list = ['another']
+  expect(await room.from({ ask: 'state' })).toHaveProperty('now')
+  credential.value = { ...before, householdId: 'other' }
+  await vi.advanceTimersByTimeAsync(10)
+  expect(await room.from({ ask: 'state' })).toEqual({ type: 'control', refused: 'access' })
 })

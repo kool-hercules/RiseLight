@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createControlAccess, FRESH_MS, HOLDS_MS } from '../utils/roomControl/access'
+import { createControlAccess, FRESH_MS } from '../utils/roomControl/access'
 import { colorsFor } from '../utils/roomControl/lightColors'
 import { decodeControl, encodeControl, readLightChange, readRoom, type LightChange, type LightNow, type Refusal, type RoomSays } from '../utils/roomControl/messages'
 import { createRoomControl, type PhoneLine } from '../utils/roomControl/nursery'
@@ -227,18 +227,31 @@ describe('the iPad', () => {
     expect(room.made).toHaveLength(1)
   })
 
-  it('goes on without internet for as long as a stream may, and with no list at all obeys nobody', async () => {
+  it('without internet obeys nobody after 5 minutes, and with no list at all nobody', async () => {
     const room = iPad()
     await state(room)
     room.pad.ask.mockRejectedValue(new Error('offline'))
-    clock += HOLDS_MS - 60_000
+    clock += 5 * 60_000
     await change(room, 'mom', { level: 25 })
     expect(room.made).toHaveLength(1)
-    clock += 120_000
+    clock += 1
+    expect(await change(room, 'mom', { level: 30 })).toEqual([{ type: 'control', refused: 'unsure', id: 'x' }])
+    clock += 12 * 60 * 60_000
     expect(await hear(room, 'mom', { type: 'control', ask: 'state' })).toEqual([{ type: 'control', refused: 'unsure' }])
+    expect(room.made).toHaveLength(1)
+    room.pad.ask.mockResolvedValue(['mom'])
+    clock += 2_000
+    await change(room, 'mom', { level: 30 })
+    expect(room.made).toHaveLength(2)
     const fresh = iPad()
     fresh.pad.ask.mockRejectedValue(new Error('offline'))
     expect(await hear(fresh, 'mom', { type: 'control', ask: 'state' })).toEqual([{ type: 'control', refused: 'unsure' }])
+  })
+
+  it('makes no change meant for the page before it was loaded again', async () => {
+    const room = iPad()
+    expect(await change(room, 'mom', { level: 25 }, { epoch: 'before' })).toMatchObject([{ answer: { id: 'x', refused: 'changed' } }])
+    expect(room.made).toEqual([])
   })
 
   it('obeys nobody once it was itself removed', async () => {

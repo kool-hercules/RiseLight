@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import type { LightState, Settings } from '../types'
 import type { NightLightRuntime } from './useNightLight'
-import { parseOverride } from '../utils/override'
+import { LIGHT_STATES, parseOverride } from '../utils/override'
 import { colorsFor } from '../utils/roomControl/lightColors'
 import { createLightFade, type ShownLight } from '../utils/roomControl/lightFade'
 import { LOWEST_LEVEL, MOST_AT_ONCE, readLightChange, type LightNow, type Refusal } from '../utils/roomControl/messages'
@@ -27,11 +27,22 @@ interface Kept {
   /** A phone changed the light since anybody was here: the screen, and with it the monitor, stays on. */
   awake: true
 }
+/** With what the screen showed, while that was on its way: a page that is loaded again goes on from there. */
+interface Stored { kept: Kept; shown: ShownLight | null }
 
 const keyOf = (phase: ResolvedPhase): string => `${phase.state}@${phase.phaseStart}`
 const isLit = (state: LightState): boolean => state !== 'inactive'
 
-const read = (storage: StorageLike | null): Kept | null => {
+const readShown = (value: unknown): ShownLight | null => {
+  if (!isRecord(value)) return null
+  const { state, brightness, scene } = value
+  const { color } = readLightChange({ color: String(value.color).toLowerCase() }) ?? {}
+  const part = (number: unknown): number is number => typeof number === 'number' && number >= 0 && number <= 1
+  return color && LIGHT_STATES.includes(state as LightState) && part(brightness) && part(scene)
+    ? { state: state as LightState, color, brightness, scene }
+    : null
+}
+const read = (storage: StorageLike | null): Stored | null => {
   try {
     const stored: unknown = JSON.parse(safeGetItem(storage, REMOTE_LIGHT_KEY) ?? 'null')
     if (!isRecord(stored) || stored.awake !== true) return null
@@ -42,7 +53,7 @@ const read = (storage: StorageLike | null): Kept | null => {
       kept.phase = { key: stored.phase.key, level, color }
     }
     if (isRecord(stored.before)) kept.before = { override: parseOverride(stored.before.override) }
-    return kept
+    return { kept, shown: readShown(stored.shown) }
   } catch {
     return null
   }
@@ -53,11 +64,16 @@ export const useRemoteLight = (
   settings: Readonly<Ref<Settings>>,
   storage: StorageLike | null = getBrowserStorage()
 ) => {
-  const kept = shallowRef<Kept | null>(read(storage))
+  const stored = read(storage)
+  const kept = shallowRef<Kept | null>(stored?.kept ?? null)
+  const fading = shallowRef<ShownLight | null>(null)
+  const store = (): void => {
+    if (kept.value) safeSetItem(storage, REMOTE_LIGHT_KEY, JSON.stringify({ ...kept.value, shown: fading.value ?? undefined }))
+    else safeRemoveItem(storage, REMOTE_LIGHT_KEY)
+  }
   const keep = (next: Kept | null): void => {
     kept.value = next
-    if (next) safeSetItem(storage, REMOTE_LIGHT_KEY, JSON.stringify(next))
-    else safeRemoveItem(storage, REMOTE_LIGHT_KEY)
+    store()
   }
 
   const chosen = computed(() => kept.value?.phase?.key === keyOf(runtime.phase.value) ? kept.value.phase : null)
@@ -73,7 +89,6 @@ export const useRemoteLight = (
 
   // --- On its way there
   let fade: ReturnType<typeof createLightFade> | null = null
-  const fading = shallowRef<ShownLight | null>(null)
   let timer: ReturnType<typeof setInterval> | null = null
   let steppedAt = 0
   const stopFade = (): void => {
@@ -82,9 +97,9 @@ export const useRemoteLight = (
     fade = null
     fading.value = null
   }
-  const startFade = (from: Omit<ShownLight, 'scene'>): void => {
+  const startFade = (from: Omit<ShownLight, 'scene'> & { scene?: number }): void => {
     if (fade) return
-    const shown = { ...from, scene: isLit(from.state) ? 1 : 0 }
+    const shown = { scene: isLit(from.state) ? 1 : 0, ...from }
     fade = createLightFade(shown)
     fading.value = shown
     steppedAt = performance.now()
@@ -95,8 +110,11 @@ export const useRemoteLight = (
       steppedAt = at
       if (there) stopFade()
       else fading.value = fade!.shown()
+      store()
     }, STEP_MS)
   }
+  // Loaded again on the way: on from there, or from where it was going if that is darker.
+  if (stored?.shown) startFade({ ...stored.shown, brightness: Math.min(stored.shown.brightness, isLit(target.value.state) ? target.value.brightness : 0) })
 
   /** Somebody at the iPad decides now. */
   const here = (): void => {
@@ -124,7 +142,7 @@ export const useRemoteLight = (
     try {
       if (wanted.on !== undefined) {
         const before = kept.value?.before ?? { override: runtime.override.value as Override | null }
-        if (wanted.on) runtime.startNow()
+        if (wanted.on) runtime.startNow(before.override)
         else runtime.turnOffForNow()
         keep({ awake: true, before })
       } else {
@@ -148,7 +166,7 @@ export const useRemoteLight = (
   // Settings changed at the iPad count at once.
   watch(() => JSON.stringify([settings.value.brightness, settings.value.colors]), () => {
     stopFade()
-    if (kept.value?.phase) keep({ ...kept.value, phase: undefined })
+    if (kept.value) keep({ ...kept.value, phase: undefined })
   }, { flush: 'sync' })
 
   // --- Sound
