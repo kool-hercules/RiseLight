@@ -1,12 +1,15 @@
 import type { RemoteParticipant, RemoteTrack, RemoteTrackPublication, Room, RoomEvent as Events } from 'livekit-client'
 import { deviceIdFromIdentity, mediaIdentity, talkingDevice } from '../monitorIdentity'
 import type { Arrived } from '../direct/soundPath'
-import { encodeTalk, TALK_ATTRIBUTE, TALK_TOPIC, type RoomTalkState, type TalkAnswer } from './talkMessages'
+import { encodeTalk, TALK_ATTRIBUTE, TALK_BEAT_ATTRIBUTE, TALK_TOPIC, type RoomTalkState, type TalkAnswer } from './talkMessages'
 import type { TalkSpeaker } from './talkSpeaker'
 
 // The iPad's side of a parent's voice through LiveKit. A phone talks by
 // publishing its microphone on a connection made for that (media-token.ts), and
 // this takes it only from a phone that watches the room on another one.
+
+/** Goes on over every room this page is ever in, and from page to page: phones only look whether it is another one. */
+let beat = Date.now()
 
 export const followRoomTalk = (room: Room, RoomEvent: typeof Events, speaker: TalkSpeaker) => {
   let current: { id: string; device: string; publication: RemoteTrackPublication } | null = null
@@ -67,7 +70,9 @@ export const followRoomTalk = (room: Room, RoomEvent: typeof Events, speaker: Ta
   return {
     /** Phones offer to talk only once this is here, and know when somebody else does. */
     /** Null takes it away. Throws if phones may not have been told. */
-    tell: (state: RoomTalkState | null): Promise<void> => room.localParticipant.setAttributes({ [TALK_ATTRIBUTE]: state ?? '' }),
+    tell: (state: RoomTalkState | null): Promise<void> => room.localParticipant.setAttributes({
+      [TALK_ATTRIBUTE]: state ?? '', ...(state === 'busy-alive' && { [TALK_BEAT_ATTRIBUTE]: String(++beat) })
+    }),
     lookAgain
   }
 }

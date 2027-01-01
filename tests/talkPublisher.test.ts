@@ -121,7 +121,7 @@ it('sends phones a hiss while a parent talks and the same microphone afterwards,
   const publication = await talks()
   expect(liveKit.replaceTrack.mock.calls).toEqual([[hiss]])
   expect(publication.setSubscribed).toHaveBeenCalledWith(true)
-  expect(room().localParticipant.setAttributes).toHaveBeenLastCalledWith({ talk: 'busy-alive' })
+  expect(room().localParticipant.setAttributes).toHaveBeenLastCalledWith({ talk: 'busy-alive', talkBeat: expect.any(String) })
   room().emit('unpublished', publication)
   await pass(1_000)
   expect(liveKit.replaceTrack.mock.calls).toEqual([[hiss], [microphone]])
@@ -310,6 +310,42 @@ describe('when talking is switched off', () => {
     await pass(60_000)
     expect(FakeContext.all.at(-1)!.state).toBe('closed')
   })
+})
+
+it('says again and again that its microphone works, each time anew, and nothing else', async () => {
+  await watched(true)
+  await pass(12_000)
+  expect(said()).toEqual(['ready'])
+  const publication = await talks()
+  room().emit('subscribed', { mediaStreamTrack: {}, getReceiverStats: async () => ({ bytesReceived: performance.now() }) }, publication)
+  const beats = () => (room().localParticipant.setAttributes.mock.calls as [{ talkBeat?: string }][]).flatMap(([{ talkBeat }]) => talkBeat ?? [])
+  const first = beats().length
+  await pass(4_000)
+  expect(beats()).toHaveLength(first)
+  await pass(11_500)
+  expect(beats()).toHaveLength(first + 3)
+  expect(new Set(beats()).size).toBe(first + 3)
+  // One that fails is said again sooner.
+  room().localParticipant.setAttributes.mockRejectedValueOnce(new Error('timed out'))
+  await pass(6_000)
+  expect(beats().length).toBe(first + 5)
+  room().emit('unpublished', publication)
+  await pass(1_000)
+  const last = beats().length
+  await pass(12_000)
+  expect(beats()).toHaveLength(last)
+  expect(said().at(-1)).toBe('ready')
+})
+
+it('no longer says so once its microphone is dead', async () => {
+  await watched(true)
+  const publication = await talks()
+  room().emit('subscribed', { mediaStreamTrack: {}, getReceiverStats: async () => ({ bytesReceived: performance.now() }) }, publication)
+  const before = said().length
+  FakeContext.microphone = 0
+  await pass(12_000)
+  expect(said().slice(before).at(-1)).toBe('busy')
+  expect(said().slice(before).filter(state => state === 'busy')).toHaveLength(1)
 })
 
 it('says again what phones may not have been told', async () => {

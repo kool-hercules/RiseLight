@@ -38,6 +38,9 @@ export type TalkAnswer =
 /** In LiveKit: the topic of the iPad's words, and its attribute, a RoomTalkState. `id` is the track's there. */
 export const TALK_TOPIC = 'talk'
 export const TALK_ATTRIBUTE = 'talk'
+/** Goes with 'busy-alive', another one each time. LiveKit keeps an attribute for as long as it believes in the iPad, which says nothing about now. */
+export const TALK_BEAT_ATTRIBUTE = 'talkBeat'
+export const TALK_BEAT_MS = 5_000
 export const encodeTalk = (message: TalkAnswer): Uint8Array<ArrayBuffer> => new TextEncoder().encode(JSON.stringify(message)) as Uint8Array<ArrayBuffer>
 export const decodeTalk = (data: Uint8Array): TalkAnswer | null => parseMessage<TalkAnswer>(new TextDecoder().decode(data))
 
