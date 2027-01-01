@@ -3,7 +3,7 @@ import { followRoomTalk } from '../utils/talk/roomTalk'
 import { decodeTalk, type TalkAnswer } from '../utils/talk/talkMessages'
 import type { Turn } from '../utils/talk/talkSpeaker'
 
-const RoomEvent = { TrackPublished: 'published', TrackUnpublished: 'unpublished', TrackSubscribed: 'subscribed', TrackUnsubscribed: 'unsubscribed', ParticipantDisconnected: 'left', Disconnected: 'closed' }
+const RoomEvent = { TrackPublished: 'published', TrackUnpublished: 'unpublished', TrackSubscribed: 'subscribed', TrackUnsubscribed: 'unsubscribed', ParticipantConnected: 'joined', ParticipantDisconnected: 'left', Disconnected: 'closed' }
 
 describe('a parent’s voice through LiveKit, on the iPad', () => {
   const handlers = new Map<string, (...args: unknown[]) => void>()
@@ -14,7 +14,7 @@ describe('a parent’s voice through LiveKit, on the iPad', () => {
   const speaker = {
     begin: vi.fn(async (next: Turn) => { if (turn) return false; turn = next; return true }),
     play: vi.fn(), end: vi.fn((id: string) => { if (turn?.id !== id) return; const ending = turn; turn = null; ending.over() }),
-    isBusy: () => turn !== null, allow: vi.fn(), close: vi.fn()
+    isBusy: () => turn !== null, state: () => turn ? 'busy' as const : 'ready' as const, allow: vi.fn(), close: vi.fn()
   }
   let talk: ReturnType<typeof followRoomTalk>
   beforeEach(() => {
@@ -26,8 +26,9 @@ describe('a parent’s voice through LiveKit, on the iPad', () => {
   })
   const publish = async (identity: string, trackSid = 'T1', kind = 'audio') => {
     const publication = { trackSid, kind, setSubscribed: vi.fn() }
-    remoteParticipants.set(identity, {})
-    handlers.get('published')!(publication, { identity })
+    const participant = { identity, trackPublications: new Map([[trackSid, publication]]) }
+    remoteParticipants.set(identity, participant)
+    handlers.get('published')!(publication, participant)
     await Promise.resolve()
     await Promise.resolve()
     return publication
@@ -85,9 +86,56 @@ describe('a parent’s voice through LiveKit, on the iPad', () => {
   })
 
   it('tells phones that it can be talked to, and when somebody does', () => {
-    talk.tell(false)
+    void talk.tell('ready')
     expect(setAttributes).toHaveBeenLastCalledWith({ talk: 'ready' })
-    talk.tell(true)
+    void talk.tell('busy')
     expect(setAttributes).toHaveBeenLastCalledWith({ talk: 'busy' })
+    void talk.tell(null)
+    expect(setAttributes).toHaveBeenLastCalledWith({ talk: '' })
+  })
+
+  const watches = (identity: string) => remoteParticipants.set(identity, { identity, trackPublications: new Map() })
+
+  it('takes a voice that came before the connection that phone watches on, once', async () => {
+    const publication = await publish('mom:talk')
+    expect(speaker.begin).not.toHaveBeenCalled()
+    watches('dad:video')
+    handlers.get('joined')!()
+    expect(speaker.begin).not.toHaveBeenCalled()
+    watches('mom:video')
+    handlers.get('joined')!()
+    await vi.waitFor(() => expect(publication.setSubscribed).toHaveBeenCalledWith(true))
+    handlers.get('joined')!()
+    expect(speaker.begin).toHaveBeenCalledOnce()
+  })
+
+  it('never takes one later that it has refused', async () => {
+    watches('mom:video')
+    watches('dad:video')
+    const mine = await publish('mom:talk')
+    const other = await publish('dad:talk', 'T2')
+    handlers.get('unpublished')!(mine)
+    handlers.get('joined')!()
+    await Promise.resolve()
+    expect(other.setSubscribed).not.toHaveBeenCalledWith(true)
+    expect(speaker.begin).toHaveBeenCalledTimes(2)
+  })
+
+  it('plays no sound but that of the phone that talks', async () => {
+    watches('mom:video')
+    await publish('mom:talk')
+    const other = { trackSid: 'T9', setSubscribed: vi.fn() }
+    handlers.get('subscribed')!({ mediaStreamTrack: {} }, other)
+    expect(speaker.play).not.toHaveBeenCalled()
+    expect(other.setSubscribed).toHaveBeenCalledWith(false)
+    handlers.get('unsubscribed')!({}, other)
+    expect(turn).not.toBeNull()
+  })
+
+  it('ends with the room', async () => {
+    watches('mom:video')
+    await publish('mom:talk')
+    handlers.get('closed')!()
+    expect(turn).toBeNull()
   })
 })

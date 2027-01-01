@@ -27,6 +27,8 @@ export const useDirectStreams = (options: {
   /** What utils/connection/idleRest.ts needs to know of the line. */
   line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'>
   talk?: DirectSpeaker
+  /** Our server said whether parents may still talk, while it was asked who may watch. */
+  mayTalk?: (on: boolean) => void
 }) => {
   /** The phones being streamed to, by device ID. */
   const phones = ref<string[]>([])
@@ -96,7 +98,11 @@ export const useDirectStreams = (options: {
     const identity = createIdentity(fingerprint => getDirectGrant(credential, fingerprint))
     const signal = openNurserySignal(credential, identity.with, {
       ...options.line,
-      allowed: devices => devices ? nursery?.allow(devices) : nursery?.recheck(),
+      allowed: (devices, talk) => {
+        if (talk !== undefined) options.mayTalk?.(talk)
+        if (devices) nursery?.allow(devices)
+        else nursery?.recheck()
+      },
       welcome: () => sayReady(true),
       refused: () => nursery?.recheck(),
       inLiveKit: options.inLiveKit
@@ -110,7 +116,11 @@ export const useDirectStreams = (options: {
       openMedia,
       mayAskAgain: options.mayAskAgain,
       talk: options.talk,
-      allowed: async () => (await getDirectAccess(credential)).devices,
+      allowed: async () => {
+        const { devices, talk } = await getDirectAccess(credential)
+        options.mayTalk?.(talk === true)
+        return devices
+      },
       onPhones: (devices, both, hearing) => {
         if (running?.nursery !== own) return
         phones.value = devices
@@ -135,7 +145,11 @@ export const useDirectStreams = (options: {
     start,
     stop,
     /** Sent to every phone in the microphone's place while a parent talks here; null: the microphone again. */
-    muffle: async (hiss: MediaStreamTrack | null): Promise<void> => { await running?.nursery?.muffle(hiss) },
+    muffle: async (instead: MediaStreamTrack | null): Promise<void> => { await running?.nursery?.muffle(instead) },
+    /** What sends the microphone to a phone, if one is sent it. */
+    microphoneSender: (): RTCRtpSender | null => running?.nursery?.microphoneSender() ?? null,
+    /** `talk.state()` is another one. */
+    sayTalk: (): void => { running?.nursery?.sayTalk() },
     /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */
     captureWorks,
     /** A device opened, for whoever asked. */

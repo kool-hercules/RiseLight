@@ -27,7 +27,12 @@ export class FakeContext {
   createDynamicsCompressor = () => this.node()
   createWaveShaper = () => this.node()
   createMediaStreamSource = () => this.node()
-  createBuffer = (_channels: number, length: number) => ({ getChannelData: () => new Float32Array(length) })
+  /** Of the last buffer that was made. */
+  private samples = new Float32Array(0)
+  createBuffer = (_channels: number, length: number) => {
+    this.samples = new Float32Array(length)
+    return { getChannelData: () => this.samples }
+  }
   createBufferSource = () => this.node({ start: vi.fn() })
-  createMediaStreamDestination = () => this.node({ stream: { getAudioTracks: () => [{ hiss: true, stop: vi.fn() }] } })
+  createMediaStreamDestination = () => this.node({ stream: { getAudioTracks: () => [{ hiss: this.samples.some(sample => sample !== 0), stop: vi.fn() }] } })
 }

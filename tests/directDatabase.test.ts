@@ -126,6 +126,14 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     expect((await askGrant(revoked, { nurseryId: maya })).status).toBe(401)
   })
 
+  it('says to the iPad whether parents may still talk, each time it asks for the phones', async () => {
+    await phone('owner')
+    const asks = async () => [(await call(directAccess, '/direct-access', ipad)).body, (await call(connectionTicket, '/connection-ticket', ipad, {})).body]
+    for (const body of await asks()) expect(body).not.toHaveProperty('talk')
+    vi.stubEnv('TALK_HOUSEHOLDS', household)
+    for (const body of await asks()) expect(body).toMatchObject({ devices: [expect.any(String)], talk: true })
+  })
+
   it('keeps the iPhone app on LiveKit until the family is listed for it too', async () => {
     const app = 'riselight-ios; api=2'
     const owner = await phone('owner')

@@ -4,7 +4,7 @@ import type { Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createIdleRest } from '../utils/connection/idleRest'
 import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
-import { checkConnection, getMediaToken, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
+import { checkConnection, getDirectAccess, getMediaToken, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
@@ -12,6 +12,7 @@ import { holdNursery } from '../utils/nurseryHere'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
+import { isMicrophoneAlive } from '../utils/talk/microphoneAlive'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, lookAtCheck, willAsk } from '../utils/capturePermission'
@@ -141,28 +142,46 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const readySession = async (): Promise<void> => {
     if (!audioTrack && !owner.inUse('audio')) await setAudioMode('nursery')
   }
-  // A parent talks to the room from a phone. Everyone is sent a faint hiss
+  // A parent talks to the room from a phone. Everyone is sent something else
   // meanwhile, or the microphone here would send the voice back (utils/talk).
-  let hiss: MediaStreamTrack | null = null
+  let standIn: MediaStreamTrack | null = null
   const muffleLiveKit = async (): Promise<void> => {
-    await audioTrack?.sender?.replaceTrack(hiss ?? audioTrack.mediaStreamTrack)
+    await audioTrack?.sender?.replaceTrack(standIn ?? audioTrack.mediaStreamTrack)
   }
   const talk = useRoomSpeaker({
     muffle: async instead => {
-      hiss = instead
+      standIn = instead
+      // What was sent meanwhile says nothing of the microphone (checkSent).
+      lastSent = null
       await Promise.all([streams.muffle(instead), muffleLiveKit().catch(cause => {
         if (instead) throw cause
-        // Phones must never be left with the hiss: the microphone is sent afresh.
+        // Phones must never be left with it: the microphone is sent afresh.
         void serial(async () => {
           await stopPublishingNow(false, 'audio')
           await syncPublishingNow()
         }).catch(() => undefined)
       })])
     },
-    ownSound: () => notices.relearn()
+    alive: async () => {
+      const sender = audioTrack?.sender ?? streams.microphoneSender()
+      return sender ? isMicrophoneAlive(sender) : false
+    },
+    ownSound: () => notices.relearn(),
+    changed: () => streams.sayTalk(),
+    ask: async () => {
+      const credential = credentials.credential.value
+      return credential ? (await getDirectAccess(credential)).talk === true : false
+    }
   })
+  /** Something hints that a phone was removed, or that our server changed its mind. */
+  const recheckAccess = (): void => {
+    streams.recheck()
+    // With phones streamed to, the same answer says both.
+    if (!streams.phones.value.length) talk.recheck()
+  }
   const streams = useDirectStreams({
     talk: talk.direct,
+    mayTalk: on => talk.stillOn(on),
     wanted: () => wantsDirect(),
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
@@ -514,13 +533,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (soundless.value && heardDirectly() && await owner.gives('audio') && heardDirectly()) soundless.value = false
       return
     }
-    if (room?.state !== 'connected') return
+    if (room?.state !== 'connected' || standIn) return
     const before = lastSent?.track === track ? lastSent : null
     const looks = (before?.looks ?? 0) + 1
     const bytes = (await (track as { getSenderStats?: LocalAudioTrack['getSenderStats'] }).getSenderStats?.().catch(() => undefined))?.bytesSent
     // Digital silence is sent like any sound. `owner` looks for it in a shared one.
     const zeros = !shared && (soundless.value || looks % ZEROS_EVERY === 0) ? await isSilent(track.mediaStreamTrack) : false
-    if (track !== audioTrack || watching.value === 0) return
+    if (track !== audioTrack || watching.value === 0 || standIn) return
     const checks = before && bytes !== undefined && before.bytes === bytes ? before.checks + 1 : 0
     lastSent = { track, bytes: bytes ?? -1, checks, looks }
     unsent.value = checks >= UNSENT_CHECKS || zeros
@@ -794,7 +813,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       await target.localParticipant.publishTrack(created, kind === 'video'
         ? { source: Track.Source.Camera, simulcast: true }
         : { source: Track.Source.Microphone, dtx: false })
-      if (kind === 'audio' && hiss) await muffleLiveKit().catch(() => undefined)
+      if (kind === 'audio' && standIn) await muffleLiveKit().catch(() => undefined)
     }
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     // Without the microphone nothing is monitored: syncPublishingNow says so.
@@ -970,7 +989,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         const news = parseNurseryNews(metadata)
         if (news) identity.announced(news)
       }))
-      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; rest.unseen(); streams.recheck() }))
+      opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; rest.unseen(); recheckAccess() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
       // camera and microphone without a limit, and says nothing meanwhile.
       let resending: ReturnType<typeof setTimeout> | undefined
@@ -988,12 +1007,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         resent?.()
         resent = undefined
       })
-      opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers(); streams.online() }))
+      opened.on(RoomEvent.Reconnected, own(() => { state.value = 'connected'; reconnectAttempt = 0; updateViewers(); streams.online(); talk.joined() }))
       opened.on(RoomEvent.Disconnected, own(reason => {
         room = null
         viewerCount.value = 0
         void stopPublishing()
-        streams.recheck()
+        recheckAccess()
         if (reason !== DisconnectReason.CLIENT_INITIATED) scheduleReconnect()
       }))
       talk.follow(opened, RoomEvent)
