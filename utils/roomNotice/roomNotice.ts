@@ -16,6 +16,8 @@ const KEPT_SAMPLES = 32_768
 /** So many moments at once: a timer that is up to half a second late misses nothing. */
 const MOST_MOMENTS = 5
 const RESUME_EVERY_MS = 2_000
+/** At dusk it changes again and again, and each change is a message to phones. */
+const DARK_LASTS_MS = 60_000
 /** A Butterworth filter, in the decibels Web Audio wants. */
 const FLAT = -3.01
 
@@ -42,7 +44,8 @@ export interface NoticeState {
 export interface RoomNoticeOptions {
   /** A phone is watching or listening. */
   watched: () => boolean
-  tell: (notice: Notice) => void
+  /** Whether our server took it. */
+  tell: (notice: Notice) => Promise<boolean>
   /** At first, and whenever it changes. */
   onState: (state: NoticeState) => void
 }
@@ -71,6 +74,9 @@ export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions):
   const usedFrom: Record<Kind, number | null> = { audio: null, video: null }
   const stops: Partial<Record<Kind, () => void>> = {}
   let said = ''
+  let dark = false
+  /** Since when the light is another than was said. */
+  let darkChanged: number | null = null
 
   const works = (track: MediaStreamTrack): boolean => track.readyState === 'live' && !track.muted
 
@@ -153,10 +159,18 @@ export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions):
     if (from === null) return false
     return works || (now() - from <= LOST_MS + 1_000 ? null : false)
   }
+  const isDark = (): boolean => {
+    const is = motion.dark()
+    if (is === dark) darkChanged = null
+    else if (now() - (darkChanged ??= now()) >= DARK_LASTS_MS) [dark, darkChanged] = [is, null]
+    return dark
+  }
   const say = (): NoticeState & { sound: LoudSound | null } => {
     const { hears: isHeard, sound } = hearing.look(now())
     const [hears, sees] = [gives('audio', isHeard), gives('video', looked.keepsUp(now()))]
-    const state: NoticeState = { hears, sees: sees && motion.dark() ? 'dark' : sees }
+    // Nothing was said of the light yet.
+    if (!sees) [dark, darkChanged] = [motion.dark(), null]
+    const state: NoticeState = { hears, sees: sees && isDark() ? 'dark' : sees }
     if (JSON.stringify(state) !== said) {
       said = JSON.stringify(state)
       onState(state)
@@ -166,8 +180,8 @@ export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions):
   const decide = (): void => {
     const { hears, sees, sound } = say()
     if (watched()) return limits.startAfresh()
-    const notice = limits.look(hears ? sound : null, sees === true && motion.moves(), now() / 1_000)
-    if (notice) tell(notice)
+    const notice = limits.look(hears ? sound : null, Boolean(sees) && motion.moves(), now() / 1_000)
+    if (notice) void tell(notice).then(taken => { if (!taken && notice === 'sound') limits.untold() })
   }
   const timer = setInterval(decide, 1_000)
 

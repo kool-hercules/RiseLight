@@ -63,6 +63,8 @@ describe('what a phone says of alerts from a room', () => {
   it.each<[string, Partial<RoomToTellOf>]>([
     ['Too dark to see motion, so sound alerts only.', { notices: { hears: true, sees: 'dark' } }],
     ['Alerts are starting up on the iPad…', { notices: { hears: true, sees: null } }],
+    ['Alerts stopped. The iPad couldn’t reach RiseLight.', { notices: 'stopped' }],
+    ['No more alerts for now. There were too many within an hour.', { notices: 'full' }],
     ['Motion alerts only. The iPad can’t hear the room.', { notices: { hears: false, sees: true }, capture: 'failed' }],
     ['The iPad can’t hear the room right now. Alerts may not come.', { notices: { hears: false, sees: 'dark' }, capture: 'failed' }],
     ['Sound alerts only. Somebody has to allow the camera on the iPad.', { notices: { hears: true, sees: false }, capture: 'ask' }],

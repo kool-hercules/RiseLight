@@ -50,7 +50,7 @@ const start = async (): Promise<void> => {
     for (let stripe = 0; stripe < 6; stripe++) draw.fillRect(200 + 25 * Math.sin(at / 5) + stripe * 20, 180, 10, 90)
   }, 66)
   const camera = canvas.captureStream(15)
-  const notice = createRoomNotice({ watched: () => room.watched, tell: word => heard.notices.push(word), onState: state => heard.states.push(state) })
+  const notice = createRoomNotice({ watched: () => room.watched, tell: async word => { heard.notices.push(word); return true }, onState: state => heard.states.push(state) })
   notice.use('audio', microphone.stream.getAudioTracks()[0])
   notice.use('video', camera.getVideoTracks()[0])
   stop = notice.stop

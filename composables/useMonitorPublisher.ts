@@ -46,6 +46,8 @@ const RECHECK_SETTING_MS = 10_000
 // How long the camera or microphone may take to open, for us or for LiveKit
 // sending them again after a reconnect.
 const OPEN_LIMIT_MS = 10_000
+/** Nobody has watched for this long: a phone that only changed paths is back by then. */
+const START_OVER_AFTER_MS = 10_000
 /** An iPad called back to LiveKit is there well within this. */
 export const SLOW_RETURN_MS = 10_000
 const WAITING_FOR_PERMISSION = 'The camera or microphone is waiting for permission'
@@ -185,7 +187,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return copy
     },
     watched: () => watching.value > 0,
-    tell: notice => void phones.tell(notice)
+    tell: notice => phones.tell(notice)
   })
   const phones = createNoticeSender({
     to: () => credentials.credential.value,
@@ -196,10 +198,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         (notice === 'motion' ? notices.choice.value === 'sound and movement' : notices.choice.value !== 'off')
     },
     send: async (from, notice, signal) => {
-      if (!from) return
+      if (!from) return false
       const answered = choices.begin()
-      const answer = await sendRoomNotice(from, notice, signal)
-      if (isStill(from)) answered(answer)
+      const { taken, ...answer } = await sendRoomNotice(from, notice, signal)
+      if (isStill(from)) {
+        notices.passedOn(taken)
+        answered(answer)
+      }
+      return taken
     }
   })
   /** This is still the same room. */
@@ -213,18 +219,37 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     ask: async signal => {
       const from = credentials.credential.value
       if (from?.role !== 'monitor') throw new Error('Not set up')
-      const answer = await getNoticeChoice(from, signal)
-      if (!isStill(from)) throw new Error('In another room by now')
-      return answer
+      return getNoticeChoice(from, signal)
     },
     heard: answer => {
       const own = credentials.credential.value?.role === 'monitor'
       alertsHere.value = own && hasAlerts(answer)
       // What LiveKit opened for itself would be in the way: it starts over with copies.
-      if (own && answer.notices && !shared) return void connect()
+      // Not under somebody who watches, and nobody is told meanwhile anyway.
+      if (!answer.noticesUnknown) startsOver = Boolean(own && answer.notices && !shared)
+      if (startsOver) return startOver()
       if (!own || !answer.noticesUnknown) notices.choose(own ? answer.notices ?? 'off' : 'off')
-    }
+    },
+    lapsed: notices.lapse
   })
+  let startsOver = false
+  let startingOver: ReturnType<typeof setTimeout> | undefined
+  const startOver = (): void => {
+    clearTimeout(startingOver)
+    if (startsOver && watching.value === 0) void connect()
+  }
+  // A phone that changes paths, or loses its connection for a moment, comes straight back.
+  watch(watching, count => {
+    clearTimeout(startingOver)
+    if (count === 0 && startsOver) startingOver = setTimeout(startOver, START_OVER_AFTER_MS)
+  })
+  onBeforeUnmount(() => clearTimeout(startingOver))
+  /** What phones chose was for another room, or nobody may be told any more. */
+  const endNotices = (): void => {
+    startsOver = false
+    choices.stop()
+    notices.choose('off')
+  }
   watch(notices.choice, choice => {
     if (choice !== 'off') return
     for (const kind of onlyForNotices) for (const trouble of [failures, refused, silenced]) trouble.delete(kind)
@@ -916,8 +941,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     forgetRequests()
     rest.stop()
     streams.stop()
-    choices.stop()
-    notices.choose('off')
+    endNotices()
     // Whoever still has a copy, or is about to get one.
     owner.closeAll()
     released()
@@ -936,6 +960,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const credential = credentials.credential.value
     awaitingSetUp = current() && !credential
     if (!current() || !credential || credential.role !== 'monitor') return
+    startsOver = false
     if (room) {
       // A reconnect replaces the room: its tracks stop with it.
       const previous = room
@@ -1061,8 +1086,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
         rest.stop()
         streams.stop()
-        choices.stop()
-        notices.choose('off')
+        endNotices()
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'
         return
@@ -1071,6 +1095,11 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     }
   }
 
+  // At once: the microphone may be on for the family this iPad was in. Set up no longer, nobody may be told of this room.
+  watch(() => {
+    const { role, householdId, monitorId } = credentials.credential.value ?? {}
+    return role === 'monitor' && `${householdId}/${monitorId}`
+  }, (_, previous) => { if (previous) endNotices() }, { flush: 'sync' })
   // Joining another family (useNurserySetUp.ts) keeps this device's ID but gives
   // it another room. Move there now rather than trusting the server to close
   // the old one, or parents would pick a room its camera never entered.
@@ -1095,11 +1124,6 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => credentials.credential.value?.role === 'monitor', nursery => {
     letGo?.()
     letGo = nursery ? holdNursery() : null
-    // Set up no longer: nobody may be told of this room, and nothing stays on for it.
-    if (!nursery) {
-      choices.stop()
-      notices.choose('off')
-    }
     // The iPhone app rings by itself, and has to know at once.
     void useLostSoundRing().recheck().catch(() => undefined)
   }, { immediate: true })

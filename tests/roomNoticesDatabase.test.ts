@@ -310,26 +310,29 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     expect(told().slice(1)).toEqual([other, other])
   })
 
-  it('sends at most six for a room within any hour, and leaves other rooms alone', async () => {
+  it('sends at most 20 sounds for a room within any hour, says so, and leaves other rooms and motion alone', async () => {
     const ipad = await newNursery()
     const other = await newNursery()
     list(ipad.household, other.household)
-    await phoneWith(ipad, 'sound')
+    await phoneWith(ipad, 'sound and movement')
     await phoneWith(other, 'sound')
-    // All at once: no two of them may both be the sixth.
-    const all = await Promise.all(Array.from({ length: 9 }, () => alert(ipad)))
-    expect(all).toEqual(Array(9).fill(TAKEN))
-    expect(sendToPhones).toHaveBeenCalledTimes(6)
+    const FULL = { status: 200, body: { taken: false, notices: 'sound and movement', noticesAskInMs: 86_400_000 } }
+    // All at once: no two of them may both be the last.
+    const all = await Promise.all(Array.from({ length: 23 }, () => alert(ipad)))
+    expect(all.filter(({ body }) => body.taken)).toHaveLength(20)
+    expect(all.filter(({ body }) => !body.taken)).toEqual(Array(3).fill(FULL))
+    expect(sendToPhones).toHaveBeenCalledTimes(20)
+    for (let one = 0; one < 6; one++) expect(await alert(ipad, 'motion')).toEqual(TAKEN)
+    expect(await alert(ipad, 'motion')).toEqual(FULL)
     expect(await alert(other)).toEqual(TAKEN)
-    expect(sendToPhones).toHaveBeenCalledTimes(7)
+    expect(sendToPhones).toHaveBeenCalledTimes(27)
     await pool.query(`update room_notices set created_at = now() - interval '59 minutes' where monitor_id = $1`, [ipad.nursery])
-    await alert(ipad)
-    expect(sendToPhones).toHaveBeenCalledTimes(7)
+    expect(await alert(ipad)).toEqual(FULL)
     await pool.query(`update room_notices set created_at = now() - interval '61 minutes'
-                       where id = (select id from room_notices where monitor_id = $1 limit 1)`, [ipad.nursery])
-    await alert(ipad)
-    await alert(ipad)
-    expect(sendToPhones).toHaveBeenCalledTimes(8)
+                       where id = (select id from room_notices where monitor_id = $1 and notice = 'sound' limit 1)`, [ipad.nursery])
+    expect(await alert(ipad)).toEqual(TAKEN)
+    expect(await alert(ipad)).toEqual(FULL)
+    expect(sendToPhones).toHaveBeenCalledTimes(28)
   })
 
   it('goes by the list and the choices of this moment: nothing is sent, and the iPad is called back', async () => {
@@ -641,6 +644,29 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     }
     // The same daily run made up for it.
     for (const gone of [phone, sitter]) expect(await left(gone)).toEqual({ addresses: 0, choices: 0 })
+  })
+
+  it('calls back only the iPads of the family whose sitter’s access ended', async () => {
+    const [ipad, other] = [await newNursery(), await newNursery()]
+    list(ipad.household, other.household)
+    await phoneWith(other, 'sound')
+    const sitter = await phoneWith(ipad, 'sound', { ends: new Date(Date.now() + 3_600_000) }, 'sitter')
+    await pool.query(`update members set access_expires_at = now() - interval '1 second' where id = (select member_id from devices where id = $1)`, [sitter.id])
+    forgetCalls()
+    expect(await expireSitters(new Date('2026-06-01T09:00:00Z'))).toMatchObject({ expired: 1 })
+    expect(woken()).toEqual([ipad.nursery])
+  })
+
+  it('tells the iPad when everybody it listens for will have lost access, and only then', async () => {
+    const ipad = await newNursery()
+    list(ipad.household)
+    await phoneWith(ipad, 'sound', { ends: new Date(Date.now() + 3_600_000) }, 'sitter')
+    await phoneWith(ipad, 'sound', { ends: new Date(Date.now() + 7_200_000) }, 'sitter')
+    const { body } = await alert(ipad)
+    expect(body.noticesAskInMs).toBeLessThanOrEqual(3_600_000)
+    expect(body.noticesEndInMs).toBeGreaterThan(7_100_000)
+    await phoneWith(ipad, 'sound')
+    expect((await alert(ipad)).body).not.toHaveProperty('noticesEndInMs')
   })
 
   it('unlinks a phone that leaves at the same moment, every time', async () => {

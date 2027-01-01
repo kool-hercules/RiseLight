@@ -1,7 +1,7 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
-import { accessEndedSomewhere, forgetOldNotices } from './_lib/notices'
+import { accessEnded, forgetOldNotices } from './_lib/notices'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -92,7 +92,7 @@ const RETIRE_EXPIRED = `
     insert into family_events (household_id, kind, subject_member_id, detail)
     select household_id, 'sitter_expired', id, '{}' from expired
   )
-  select count(*)::int as expired from expired`
+  select count(*)::int as expired, array(select distinct household_id from expired) as families from expired`
 
 // Rooms to close, among those with someone in them: rooms that are no longer a
 // nursery's, and rooms holding someone who may not be in that one. Devices this database
@@ -148,12 +148,12 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   }
   if (!daily && !needsChecking(connected, now)) return { expired: 0, closed: 0 }
 
-  const [{ expired }] = await query<{ expired: number }>(RETIRE_EXPIRED)
+  const [{ expired, families }] = await query<{ expired: number; families: string[] }>(RETIRE_EXPIRED)
   try {
     return { expired, closed: await closeWrongRooms(connected) }
   } finally {
     // Only now: ending live views comes first, and LiveKit may take its time here too.
-    if (expired) await accessEndedSomewhere()
+    await Promise.all(families.map(family => accessEnded(family)))
     if (daily) await logged('Forgetting old notices', forgetOldNotices())
   }
 }

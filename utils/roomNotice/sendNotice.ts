@@ -22,7 +22,8 @@ export const createNoticeSender = <To>(options: {
   to: () => To
   /** Whether that is still so, and phones still want to know. */
   wanted: (notice: Notice, to: To) => boolean
-  send: (to: To, notice: SentNotice, signal: AbortSignal) => Promise<unknown>
+  /** False if our server passes on no more for now. */
+  send: (to: To, notice: SentNotice, signal: AbortSignal) => Promise<boolean>
 }) => {
   let latest = 0
   let asking: AbortController | null = null
@@ -32,7 +33,8 @@ export const createNoticeSender = <To>(options: {
     asking?.abort()
     asking = null
   }
-  const tell = async (notice: Notice): Promise<void> => {
+  /** Whether our server took it. */
+  const tell = async (notice: Notice): Promise<boolean> => {
     // Only the newest: a sound just after a movement says more.
     drop()
     const mine = latest
@@ -43,13 +45,13 @@ export const createNoticeSender = <To>(options: {
     for (let tries = 0; mine === latest && left() > 0 && options.wanted(notice, to); tries++) {
       const own = asking = new AbortController()
       try {
-        await inLimit(options.send(to, { id, notice }, own.signal), Math.min(ANSWER_LIMIT_MS, left()), () => own.abort())
-        return
+        return await inLimit(options.send(to, { id, notice }, own.signal), Math.min(ANSWER_LIMIT_MS, left()), () => own.abort())
       } catch (cause) {
-        if (isRefusal(cause)) return
+        if (isRefusal(cause)) return false
       }
       await new Promise(resolve => setTimeout(resolve, RETRY_AFTER_MS[Math.min(tries, RETRY_AFTER_MS.length - 1)]))
     }
+    return false
   }
   return { tell, drop }
 }

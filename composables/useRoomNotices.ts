@@ -12,6 +12,8 @@ const FIRST_RETRY_MS = 15_000
 const LONGEST_RETRY_MS = 10 * 60_000
 /** One that stops sooner than this didn't really work: tried less and less often, like one that won't open. */
 const WORKED_MS = 60_000
+/** Our server counts an hour back. */
+const FULL_FOR_MS = 60 * 60_000
 
 /** Until storage says whether it was turned off here, nothing is on. */
 const READ_AGAIN_MS = 1_000
@@ -42,7 +44,7 @@ export const useRoomNotices = (options: {
   mayOpen: (kind: CaptureKind) => Promise<boolean>
   borrow: (kind: CaptureKind, gone: (renewed: boolean) => void) => Promise<Copy>
   watched: () => boolean
-  tell: (notice: Notice) => void
+  tell: (notice: Notice) => Promise<boolean>
 }) => {
   /** What phones want, and whether somebody here turned it off for all of them. Not known yet keeps it off too. */
   const wanted = ref<NoticeChoice>('off')
@@ -50,6 +52,10 @@ export const useRoomNotices = (options: {
   /** That could not be stored, so a reload ends it. */
   const offForgotten = ref(false)
   const choice = computed<NoticeChoice>(() => offHere.value === false ? wanted.value : 'off')
+  /** Nobody can say any more what phones want. */
+  const stopped = ref(false)
+  const full = ref(false)
+  let fullTimer: ReturnType<typeof setTimeout> | undefined
   const given = reactive<NoticeState>({ hears: null, sees: null })
   const on = reactive({ audio: false, video: false })
   /** It wouldn't open, stopped by itself or gave nothing, and hasn't really been heard or seen since: opening alone proves nothing. */
@@ -137,7 +143,21 @@ export const useRoomNotices = (options: {
 
   const choose = (next: NoticeChoice): void => {
     wanted.value = next
+    stopped.value = false
+    if (next === 'off') passedOn(true)
     apply()
+  }
+  /** There was no answer for too long: off, and it says why. */
+  const lapse = (): void => {
+    if (wanted.value === 'off') return
+    choose('off')
+    stopped.value = true
+  }
+  /** What our server did with the last alert. */
+  const passedOn = (taken: boolean): void => {
+    clearTimeout(fullTimer)
+    full.value = !taken
+    if (!taken) fullTimer = setTimeout(() => { full.value = false }, FULL_FOR_MS)
   }
 
   /** Somebody here has just shown that they open: no more waiting. */
@@ -188,6 +208,7 @@ export const useRoomNotices = (options: {
   window.addEventListener('storage', elsewhere)
   onScopeDispose(() => {
     stored()
+    clearTimeout(fullTimer)
     window.removeEventListener('storage', elsewhere)
   }, true)
 
@@ -205,6 +226,8 @@ export const useRoomNotices = (options: {
       microphone: on.audio,
       camera: on.video,
       waits,
+      stopped: stopped.value && offHere.value === false,
+      full: full.value,
       needsTap: asks('audio') ? 'microphone' : asks('video') ? 'camera' : null
     }
   })
@@ -213,7 +236,8 @@ export const useRoomNotices = (options: {
   const report = computed<NoticesReport>(() => {
     if (offHere.value !== false) return 'off'
     const { waits, hears, sees } = here.value
-    return choice.value !== 'off' && waits ? 'waits' : { hears, sees }
+    if (stopped.value) return 'stopped'
+    return choice.value !== 'off' && waits ? 'waits' : full.value && hears ? 'full' : { hears, sees }
   })
 
   return {
@@ -225,6 +249,8 @@ export const useRoomNotices = (options: {
     turnHere,
     here,
     choose,
+    lapse,
+    passedOn,
     /** Something that mayRun() goes by has changed. */
     look,
     again,

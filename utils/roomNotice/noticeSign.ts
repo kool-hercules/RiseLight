@@ -21,6 +21,10 @@ export interface NoticesHere {
   waits: boolean
   /** This one gives nothing because somebody here has to allow it first. */
   needsTap?: 'microphone' | 'camera' | null
+  /** Our server hasn't said for too long what phones want. `choice` is 'off' then. */
+  stopped?: boolean
+  /** Our server passes on no more for now. */
+  full?: boolean
 }
 
 /** Whether our server could be told. 'error': in the room, but the camera or microphone won't open. */
@@ -33,9 +37,10 @@ export const noticeTrouble = ({ choice, hears, sees, needsTap }: NoticesHere): '
       : needsTap ? 'ask' : sees === false ? 'camera' : null
 
 /** `aboutDevice`: the title above it is not about the connection but about the camera, the microphone or the phones, so "it" would be that. */
-export const noticeSign = ({ choice, offHere, hears, sees, microphone, camera, waits }: NoticesHere, reaches: boolean, watched = false, aboutDevice = false): string | null => {
+export const noticeSign = ({ choice, offHere, hears, sees, microphone, camera, waits, stopped, full }: NoticesHere, reaches: boolean, watched = false, aboutDevice = false): string | null => {
   if (offHere === 'unread') return 'Alerts are off. What was saved here can’t be read.'
   if (offHere) return 'Alerts are turned off here.'
+  if (stopped) return 'Alerts stopped. This iPad couldn’t reach RiseLight.'
   if (choice === 'off') return null
   const on = microphone && camera ? ' Mic and camera are on.' : microphone ? ' Mic is on.' : camera ? ' Camera is on.' : ''
   if (waits) return `No alerts until this says Ready.${on}`
@@ -45,6 +50,7 @@ export const noticeSign = ({ choice, offHere, hears, sees, microphone, camera, w
   if (hears === false && (!sees || sees === 'dark')) return `No alerts right now.${on}`
   // Nobody is told meanwhile, also where the parent has no picture or sound yet.
   if (watched) return `Alerts are paused while someone’s watching.${on}`
+  if (full && hears) return `No more alerts for now. There were too many.${on}`
   if (hears === false) return `Motion alerts only.${on}`
   if (hears === null || (moves && sees === null)) return `Alerts are starting up.${on}`
   if (moves && sees === 'dark') return `Too dark to see motion, so sound alerts only.${on}`

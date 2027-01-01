@@ -47,6 +47,8 @@ export const noticeLine = ({ choice, save, online, capture, returning, arriving,
   if (!online) return problem('No alerts. The iPad is off, or RiseLight is closed there.')
   if (starting || (!notices && (returning || arriving))) return { tone: 'plain', text: 'Alerts are starting up on the iPad…' }
   if (!notices) return problem('No alerts yet. Reload RiseLight on the iPad to update it.')
+  if (notices === 'stopped') return problem('Alerts stopped. The iPad couldn’t reach RiseLight.')
+  if (notices === 'full') return problem('No more alerts for now. There were too many within an hour.')
   const moves = choice === 'sound and movement'
   if (notices === 'waits' && capture !== 'ask' && capture !== 'blocked') return problem('Alerts may not come. Check the sign on the iPad.')
   const { hears, sees } = notices === 'waits' ? { hears: null, sees: null } : notices

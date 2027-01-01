@@ -4,6 +4,7 @@ import type { LoudSound } from './loudRule'
 // When a room is worth a notification, so that they never pile up. For sound as in
 // the iPhone app (LoudAlerts.swift): once, once more if it is still loud after 5 minutes, then
 // for crying at most every half hour, and for other noise only after 5 calm minutes.
+// Crying that starts anew is always told, however much was told before (allowance.ts).
 // Movement at most every half hour, as a sleeping child moves all night, and
 // not when the parent was just told of a sound.
 
@@ -53,6 +54,8 @@ export const createNoticeLimits = (allowance = createAllowance()) => {
       return 'motion'
     },
     /** A phone watches: its parent sees for themselves. What is still loud after that is told again. */
-    startAfresh: (): void => { [any, crying] = [fresh(), fresh()] }
+    startAfresh: (): void => { [any, crying] = [fresh(), fresh()] },
+    /** The last sound reached nobody. Crying that goes on is tried again after 5 minutes. */
+    untold: (): void => { crying = { ...fresh(), last: crying.last } }
   }
 }

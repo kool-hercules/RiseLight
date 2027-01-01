@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 const own = vi.hoisted(() => ({ use: vi.fn(), relearn: vi.fn(), stop: vi.fn(), state: (_state: object): void => undefined }))
 vi.mock('../utils/roomNotice/roomNotice', () => ({ createRoomNotice: ({ onState }: { onState: (state: object) => void }) => { own.state = onState; return own } }))
 
+import { noticeSign } from '../utils/roomNotice/noticeSign'
 import { OFF_HERE_STORAGE_KEY, useRoomNotices } from '../composables/useRoomNotices'
 import type { Copy } from '../utils/nurseryCapture'
 
@@ -17,7 +18,7 @@ it.each(['the last phone chose Off', 'it may no longer run'])('hands back a micr
   let mayRun = true
   let opens!: (copy: Copy) => void
   const borrow = vi.fn(() => new Promise<Copy>(resolve => { opens = resolve }))
-  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, tell: () => undefined })
+  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, tell: async () => true })
   notices.choose('sound')
   await vi.advanceTimersByTimeAsync(0)
   expect(borrow).toHaveBeenCalledTimes(1)
@@ -38,7 +39,7 @@ it.each([['on a hidden page, it is no trouble', true], ['on a page that shows, i
     stops = gone
     return { track: {} as MediaStreamTrack, giveBack: vi.fn() }
   })
-  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, tell: () => undefined })
+  const notices = useRoomNotices({ mayRun: () => mayRun, mayOpen: async () => true, borrow, watched: () => false, tell: async () => true })
   notices.choose('sound')
   await vi.advanceTimersByTimeAsync(0)
   own.state({ hears: true, sees: false })
@@ -58,7 +59,7 @@ describe('turned off by hand', () => {
   const start = () => {
     const scope = effectScope()
     onTestFinished(() => scope.stop())
-    const notices = scope.run(() => useRoomNotices({ mayRun: () => true, mayOpen: async () => true, borrow: async () => ({ track: {} as MediaStreamTrack, giveBack: vi.fn() }), watched: () => false, tell: () => undefined }))!
+    const notices = scope.run(() => useRoomNotices({ mayRun: () => true, mayOpen: async () => true, borrow: async () => ({ track: {} as MediaStreamTrack, giveBack: vi.fn() }), watched: () => false, tell: async () => true }))!
     notices.choose('sound')
     return { notices, scope }
   }
@@ -80,6 +81,35 @@ describe('turned off by hand', () => {
     expect(storage.getItem).toHaveBeenCalledTimes(1)
     expect(notices.switchHere.value).toBe('off')
     expect(notices.report.value).toBe('off')
+  })
+
+  it('tells phones “off” while storage can’t be read', () => {
+    storage.reads = ['fails']
+    expect(start().notices.report.value).toBe('off')
+  })
+
+  it('a tap that couldn’t be saved is, once storage works, though it was read well', async () => {
+    const first = start()
+    storage.writes = false
+    first.notices.turnHere(false)
+    expect(first.notices.offForgotten.value).toBe(true)
+    storage.writes = true
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(first.notices.offForgotten.value).toBe(false)
+    expect(stored.get(OFF_HERE_STORAGE_KEY)).toBe('1')
+  })
+
+  it('says that alerts stopped, and not where they are turned off here anyway', () => {
+    const { notices } = start()
+    notices.lapse()
+    expect(notices.choice.value).toBe('off')
+    expect(notices.report.value).toBe('stopped')
+    expect(noticeSign(notices.here.value, true)).toBe('Alerts stopped. This iPad couldn’t reach RiseLight.')
+    notices.choose('sound')
+    expect(noticeSign(notices.here.value, true)).toMatch('Alerts are starting up.')
+    notices.choose('off')
+    notices.lapse()
+    expect(noticeSign(notices.here.value, true)).toBeNull()
   })
 
   it.each([[false, 'off'], [true, 'on']] as const)('the last tap is saved once storage answers: turned on %s', async (on, after) => {

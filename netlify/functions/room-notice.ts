@@ -26,5 +26,6 @@ export default endpoint(async (request, context) => {
   // The iPad takes a 5xx for "try again", and stops at anything else.
   const [told, answer] = await Promise.all([tellPhones(device.household_id, nursery, { id, notice }, context), noticesFor(device, true)])
   if (told === 'again') throw new HttpError(503, 'Not every phone was told')
-  return json({ taken: true, ...answer })
+  // Not taken: this room had too many, and the iPad says so.
+  return json({ taken: told !== 'limited', ...answer })
 })

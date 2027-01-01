@@ -915,7 +915,7 @@ describe('an iPad that phones want to be told by', () => {
 
   describe('tells our server', () => {
     const sent = () => api.sendRoomNotice.mock.calls.map(([, { notice: word }]) => word)
-    beforeEach(() => { api.sendRoomNotice.mockReset().mockResolvedValue({ notices: 'sound', noticesAskInMs: 86_400_000 }) })
+    beforeEach(() => { api.sendRoomNotice.mockReset().mockResolvedValue({ taken: true, notices: 'sound', noticesAskInMs: 86_400_000 }) })
 
     it('of its own room, out of LiveKit, and stays out of it', async () => {
       chosen('sound')
@@ -989,6 +989,21 @@ describe('an iPad that phones want to be told by', () => {
       room().remoteParticipants.set('phone:video', {})
       room().emit('join')
       expect(signal.aborted).toBe(true)
+    })
+
+    it('and says so, here and to phones, when it passes on no more for now', async () => {
+      chosen('sound')
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      notice.state({ hears: true, sees: null })
+      api.sendRoomNotice.mockResolvedValue({ taken: false, notices: 'sound', noticesAskInMs: 86_400_000 })
+      notice.tell('sound')
+      await pass(0)
+      expect(sent()).toHaveLength(1)
+      expect(sign(publisher)).toBe('No more alerts for now. There were too many. Mic is on.')
+      expect(told('notices')).toBe('full')
+      await pass(60 * 60_000)
+      expect(sign(publisher)).toMatch('Alerts are on for sound.')
     })
 
     it('nothing more of movement once phones want only sound', async () => {
@@ -1068,6 +1083,98 @@ describe('an iPad that phones want to be told by', () => {
       expect(liveKit.FakeRoom.all).toHaveLength(2)
     })
 
+    it('starts over only once nobody watches, and not for a phone that is straight back', async () => {
+      const { publisher } = await nursery()
+      const join = () => { room().remoteParticipants.set('phone:video', {}); room().emit('join') }
+      const leave = () => { room().remoteParticipants.clear(); room().emit('leave', {}, 1) }
+      join()
+      await pass(1_000)
+      listed({ notices: 'sound', noticesAskInMs: DAY })
+      answers({ notices: 'sound', noticesAskInMs: DAY })
+      says('one')
+      await pass(5 * 60_000)
+      leave()
+      await pass(3_000)
+      join()
+      await pass(60_000)
+      expect(liveKit.FakeRoom.all).toHaveLength(1)
+      expect(publisher.state.value).toBe('connected')
+      leave()
+      await pass(11_000)
+      expect(liveKit.FakeRoom.all).toHaveLength(2)
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+    })
+
+    it('doesn’t start over for what was chosen and taken back while somebody watched', async () => {
+      await nursery()
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      answers({ notices: 'sound', noticesAskInMs: DAY })
+      says('one')
+      await pass(1_000)
+      answers({ noticesAskInMs: DAY })
+      says('two')
+      await pass(1_000)
+      room().remoteParticipants.clear()
+      room().emit('leave', {}, 1)
+      await pass(60_000)
+      expect(liveKit.FakeRoom.all).toHaveLength(1)
+    })
+
+    it('stops listening at once when it joins another family, whatever our server says and however late', async () => {
+      listed({ notices: 'sound', noticesAskInMs: DAY })
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      let answerLate = (_: object): void => undefined
+      api.getNoticeChoice.mockImplementation(() => new Promise(resolve => { answerLate = resolve }))
+      says('one')
+      let alertLate = (_: object): void => undefined
+      api.sendRoomNotice.mockReset().mockImplementation(() => new Promise(resolve => { alertLate = resolve }))
+      notice.tell('sound')
+      await pass(0)
+      api.getMediaToken.mockImplementation(() => new Promise(() => undefined))
+      stored.value = { ...NURSERY, monitorId: 'other', householdId: 'others' }
+      expect(publisher.noticesHere.value).toMatchObject({ choice: 'off', microphone: false })
+      await pass(0)
+      expect(running()).toEqual([])
+      answerLate({ notices: 'sound', noticesAskInMs: DAY })
+      alertLate({ taken: false, notices: 'sound', noticesAskInMs: DAY })
+      await pass(1_000)
+      expect(publisher.noticesHere.value).toMatchObject({ choice: 'off', full: false })
+      expect(running()).toEqual([])
+    })
+
+    it.each<[string, (pad: Awaited<ReturnType<typeof nursery>>) => void]>([
+      ['its access is refused', ({ publisher }) => { api.getMediaToken.mockRejectedValue(new MonitorApiError(401, 'no')); void publisher.connect() }],
+      ['its setup is cleared', () => { stored.value = null }],
+      ['it is a phone', () => { stored.value = { ...NURSERY, role: 'viewer' } }]
+    ])('asks no more once %s', async (_what, ends) => {
+      listed({ notices: 'sound', noticesAskInMs: 60 * 60_000 })
+      const pad = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      ends(pad)
+      await pass(DAY)
+      expect(api.getNoticeChoice).not.toHaveBeenCalled()
+      expect(running()).toEqual([])
+    })
+
+    it('stops when our server has been silent for too long, says why, and is on again once it answers', async () => {
+      listed({ notices: 'sound', noticesAskInMs: 60 * 60_000, noticesEndInMs: 60 * 60_000 })
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      api.getNoticeChoice.mockRejectedValue(new Error('offline'))
+      await pass(2 * 60 * 60_000 - 60_000)
+      expect(running()).toEqual(['audio'])
+      await pass(70_000)
+      expect(running()).toEqual([])
+      expect(sign(publisher)).toBe('Alerts stopped. This iPad couldn’t reach RiseLight.')
+      expect(Service.last.said.at(-1)).toEqual({ type: 'sleep', capture: 'ready|stopped' })
+      answers({ notices: 'sound', noticesAskInMs: DAY })
+      await pass(60 * 60_000)
+      expect(running()).toEqual(['audio'])
+      expect(sign(publisher)).toMatch('Alerts are starting up.')
+    })
+
     it('goes off when somebody’s access ends, out of LiveKit too, and then asks once a day', async () => {
       listed({ notices: 'sound', noticesAskInMs: 60 * 60_000 })
       const { publisher } = await sleeping()
@@ -1114,7 +1221,7 @@ describe('an iPad that phones want to be told by', () => {
       listed({ notices: 'sound', noticesAskInMs: DAY })
       await nursery()
       await vi.waitFor(() => expect(running()).toEqual(['audio']))
-      api.sendRoomNotice.mockReset().mockResolvedValue({ noticesAskInMs: DAY })
+      api.sendRoomNotice.mockReset().mockResolvedValue({ taken: true, noticesAskInMs: DAY })
       notice.tell('sound')
       await pass(0)
       expect(running()).toEqual([])

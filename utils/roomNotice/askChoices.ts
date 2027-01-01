@@ -9,6 +9,8 @@ export interface ChoicesAnswer {
   /** None: nobody wants to be told. */
   notices?: Exclude<NoticeChoice, 'off'>
   noticesAskInMs?: number
+  /** Everybody who wants to be told loses access by then. */
+  noticesEndInMs?: number
   /** It couldn't be looked up, which is not Off. */
   noticesUnknown?: true
 }
@@ -19,32 +21,40 @@ export const hasAlerts = ({ notices, noticesAskInMs, noticesUnknown }: ChoicesAn
 
 /** After no answer. */
 export const AGAIN_AFTER_MS = [60_000, 10 * 60_000, 60 * 60_000] as const
+/** So long what phones chose holds without another real answer: a little over the day after which it asks, */
+export const HOLDS_MS = 26 * 60 * 60_000
+/** or, where everybody's access has ended by then, this long after that. */
+export const HOLDS_AFTER_ACCESS_MS = 60 * 60_000
 const LOOK_EVERY_MS = 5_000
 
 export const createChoiceAsk = (options: {
   ask: (signal: AbortSignal) => Promise<ChoicesAnswer>
   /** Never called with an answer that says nothing. */
   heard: (answer: ChoicesAnswer) => void
+  /** There was no answer for so long that nobody can say what phones want. */
+  lapsed: () => void
 }) => {
   let asked = 0
   /** The newest question with an answer. What comes back for an older one is over. */
   let answered = 0
   let unanswered = 0
   // By both clocks: one can be set back, and the other stands still while the iPad sleeps.
-  let due: { date: number; steady: number } | null = null
+  type Moment = { date: number; steady: number } | null
+  let due: Moment = null
+  let holdsUntil: Moment = null
   let timer: ReturnType<typeof setInterval> | null = null
   let lastNews: string | undefined
   let asking: AbortController | null = null
   let onceMore = false
 
-  const plan = (next: typeof due): void => {
+  const plan = (next: Moment): void => {
     due = next
-    if (due) return void (timer ??= setInterval(look, LOOK_EVERY_MS))
+    if (due || holdsUntil) return void (timer ??= setInterval(look, LOOK_EVERY_MS))
     if (timer) clearInterval(timer)
     timer = null
   }
   const within = (ms: number): { date: number; steady: number } => ({ date: Date.now() + ms, steady: performance.now() + ms })
-  const isDue = (): boolean => due !== null && (Date.now() >= due.date || performance.now() >= due.steady)
+  const isPast = (moment: Moment): boolean => moment !== null && (Date.now() >= moment.date || performance.now() >= moment.steady)
 
   /** Something is being asked. Call the result with its answer, or null if there was none. */
   const begin = (): ((answer: ChoicesAnswer | null) => void) => {
@@ -60,6 +70,7 @@ export const createChoiceAsk = (options: {
       }
       answered = mine
       unanswered = 0
+      holdsUntil = answer.notices ? within(Math.min(HOLDS_MS, (answer.noticesEndInMs ?? Infinity) + HOLDS_AFTER_ACCESS_MS)) : null
       plan(answer.noticesAskInMs === undefined ? null : within(answer.noticesAskInMs))
       options.heard(answer)
     }
@@ -84,7 +95,13 @@ export const createChoiceAsk = (options: {
     onceMore = false
     void ask()
   }
-  const look = (): void => { if (isDue()) void ask() }
+  const look = (): void => {
+    if (isPast(due)) void ask()
+    // After a night asleep, or a clock set forward, it asks first.
+    if (asking || !unanswered || !isPast(holdsUntil)) return
+    holdsUntil = null
+    options.lapsed()
+  }
 
   return {
     begin,
@@ -101,6 +118,7 @@ export const createChoiceAsk = (options: {
       asking?.abort()
       asking = null
       onceMore = false
+      holdsUntil = null
       plan(null)
     }
   }

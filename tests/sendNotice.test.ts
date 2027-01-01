@@ -5,14 +5,14 @@ beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => vi.useRealTimers())
 
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
-const sender = (answer: () => Promise<unknown>) => {
+const sender = (answer: () => Promise<boolean>) => {
   const send = vi.fn((_to: string, _notice: SentNotice, _signal: AbortSignal) => answer())
   return { send, ...createNoticeSender({ to: () => 'room', wanted: () => true, send }) }
 }
 const refused = (status: number) => Object.assign(new Error('no'), { status })
 
 it('sends one that gets through once', async () => {
-  const { send, tell } = sender(async () => undefined)
+  const { send, tell } = sender(async () => true)
   void tell('sound')
   await pass(10 * 60_000)
   expect(send).toHaveBeenCalledTimes(1)
@@ -20,7 +20,7 @@ it('sends one that gets through once', async () => {
 
 it.each([['the network fails', new Error('offline')], ['our server fails', refused(503)]])('tries again when %s, as the same notice, and stops once it is through', async (_what, cause) => {
   let fails = 2
-  const { send, tell } = sender(async () => { if (fails-- > 0) throw cause })
+  const { send, tell } = sender(async () => { if (fails-- > 0) throw cause; return true })
   void tell('sound')
   await pass(10 * 60_000)
   expect(send).toHaveBeenCalledTimes(3)
@@ -28,7 +28,7 @@ it.each([['the network fails', new Error('offline')], ['our server fails', refus
 })
 
 it('gives every notice its own ID', async () => {
-  const { send, tell } = sender(async () => undefined)
+  const { send, tell } = sender(async () => true)
   await tell('sound')
   await tell('sound')
   expect(new Set(send.mock.calls.map(([, { id }]) => id)).size).toBe(2)
@@ -41,7 +41,7 @@ it('takes our server’s no for an answer', async () => {
   expect(send).toHaveBeenCalledTimes(1)
 })
 
-it.each([['fails', async () => { throw new Error('offline') }], ['never answers', () => new Promise(() => undefined)]])('sends none that is too old when the network %s', async (_what, answer) => {
+it.each([['fails', async () => { throw new Error('offline') }], ['never answers', () => new Promise<never>(() => undefined)]])('sends none that is too old when the network %s', async (_what, answer) => {
   const { send, tell } = sender(answer)
   const from = Date.now()
   const asked: number[] = []
@@ -74,7 +74,7 @@ it('sends none that is too old when the clock is set back in between', async () 
 })
 
 it('is dropped for good, with the request that is on its way', async () => {
-  const { send, tell, drop } = sender(() => new Promise(() => undefined))
+  const { send, tell, drop } = sender(() => new Promise<never>(() => undefined))
   void tell('sound')
   await pass(1_000)
   drop()
@@ -95,4 +95,14 @@ it('tries only the newest again: a sound replaces a movement', async () => {
   await pass(60_000)
   expect(send.mock.calls.map(([, { notice }]) => notice).filter(notice => notice === 'motion')).toHaveLength(1)
   expect(send.mock.calls.length).toBeGreaterThan(2)
+})
+
+it('says whether it was taken: not when our server has passed on too many, or nothing gets through', async () => {
+  expect(await sender(async () => true).tell('sound')).toBe(true)
+  const full = sender(async () => false)
+  expect(await full.tell('sound')).toBe(false)
+  expect(full.send).toHaveBeenCalledTimes(1)
+  const lost = sender(async () => { throw new Error('offline') }).tell('sound')
+  await pass(60_000)
+  expect(await lost).toBe(false)
 })

@@ -256,7 +256,9 @@ tells phones so:
 1. Update this service first, then the site. Then reload RiseLight on every iPad of the
    family, and only then list it in `NOTICE_HOUSEHOLDS` and let its phones choose. A page
    from before iPads could report trouble says nothing of it, and our server never asks
-   such a page to listen: until its reload, that room sends no alerts.
+   such a page to listen: until its reload, that room sends no alerts. Reload the iPads
+   once more after listing the family, while nobody watches: a page that connected before
+   that has to connect again for the first choice, and waits with it while somebody watches.
 2. Before the **site** goes back to a version from before iPads could report trouble,
    switch off [leaving LiveKit](#letting-its-ipads-leave-livekit) and wait until the
    iPads are back in LiveKit. An iPad with the newer page and this service would go on
@@ -264,8 +266,11 @@ tells phones so:
    that can't be heard. In LiveKit even an older site reads it.
 3. The **service** may go back alone: an iPad with trouble then goes back to LiveKit.
 
-To switch it off, take the family out of `NOTICE_HOUSEHOLDS`, start a production deploy,
-and once it is live reload RiseLight on its iPads: until then they go on listening.
+To switch it off, choose **Off** for every room on the family's phones first. Their iPads
+stop listening within moments; check that the sign is gone. Then take the family out of
+`NOTICE_HOUSEHOLDS` and start a production deploy. Where that isn't possible, reload
+RiseLight on its iPads once the deploy is live: until then they go on listening, for up
+to a day.
 
 ## Switching a family off
 

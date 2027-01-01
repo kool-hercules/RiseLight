@@ -191,11 +191,11 @@ export const revokeFamilyDevice = (id: string, credential: DeviceCredential): Pr
 )
 
 /** From a nursery: phones that chose it are told of sound or movement in its room. Only the word is sent, never what was heard or seen. Answers what phones want now. */
-export const sendRoomNotice = async (credential: DeviceCredential, notice: SentNotice, signal: AbortSignal): Promise<ChoicesAnswer> => {
+export const sendRoomNotice = async (credential: DeviceCredential, notice: SentNotice, signal: AbortSignal): Promise<ChoicesAnswer & { taken: boolean }> => {
   const body = JSON.stringify({ nurseryId: credential.monitorId, ...notice })
-  const { taken, ...answer } = await request<ChoicesAnswer & { taken?: boolean }>('/room-notice', { method: 'POST', body, signal }, credential)
+  const answer = await request<ChoicesAnswer & { taken: boolean }>('/room-notice', { method: 'POST', body, signal }, credential)
   // A site without this answers every address with its page.
-  if (taken !== true) throw new Error('The notice was not taken')
+  if (typeof answer.taken !== 'boolean') throw new Error('The notice was not taken')
   return answer
 }
 /** From a nursery: what its phones want to be told of now. */

@@ -23,6 +23,9 @@ describe('the sign in the room', () => {
     [{ ...both, hears: false, sees: false }, 'No alerts right now. Mic and camera are on.'],
     [{ ...both, hears: false, sees: null, microphone: false }, 'No alerts right now. Camera is on.'],
     [{ ...sound, hears: null }, 'Alerts are starting up. Mic is on.'],
+    [{ ...sound, full: true }, 'No more alerts for now. There were too many. Mic is on.'],
+    [{ ...sound, full: true, hears: false }, 'No sound alerts right now. Mic is on.'],
+    [{ ...sound, choice: 'off', microphone: false, stopped: true }, 'Alerts stopped. This iPad couldn’t reach RiseLight.'],
     [{ ...sound, hears: null, microphone: false, waits: true }, 'No alerts until this says Ready.']
   ] as [NoticesHere, string][])('says what works and what is on: %#', (here, words) => {
     expect(noticeSign(here, true)).toBe(words)

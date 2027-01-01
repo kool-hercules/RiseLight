@@ -4,8 +4,12 @@ import type { NoticesHere } from './noticeSign'
 // of its own, and while it is out of there behind a bar in the one short word the
 // connection service passes on (`capture`, at most 40 characters). Never how loud it is.
 
-/** 'off': turned off on the iPad itself. 'waits': somebody there has to allow the microphone first. */
-export type NoticesReport = 'off' | 'waits' | Pick<NoticesHere, 'hears' | 'sees'>
+/**
+ * 'off': turned off on the iPad itself. 'waits': somebody there has to allow the microphone first.
+ * 'stopped': it had no answer from our server for too long. 'full': our server passes on no more for now.
+ */
+const SAID = ['off', 'waits', 'stopped', 'full'] as const
+export type NoticesReport = typeof SAID[number] | Pick<NoticesHere, 'hears' | 'sees'>
 
 export const NOTICES_ATTRIBUTE = 'notices'
 
@@ -16,7 +20,8 @@ export const encodeNotices = (report: NoticesReport): string =>
   typeof report === 'string' ? report : `${letter(report.hears)}${letter(report.sees)}`
 
 export const decodeNotices = (text: unknown): NoticesReport | null => {
-  if (text === 'off' || text === 'waits') return text
+  const said = SAID.find(one => one === text)
+  if (said) return said
   if (typeof text !== 'string' || text.length !== 2) return null
   const [hears, sees] = [...text].map(one => WORDS.find(([letter]) => letter === one)?.[1])
   return hears === undefined || hears === 'dark' || sees === undefined ? null : { hears, sees }
