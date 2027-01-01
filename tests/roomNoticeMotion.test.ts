@@ -152,6 +152,19 @@ describe('movement in a room', () => {
     expect(looks(createMotionRule(), 80, at => ({ noise: 0, shimmer: { strong, at } }))).toEqual([])
   })
 
+  it('is not the camera going back to its usual rate in the dark, where that is said', () => {
+    // Slower pictures are lighter and have less noise. The camera takes a moment.
+    const told = (says: boolean): number[] => {
+      const rule = createMotionRule()
+      const room = createRoom()
+      looks(rule, 60, () => ({ light: 0.5, noise: 2 }), room)
+      if (says) rule.forgetRecent()
+      return looks(rule, 60, look => look < 2 ? { light: 0.5, noise: 2 } : { light: 0.3, noise: 4 }, room)
+    }
+    expect(told(false)).not.toEqual([])
+    expect(told(true)).toEqual([])
+  })
+
   it('says when it is too dark to tell', () => {
     const scenes: Scene[] = [
       { light: 0, noise: 1 }, { light: 0.02, noise: 3 }, { light: 0, haze: 20, noise: 6 },

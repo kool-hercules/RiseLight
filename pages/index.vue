@@ -56,6 +56,7 @@
       :capture-help="captureHelp"
       :monitor="monitorLine"
       @set-up="openSetUp"
+      @turn-alerts="monitorPublisher.turnNotices"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @update-brightness="handleBrightness"
@@ -228,6 +229,7 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     error: monitorPublisher.error.value,
     notice: noticeSign(monitorPublisher.noticesHere.value, reachesServer(monitorPublisher.state.value), monitorPublisher.viewerCount.value > 0,
       monitorPublisher.direct.value || monitorPublisher.failed.value || monitorPublisher.asking.value || monitorPublisher.capture.value === 'blocked'),
+    noticeOff: Boolean(monitorPublisher.noticesHere.value.offHere),
     noticeTrouble: noticeTrouble(monitorPublisher.noticesHere.value)
   })
   : null)
@@ -240,7 +242,8 @@ const monitorLine = computed(() => {
   const role = credential.value?.role
   if (!credentialReady.value || settingsUnread.value || (role && role !== 'monitor')) return null
   if (!setUp.value) return { name: null, title: null }
-  return { name: identity.name.value, title: nurseryState.value?.title ?? 'Off. Nobody can watch' }
+  const alerts = settings.value.monitorEnabled ? monitorPublisher.noticeSwitch.value : null
+  return { name: identity.name.value, title: nurseryState.value?.title ?? 'Off. Nobody can watch', alerts, alertsForgotten: monitorPublisher.noticeSwitchForgotten.value }
 })
 /** Settings shows how to change something in Safari's own sheet. */
 const settingsShowSteps = ref(false)

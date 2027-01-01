@@ -13,6 +13,7 @@ import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import type { PhoneSays } from '../utils/roomControl/messages'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
+import { showsDetail } from '../utils/direct/shownSize'
 import { leavingFamily } from '../utils/leavingFamily'
 import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
 import { MICROPHONE_FLOOR, roomPeak, type SoundReceived } from '../utils/soundEvidence'
@@ -684,7 +685,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
    */
   const switchNursery = async (next: NurseryChoice): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential || credential.role === 'monitor' || disposed || isRefused(credential.deviceId)) return
+    if (!credential || credential.role === 'monitor' || disposed) return
+    // It says so, also where nothing was opened yet.
+    if (isRefused(credential.deviceId)) return connect()
     const current = target.value?.id ?? live.value?.id
     writeNurseryChoice(credential.deviceId, next)
     if (current === next.id && !nurseryUnavailable.value && state.value !== 'disabled') {
@@ -780,6 +783,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   let controlSays = (_message: unknown): void => undefined
 
   const pictureWanted = (): boolean => document.visibilityState === 'visible'
+  const detailWanted = (): boolean => showsDetail(videoElement)
 
   const connect = async (): Promise<void> => {
     await credentials.load()
@@ -858,6 +862,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           credential,
           nurseryId: room.id,
           pictureWanted,
+          detailWanted,
           pictureOnly: nativeAudio,
           liveKitNow: media !== null || remembered?.away === true,
           liveKit: async events => {

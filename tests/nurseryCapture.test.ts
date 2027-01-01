@@ -21,6 +21,7 @@ const hardware = vi.hoisted(() => {
       if (this.readyState === 'ended') copy.stop()
       return copy
     }
+    applyConstraints = vi.fn(async (_constraints: MediaTrackConstraints) => undefined)
     stop() {
       this.readyState = 'ended'
       this.device.tracks.delete(this)
@@ -139,7 +140,7 @@ import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import type { PhoneMessage } from '../utils/direct/messages'
 import { createDirectNursery } from '../utils/direct/nursery'
-import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS, type CaptureKind } from '../utils/nurseryCapture'
+import { borrowForLiveKit, createNurseryCapture, RESHAPE_LIMIT_MS, UNMUTE_LIMIT_MS, type CaptureKind } from '../utils/nurseryCapture'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -229,6 +230,64 @@ describe('one owner for the camera and microphone', () => {
     capture.renew('video')
     expect(onWhenTold).toEqual([])
     expect(capture.inUse()).toBe(false)
+  })
+
+  it('sets the camera back once a copy that changed it is given back, unless it turns off', async () => {
+    const { capture } = owner()
+    const [changed, other] = [await capture.borrow('video', vi.fn()), await capture.borrow('video', vi.fn())]
+    const [source] = hardware.opened[0].tracks as Set<InstanceType<typeof hardware.FakeTrack>>
+    const large = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 5, max: 5 } }
+    await changed.shape!({ width: 1920, height: 1080, frameRate: 5 })
+    expect(changed.track.applyConstraints).toHaveBeenLastCalledWith(large)
+    expect(source.applyConstraints).not.toHaveBeenCalled()
+    changed.giveBack()
+    expect(source.applyConstraints).toHaveBeenCalledExactlyOnceWith({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 15 } })
+    // Too late: it is not this one's camera any more.
+    await changed.shape!({ width: 1920, height: 1080, frameRate: 5 })
+    expect(changed.track.applyConstraints).toHaveBeenCalledTimes(1)
+    await other.shape!({ width: 1920, height: 1080, frameRate: 15 })
+    other.giveBack()
+    expect(source.applyConstraints).toHaveBeenCalledTimes(1)
+    expect(hardware.on()).toEqual([])
+  })
+
+  it('sets a camera that a call has taken back once it is given back, and opens nothing afresh', async () => {
+    const { capture } = owner()
+    const gone = vi.fn()
+    const [changed] = [await capture.borrow('video', vi.fn()), await capture.borrow('video', gone)]
+    const [source] = hardware.opened[0].tracks as Set<InstanceType<typeof hardware.FakeTrack>>
+    await changed.shape!({ width: 1280, height: 720, frameRate: 5 })
+    source.muted = true
+    source.applyConstraints.mockRejectedValueOnce(new Error('no answer'))
+    changed.giveBack()
+    await vi.waitFor(() => expect(source.applyConstraints).toHaveBeenCalledOnce())
+    await new Promise(resolve => setTimeout(resolve))
+    expect(gone).not.toHaveBeenCalled()
+    source.muted = false
+    source.dispatchEvent(new Event('unmute'))
+    expect(source.applyConstraints).toHaveBeenCalledTimes(2)
+  })
+
+  it('doesn’t wait for ever for a camera that never answers a change, and says when each is over', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const reshaped = vi.fn()
+    const capture = createNurseryCapture({ open: opened, mayReopen: async () => true, reshaped })
+    const gone = vi.fn()
+    const [changed] = [await capture.borrow('video', vi.fn()), await capture.borrow('video', gone)]
+    expect(changed.others!()).toBe(1)
+    await changed.shape!({ width: 1920, height: 1080, frameRate: 15 })
+    expect(reshaped).toHaveBeenCalledOnce()
+    const track = changed.track as unknown as InstanceType<typeof hardware.FakeTrack>
+    track.applyConstraints.mockReturnValueOnce(new Promise(() => undefined))
+    const refused = expect(changed.shape!({ width: 1280, height: 720, frameRate: 15 })).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(RESHAPE_LIMIT_MS)
+    await refused
+    expect(reshaped).toHaveBeenCalledTimes(2)
+    // Opened afresh for everyone: nobody else would notice that it stands still.
+    await changed.reopen!()
+    expect(gone).toHaveBeenCalledExactlyOnceWith(true)
+    expect(hardware.on()).toEqual([])
+    vi.useRealTimers()
   })
 
   it('throws away a camera that was still opening when another was chosen', async () => {

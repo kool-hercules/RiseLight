@@ -2,7 +2,7 @@ import { AccessToken } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
 import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
-import { directService, directServiceFor, idleService, isPhoneApp, wakeNursery } from './_lib/connection'
+import { directService, directServiceFor, idleService, isPhoneApp, isSharper, wakeNursery } from './_lib/connection'
 import { noticesFor } from './_lib/notices'
 import { can } from './_lib/permissions'
 import { controlIsOn } from './_lib/roomControl'
@@ -92,6 +92,8 @@ export default endpoint(async (request, context) => {
     // So an iPad leaves LiveKit only where it may.
     ...(idle && { idle: true }),
     // So an iPad listens and looks only for what a phone chose.
-    ...(notices && { notices })
+    ...(notices && { notices }),
+    // So an iPad sends a sharper picture only where it may, and only directly.
+    ...(direct && device.kind === 'nursery' && isSharper(device.household_id) && { sharper: true })
   })
 })

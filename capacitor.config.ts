@@ -17,7 +17,20 @@ const config: CapacitorConfig = {
     contentInset: 'never'
   },
   android: {
-    backgroundColor: '#05070d'
+    backgroundColor: '#05070d',
+    // All but push notifications, which only the iPhone app has: on Android they
+    // would bring in Google's messaging library.
+    includePlugins: [
+      '@aparajita/capacitor-secure-storage',
+      '@capacitor-community/keep-awake',
+      '@capacitor/app',
+      '@capacitor/local-notifications',
+      '@capacitor/share'
+    ]
+  },
+  plugins: {
+    // Of a room that no phone watches, also while the app is open on something else.
+    PushNotifications: { presentationOptions: ['alert', 'sound'] }
   }
 }
 
