@@ -109,7 +109,7 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(api.redeemNurseryClaim).toHaveBeenCalledWith(code, { replaceNurseryId: 'blue' }, owner)
     await pass(2000)
     expect(title()).toBe('Use this iPad for Blue room?')
-    expect(wrapper.text()).toContain('It replaces the device set up there before, and can add and remove people, including you.')
+    expect(wrapper.text()).toContain('It replaces the device set up there before. It can let in phones now, and remove people, including you, once it has been here for 7 days.')
     api.decideNurseryClaim.mockResolvedValue({ status: 'approved', nursery: { id: 'blue', displayName: 'Blue room' } })
     await press(wrapper, 'Confirm')
     // Moved is not yet connected.
@@ -446,7 +446,7 @@ describe('a parent\'s phone adding a nursery', () => {
     expect(api.decideNurseryClaim).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('is in your family now')
     expect(wrapper.text()).toContain("Use this iPad for Leo's room?")
-    expect(wrapper.text()).toContain('It can add and remove people in your family, including you')
+    expect(wrapper.text()).toContain('It can let in phones now, and remove people, including you, once it has been here for 7 days')
     expect(wrapper.text()).toContain('123 456')
     api.decideNurseryClaim.mockResolvedValue({ status: 'approved', nursery: { id: 'temp', displayName: "Leo's room" } })
     api.getNurseries.mockClear()

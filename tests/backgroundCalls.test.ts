@@ -160,6 +160,17 @@ describe('the list from a server that gives passes', () => {
     expect(known.value).toMatchObject({ canManage: true, homeNurseryId: 'maya' })
   })
 
+  it('keeps what a short answer says nothing about: a wait, and who is new', async () => {
+    const news = { newAdditions: [{ id: 5, listedIn: [4] }], newConnections: [{ id: 4 }] }
+    api.getNurseries.mockImplementation(async () => ({
+      ...list({ pass: 'waits' }), ...news, nurseries: [{ id: 'maya', displayName: 'Maya', ...room, removableFrom: '2027-01-08T20:40:00Z' }, { id: 'leo', displayName: 'Leo', ...room }]
+    }))
+    await refreshNow(phone)
+    expect(await during(() => pass(3 * MINUTE))).toEqual([0, 3])
+    expect(known.value).toMatchObject(news)
+    expect(known.value!.nurseries.map(({ removableFrom }) => removableFrom)).toEqual(['2027-01-08T20:40:00Z', undefined])
+  })
+
   it('takes the whole list instead whenever the server sends that', async () => {
     api.getNurseryPresence.mockResolvedValueOnce({ ...list({ pass: 'new' }), nurseries: [{ id: 'leo', displayName: 'Leonard', online: true }] })
     await pass(MINUTE)

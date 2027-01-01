@@ -30,6 +30,7 @@ import mediaToken from '../netlify/functions/media-token'
 import nurseries from '../netlify/functions/nurseries'
 import account from '../netlify/functions/account'
 import { SETTLED_AFTER_MS, useMarksForTests } from '../netlify/functions/_lib/familyMark'
+import { useStartForTests } from '../netlify/functions/_lib/newDevices'
 import { passEnd } from '../netlify/functions/_lib/nurseryPass'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import type { NurseryList, PresenceUpdate } from '../types/monitor'
@@ -111,6 +112,8 @@ const inTransaction: Transaction = async statements => {
 
 describe.skipIf(!url)('nurseries on Postgres', () => {
   beforeAll(async () => {
+    // Its phones are all new. What they have to wait for: newDevicesDatabase.test.ts.
+    useStartForTests('infinity')
     process.env.CREDENTIAL_PEPPER = 'integration-test-pepper-with-enough-entropy'
     process.env.LIVEKIT_URL = 'wss://riselight-test.livekit.cloud'
     process.env.LIVEKIT_API_KEY = 'test-key'
@@ -469,10 +472,10 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
         await marks.write(...given)
         order.push('marked')
       } })
-      useQueryForTests(async (text, params) => {
-        if (/revoke_\w+\(/.test(text)) order.push('removed')
-        return (await pool.query(text, params)).rows
-      }, inTransaction)
+      useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, async statements => {
+        if (statements.some(([text]) => /revoke_\w+\(/.test(text))) order.push('removed')
+        return inTransaction(statements)
+      })
       expect((await revoke(phone, owner)).status).toBe(200)
       expect(order).toEqual(['marked', 'removed'])
     })
