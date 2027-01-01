@@ -10,6 +10,10 @@ import {
   VideoQuality
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
+import { talkingDevice } from './monitorIdentity'
+import { createTalkBeat } from './talk/talkCover'
+import { createTalkEars, type TalkLine } from './talk/talkLine'
+import { decodeTalk, TALK_ATTRIBUTE, TALK_TOPIC } from './talk/talkMessages'
 import { parseNurseryNews } from './nurseryNews'
 import { CONTROL_TOPIC, decodeControl, encodeControl, roleOf, type PhoneSays } from './roomControl/messages'
 import { CAPTURE_TOPIC, decodeCapture, type CaptureReport } from './nurseryStatus'
@@ -65,6 +69,8 @@ export interface RoomSource {
   soundEnergy?(): Promise<number | null>
   /** This device can't play what comes straight from the iPad: move to LiveKit for good, once its sound is here. False if that can't be. */
   leaveDirect?(): boolean
+  /** How a parent talks to the room on the path in use. The same one for as long as that lasts; null while there is none. */
+  talk?(): TalkLine | null
   /** It can after all: takes that back, as long as LiveKit hasn't taken over. */
   stayDirect?(): void
 }
@@ -100,6 +106,16 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     Array.from(room.remoteParticipants.values()).flatMap(participant =>
       Array.from(participant.trackPublications.values()) as RemoteTrackPublication[])
 
+  const ears = createTalkEars()
+  const says = createTalkBeat()
+  const nursery = () => Array.from(room.remoteParticipants.values()).find(participant => participant.attributes?.[TALK_ATTRIBUTE] && roleOf(participant) === 'monitor')
+  const talkLine: TalkLine = {
+    path: 'livekit',
+    iPad: () => says(nursery()?.attributes, performance.now()),
+    listen: ears.listen,
+    nursery: () => nursery()?.identity ?? null
+  }
+
   // Picture only: joined without auto-subscribe, so the nursery's microphone
   // is never played twice (or echoed) by the web view.
   const subscribeToPicture = (publication: RemoteTrackPublication): void => {
@@ -119,7 +135,12 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   }
 
   if (pictureOnly) room.on(RoomEvent.TrackPublished, own(publication => subscribeToPicture(publication)))
-  room.on(RoomEvent.TrackSubscribed, own((track: RemoteTrack, publication: RemoteTrackPublication) => {
+  room.on(RoomEvent.TrackSubscribed, own((track: RemoteTrack, publication: RemoteTrackPublication, participant?: { identity?: string }) => {
+    // Another parent talks to the room. It isn't the room's sound (talkRoom.ts keeps it from here as well).
+    if (talkingDevice(participant?.identity ?? '')) {
+      void publication.setSubscribed(false)
+      return
+    }
     if (track.kind === Track.Kind.Audio) {
       if (pictureOnly) {
         void publication.setSubscribed(false)
@@ -146,7 +167,10 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   room.on(RoomEvent.DataReceived, own((payload, participant, _kind, topic) => {
     const role = roleOf(participant)
     if (topic === CAPTURE_TOPIC && (role === null || role === 'monitor')) events.nurserySays(decodeCapture(payload))
-    if (topic === CONTROL_TOPIC && role === 'monitor') events.controlSays?.(decodeControl(payload))
+    if (role !== 'monitor') return
+    if (topic === CONTROL_TOPIC) events.controlSays?.(decodeControl(payload))
+    const talk = topic === TALK_TOPIC ? decodeTalk(payload) : null
+    if (talk) ears.tell(talk)
   }))
   room.on(RoomEvent.ParticipantDisconnected, own(() => events.someoneLeft()))
   room.on(RoomEvent.RoomMetadataChanged, own(metadata => {
@@ -182,6 +206,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
         if (wanted) fitPicture(publication)
       }
     },
+    talk: () => left || room.state !== 'connected' ? null : talkLine,
     tell: message => {
       const pads = [...room.remoteParticipants.values()].filter(participant => roleOf(participant) === 'monitor').map(({ identity }) => identity)
       if (left || !pads.length || room.state !== 'connected' || !room.localParticipant.permissions?.canPublishData) return false

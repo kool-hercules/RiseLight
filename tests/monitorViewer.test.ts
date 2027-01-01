@@ -111,6 +111,7 @@ import { MonitorApiError } from '../utils/monitorApi'
 import { dbToGain, LISTEN_BOOST_DB, ROOM_BOOSTS_STORAGE_KEY, setRoomBoost } from '../utils/listenBoost'
 import { createSoundEvidence, MICROPHONE_WINDOW_MS } from '../utils/soundEvidence'
 import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
+import { encodeTalk, TALK_TOPIC } from '../utils/talk/talkMessages'
 import { NURSERY_NOT_FOUND } from '../types/monitor'
 
 // A viewer left over from another test would answer the shared nursery list too.
@@ -1017,6 +1018,109 @@ describe('parent viewer on the web: listening boost', () => {
     expect(muteGain(context)).toBe(0)
   })
 
+  it('is silent while the parent talks to the room, without calling that muted, and as they chose after it', async () => {
+    const { viewer, context } = await listen()
+    viewer.hush(true)
+    expect(muteGain(context)).toBe(0)
+    expect(viewer.muted.value).toBe(false)
+    viewer.hush(false)
+    expect(muteGain(context)).toBe(1)
+    viewer.setMuted(true)
+    viewer.hush(true)
+    viewer.hush(false)
+    expect(muteGain(context)).toBe(0)
+  })
+
+  it('stays silent when the sound comes anew while the parent talks', async () => {
+    const { viewer, context } = await listen()
+    viewer.hush(true)
+    const before = context.gains.length
+    liveKit.FakeRoom.last!.emit('trackSubscribed', audioTrack(), publication('audio'))
+    const [, mute] = context.gains.slice(before)
+    expect(mute!.gain.value).toBe(0)
+    viewer.hush(false)
+    expect(mute!.gain.value).toBe(1)
+  })
+
+  describe('what the iPad says of a parent who talks', () => {
+    const iPad = (talk: string, role = 'monitor') => ({ identity: role, metadata: JSON.stringify({ role }), attributes: { talk }, trackPublications: new Map() })
+    const there = async (...devices: ReturnType<typeof iPad>[]) => {
+      const made = await listen()
+      const live = liveKit.FakeRoom.last!
+      Object.assign(live, { state: 'connected' })
+      live.remoteParticipants = new Map(devices.map(device => [device.identity, device]))
+      return { ...made, live }
+    }
+
+    it('takes what arrives meanwhile for nothing, and says who talks', async () => {
+      const device = iPad('ready')
+      const { viewer } = await there(device)
+      const sample = async () => ({ ...await viewer.soundReceived(), talks: viewer.talks.value })
+      expect(await sample()).toMatchObject({ talks: null })
+      expect(await sample()).not.toHaveProperty('covered')
+      device.attributes.talk = 'busy'
+      expect(await sample()).toMatchObject({ covered: 'unknown', peak: null, talks: 'someone' })
+      device.attributes.talk = 'busy-alive'
+      expect(await sample()).toMatchObject({ covered: 'alive', talks: 'someone' })
+      viewer.hush(true)
+      expect(await sample()).toMatchObject({ covered: 'alive', talks: 'you' })
+      viewer.hush(false)
+      // For the moment in which the iPad gives its microphone back.
+      expect(await sample()).toMatchObject({ covered: 'alive', talks: 'you' })
+      device.attributes.talk = 'pause'
+      expect(await sample()).toMatchObject({ talks: null })
+    })
+
+    it('stops trusting that its microphone works once it has not said so for 15 seconds', async () => {
+      const device = iPad('ready')
+      const { viewer } = await there(device)
+      let now = performance.now()
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      onTestFinished(() => clock.mockRestore())
+      const says = (attributes: object) => Object.assign(device.attributes, attributes)
+      const at = (seconds: number) => { now += seconds * 1_000; return viewer.talkLine()!.iPad() }
+      says({ talk: 'busy-alive', talkBeat: '1' })
+      expect(at(0)).toBe('busy-alive')
+      expect(at(14)).toBe('busy-alive')
+      says({ talkBeat: '2' })
+      expect(at(14)).toBe('busy-alive')
+      expect(at(14)).toBe('busy-alive')
+      expect(at(2)).toBe('busy')
+      expect(await viewer.soundReceived()).toMatchObject({ covered: 'unknown' })
+      // Heard from again.
+      says({ talkBeat: '3' })
+      expect(at(1)).toBe('busy-alive')
+      // The rest holds for as long as it stands there.
+      says({ talk: 'ready' })
+      expect(at(60)).toBe('ready')
+      says({ talk: 'busy-alive', talkBeat: '3' })
+      expect(at(1)).toBe('busy-alive')
+      expect(at(15)).toBe('busy')
+    })
+
+    it('believes nobody but the iPad', async () => {
+      const { viewer, live } = await there(iPad('busy', 'viewer'))
+      expect(viewer.talkLine()!.iPad()).toBeNull()
+      expect(viewer.talkLine()!.nursery!()).toBeNull()
+      const heard = vi.fn()
+      viewer.talkLine()!.listen(heard)
+      const message = { type: 'talk-heard', id: 'x', heard: true } as const
+      for (const from of [iPad('', 'viewer'), iPad('', 'owner'), undefined]) live.emit('data', encodeTalk(message), from, 0, TALK_TOPIC)
+      expect(heard).not.toHaveBeenCalled()
+      live.emit('data', encodeTalk(message), iPad('ready'), 0, TALK_TOPIC)
+      expect(heard).toHaveBeenCalledWith(message)
+    })
+  })
+
+  it('never takes a parent who talks to the room for the room', async () => {
+    const { context } = await listen()
+    const setSubscribed = vi.fn()
+    const before = context.sources.length
+    liveKit.FakeRoom.last!.emit('trackSubscribed', { kind: 'audio', attach: vi.fn(), detach: vi.fn(() => []), mediaStreamTrack: {} }, { setSubscribed }, { identity: '7837fa47-f652-44dd-8347-9b94a192692b:talk' })
+    expect(setSubscribed).toHaveBeenCalledWith(false)
+    expect(context.sources).toHaveLength(before)
+  })
+
   it('resumes the context first on Listen, while the tap still counts as a gesture', async () => {
     FakeContext.startState = 'suspended'
     const { viewer, context, audio } = await listen()
@@ -1047,6 +1151,17 @@ describe('parent viewer on the web: listening boost', () => {
     expect(audio.muted).toBe(true)
     setRoomBoost('maya', 'max')
     expect(audio.volume).toBe(1)
+  })
+
+  it('hushes the element too while the parent talks', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const { viewer, audio } = await listen()
+    viewer.hush(true)
+    audio.muted = false
+    audio.dispatchEvent(new Event('volumechange'))
+    expect(audio.muted).toBe(true)
+    viewer.hush(false)
+    expect(audio.muted).toBe(false)
   })
 
   it('keeps Mute on the element fallback when LiveKit unmutes it on returning to the page', async () => {

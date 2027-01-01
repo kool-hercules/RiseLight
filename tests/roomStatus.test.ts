@@ -7,6 +7,13 @@ const facts = (extra: Partial<RoomFacts> = {}): RoomFacts =>
 describe('what a room says about itself', () => {
   it.each<[string, Partial<RoomFacts>]>([
     ['Live', {}],
+    ['Someone’s talking', { talks: 'someone' }],
+    ['You’re talking', { talks: 'you', microphone: 'unknown' }],
+    // Nothing that is wrong is hidden by it.
+    ['Microphone is silent', { talks: 'someone', microphone: 'dead' }],
+    ['No sound arriving', { talks: 'someone', sound: false }],
+    ['Picture frozen', { talks: 'you', picture: 'frozen' }],
+    ['Muted', { talks: 'someone', speaker: 'muted' }],
     ['Sound only, no picture', { picture: 'none' }],
     ['Sound only, no picture', { picture: 'missing' }],
     ['Waiting for picture', { picture: 'waiting' }],
