@@ -115,6 +115,35 @@ describe('a picture in a small window', () => {
     expect([own.isPictureSeen(one), own.isPictureSeen(two)]).toEqual([false, true])
   })
 
+  it.each([
+    ['refuses', async () => { throw new Error('no') }],
+    ['never answers', () => new Promise<never>(() => undefined)]
+  ])('leaves no frozen picture when iOS %s to close it, and gives the page its picture back', async (_, answer) => {
+    const one = picture()
+    await own.openPictureWindow(one)
+    native.say({ at: 'away' })
+    exit.mockImplementationOnce(answer)
+    const changed = vi.fn()
+    native.say({ at: 'locked' })
+    own.onPictureSeen(changed)
+    await vi.advanceTimersByTimeAsync(own.EXIT_LIMIT_MS)
+    expect(one.srcObject).toBe(null)
+    expect(changed).toHaveBeenCalled()
+  })
+
+  it('closes again if the phone was locked while it opened', async () => {
+    const one = picture()
+    let open = () => {}
+    one.requestPictureInPicture = () => new Promise(resolve => { open = () => { window.now = one; resolve({} as PictureInPictureWindow) } })
+    const opening = own.openPictureWindow(one)
+    native.say({ at: 'away' })
+    native.say({ at: 'locked' })
+    open()
+    expect(await opening).toBe(false)
+    expect(exit).toHaveBeenCalledOnce()
+    expect(own.isPictureSeen(one)).toBe(false)
+  })
+
   it('says so when iOS refuses', async () => {
     const one = picture()
     one.requestPictureInPicture = async () => { throw new Error('no') }
