@@ -386,11 +386,11 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   const sharper = createSharperPicture({
     on: () => options.sharper?.() === true,
     shown: () => [...sessions.values()].flatMap(session => {
-      const { id, device, asks, media, peer, detail } = session
-      const soundPeer = asks.includes('audio') ? undefined : [...sessions.values()].find(other => other.device === device && other.connected && other.media.audio)?.peer
+      const { id, device, media, peer, detail } = session
       const [sender] = session.connected && session.picture && media.video ? senders(session, 'video') : []
-      return sender ? [{ id, copy: media.video!, sender, peer, soundPeer, detail }] : []
-    })
+      return sender ? [{ id, device, copy: media.video!, sender, peer, detail }] : []
+    }),
+    listeners: () => [...sessions.values()].filter(({ connected, media }) => connected && media.audio)
   })
 
   const dropAll = (): void => { for (const session of [...sessions.values()]) drop(session) }

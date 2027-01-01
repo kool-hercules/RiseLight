@@ -127,6 +127,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     mayReopen: kind => canOpenQuietly(kind),
     opens: kind => opens(kind),
     silenced: (kind, silent) => { if (silent) silenced.add(kind); else silenced.delete(kind) },
+    reshaped: () => notices.lookAfresh(),
     allOff: () => {
       // After leaving the page, another publisher may have opened them again.
       if (!disposed) released()

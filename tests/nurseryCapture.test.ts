@@ -140,7 +140,7 @@ import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import type { PhoneMessage } from '../utils/direct/messages'
 import { createDirectNursery } from '../utils/direct/nursery'
-import { borrowForLiveKit, createNurseryCapture, UNMUTE_LIMIT_MS, type CaptureKind } from '../utils/nurseryCapture'
+import { borrowForLiveKit, createNurseryCapture, RESHAPE_LIMIT_MS, UNMUTE_LIMIT_MS, type CaptureKind } from '../utils/nurseryCapture'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -249,6 +249,28 @@ describe('one owner for the camera and microphone', () => {
     other.giveBack()
     expect(source.applyConstraints).toHaveBeenCalledTimes(1)
     expect(hardware.on()).toEqual([])
+  })
+
+  it('doesn’t wait for ever for a camera that never answers a change, and says when each is over', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const reshaped = vi.fn()
+    const capture = createNurseryCapture({ open: opened, mayReopen: async () => true, reshaped })
+    const gone = vi.fn()
+    const [changed] = [await capture.borrow('video', vi.fn()), await capture.borrow('video', gone)]
+    expect(changed.others!()).toBe(1)
+    await changed.shape!({ width: 1920, height: 1080, frameRate: 15 })
+    expect(reshaped).toHaveBeenCalledOnce()
+    const track = changed.track as unknown as InstanceType<typeof hardware.FakeTrack>
+    track.applyConstraints.mockReturnValueOnce(new Promise(() => undefined))
+    const refused = expect(changed.shape!({ width: 1280, height: 720, frameRate: 15 })).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(RESHAPE_LIMIT_MS)
+    await refused
+    expect(reshaped).toHaveBeenCalledTimes(2)
+    // Opened afresh for everyone: nobody else would notice that it stands still.
+    await changed.reopen!()
+    expect(gone).toHaveBeenCalledExactlyOnceWith(true)
+    expect(hardware.on()).toEqual([])
+    vi.useRealTimers()
   })
 
   it('throws away a camera that was still opening when another was chosen', async () => {

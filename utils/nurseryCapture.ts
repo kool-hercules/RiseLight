@@ -25,6 +25,10 @@ export interface Copy {
    * Giving the copy back sets the camera back.
    */
   shape?(shape: CameraShape): Promise<void>
+  /** How many others have a copy of the same device now. */
+  others?(): number
+  /** Opens the device afresh for everyone, unless that could put a question on the screen. */
+  reopen?(): Promise<void>
   /** Stops this copy, and the device if it was the last one. May be called twice. */
   giveBack(): void
 }
@@ -40,6 +44,8 @@ export interface CaptureOptions {
   opens?(kind: CaptureKind): Promise<boolean>
   /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it was found to work. Turning it off changes neither. */
   silenced?(kind: CaptureKind, silent: boolean): void
+  /** The camera was asked for another size or rate, and has answered or not: its picture looks different for a moment. */
+  reshaped?(): void
   /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
   allOff?(): void
 }
@@ -86,8 +92,15 @@ interface Device {
   copies: Map<MediaStreamTrack, (renewed: boolean) => void>
 }
 
-const reshape = (track: MediaStreamTrack, { width, height, frameRate }: CameraShape): Promise<void> =>
-  track.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: frameRate, max: frameRate } })
+/** A camera that doesn't answer a change by then won't. Everything that watches over it would wait with it. */
+export const RESHAPE_LIMIT_MS = 5_000
+const reshape = async (track: MediaStreamTrack, { width, height, frameRate }: CameraShape): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    track.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: frameRate, max: frameRate } }),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The camera did not answer')), RESHAPE_LIMIT_MS) })
+  ]).finally(() => clearTimeout(timer))
+}
 
 /** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
 const takeOver = (opened: LocalVideoTrack | LocalAudioTrack): MediaStreamTrack => {
@@ -266,13 +279,16 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       const track = from.source.clone()
       let shaped = false
       const forget = (): void => track.removeEventListener('ended', onEnded)
+      const reopen = async (): Promise<void> => {
+        if (await options.mayReopen(kind) && devices.get(kind) === from) stopForEveryone(kind, from, true)
+      }
       const giveBack = (): void => {
         forget()
         track.stop()
         if (!from.copies.delete(track)) return
         if (from.copies.size === 0) return turnOff(kind, from)
         // Whoever opens the next copy, LiveKit for one, gets the camera as it was opened.
-        if (shaped) void reshape(from.source, USUAL_SHAPE).catch(() => undefined)
+        if (shaped) void reshape(from.source, USUAL_SHAPE).catch(reopen).catch(() => undefined).finally(() => options.reshaped?.())
       }
       // Only this copy: the device may still be fine for the others.
       const onEnded = (): void => {
@@ -285,9 +301,9 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       const shape = async (wanted: CameraShape): Promise<void> => {
         if (!from.copies.has(track)) return
         shaped = true
-        await reshape(track, wanted)
+        await reshape(track, wanted).finally(() => options.reshaped?.())
       }
-      return { track, shape, giveBack }
+      return { track, shape, others: () => from.copies.size - 1, reopen, giveBack }
     },
     renew: kind => {
       renewals[kind]++

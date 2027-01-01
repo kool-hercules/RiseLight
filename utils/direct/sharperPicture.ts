@@ -8,8 +8,10 @@ import { brightnessOf } from './brightness'
 // - In a dark room a slower camera, so that each picture gets more light. Safari holds
 //   the camera to exactly the rate it is asked for, so no picture is exposed for longer
 //   than 1/15 s at 15 a second (AVVideoCaptureSource.mm sets the shortest and the longest frame alike).
-// - The picture gives way first. On a poor connection, or an iPad that can't keep up,
-//   it goes back to what it always was. The sound is never touched here.
+// - The picture gives way first. On a poor connection, when anybody's sound suffers, or on an
+//   iPad that can't keep up, it goes back to what it always was. The sound is never touched here.
+// - It knows only this iPad's own phones. Two iPads on one Wi-Fi each notice the other only by
+//   what it does to their own connections, and then both give way.
 
 interface Step { shape: CameraShape; maxBitrate: number; keeps: 'maintain-framerate' | 'maintain-resolution' }
 export const STEPS = {
@@ -35,68 +37,97 @@ const PROOF_MS = 15_000
 /** Slower but not at least this much lighter isn't worth it. */
 const LIGHTER = 1.15
 const NOT_LIGHTER_REST_MS = 30 * 60_000
+/** Then it goes back for a moment, to see whether slower is still lighter. */
+export const PROOF_LASTS_MS = 60 * 60_000
 /** Zooming in and out must not change the camera each time. */
 export const DETAIL_HOLDS_MS = 60_000
+/** A new connection, or one that was poor, first has to carry the usual picture for so long. */
+export const STEADY_MS = 20_000
 /** A connection finds out what it can carry in its first seconds. */
 const SETTLES_MS = 10_000
 const POOR_TICKS = 3
+/** Nobody's sound waits for that. */
+const POOR_SOUND_TICKS = 2
 const FIRST_REST_MS = 5 * 60_000
 const LONGEST_REST_MS = 60 * 60_000
+/** Good for so long, a phone starts with the shortest rest again. */
+const FORGIVEN_MS = 4 * 60 * 60_000
 /** Below what the picture always was allowed. */
 const POOR_BITRATE = 1_200_000
 const POOR_ROUND_TRIP_S = 0.3
 const POOR_SOUND_LOSS = 0.05
-const REMEMBERED = 20
+/** So much later than this connection's sound has been at its best. */
+const POOR_SOUND_DELAY_S = 0.1
 /** Ticks without one new frame. The phone calls it frozen after 5 seconds. */
 const STALLED_TICKS = 2
+/** And after going back, before the camera is opened afresh. */
+const STILL_STALLED_TICKS = 3
+/** This iPad's camera didn't manage: as always, for every phone. */
+export const CAMERA_REST_MS = 12 * 60 * 60_000
+
+type Stats = Iterable<Record<string, any>>
+type Peer = Pick<RTCPeerConnection, 'getStats'>
 
 /** One phone that is shown the picture now. */
 export interface ShownPicture {
+  /** This connection. */
   id: string
+  /** The phone, which stays the same when it connects again. */
+  device: string
   copy: Copy
   sender: RTCRtpSender
-  peer: Pick<RTCPeerConnection, 'getStats'>
-  /** What the same phone gets its sound on, where that is another one: the iPhone app. */
-  soundPeer?: Pick<RTCPeerConnection, 'getStats'>
+  peer: Peer
   /** The phone shows it larger than the usual picture is. */
   detail: boolean
 }
+/** One phone that is sent the sound, whether or not it is shown the picture. */
+export interface Listener { device: string; peer: Peer }
 
 interface Sent {
   copy: Copy
   sender: RTCRtpSender
   step: StepName
   shape: CameraShape
+  since: number
   changedAt: number
   detailAt: number
-  frames: number | null
-  stalled: number
+  camera: Count
+  encoder: Count
   poor: number
-  rests: number
-  restsUntil: number
-  /** This iPad didn't manage: as always, for as long as this phone is connected. */
-  failed: boolean
+  /** The camera was changed for it, and hasn't been opened afresh since. */
+  reshaped: boolean
+}
+interface Count { frames: number | null; stalled: number }
+const noCount = (): Count => ({ frames: null, stalled: 0 })
+const counted = (count: Count, frames: number | null): void => {
+  count.stalled = frames !== null && frames === count.frames ? count.stalled + 1 : 0
+  count.frames = frames
 }
 
-interface Health { frames: number | null; poor: boolean }
-/** Exported for its test. */
-export const isSoundLost = (stats: Iterable<Record<string, any>>): boolean =>
-  [...stats].some(stat => stat.type === 'remote-inbound-rtp' && stat.kind === 'audio' && stat.fractionLost > POOR_SOUND_LOSS)
-/** Exported for its test. */
-export const healthOf = (stats: Iterable<Record<string, any>>): Health => {
-  let frames: number | null = null
-  let poor = isSoundLost(stats)
+interface Health { camera: number | null; encoder: number | null; poor: boolean }
+/** How the phone says its sound arrives. Null before it has said anything. Exported for its test. */
+export const soundOf = (stats: Stats): { lost: boolean; delay: number } | null => {
   for (const stat of stats) {
+    if (stat.type === 'remote-inbound-rtp' && stat.kind === 'audio') return { lost: stat.fractionLost > POOR_SOUND_LOSS, delay: (stat.roundTripTime ?? 0) + (stat.jitter ?? 0) }
+  }
+  return null
+}
+/** Exported for its test. */
+export const healthOf = (stats: Stats): Health => {
+  const health: Health = { camera: null, encoder: null, poor: false }
+  for (const stat of stats) {
+    if (stat.type === 'media-source' && stat.kind === 'video') health.camera = stat.frames ?? null
     if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
-      frames = stat.framesEncoded ?? null
-      if (stat.qualityLimitationReason === 'cpu') poor = true
+      health.encoder = stat.framesEncoded ?? null
+      if (stat.qualityLimitationReason === 'cpu') health.poor = true
     }
     if (stat.type === 'candidate-pair' && stat.nominated && stat.state === 'succeeded') {
-      if (stat.availableOutgoingBitrate < POOR_BITRATE || stat.currentRoundTripTime > POOR_ROUND_TRIP_S) poor = true
+      if (stat.availableOutgoingBitrate < POOR_BITRATE || stat.currentRoundTripTime > POOR_ROUND_TRIP_S) health.poor = true
     }
   }
-  return { frames, poor }
+  return health
 }
+const statsOf = async (peer: Peer): Promise<Record<string, any>[]> => [...(await peer.getStats()).values()]
 
 /** Encoded by the iPad's own chip. Anything else would be work for its processor, and heat. */
 const isEncodedByChip = (sender: RTCRtpSender): boolean => /^video\/h26[45]$/i.test(sender.getParameters().codecs?.[0]?.mimeType ?? '')
@@ -104,58 +135,95 @@ const isEncodedByChip = (sender: RTCRtpSender): boolean => /^video\/h26[45]$/i.t
 export const createSharperPicture = (options: {
   on: () => boolean
   shown: () => ShownPicture[]
+  /** Every phone this iPad sends its sound to. */
+  listeners: () => Listener[]
   brightness?: (track: MediaStreamTrack) => Promise<number | null>
 }) => {
   const brightness = options.brightness ?? brightnessOf
   const now = (): number => performance.now()
   const sent = new Map<string, Sent>()
-  /** Phones that hid the picture: one shown again picks up its rest or its failure where it was. */
-  const hidden = new Map<string, Pick<Sent, 'rests' | 'restsUntil' | 'failed'>>()
+  /** By phone: a connection that broke under the sharper picture is a new one afterwards. */
+  const rests = new Map<string, { count: number; until: number }>()
+  const bestDelay = new WeakMap<Peer, number>()
   const room = { slow: false, proven: false, looks: 0, since: 0, before: 0, notBefore: 0 }
+  let cameraRestsUntil = -Infinity
+  let poorSound = 0
   let stopped = false
   let busy = false
   let ticks = 0
-  let together = ''
+
+  const restsUntil = (device: string): number => Math.max(cameraRestsUntil, rests.get(device)?.until ?? -Infinity)
+  const rest = (device: string): void => {
+    const last = rests.get(device)
+    const count = last && now() - last.until < FORGIVEN_MS ? last.count + 1 : 0
+    rests.set(device, { count, until: now() + Math.min(LONGEST_REST_MS, FIRST_REST_MS * 2 ** count) })
+  }
+  const cameraFailed = (): void => { cameraRestsUntil = now() + CAMERA_REST_MS }
+  const endSlow = (notBefore = room.notBefore): void => { Object.assign(room, { slow: false, proven: false, looks: 0, notBefore }) }
+  /** With another copy in use Safari doesn't slow the camera down, it only leaves frames out. */
+  const mayBeSlow = (shown: ShownPicture[]): boolean =>
+    shown.length === 1 && !shown[0]!.copy.others?.() && now() >= restsUntil(shown[0]!.device)
 
   const look = async (shown: ShownPicture[]): Promise<void> => {
+    if (!mayBeSlow(shown)) return
     const level = await brightness(shown[0]!.copy.track)
     if (level === null) return
     if (!room.slow) {
       room.looks = level < DARK ? room.looks + 1 : 0
-      // With a second copy in use Safari doesn't slow the camera down, it only leaves frames out.
-      if (room.looks < DARK_LOOKS || shown.length > 1 || now() < room.notBefore) return
+      if (room.looks < DARK_LOOKS || now() < room.notBefore) return
       Object.assign(room, { slow: true, proven: false, looks: 0, since: now(), before: level })
     } else if (!room.proven) {
       if (now() - room.since < PROOF_MS) return
       room.proven = level >= Math.max(room.before * LIGHTER, room.before + 1)
-      if (!room.proven) Object.assign(room, { slow: false, looks: 0, notBefore: now() + NOT_LIGHTER_REST_MS })
+      if (!room.proven) endSlow(now() + NOT_LIGHTER_REST_MS)
     } else {
       room.looks = level > LIGHT ? room.looks + 1 : 0
-      if (room.looks >= LIGHT_LOOKS) Object.assign(room, { slow: false, looks: 0 })
+      if (room.looks >= LIGHT_LOOKS || now() - room.since >= PROOF_LASTS_MS) endSlow()
     }
   }
 
-  const watch = async ({ peer, soundPeer }: ShownPicture, own: Sent): Promise<void> => {
-    if (own.failed) return
-    const { frames, poor } = healthOf([...(await peer.getStats()).values()])
-    own.stalled = frames !== null && frames === own.frames ? own.stalled + 1 : 0
-    own.frames = frames
-    if (own.step === 'before') return
-    if (own.stalled >= STALLED_TICKS) own.failed = true
-    if (now() - own.changedAt < SETTLES_MS) return
-    const isPoor = poor || (soundPeer !== undefined && isSoundLost([...(await soundPeer.getStats()).values()]))
-    own.poor = isPoor ? own.poor + 1 : 0
-    if (own.poor < POOR_TICKS) return
-    own.poor = 0
-    own.restsUntil = now() + Math.min(LONGEST_REST_MS, FIRST_REST_MS * 2 ** own.rests++)
+  /** Whoever hears the room, a locked phone too: its sound comes before anybody's picture. */
+  const listen = async (listeners: Listener[], shown: ShownPicture[]): Promise<void> => {
+    const poor = await Promise.all(listeners.map(async ({ peer }) => {
+      const sound = soundOf(await statsOf(peer).catch(() => []))
+      if (!sound) return false
+      const best = Math.min(sound.delay, bestDelay.get(peer) ?? Infinity)
+      bestDelay.set(peer, best)
+      return sound.lost || sound.delay - best > POOR_SOUND_DELAY_S
+    }))
+    poorSound = poor.includes(true) ? poorSound + 1 : 0
+    if (poorSound < POOR_SOUND_TICKS) return
+    for (const { id, device } of shown) if (sent.get(id)!.step !== 'before') rest(device)
   }
 
-  const stepFor = ({ detail, sender }: ShownPicture, own: Sent, alone: boolean): StepName => {
+  const watch = async ({ device, peer, copy }: ShownPicture, own: Sent): Promise<void> => {
+    const { camera, encoder, poor } = healthOf(await statsOf(peer))
+    counted(own.camera, camera)
+    counted(own.encoder, encoder)
+    if (own.step === 'before') {
+      // Silenced by the system, for a call, is no fault of the change.
+      const { stalled } = camera === null ? own.encoder : own.camera
+      if (!own.reshaped || stalled < STILL_STALLED_TICKS || copy.track.muted) return
+      own.reshaped = false
+      void copy.reopen?.().catch(() => undefined)
+      return
+    }
+    if (now() < restsUntil(device)) return
+    if (own.camera.stalled >= STALLED_TICKS) return cameraFailed()
+    // A phone out of reach looks the same, so this isn't held against the camera.
+    if (own.encoder.stalled >= STALLED_TICKS) return rest(device)
+    if (now() - own.changedAt < SETTLES_MS) return
+    own.poor = poor ? own.poor + 1 : 0
+    if (own.poor >= POOR_TICKS) rest(device)
+  }
+
+  const stepFor = ({ device, detail, sender }: ShownPicture, own: Sent, alone: boolean): StepName => {
     if (detail) own.detailAt = now()
-    if (!options.on() || own.failed) return 'before'
+    const rested = restsUntil(device)
+    if (!options.on() || now() < rested) return 'before'
     if (room.slow) return 'dark'
-    if (now() < own.restsUntil) return 'before'
-    return alone && now() - own.detailAt < DETAIL_HOLDS_MS && isEncodedByChip(sender) ? 'sharp' : 'usual'
+    const steady = now() - Math.max(own.since, rested) >= STEADY_MS
+    return alone && steady && now() - own.detailAt < DETAIL_HOLDS_MS && isEncodedByChip(sender) ? 'sharp' : 'usual'
   }
 
   const limit = async (sender: RTCRtpSender, name: StepName): Promise<void> => {
@@ -168,14 +236,14 @@ export const createSharperPicture = (options: {
   const take = async ({ sender }: ShownPicture, own: Sent, name: StepName): Promise<void> => {
     const { shape } = STEPS[name]
     if (own.step !== name) {
-      own.step = name
-      own.changedAt = now()
-      own.stalled = own.poor = 0
+      Object.assign(own, { step: name, changedAt: now(), camera: noCount(), encoder: noCount(), poor: 0 })
       await limit(sender, name)
     }
     if (own.shape === shape) return
     own.shape = shape
-    await own.copy.shape?.(shape).catch(() => { own.failed = true })
+    own.reshaped = true
+    // Refused, or not answered in time (nurseryCapture.ts).
+    await own.copy.shape?.(shape).catch(cameraFailed)
   }
 
   const tick = async (): Promise<void> => {
@@ -184,30 +252,27 @@ export const createSharperPicture = (options: {
     for (const [id, own] of [...sent]) {
       if (shown.some(picture => picture.id === id && picture.copy === own.copy)) continue
       sent.delete(id)
-      hidden.delete(id)
-      hidden.set(id, { rests: own.rests, restsUntil: own.restsUntil, failed: own.failed })
-      // Most have gone for good, and an iPad runs for weeks.
-      if (hidden.size > REMEMBERED) hidden.delete(hidden.keys().next().value!)
       // Hidden, but its connection stays, and so may the camera.
       if (own.step !== 'before') await limit(own.sender, 'before')
-      if (own.shape !== USUAL_SHAPE) void own.copy.shape?.(USUAL_SHAPE).catch(() => undefined)
+      if (own.shape !== USUAL_SHAPE) void own.copy.shape?.(USUAL_SHAPE).catch(() => own.copy.reopen?.()).catch(() => undefined)
     }
-    if (!shown.length) return void Object.assign(room, { slow: false, looks: 0 })
+    if (!shown.length) return endSlow()
     for (const { id, copy, sender } of shown) {
       if (!sent.has(id)) sent.set(id, {
-        copy, sender, step: 'before', shape: USUAL_SHAPE, changedAt: now(), detailAt: -Infinity, frames: null, stalled: 0, poor: 0, rests: 0, restsUntil: 0, failed: false, ...hidden.get(id)
+        copy, sender, step: 'before', shape: USUAL_SHAPE, since: now(), changedAt: now(), detailAt: -Infinity, camera: noCount(), encoder: noCount(), poor: 0, reshaped: false
       })
     }
-    // Whoever left set the camera back to its usual rate: ask for the slower one again.
-    const ids = shown.map(({ id }) => id).join()
-    if (ids !== together && room.slow) for (const own of sent.values()) own.shape = USUAL_SHAPE
-    together = ids
+    const listeners = options.listeners()
     for (const picture of shown) await watch(picture, sent.get(picture.id)!).catch(() => undefined)
+    await listen(listeners, shown)
+    // Whoever joined gets the camera as it always was, and afterwards it is found out afresh.
+    if (room.slow && !mayBeSlow(shown)) endSlow()
     if (options.on() && ++ticks % LOOK_EVERY === 0) await look(shown).catch(() => undefined)
     if (stopped) return
+    const alone = new Set([...shown, ...listeners].map(({ device }) => device)).size === 1
     for (const picture of shown) {
       const own = sent.get(picture.id)!
-      await take(picture, own, stepFor(picture, own, shown.length === 1))
+      await take(picture, own, stepFor(picture, own, alone))
     }
   }
 

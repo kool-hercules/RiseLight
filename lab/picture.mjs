@@ -1,10 +1,11 @@
 // What a phone on the home Wi-Fi gets of the picture and the sound, before and
 // after the sharper picture, on good and on poor connections. Both ends run
 // their real code in a browser in a container of its own, with a made-up camera
-// and a line of a set speed. Needs Docker and `npm ci`; takes about 12 minutes.
+// and a line of a set speed. Needs Docker and `npm ci`; takes about 15 minutes.
 //
 //   node lab/picture.mjs            all of it
 //   node lab/picture.mjs 1mbit      one line only
+//   node lab/picture.mjs all sharp  one way only
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +14,7 @@ const LINES = { free: null, '3mbit': 'rate 3mbit burst 16kb latency 150ms', '1mb
 const WAYS = { before: [false, false], usual: [true, false], sharp: [true, true] }
 const root = fileURLToPath(new URL('..', import.meta.url))
 
-const inside = async only => {
+const inside = async (only, onlyWay) => {
   const { chromium } = await import('playwright-core')
   // A cot in textured light, something small that moves, and a camera's noise.
   const [width, height] = [1920, 1080]
@@ -39,8 +40,9 @@ const inside = async only => {
   const run = command => { const { status, stderr } = spawnSync('sh', ['-c', command]); if (status) throw new Error(String(stderr)) }
   const rows = []
   for (const [line, speed] of Object.entries(LINES)) {
-    if (only && line !== only) continue
+    if (only && only !== 'all' && line !== only) continue
     for (const [way, [sharper, detail]] of Object.entries(WAYS)) {
+      if (onlyWay && way !== onlyWay) continue
       const browser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-video-capture=/tmp/room.y4m', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns', '--mute-audio'] })
       const pages = []
       for (const name of ['nursery', 'phone']) {
@@ -62,8 +64,9 @@ const inside = async only => {
       const look = async () => ({ out: await nursery.evaluate(() => measure()), in: await phone.evaluate(() => measure()) })
       await phone.waitForTimeout(6_000)
       let from = await look()
-      for (const until of [20, 50]) {
-        await phone.waitForTimeout(until === 20 ? 14_000 : 30_000)
+      // Sharp only after 20 seconds on the usual picture.
+      for (const until of [30, 60]) {
+        await phone.waitForTimeout(until === 30 ? 24_000 : 30_000)
         const to = await look()
         const seconds = (to.in.at - from.in.at) / 1000
         const by = key => key.split('.').reduce((value, part) => value?.[part], to) - key.split('.').reduce((value, part) => value?.[part], from)
@@ -84,7 +87,7 @@ const inside = async only => {
   }
 }
 
-if (process.argv[2] === 'inside') await inside(process.argv[3])
+if (process.argv[2] === 'inside') await inside(process.argv[3], process.argv[4])
 else {
   const { build } = await import('esbuild')
   mkdirSync(`${root}lab/results`, { recursive: true })
@@ -92,6 +95,6 @@ else {
   const { version } = JSON.parse(readFileSync(`${root}node_modules/playwright-core/package.json`))
   const { status } = spawnSync('docker', ['run', '--rm', '--cap-add=NET_ADMIN', '--cpus=6', '--memory=3g', '--shm-size=1g',
     '-v', `${root}node_modules/playwright-core:/lab/node_modules/playwright-core:ro`, '-v', `${root}lab/picture.mjs:/lab/picture.mjs:ro`, '-v', `${root}lab/results/picturePage.js:/lab/picturePage.js:ro`,
-    `mcr.microsoft.com/playwright:v${version}-noble`, 'sh', '-c', `(apt-get update && apt-get install -y iproute2) >/dev/null 2>&1 && node /lab/picture.mjs inside ${process.argv[2] ?? ''}`], { stdio: 'inherit' })
+    `mcr.microsoft.com/playwright:v${version}-noble`, 'sh', '-c', `(apt-get update && apt-get install -y iproute2) >/dev/null 2>&1 && node /lab/picture.mjs inside ${process.argv.slice(2).join(' ')}`], { stdio: 'inherit' })
   process.exit(status ?? 1)
 }

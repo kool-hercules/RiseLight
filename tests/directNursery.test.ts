@@ -545,14 +545,39 @@ describe('who a nursery streams to directly', () => {
       const set = vi.fn(async () => undefined)
       Object.assign(picture, { getParameters: () => ({ encodings: [{}], codecs: [{ mimeType: 'video/H264' }] }), setParameters: set })
       staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true, detail: true }), 1_000))
-      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(26_000)
       return { sound, set }
     }
-    expect((await watchLarge(false, 'one')).set).not.toHaveBeenCalled()
+    const before = await watchLarge(false, 'one')
+    expect(before.set).not.toHaveBeenCalled()
+    expect(before.sound.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 48_000 }] })
     expect(maya.options.shape).not.toHaveBeenCalled()
     maya.bye('one', 'one-1')
-    expect((await watchLarge(true, 'two')).set).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 4_000_000 }], codecs: expect.anything(), degradationPreference: 'maintain-resolution' })
+    const after = await watchLarge(true, 'two')
+    // The sound first, where both don't fit.
+    expect(after.sound.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 48_000, priority: 'high' }] })
+    expect(after.set).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 4_000_000 }], codecs: expect.anything(), degradationPreference: 'maintain-resolution' })
     expect(maya.options.shape).toHaveBeenLastCalledWith({ width: 1920, height: 1080, frameRate: 15 })
+  })
+
+  it('gives way with the picture when a locked phone, which only listens, loses sound', async () => {
+    maya.options.sharper = true
+    const ask = async (device: string, kind: CaptureKind) => {
+      await maya.offer(device, `${device}-${kind}`, grantFor(device).grant, describeAs(print('BB'), [kind]))
+      const peer = FakePeer.all.at(-1)!
+      peer.connect()
+      staying.push(setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 1_000))
+      return peer
+    }
+    await ask('one', 'audio')
+    const picture = await ask('one', 'video')
+    const locked = await ask('two', 'audio')
+    const { sender } = picture.transceivers[0]!
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(sender.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({ encodings: [{ maxBitrate: 2_500_000 }] }))
+    locked.stats = new Map([['r', { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.2 }]])
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(sender.setParameters).toHaveBeenLastCalledWith({ encodings: [{ maxBitrate: 1_700_000 }], degradationPreference: 'maintain-framerate' })
   })
 
   it('tells the phone every second how loud the microphone is, with 0 only for one that gives nothing', async () => {

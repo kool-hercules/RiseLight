@@ -2,22 +2,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { middleBrightness } from '../utils/direct/brightness'
 import { showsDetail } from '../utils/direct/shownSize'
-import { createSharperPicture, DETAIL_HOLDS_MS, healthOf, isSoundLost, STEPS, TICK_MS, type ShownPicture, type StepName } from '../utils/direct/sharperPicture'
+import { createSharperPicture, CAMERA_REST_MS, DETAIL_HOLDS_MS, healthOf, PROOF_LASTS_MS, soundOf, STEADY_MS, STEPS, type Listener, type ShownPicture, type StepName } from '../utils/direct/sharperPicture'
 
 // What a nursery iPad sends a phone at home, by the size it is shown at, the light in the room and the connection.
 
-const phone = (id = 'one', mimeType = 'video/H264') => {
-  const stats = { video: { type: 'outbound-rtp', kind: 'video', framesEncoded: 0, qualityLimitationReason: 'none' }, pair: { type: 'candidate-pair', nominated: true, state: 'succeeded', availableOutgoingBitrate: 9e6, currentRoundTripTime: 0.01 }, sound: { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0 } }
+const phone = (id = 'one', mimeType = 'video/H264', device = id) => {
+  const stats = {
+    camera: { type: 'media-source', kind: 'video', frames: 0 }, video: { type: 'outbound-rtp', kind: 'video', framesEncoded: 0, qualityLimitationReason: 'none' },
+    pair: { type: 'candidate-pair', nominated: true, state: 'succeeded', availableOutgoingBitrate: 9e6, currentRoundTripTime: 0.01 },
+    sound: { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0, roundTripTime: 0.01, jitter: 0.005 }
+  }
   const set: { maxBitrate?: number; keeps?: string } = {}
   const shape = vi.fn(async () => undefined)
+  const reopen = vi.fn(async () => undefined)
   const own = {
-    id, detail: false, moves: true, stats, set, shape,
-    copy: { track: {} as MediaStreamTrack, giveBack: () => undefined, shape },
+    id, device, detail: false, others: 0, films: true, encodes: true, stats, set, shape, reopen,
+    copy: { track: { muted: false } as { muted: boolean } & MediaStreamTrack, giveBack: () => undefined, shape, reopen, others: () => own.others },
     sender: {
       getParameters: () => ({ encodings: [{}], codecs: [{ mimeType }] }),
       setParameters: async (given: any) => { set.maxBitrate = given.encodings[0].maxBitrate; set.keeps = given.degradationPreference }
     } as unknown as RTCRtpSender,
-    peer: { getStats: async () => { if (own.moves) stats.video.framesEncoded++; return new Map(Object.entries(stats)) as unknown as RTCStatsReport } }
+    peer: { getStats: async () => {
+      if (own.films) stats.camera.frames++
+      if (own.films && own.encodes) stats.video.framesEncoded++
+      return new Map(Object.entries(stats)) as unknown as RTCStatsReport
+    } }
   }
   return own
 }
@@ -32,12 +41,14 @@ describe('how sharp a picture is sent', () => {
   let phones: ReturnType<typeof phone>[]
   let on: boolean
   let light: number | null
+  /** Phones that only listen. */
+  let listening: Listener[]
   let own: ReturnType<typeof createSharperPicture>
   const seconds = (count: number) => vi.advanceTimersByTimeAsync(count * 1_000)
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] })
-    ;[phones, on, light] = [[phone()], true, 110]
-    own = createSharperPicture({ on: () => on, shown: () => phones as unknown as ShownPicture[], brightness: async () => light })
+    ;[phones, on, light, listening] = [[phone()], true, 110, []]
+    own = createSharperPicture({ on: () => on, shown: () => phones as unknown as ShownPicture[], listeners: () => [...phones, ...listening], brightness: async () => light })
   })
   afterEach(() => {
     own.stop()
@@ -55,7 +66,8 @@ describe('how sharp a picture is sent', () => {
 
   it('goes back to what it was when it is switched off', async () => {
     phones[0].detail = true
-    await seconds(4)
+    await seconds(STEADY_MS / 1_000 + 4)
+    expect(stepOf(phones[0])).toBe('sharp')
     on = false
     await seconds(4)
     expect(stepOf(phones[0])).toBe('before')
@@ -69,7 +81,9 @@ describe('how sharp a picture is sent', () => {
 
   it('is sharp while a phone shows it large, and not at once usual again', async () => {
     phones[0].detail = true
-    await seconds(TICK_MS / 1_000)
+    await seconds(STEADY_MS / 1_000)
+    expect(stepOf(phones[0])).toBe('usual')
+    await seconds(2)
     expect(stepOf(phones[0])).toBe('sharp')
     phones[0].detail = false
     await seconds(DETAIL_HOLDS_MS / 1_000 - 4)
@@ -82,11 +96,16 @@ describe('how sharp a picture is sent', () => {
   it('is never sharp for two phones, or where the iPad’s processor would have to encode it', async () => {
     phones = [phone('one'), phone('two')]
     for (const each of phones) each.detail = true
-    await seconds(10)
+    await seconds(60)
     expect(phones.map(stepOf)).toEqual(['usual', 'usual'])
     phones = [phone('three', 'video/VP8')]
     phones[0].detail = true
-    await seconds(10)
+    await seconds(60)
+    expect(stepOf(phones[0])).toBe('usual')
+    phones = [phone('four')]
+    phones[0].detail = true
+    listening = [phone('locked')]
+    await seconds(60)
     expect(stepOf(phones[0])).toBe('usual')
   })
 
@@ -124,22 +143,52 @@ describe('how sharp a picture is sent', () => {
       expect(stepOf(phones[0])).toBe('usual')
     })
 
-    it('doesn’t slow it down for two phones, but asks again for the one that stays', async () => {
-      phones = [phone('one'), phone('two')]
+    it('leaves the camera as it was for anybody who joins, and finds out afresh afterwards', async () => {
+      light = 20
+      const slowed = async () => {
+        await seconds(40)
+        expect(stepOf(phones[0])).toBe('dark')
+        light = 33
+        await seconds(30)
+        expect(stepOf(phones[0])).toBe('dark')
+      }
+      await slowed()
+      // LiveKit, or the look-out for movement.
+      phones[0].others = 1
+      await seconds(2)
+      expect(stepOf(phones[0])).toBe('usual')
       light = 20
       await seconds(120)
+      expect(stepOf(phones[0])).toBe('usual')
+      phones[0].others = 0
+      await slowed()
+      phones = [phones[0], phone('two')]
+      await seconds(2)
       expect(phones.map(stepOf)).toEqual(['usual', 'usual'])
-      phones = [phones[0]]
-      await seconds(12)
+    })
+
+    it('looks again after an hour whether slower is still lighter', async () => {
+      light = 20
+      await seconds(40)
       light = 33
+      await seconds(PROOF_LASTS_MS / 1_000 - 60)
       expect(stepOf(phones[0])).toBe('dark')
-      await seconds(30)
-      phones = [phones[0], phone('three')]
-      await seconds(4)
-      phones[0].shape.mockClear()
-      phones = [phones[0]]
-      await seconds(4)
-      expect(phones[0].shape).toHaveBeenCalledExactlyOnceWith(STEPS.dark.shape)
+      await seconds(60)
+      expect(stepOf(phones[0])).toBe('usual')
+      // It no longer is.
+      await seconds(60)
+      expect(stepOf(phones[0])).toBe('usual')
+      expect(phones[0].shape).toHaveBeenCalledTimes(4)
+    })
+
+    it('goes back on a poor connection too', async () => {
+      light = 20
+      await seconds(32)
+      light = 33
+      phones[0].stats.pair.availableOutgoingBitrate = 300_000
+      await seconds(20)
+      expect(stepOf(phones[0])).toBe('before')
+      expect(phones[0].shape).toHaveBeenLastCalledWith(STEPS.before.shape)
     })
 
     it('knows nothing where no frame comes', async () => {
@@ -150,52 +199,119 @@ describe('how sharp a picture is sent', () => {
   })
 
   describe('gives way', () => {
-    it('to a poor connection, for longer each time, but not in its first seconds', async () => {
-      const [one] = phones
+    const sharp = async (one = phones[0]) => {
       one.detail = true
-      one.stats.pair.availableOutgoingBitrate = 300_000
-      await seconds(10)
+      await seconds(STEADY_MS / 1_000 + 4)
       expect(stepOf(one)).toBe('sharp')
-      await seconds(10)
+    }
+
+    it('to a poor connection, for longer each time, and is steady first before it is sharp again', async () => {
+      const [one] = phones
+      await sharp()
+      one.stats.pair.availableOutgoingBitrate = 300_000
+      await seconds(16)
       expect(stepOf(one)).toBe('before')
       one.stats.pair.availableOutgoingBitrate = 9e6
       await seconds(280)
       expect(stepOf(one)).toBe('before')
       await seconds(20)
-      expect(stepOf(one)).toBe('sharp')
-      one.stats.sound.fractionLost = 0.2
+      expect(stepOf(one)).toBe('usual')
       await seconds(20)
-      one.stats.sound.fractionLost = 0
+      expect(stepOf(one)).toBe('sharp')
+      one.stats.pair.availableOutgoingBitrate = 300_000
+      await seconds(20)
+      one.stats.pair.availableOutgoingBitrate = 9e6
       await seconds(9 * 60)
       expect(stepOf(one)).toBe('before')
-      await seconds(60)
-      expect(stepOf(one)).toBe('sharp')
     })
 
-    it('for good, before the phone calls it frozen, when no frame comes at the new size', async () => {
+    it('for the same phone when it connects again, which broke under it', async () => {
       const [one] = phones
-      one.detail = true
+      await sharp()
+      one.stats.pair.availableOutgoingBitrate = 300_000
+      await seconds(16)
+      phones = []
+      await seconds(4)
+      phones = [phone('again', undefined, 'one')]
+      phones[0].detail = true
+      await seconds(200)
+      expect(stepOf(phones[0])).toBe('before')
+      await seconds(110)
+      expect(stepOf(phones[0])).toBe('usual')
+    })
+
+    it.each([
+      ['loses some of it', { fractionLost: 0.2 }], ['hears it later and later', { roundTripTime: 0.12 }], ['hears it unevenly', { jitter: 0.12 }]
+    ])('within seconds when a phone that only listens %s', async (_, trouble) => {
+      const [one] = phones
+      const two = phone('locked')
+      await sharp()
+      // It joins on the usual picture, and its trouble counts before anything has settled.
+      listening = [two]
       await seconds(2)
-      one.moves = false
-      await seconds(5)
-      one.moves = true
-      await seconds(3_600)
+      expect(stepOf(one)).toBe('usual')
+      Object.assign(two.stats.sound, trouble)
+      await seconds(4)
       expect(stepOf(one)).toBe('before')
     })
 
-    it('for good when the camera refuses', async () => {
+    it('when its own sound, on a connection of its own, is lost', async () => {
+      const own = phone('sound', undefined, 'one')
+      listening = [own]
+      await sharp()
+      own.stats.sound.fractionLost = 0.2
+      await seconds(4)
+      expect(stepOf(phones[0])).toBe('before')
+    })
+
+    it('for every phone when the camera gives nothing at the new size, and opens it afresh if it stays so', async () => {
       const [one] = phones
-      one.detail = true
-      one.shape.mockRejectedValueOnce(new Error('no') as never)
+      await sharp()
+      one.films = false
+      await seconds(6)
+      expect(stepOf(one)).toBe('before')
+      expect(one.reopen).not.toHaveBeenCalled()
+      await seconds(8)
+      expect(one.reopen).toHaveBeenCalledOnce()
+      await seconds(60)
+      expect(one.reopen).toHaveBeenCalledOnce()
+      phones = [phone('two')]
+      phones[0].detail = true
+      // Longer than any phone's own rest.
+      expect(CAMERA_REST_MS).toBeGreaterThan(90 * 60_000)
+      await seconds(90 * 60)
+      expect(stepOf(phones[0])).toBe('before')
+    })
+
+    it('without opening the camera afresh when it works, or the system has silenced it', async () => {
+      const [one] = phones
+      await sharp()
+      one.encodes = false
       await seconds(60)
       expect(stepOf(one)).toBe('before')
+      one.films = false
+      one.copy.track.muted = true
+      await seconds(60)
+      expect(one.reopen).not.toHaveBeenCalled()
+    })
+
+    it('for every phone when the camera refuses', async () => {
+      const [one] = phones
+      one.shape.mockRejectedValueOnce(new Error('no') as never)
+      one.detail = true
+      await seconds(60)
+      expect(stepOf(one)).toBe('before')
+      phones = [phone('two')]
+      await seconds(60)
+      expect(stepOf(phones[0])).toBe('before')
     })
   })
 
   it('sets the camera back for a phone that hides the picture', async () => {
     const [one] = phones
     one.detail = true
-    await seconds(4)
+    await seconds(STEADY_MS / 1_000 + 4)
+    expect(stepOf(one)).toBe('sharp')
     phones = []
     await seconds(2)
     expect(one.shape).toHaveBeenLastCalledWith(STEPS.before.shape)
@@ -206,7 +322,7 @@ describe('how sharp a picture is sent', () => {
     const [one] = phones
     one.detail = true
     one.shape.mockRejectedValueOnce(new Error('no') as never)
-    await seconds(6)
+    await seconds(STEADY_MS / 1_000 + 6)
     phones = []
     await seconds(4)
     phones = [one]
@@ -218,7 +334,8 @@ describe('how sharp a picture is sent', () => {
     const { stats } = phone()
     expect(healthOf(Object.values(stats)).poor).toBe(false)
     expect(healthOf([{ ...stats.video, qualityLimitationReason: 'cpu' }]).poor).toBe(true)
-    expect(isSoundLost([{ ...stats.sound, fractionLost: 0.1 }])).toBe(true)
+    expect(soundOf([{ ...stats.sound, fractionLost: 0.1 }])?.lost).toBe(true)
+    expect(soundOf([stats.video])).toBeNull()
     expect(healthOf([{ ...stats.pair, currentRoundTripTime: 0.5 }]).poor).toBe(true)
     // Said of the best it can do, not of a poor line.
     expect(healthOf([{ ...stats.video, qualityLimitationReason: 'bandwidth' }]).poor).toBe(false)

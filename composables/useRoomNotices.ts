@@ -141,6 +141,8 @@ export const useRoomNotices = (options: {
       retry.video = { count: 0, at: 0 }
       look()
     },
-    relearn: (): void => own?.relearn()
+    relearn: (): void => own?.relearn(),
+    /** The camera was changed: no movement is told from the change itself. */
+    lookAfresh: (): void => own?.lookAfresh()
   }
 }

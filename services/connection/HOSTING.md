@@ -249,15 +249,17 @@ minutes.
 
 ## A sharper picture on the home Wi-Fi
 
-Only for a family that streams directly. LiveKit is sent exactly what it was before.
+Only for a family that streams directly. LiveKit is never sent more than before. If it
+joins while the camera is slowed for the dark, it gets 5 pictures a second for the first
+seconds.
 
 1. On Netlify, set `SHARPER_HOUSEHOLDS` to the family's ID, for **Production only**, and
    start a production deploy. The ID must stay in `CONNECTION_HOUSEHOLDS` and
    `DIRECT_HOUSEHOLDS`; without them this one does nothing.
 2. Reload RiseLight on the iPad, then on the phones.
-3. Open a room at home and turn the phone on its side, or zoom in. Within a few seconds the
-   picture gets sharper. In the dark it gets lighter after about half a minute, and moves
-   less smoothly.
+3. Open a room at home and turn the phone on its side, or zoom in. After about 20 seconds the
+   picture gets sharper, if no other phone watches or listens. In the dark it gets lighter
+   after about half a minute, and moves less smoothly.
 4. For the first nights, feel the iPad in the morning, and look whether it stayed charged.
 
 **To switch it off,** take the family out of `SHARPER_HOUSEHOLDS`, start a production
