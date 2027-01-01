@@ -31,16 +31,19 @@ import type {
   SignInStart
 } from '../types/monitor'
 import { Capacitor } from '@capacitor/core'
+import { waitText } from './newDevice'
 
 export class MonitorApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it',
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it' | 'too_new',
     /** With 'nursery_removed': the name it had. */
     public nurseryName?: string,
     /** With 'connected_with_less': who has the account. */
-    public entry?: ConnectedWithLess
+    public entry?: ConnectedWithLess,
+    /** With 'too_new': from when it can. */
+    public until?: string
   ) {
     super(message)
   }
@@ -81,8 +84,9 @@ const request = async <T>(
   headers.set('x-riselight-client', clientHeader())
   if (credential) headers.set('authorization', `Device ${credential.deviceId}.${credential.secret}`)
   const response = await fetch(resolve(path), { ...options, headers, cache: 'no-store' })
-  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string; entry?: ConnectedWithLess }
-  if (!response.ok) throw new MonitorApiError(response.status, payload.error || 'Monitor service unavailable', payload.reason, payload.nurseryName, payload.entry)
+  const payload = await response.json().catch(() => ({})) as { error?: string; reason?: MonitorApiError['reason']; nurseryName?: string; entry?: ConnectedWithLess; until?: string }
+  const message = payload.reason === 'too_new' && payload.until ? waitText(payload.until) : payload.error
+  if (!response.ok) throw new MonitorApiError(response.status, message || 'Monitor service unavailable', payload.reason, payload.nurseryName, payload.entry, payload.until)
   return payload as T
 }
 
@@ -225,6 +229,8 @@ export const undoConnection = (connectionId: number, nurseryIds: string[], crede
 /** "That was me", for this person on all their devices. */
 export const confirmConnection = (connectionId: number, credential: DeviceCredential): Promise<unknown> =>
   accountAction({ action: 'confirm', connectionId }, credential)
+export const noteAddition = (additionId: number, credential: DeviceCredential): Promise<unknown> =>
+  accountAction({ action: 'noted', additionId }, credential)
 /** This device only. */
 export const signOutDevice = (credential: DeviceCredential, signal?: AbortSignal): Promise<unknown> =>
   accountAction({ action: 'sign_out' }, credential, signal)

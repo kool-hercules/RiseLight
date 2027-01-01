@@ -492,12 +492,45 @@ the room is different: there you compare the code on both screens.
 
 The nursery device can approve any request, admins included, because being in
 the room is the original proof of trust. It can revoke any phone, but only a
-phone can remove a person. Older nursery builds don't show remote requests;
+phone can remove a person. A device that has just joined waits before some of
+this, see below. Older nursery builds don't show remote requests;
 approve those on a phone. Older phone builds show them but can't send a code, so
 the server refuses and says to update.
 
 **Who has access** lists people, with their phones under them. Revoke ends one
 phone and leaves the person's others; **Remove person** ends all of them.
+
+For its first 7 days in a family, a phone or nursery device can't remove the
+owner, an admin, or any device that was linked before it, can't put another
+device in such a nursery's room, and a nursery device can't let in an owner or
+an admin. Everything else works at once, and the app says from when the rest does
+(`_lib/newDevices.ts`). Connecting and disconnecting one's own account waits too,
+while that person has an older phone. So does undoing a connected account, if
+that would remove anything older than the device that asks. For a phone that
+became another person's by joining two entries, the 7 days start then.
+
+A device only waits while another linked one, past its own 7 days or there before
+it, could do it instead. A family's first phone and first nursery device never
+wait, nor does a device linked before this rule. If all older devices are gone
+but still linked, such as a phone and an iPad stolen together, a new phone does
+wait, up to 7 days. The way out is another phone that has been there longer, or a
+new family: first **•••**, **Leave this family** (**Sign out this phone**, with
+an account connected), then start one with an iPad that isn't linked to the old
+family; a linked iPad gives no code for it. Scanning a code without leaving first
+would add that iPad to the old family, where the stolen phone can watch.
+
+The rule trusts whichever device joined first. If a phone nobody knows is
+already linked and a parent changes phones that week, the new phone can't remove
+the unknown one, but the nursery iPad can. So remove an unknown phone before
+changing devices, on a phone you have had longer or on the iPad. The notice says
+so too.
+
+The owner and every admin are told of each phone and nursery device that joins,
+and of each phone that becomes another person's by joining two entries, on the
+watching page, until they answer. An answer on the phone that let it in, on one
+that joined later, or on one that is still waiting, counts for that phone only.
+Admins are also told when the owner connects an account (`_lib/additions.ts`).
+It comes with the list of nurseries, so nothing more is asked of the server.
 
 An invitation works once and gives nothing until someone approves it. The
 server stores only hashes of the link's token and the code, so they can't be

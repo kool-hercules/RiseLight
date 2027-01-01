@@ -5,6 +5,7 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useNurseries, useNurseriesRefresh, type NurseryChoice } from '../../composables/useNurseries'
 import { groupByPerson } from '../../utils/familyPeople'
 import { identifyNursery, MonitorApiError } from '../../utils/monitorApi'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
 import { pollDelay } from '../../utils/pollPace'
 import NurseryAdd from './NurseryAdd.vue'
@@ -69,6 +70,11 @@ const confirming = ref<Pick<Nursery, 'id' | 'displayName'> | null>(null)
 const isLast = ref(false)
 const removing = ref(false)
 const removed = ref<{ name: string; stillOpen: boolean } | null>(null)
+/** When this phone may, if it still has to wait. */
+const waitsUntil = computed(() => {
+  const until = rooms.value.find(({ id }) => id === confirming.value?.id)?.removableFrom
+  return stillWaits(until) ? until : undefined
+})
 /** People who can watch this room and no other. */
 const leftWithout = computed(() => groupByPerson(family.devices.value.filter(device => !device.revokedAt))
   .filter(({ devices: [{ nurseryNames }] }) => nurseryNames?.length === 1 && nurseryNames[0] === confirming.value?.displayName)
@@ -150,7 +156,11 @@ useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pol
         </div>
         <p v-if="shown?.id === room.id" class="text-sm text-white/70" role="status">{{ shown.text }}</p>
         <div v-if="confirming?.id === room.id" class="nursery-confirm" role="group" :aria-label="`Remove ${confirming.displayName}?`" data-testid="nursery-remove">
-          <template v-if="isLast">
+          <template v-if="waitsUntil">
+            <p role="status" data-testid="device-waits">{{ waitText(waitsUntil) }}</p>
+            <button class="nursery-action mt-2" @click="confirming = null">OK</button>
+          </template>
+          <template v-else-if="isLast">
             <p>{{ confirming.displayName }} is your family’s only nursery, so it can’t be removed. If you want another device in that room, replace its iPad instead.</p>
             <div class="flex gap-2 mt-2">
               <button class="nursery-action text-blue-300 font-medium" @click="replaceInstead">Replace its iPad</button>

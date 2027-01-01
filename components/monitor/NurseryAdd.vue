@@ -6,6 +6,7 @@ import { CONFIRM_REFUSAL_MS, useNurseries, useNurseriesRefresh, type NurseryChoi
 import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
 import { scannerProblem } from '../../utils/capturePermission'
 import { isMadeUpName } from '../../utils/nurseryNames'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { presenceLabel } from '../../utils/nurseryStatus'
 import { readCode } from '../../utils/riseLightCode'
 import { isTakenBack, takeBack, wantAgain } from '../../utils/takeBack'
@@ -223,6 +224,10 @@ const scan = async (): Promise<void> => {
 }
 
 const chooseRoom = (picked: Nursery): void => {
+  if (stillWaits(picked.removableFrom)) {
+    error.value = waitText(picked.removableFrom)
+    return
+  }
   accepted.value = null
   chosen.value = { id: picked.id, name: picked.displayName }
   void go()
@@ -527,13 +532,13 @@ defineExpose({ open })
         <p v-if="askedOther" class="add__text text-amber-200">It was already asked to be in {{ added }}. For another room, tap Don’t use it and scan a new code.</p>
         <p class="add__text">Confirm only if it’s in front of you and shows this number.</p>
         <p v-if="replacedIsOn" class="add__text text-amber-200">{{ added }} is working now. Its iPad would stop.</p>
-        <p class="add__text text-amber-200">{{ replacing ? 'It replaces the device set up there before, and can add and remove people, including you.' : 'It can add and remove people in your family, including you.' }}</p>
+        <p class="add__text text-amber-200">{{ replacing ? 'It replaces the device set up there before. It can let in phones now, and remove people, including you, once it has been here for 7 days.' : 'It can let in phones now, and remove people, including you, once it has been here for 7 days.' }}</p>
         <button class="add__main" :disabled="busy" @click="confirm">{{ busy ? 'Adding…' : 'Confirm' }}</button>
       </div>
 
       <div v-else-if="unwanted" class="contents" role="alert" data-testid="nursery-added-anyway">
         <h3 ref="heading" tabindex="-1" class="add__title">{{ added }} was already {{ replacing ? 'moved to this iPad' : 'added' }}</h3>
-        <p class="add__text text-amber-200">Your earlier confirmation went through, so this iPad is in your family and can add and remove people.</p>
+        <p class="add__text text-amber-200">Your earlier confirmation went through, so this iPad is in your family. It can let in phones now, and remove people once it has been here for 7 days.</p>
         <p v-if="!replacing" class="add__text">To shut it out, open the list of rooms and tap Remove next to {{ added }}.</p>
         <p v-else class="add__text">To shut it out, remove {{ added }} in the list of rooms. To keep the room, scan another iPad’s code and choose {{ added }}: this one is signed out when you confirm.</p>
       </div>

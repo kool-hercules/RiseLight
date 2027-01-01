@@ -1,5 +1,6 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
-import { query } from './_lib/db'
+import { query, type Statement } from './_lib/db'
+import { checkWait, letInWait, unlessWaiting } from './_lib/newDevices'
 import { familyChanges } from './_lib/familyMark'
 import { authenticate, clientApiLevel, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid, type AuthContext } from './_lib/server'
 import { APPROVAL_CODE_TRIES, countApprovalTry, requiredCode } from './_lib/invites'
@@ -14,10 +15,9 @@ const cannotTypeCode = (request: Request): string =>
     : 'To approve this, reload this page.'
 
 const decideRequest = async (requestId: string, approverId: string, action: 'approve' | 'reject') => {
-  const [row] = await query<{ result: { status: string; deviceId?: string; role?: string } }>(
-    'select decide_join_request($1, $2, $3) as result',
-    [requestId, approverId, action]
-  )
+  type Row = { result: { status: string; deviceId?: string; role?: string } }
+  const decision: Statement = ['select decide_join_request($1, $2, $3) as result', [requestId, approverId, action]]
+  const [row] = action === 'approve' ? await unlessWaiting<Row>(letInWait(approverId, requestId), decision) : await query<Row>(...decision)
   return row.result
 }
 
@@ -28,7 +28,7 @@ const decideRequest = async (requestId: string, approverId: string, action: 'app
  * The last wrong one turns the request down, and with it the invitation.
  */
 const checkTypedCode = async (request: Request, requestId: string, { device, actor }: AuthContext, typed: unknown): Promise<void> => {
-  const required = await requiredCode(device.household_id, actor, requestId)
+  const required = await requiredCode(device.id, actor, requestId)
   if (!required) return
   // Before counting, so that only those who may approve can use up the tries.
   if (!required.canDecide) throw new HttpError(403, 'This device cannot approve that request')
@@ -113,6 +113,8 @@ export default endpoint(async (request, context) => {
   const auth = await authenticate(request)
   const body = await readJson<{ action?: 'approve' | 'reject'; code?: unknown }>(request)
   if (body.action !== 'approve' && body.action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
+  // Before a code is tried: it would use up a try for nothing.
+  if (body.action === 'approve' && auth.device.kind === 'nursery') await checkWait(letInWait(auth.device.id, requestId))
   await familyChanges(auth.device.household_id, context)
   if (body.action === 'approve') await checkTypedCode(request, requestId, auth, body.code)
 

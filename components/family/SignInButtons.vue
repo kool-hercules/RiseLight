@@ -4,6 +4,7 @@ import type { SignInProvider, SignInStart } from '../../types/monitor'
 import { useAccountSignIn } from '../../composables/useAccountSignIn'
 import { ROLE_LABEL } from '../../utils/inviteChoices'
 import { MonitorApiError } from '../../utils/monitorApi'
+import { accountWaitText } from '../../utils/newDevice'
 import { PROVIDER_LABEL } from '../../utils/signIn'
 
 // One button for each way to sign in. If somebody in the family has more access
@@ -31,6 +32,7 @@ const begin = async (provider: SignInProvider, notListed = false): Promise<void>
     going.value = false
     error.value = cause instanceof MonitorApiError && cause.status === 429
       ? 'Too many tries. Wait a few minutes, then try again.'
+      : cause instanceof MonitorApiError && cause.reason === 'too_new' && cause.until ? accountWaitText(cause.until)
       : `Couldn’t reach ${PROVIDER_LABEL[provider]}. Check your connection and try again.`
   }
 }

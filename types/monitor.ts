@@ -23,6 +23,8 @@ export interface FamilyDevice {
   revokedAt: string | null
   /** Whether this device may revoke it. Absent from servers before family access. */
   canRevoke?: boolean
+  /** When this device may revoke it, while it still has to wait for that (TOO_NEW). */
+  removableFrom?: string
   /** Not a device: somebody who has none now, but can sign in with their account. */
   noDevice?: true
   /** How this device's person can sign in, if they connected an account. */
@@ -32,6 +34,8 @@ export interface FamilyDevice {
   memberName?: string
   /** Whether this device may remove the person, with every phone they have. */
   canRemoveMember?: boolean
+  /** When it may, while it still has to wait. */
+  memberRemovableFrom?: string
   /** What this person may do; `role` above is what older clients understand. */
   accessRole?: MemberRole
   /** When a babysitter's access ends. */
@@ -66,6 +70,8 @@ export interface PairingRequest {
   /** The nurseries they would see; null means all of them, empty none. */
   nurseryNames?: readonly string[] | null
   canDecide?: boolean
+  /** When this nursery device may approve it, while it still has to wait for that (TOO_NEW). */
+  approvableFrom?: string
 }
 
 export type FamilyInviteStatus = 'active' | 'requested' | 'joined' | 'declined' | 'expired' | 'cancelled'
@@ -166,6 +172,8 @@ export interface Nursery {
   asleep?: boolean
   /** It is still out of LiveKit, but on its way there. */
   returning?: boolean
+  /** When this phone may remove it or replace its device, while it still has to wait for that (TOO_NEW). */
+  removableFrom?: string
 }
 
 /** POST /nurseries/:id { identify } */
@@ -190,6 +198,8 @@ export interface NurseryList {
   accounts?: true
   /** Accounts connected lately, to this person or to someone they manage. Absent when there are none. */
   newConnections?: NewConnection[]
+  /** Phones and nursery devices that joined, until this person has answered. Absent when there are none. */
+  newAdditions?: NewAddition[]
   nurseries: Nursery[]
   /** Sent along with the next question, it may bring a PresenceUpdate. Absent from older servers. */
   pass?: string
@@ -210,6 +220,31 @@ export interface PresenceUpdate extends Pick<NurseryList, 'accessEndsInSeconds' 
 export type SignInProvider = 'google' | 'apple'
 /** Why the browser came back without having signed in. */
 export type SignInProblem = 'cancelled' | 'expired' | 'failed'
+
+/** A phone or nursery device joined the family, or the owner connected an account. For the owner and admins. */
+export interface NewAddition {
+  id: number
+  kind: 'member_joined' | 'device_added' | 'device_signed_in' | 'entries_merged' | 'nursery_added' | 'nursery_replaced' | 'account_connected'
+  at: string
+  /** What the phone is called, or the room. */
+  name: string | null
+  /** Whose phone it is, or whose account. */
+  person: string | null
+  role: MemberRole | null
+  /** With 'entries_merged': whose phone it was before. */
+  was?: string
+  provider: SignInProvider | null
+  /** The phone, or the nursery, that let it in. Null if it signed in by itself, or that one is gone. */
+  by: string | null
+  /** It was let in on this device. */
+  here: boolean
+  /** It has no access any more. */
+  gone: boolean
+  /** The IDs of the `newConnections` that name it. Absent if none does. */
+  listedIn?: readonly number[]
+  /** What to remove it with: a phone's own ID, or a nursery's. Null if this person may not, or nothing is left to remove. */
+  remove: { phone: string; /** The account of its person, which that disconnects too. */ disconnects?: SignInProvider } | { nursery: string } | null
+}
 
 /** "A Google account was connected to Sam." */
 export interface NewConnection {
@@ -302,13 +337,19 @@ export interface AccountState {
   providers: SignInProvider[]
   connected: { provider: SignInProvider; since: string } | null
   /** This person's own. */
-  devices: { id: string; displayName: string; lastSeenAt: string | null; current: boolean }[]
+  devices: { id: string; displayName: string; lastSeenAt: string | null; current: boolean; removableFrom?: string }[]
 }
 
 export interface MonitorBootstrapResponse {
   credential: DeviceCredential
   monitor: { id: string; displayName: string }
 }
+
+/**
+ * The API's message to a device that has to wait, with reason 'too_new' and the
+ * time in `until`. Older clients print it; newer ones say the time (utils/newDevice.ts).
+ */
+export const TOO_NEW = 'This device is new in your family, so it can’t do this during its first 7 days. Use a phone or iPad that has been in your family longer. If you no longer have one: on your phone, tap •••, Leave this family (or Sign out this phone), then start a new family with an iPad that isn’t linked to yours.'
 
 /** The API's 404 message for a nursery that is gone, or that this device may not watch. */
 export const NURSERY_NOT_FOUND = 'That nursery is not available to this device'

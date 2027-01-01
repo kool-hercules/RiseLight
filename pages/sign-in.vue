@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useSignInReturn, type ReturnProblem } from '../composables/useSignInReturn'
 import { ROLE_LABEL } from '../utils/inviteChoices'
+import { accountWaitText } from '../utils/newDevice'
 import { PROVIDER_LABEL } from '../utils/signIn'
 import type { MemberRole } from '../types/monitor'
 
@@ -22,6 +23,7 @@ const PROBLEM: Record<ReturnProblem, { title: string; detail: string }> = {
   elsewhere: { title: 'This sign-in began somewhere else', detail: 'It can only be finished in the browser it began in. Did someone send you a link? Ignore it.' },
   changed: { title: 'This phone’s link has changed', detail: 'That happened while you were signing in, so the sign-in wasn’t used.' },
   another_account: { title: 'You’re connected with another account', detail: 'To use this one, first disconnect the other: tap •••, then Account.' },
+  too_new: { title: 'Not on this phone yet', detail: 'This phone is new in your family, so it can’t do this during its first 7 days. Watching works already.' },
   refused: { title: 'This phone can’t do that', detail: 'Its access may have changed. Nothing else has.' }
 }
 
@@ -107,7 +109,7 @@ watch(back.step, async () => {
 
       <template v-else-if="back.problem.value">
         <h1 ref="heading" tabindex="-1" class="join-title">{{ PROBLEM[back.problem.value].title }}</h1>
-        <p class="join-text">{{ PROBLEM[back.problem.value].detail }}</p>
+        <p class="join-text">{{ back.waitsUntil.value ? accountWaitText(back.waitsUntil.value) : PROBLEM[back.problem.value].detail }}</p>
         <NuxtLink :to="back.problem.value === 'elsewhere' ? '/' : again" class="join-primary">{{ connecting || back.problem.value === 'elsewhere' ? 'Back to RiseLight' : 'Try again' }}</NuxtLink>
       </template>
     </div>

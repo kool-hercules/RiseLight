@@ -35,6 +35,7 @@ import { randomSecret } from '../utils/monitorSecurity'
 import { normalizeInviteCode } from '../utils/inviteCode'
 import type { CreatedFamilyInvite, DeviceCredential, FamilyDevice, FamilyInvitesResponse, MemberRole, PairingRequest } from '../types/monitor'
 import { migrate } from '../scripts/lib/migrations.mjs'
+import { transactionsOn } from './helpers/transactionsOn'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `family_invites_${randomUUID().replace(/-/g, '')}`
@@ -140,7 +141,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 12 })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
   })
 
   afterAll(async () => {
@@ -271,7 +272,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
         expect((await redeem({ code: spare.code, deviceSecret })).status).toBe(503)
         expect((await createRaw(owner, { kind: 'member', role: 'caregiver' })).status).toBe(503)
       } finally {
-        useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+        useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
       }
       expect(lines.length).toBeGreaterThan(0)
       const secrets = [tokenOf(invite.link), invite.code, tokenOf(spare.link), spare.code, normalizeInviteCode(spare.code)!, deviceSecret, joining.deviceSecret, owner.secret]
@@ -853,7 +854,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
         try {
           expect(await runAt(minute)).toEqual({ expired: 0, closed: 0 })
         } finally {
-          useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+          useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
         }
       }
       for (const minute of [0, 5, 10, 15]) await quiet(minute)
@@ -987,7 +988,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       // This run has seen the sitter in the old room, and is about to change it.
       useQueryForTests(async (text, params) => {
         if (!text.includes('rotate_nursery_rooms')) return await plain(text, params) as never
-        useQueryForTests(plain as never)
+        useQueryForTests(plain as never, transactionsOn(pool))
         if (overlap === 'has just finished') {
           expect(await runAt(5)).toEqual({ expired: 0, closed: 1 })
           moved = await enter(nursery)
@@ -1009,7 +1010,7 @@ describe.skipIf(!url)('remote invites on Postgres', () => {
       try {
         expect(await runAt(5)).toEqual({ expired: 1, closed: 1 })
       } finally {
-        useQueryForTests(plain as never)
+        useQueryForTests(plain as never, transactionsOn(pool))
       }
       expect(moved).not.toBe(old)
       expect(await currentRoom(nursery)).toBe(moved)
