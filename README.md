@@ -351,7 +351,8 @@ A family can have several nurseries, each with its own device:
   `CONTROL_HOUSEHOLDS`). Under the picture: on, off, brightness in steps of 5
   and a few colours. The phone shows only what the iPad has confirmed. Owners,
   admins and caregivers can, babysitters can't; the iPad asks our server who may
-  (`netlify/functions/room-control.ts`) and checks every value itself
+  (`netlify/functions/room-control.ts`), obeys nobody once it couldn't for five
+  minutes, and checks every value itself
   (`utils/roomControl/`). Changes fade, hold until the plan's next change and
   are never saved in Settings: a light switched off comes back with the sunrise,
   one switched on by day makes way for story time. Sound doesn't change with it.
