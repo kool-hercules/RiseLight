@@ -5,7 +5,7 @@ import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { createTalkEars, type TalkLine } from '../../utils/talk/talkLine'
-import type { RoomTalkState } from '../../utils/talk/talkMessages'
+import { isBusy, type RoomTalkState } from '../../utils/talk/talkMessages'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
 // browser can show the real watching page in every state without a camera, a
@@ -117,7 +117,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
     setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
     talkLine: () => state.value === 'connected' ? talkLine : null, hush: (on: boolean) => { hushed.value = on },
-    talks: computed(() => state.value !== 'connected' ? null : hushed.value ? 'you' : facts.value.talk === 'busy' ? 'someone' : null),
+    talks: computed(() => state.value !== 'connected' ? null : hushed.value ? 'you' : isBusy(facts.value.talk) ? 'someone' : null),
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
       if (!element || element.srcObject) return
@@ -129,7 +129,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     enableAudio: async () => { facts.value.blocked = false },
     // As loud as somebody talking, now more, now less; exact zeros while nothing arrives.
     soundLevel: async () => muted.value || facts.value.blocked ? null : facts.value.arriving ? .004 + .02 * Math.abs(Math.sin(Date.now() / 300)) : 0,
-    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere }, ...((hushed.value || facts.value.talk === 'busy') && { covered: true }) })
+    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere }, ...((hushed.value || isBusy(facts.value.talk)) && { covered: facts.value.talk === 'busy' ? 'unknown' as const : 'alive' as const }) })
   }
   return viewer as unknown as ReturnType<typeof RealViewer>
 }
