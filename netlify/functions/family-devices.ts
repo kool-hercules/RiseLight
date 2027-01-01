@@ -1,44 +1,70 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
-import { query } from './_lib/db'
+import { query, transaction } from './_lib/db'
 import { accessChanged, nurseriesOf } from './_lib/connection'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { waitingRequests } from './_lib/invites'
+import { forgettingSignInsOf } from './_lib/signIn'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
-import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND } from '../../types/monitor'
+import { DEVICE_NOT_FOUND, MEMBER_NOT_FOUND, type SignInProvider } from '../../types/monitor'
 
 const REMOTE_INVITES_API_LEVEL = 2
 
+/** In the family with an account, but on no device: nobody may be in it unseen. */
+const AWAY = `m.removed_at is null and m.account_id is not null
+  and not exists (select 1 from devices x where x.member_id = m.id and x.revoked_at is null)`
+
+/** For somebody listed without a device. They watch nothing now, so no room has to close. False if it is nobody like that. */
+const endWayBack = async (current: { id: string; household_id: string }, memberId: string): Promise<boolean> => {
+  const away = `select m.id from members m where m.id = $2::uuid and m.household_id = $3::uuid and ${AWAY}`
+  try {
+    // Looked at under the family's lock: they may be signing in just now.
+    const [, ended] = await transaction([
+      ['select lock_family_actor($1)', [current.id]],
+      [`${forgettingSignInsOf(`(${away})`)} select disconnect_account($1, a.id) from (${away}) a`, [current.id, memberId, current.household_id]]
+    ])
+    return ended.length > 0
+  } catch (error) {
+    return databaseRule(error, { 'not authorized': new HttpError(403, 'This device cannot remove that person') })
+  }
+}
+
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'DELETE'])
-  const { device: current, actor } = await authenticate(request, 'family.view_devices')
+  // Anybody may report a phone of their own; the database checks who may do what.
+  const { device: current, actor } = await authenticate(request, request.method === 'DELETE' ? undefined : 'family.view_devices')
 
   if (request.method === 'DELETE') {
     // ?member=<id> removes a person with every phone they have; a device ID in
-    // the path revokes that one phone.
-    const memberId = new URL(request.url).searchParams.get('member')
+    // the path revokes that one phone, and the database disconnects its person's
+    // account, or whoever has it could sign in again. ?keep=1 leaves the account connected.
+    const { searchParams } = new URL(request.url)
+    const memberId = searchParams.get('member')
     const targetId = memberId ?? routeId(request, 'family-devices')
     if (!isUuid(targetId)) throw new HttpError(400, 'Device ID required')
 
     let previousRooms: string[]
     try {
-      // revoke_monitor_device keeps today's semantics on the member model (see
-      // db/migrations/0002_family_access.sql). Its third argument is kept for
-      // the legacy signature and ignored; the database names the new rooms.
       const [row] = await query<{ result: { previousRooms: string[] } }>(
         memberId !== null
-          ? 'select remove_member($1, $2) as result'
-          : 'select revoke_monitor_device($1, $2, null) as result',
+          ? `${forgettingSignInsOf('$2::uuid')} select remove_member($1, $2) as result`
+          : searchParams.get('keep') === '1'
+            ? 'select revoke_device_keep_member($1, $2) as result'
+            : `${forgettingSignInsOf('(select member_id from devices where id = $2::uuid)')} select revoke_lost_device($1, $2) as result`,
         [current.id, targetId]
       )
       previousRooms = row.result.previousRooms
     } catch (error) {
+      if (memberId === null && error instanceof Error && error.message.includes('device not found') && await endWayBack(current, targetId)) {
+        return json({ revoked: true, disconnected: true })
+      }
       return databaseRule(error, {
         'cannot revoke current device': new HttpError(400, 'The current device cannot revoke itself'),
         'use leave_family to leave': new HttpError(400, 'You cannot remove yourself'),
         'device not found': new HttpError(404, DEVICE_NOT_FOUND),
         'member not found': new HttpError(404, MEMBER_NOT_FOUND),
+        'no account connected': new HttpError(409, 'They have no account to sign in with again', { reason: 'not_connected' }),
         'not authorized': new HttpError(403, memberId !== null ? 'This device cannot remove that person' : 'This device cannot revoke that device')
       })
     }
@@ -68,16 +94,19 @@ export default endpoint(async (request, context) => {
     last_seen_at: string | null
     revoked_at: string | null
     nursery_names: string[] | null
+    signs_in_with: SignInProvider | null
+    away: boolean
   }>(
-    `select d.id, d.display_name, legacy_member_role(m.access_role)::text as role, m.id as member_id, m.display_name as member_name,
+    `select coalesce(d.id, m.id) as id, coalesce(d.display_name, 'No device linked') as display_name, d.id is null as away,
+            (select i.provider from account_identities i where i.account_id = m.account_id) as signs_in_with, legacy_member_role(m.access_role)::text as role, m.id as member_id, m.display_name as member_name,
             m.access_role::text as access_role, m.access_expires_at, d.last_seen_at, d.revoked_at,
             case when exists (select 1 from member_nurseries s where s.member_id = m.id) then array(
               select n.display_name from monitors n where n.id in (select member_nursery_ids(m.id)) order by n.sort_order, n.created_at
             ) end as nursery_names
-       from devices d
-       join members m on m.id = d.member_id and m.removed_at is null
-      where d.household_id = $1 and d.kind = 'member' and d.revoked_at is null
-      order by d.created_at`,
+       from members m
+       left join devices d on d.member_id = m.id and d.kind = 'member' and d.revoked_at is null
+      where m.household_id = $1 and m.removed_at is null and (d.id is not null or (${AWAY}))
+      order by coalesce(d.created_at, m.created_at)`,
     [current.household_id]
   )
 
@@ -114,6 +143,8 @@ export default endpoint(async (request, context) => {
       online: onlineIds.has(device.id),
       current: device.id === current.id,
       revokedAt: device.revoked_at,
+      ...(device.away && { noDevice: true }),
+      ...(device.signs_in_with && { signsInWith: device.signs_in_with }),
       // The legacy role shows an admin as 'owner', so the client can't tell
       // whom it may revoke. Mirrors revoke_monitor_device.
       canRevoke: device.id !== current.id && !device.revoked_at

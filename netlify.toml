@@ -94,6 +94,26 @@
   status = 200
 
 [[redirects]]
+  from = "/account-sign-in"
+  to = "/.netlify/functions/sign-in-start"
+  status = 200
+
+[[redirects]]
+  from = "/account-sign-in/finish"
+  to = "/.netlify/functions/sign-in-finish"
+  status = 200
+
+[[redirects]]
+  from = "/sign-in/callback/:provider"
+  to = "/.netlify/functions/sign-in-callback"
+  status = 200
+
+[[redirects]]
+  from = "/account"
+  to = "/.netlify/functions/account"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
