@@ -182,6 +182,72 @@ describe.each([['LiveKit’s own', false], ['one shared with direct phones', tru
     expect(publisher.camera.value.can).toBe(false)
   })
 
+  it('never lets the microphone wait, even for cameras that hang, and answers well before a phone gives up', async () => {
+    const { publisher } = await watched()
+    world.state.ways = { user: 'hangs', environment: 'hangs' }
+    const answered = vi.fn()
+    void publisher.turnCamera('environment').then(answered)
+    const heard = () => sent().filter(({ kind, readyState }) => kind === 'audio' && readyState === 'live').length
+    for (const at of [1_000, 12_000, 24_000]) {
+      await pass(at - (at === 1_000 ? 0 : at - 11_000))
+      // The system takes the microphone away for a moment.
+      const [microphone] = [...world.FakeRoom.last.trackPublications.keys()].filter(one => (one as { mediaStreamTrack: { kind: string } }).mediaStreamTrack.kind === 'audio') as { stop: () => void; on: ReturnType<typeof vi.fn> }[]
+      microphone!.stop()
+      expect(heard()).toBe(0)
+      microphone!.on.mock.calls.find(([event]) => event === 'ended')![1]()
+      await pass(50)
+      expect(heard()).toBe(1)
+      expect(answered).not.toHaveBeenCalled()
+    }
+    await pass(7_000)
+    expect(answered).toHaveBeenCalledWith('failed')
+    world.state.ways = { user: 'works', environment: 'works' }
+    await pass(60_000)
+    expect(picture()).toEqual(['user'])
+    expect(world.running('video')).toHaveLength(1)
+  })
+
+  it.each(['in its list', 'with its button'])('leaves a camera alone that somebody chose at the iPad meanwhile, %s', async how => {
+    const { publisher } = await watched()
+    expect(await turn(publisher, 'environment')).toBeNull()
+    world.state.ways.user = 'hangs'
+    const turning = publisher.turnCamera('user')
+    await pass(1_000)
+    world.state.ways.user = 'works'
+    if (how === 'in its list') chosen.value = 'desk'
+    else void publisher.flipCamera()
+    await pass(20_000)
+    expect(await turning).toBe('changed')
+    expect(world.state.asked.at(-1)).toBe(how === 'in its list' ? 'chosen' : 'environment')
+    expect(picture()).toEqual([how === 'in its list' ? 'user' : 'environment'])
+    expect(publisher.cameraFacing.value).toBe(how === 'in its list' ? 'user' : 'environment')
+    expect(world.running('video')).toHaveLength(1)
+  })
+
+  it('doesn’t turn the camera that somebody looks at on the iPad', async () => {
+    const { publisher } = await watched()
+    void publisher.previewCamera(document.createElement('video'))
+    await pass(100)
+    const asked = world.state.asked.length
+    expect(await turn(publisher, 'environment')).toBe('not-now')
+    expect(world.state.asked).toHaveLength(asked)
+    await publisher.stopCameraPreview()
+    expect(await turn(publisher, 'environment')).toBeNull()
+  })
+
+  it('makes way for somebody who wants to look at it on the iPad', async () => {
+    const { publisher } = await watched()
+    world.state.ways.environment = 'hangs'
+    const turning = publisher.turnCamera('environment')
+    await pass(1_000)
+    const looking = publisher.previewCamera(document.createElement('video'))
+    await pass(15_000)
+    await looking
+    expect(await turning).toBe('failed')
+    expect(picture()).toEqual(['user'])
+    expect(publisher.cameraFacing.value).toBe('user')
+  })
+
   it('leaves everything off when monitoring is switched off meanwhile', async () => {
     const { publisher, settings } = await watched()
     world.state.ways.environment = 'hangs'
@@ -210,6 +276,17 @@ it('gives a phone at home the new camera too, and the old one back', async () =>
   expect(await turn(publisher, 'user')).toBe('failed')
   expect([facing(), has!.track.readyState]).toEqual(['environment', 'live'])
   expect(world.state.most).toBe(1)
+  // The camera itself, LiveKit's copy and the phone's: whoever turned it kept none.
+  expect(world.running('video').map(({ copies }) => copies.size)).toEqual([3])
+  world.FakeRoom.last.remoteParticipants.clear()
+  world.FakeRoom.last.handlers.get('join')!()
+  await pass(100)
+  expect(await turn(publisher, 'user')).toBe('failed')
+  world.state.ways.user = 'works'
+  expect(await turn(publisher, 'user')).toBeNull()
+  expect(world.running('video').map(({ copies }) => copies.size)).toEqual([2])
+  has!.giveBack()
+  expect(world.running('video')).toEqual([])
 })
 
 it('offers nothing where the camera doesn’t say which way it faces', async () => {

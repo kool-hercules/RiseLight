@@ -64,6 +64,8 @@ const facingOf = (track: MediaStreamTrack | undefined): Facing | null => {
   const mode = track?.getSettings?.().facingMode
   return mode === 'user' || mode === 'environment' ? mode : null
 }
+/** The whole of a turn to another camera, with the old one coming back. A phone gives up after 45 s. */
+const TURN_LIMIT_MS = 30_000
 const givesPicture = async (track: MediaStreamTrack): Promise<boolean> => {
   if (track.muted) await new Promise<void>(resolve => {
     const timer = setTimeout(resolve, PICTURE_LIMIT_MS)
@@ -92,7 +94,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   let facesNow: Facing | null = null
   /** The same, for phones: not before a camera they asked for has proven itself. */
   const facing = ref<Facing | null>(null)
+  /** The camera is out of the queue's hands: what is published meanwhile is only the microphone. */
   let turning = false
+  /** What a phone asked for, until it is done. */
+  let turn: { over: boolean; chosen: boolean; done: Promise<unknown> } | null = null
+  /** Opened for that, and to be sent now. */
+  let proven: LocalVideoTrack | null = null
   const noteFacing = (track: MediaStreamTrack | undefined): void => {
     facesNow = facingOf(track)
     if (!turning) facing.value = facesNow
@@ -573,7 +580,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   }
   /** Opens afresh those that do open. The other device goes on either way. `answered`: as for openFresh(). */
   const reopenDead = async (answered?: () => void): Promise<void> => {
-    const dead = (): CaptureKind[] => [...new Set([...deadKinds(), ...silenced])].filter(kind => !shared || owner.inUse(kind))
+    const dead = (): CaptureKind[] => [...new Set([...deadKinds(), ...silenced])].filter(kind => (!shared || owner.inUse(kind)) && !(turning && kind === 'video'))
     const ready: CaptureKind[] = []
     for (const kind of dead()) if (await opens(kind, answered)) ready.push(kind)
     // Some may have come back meanwhile.
@@ -794,11 +801,12 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const { Track, TrackEvent } = await liveKit()
     const send = async (kind: CaptureKind): Promise<void> => {
       if (kind === 'video' ? videoTrack : audioTrack) return
-      if (!await mayOpen(kind)) throw new Error(WAITING_FOR_PERMISSION)
+      const ready = kind === 'video' ? proven : null
+      if (!ready && !await mayOpen(kind)) throw new Error(WAITING_FOR_PERMISSION)
       if (!stillWantsPublishing(target)) return
       await readySession()
       if (!stillWantsPublishing(target)) return
-      const created = await openDevice(kind)
+      const created = ready ?? await openDevice(kind)
       created.on(TrackEvent.Ended, () => restartEnded(created))
       created.on(TrackEvent.Restarted, () => reopened(created))
       if (kind === 'video') videoTrack = created as LocalVideoTrack
@@ -817,6 +825,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     if (!stillWantsPublishing(target)) return stopPublishingNow()
     if (state.value === 'error') clearError()
     streams.captureWorks(true)
+    if (turning && !proven) return
     try {
       await send('video')
     } catch (cause) {
@@ -887,6 +896,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const disconnect = async (): Promise<void> => {
     // Any connect still in flight is now stale and stops at its next step.
     connectAttempt++
+    void endTurn(false)
     if (reconnectTimer) clearTimeout(reconnectTimer)
     reconnectTimer = null
     // Leave the room at once, so nothing more can be published to it. If
@@ -1096,6 +1106,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     cameraFacing.value = (turned.value ?? cameraFacing.value) === 'user' ? 'environment' : 'user'
     turned.value = null
     devices.selectCamera(null)
+    if (turn) await endTurn(true)
     await serial(async () => {
       if (previewElement) await previewCameraNow(previewElement)
       // Direct phones are sent the new one too.
@@ -1108,55 +1119,110 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     })
   }
 
-  /** Closes the camera and opens the one that counts now, for everyone who is sent it. True once that one gives a picture. */
-  const reopenCamera = async (to: Facing | null): Promise<boolean> => {
-    let copy: Copy | null = null
+  /** Somebody at this iPad needs the camera, or `chosen`: picked another. They go first. Resolves once it is free. */
+  const endTurn = (chosen: boolean): Promise<unknown> | null => {
+    if (!turn) return null
+    turn.over = true
+    turn.chosen ||= chosen
+    return turn.done
+  }
+
+  /** Opens the camera that counts now for everyone who is sent it. Null unless it gives a picture. */
+  const openProven = async (to: Facing | null): Promise<LocalVideoTrack | null> => {
+    let track: LocalVideoTrack | null = null
     try {
       if (shared) {
         owner.renew('video')
-        copy = await owner.borrow('video', () => undefined)
-      }
-      if (viewerCount.value > 0 || videoTrack) {
-        await stopPublishingNow(false, 'video')
-        await syncPublishingNow()
-      }
-      const track = copy?.track ?? videoTrack?.mediaStreamTrack
-      return track !== undefined && (to === null || facingOf(track) === to) && await givesPicture(track)
+        track = await borrowForLiveKit(owner, 'video', () => { if (track) restartEnded(track) }) as LocalVideoTrack
+      } else track = await openFresh('video', tryCapture) as LocalVideoTrack
+      const source = track.mediaStreamTrack
+      if ((to === null || facingOf(source) === to) && await givesPicture(source)) return track
     } catch {
-      return false
-    } finally {
-      copy?.giveBack()
+      // Recorded already, as for any other request.
     }
+    letGoOf(track)
+    return null
+  }
+  const letGoOf = (track: LocalVideoTrack | null): void => {
+    track?.stop()
+    released()
   }
 
   /**
    * The front or the back camera, for a phone. An iPad can't open the second one
    * beside the first, so the picture stops for a moment. The new one has to prove
-   * itself, or the one before comes back. The sound goes on throughout.
+   * itself, or the one before comes back. The sound goes on throughout: nothing
+   * slow happens in the queue, which the microphone needs too.
    */
-  const turnCamera = (to: Facing): Promise<Refusal | null> => serial(async () => {
-    const on = (): boolean => wantsDirect() && !previewElement
-    if (!on() || facing.value === null || (shared ? room?.state === 'reconnecting' : !videoTrack || room?.state !== 'connected')) return 'not-now'
-    if (facing.value === to) return null
-    // Nobody is there to answer a question on its screen.
-    if (!await canOpenQuietly('video')) return 'tap'
-    const before = turned.value
-    turning = true
-    try {
-      turned.value = to
-      if (await reopenCamera(to)) return null
-      turned.value = before
-      for (const wait of [0, 1_000, 3_000]) {
-        await new Promise(resolve => setTimeout(resolve, wait))
-        // If none of them works, it is tried again as after any other failure.
-        if (!on() || await reopenCamera(null)) break
+  const turnCamera = (to: Facing): Promise<Refusal | null> => {
+    const before = turn
+    const mine = { over: false, chosen: false, done: Promise.resolve() as Promise<unknown> }
+    const run = async (): Promise<Refusal | null> => {
+      let late = false
+      let limit: ReturnType<typeof setTimeout> | undefined
+      const timeUp = new Promise<null>(resolve => { limit = setTimeout(() => { late = true; resolve(null) }, TURN_LIMIT_MS) })
+      const inTurn = <T>(step: Promise<T>): Promise<T | null> => Promise.race([step, timeUp])
+      const on = (): boolean => wantsDirect() && !previewElement
+      const can = (): boolean => on() && facing.value !== null && (shared ? room?.state !== 'reconnecting' : videoTrack !== null && room?.state === 'connected')
+
+      /** True once it gives a picture, and is sent. */
+      const show = async (facing: Facing | null): Promise<boolean> => {
+        const track = await inTurn(openProven(facing).then(opened => {
+          if (late) letGoOf(opened)
+          return late ? null : opened
+        }))
+        if (!track) return false
+        if (!mine.over && on()) await inTurn(serial(async () => {
+          if (late || mine.over) return
+          proven = track
+          await syncPublishingNow().finally(() => { proven = null })
+        }))
+        if (videoTrack === track) return true
+        // Phones at home have copies of their own.
+        letGoOf(track)
+        return !late && !mine.over && on() && !(viewerCount.value > 0 && room?.state === 'connected')
       }
-      return 'failed'
-    } finally {
-      turning = false
-      facing.value = facesNow
+
+      try {
+        // Whatever is under way with the camera ends first.
+        await inTurn(Promise.all([before?.done, queue]))
+        if (late || !can()) return 'not-now'
+        if (facing.value === to) return null
+        // Nobody is there to answer a question on its screen.
+        if (!await canOpenQuietly('video')) return 'tap'
+        if (mine.over || late || !can()) return 'not-now'
+
+        const last = turned.value
+        let shown = false
+        turning = true
+        turned.value = to
+        try {
+          await inTurn(serial(async () => { if (!late) await stopPublishingNow(false, 'video') }))
+          shown = !late && await show(to)
+          if (shown) return null
+          // Not over a camera that somebody chose here meanwhile.
+          if (!mine.chosen) turned.value = last
+          for (const wait of [0, 1_000, 3_000]) {
+            await inTurn(new Promise(resolve => setTimeout(resolve, wait)))
+            if (shown || late || mine.over || !on()) break
+            shown = await show(null)
+          }
+          return mine.chosen ? 'changed' : 'failed'
+        } finally {
+          turning = false
+          facing.value = facesNow
+          // If none of them works, it is tried again as after any other failure.
+          if (!shown && !mine.chosen && on()) void syncPublishing().catch(() => undefined)
+        }
+      } finally {
+        clearTimeout(limit)
+      }
     }
-  })
+    const answer = run()
+    turn = mine
+    mine.done = answer.catch(() => undefined).finally(() => { if (turn === mine) turn = null })
+    return answer
+  }
 
   const previewCameraNow = async (element: HTMLVideoElement): Promise<void> => {
     try {
@@ -1220,7 +1286,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         await tryOut('audio', await openDevice('audio', answered))
       }
       if (!wanted()) return released()
-      if (!videoTrack && !previewTrack) await tryOut('video', await openDevice('video', answered))
+      if (!videoTrack && !previewTrack && !turning) await tryOut('video', await openDevice('video', answered))
       captured()
       released()
       clearError()
@@ -1242,7 +1308,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     return checkBoth(2)
   }
 
-  const previewCamera = (element: HTMLVideoElement): Promise<void> => serial(() => previewCameraNow(element))
+  const previewCamera = async (element: HTMLVideoElement): Promise<void> => {
+    if (turn) await endTurn(false)
+    await serial(() => previewCameraNow(element))
+  }
   const stopCameraPreview = (): Promise<void> => serial(stopCameraPreviewNow)
 
   // Switch the live (and preview) tracks in place when a different camera or
@@ -1281,8 +1350,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const switched = (kind: string, change: () => Promise<void>): void => {
     void serial(change).catch(cause => { error.value = cause instanceof Error ? cause.message : `Could not switch ${kind}` })
   }
-  watch(devices.cameraId, () => {
+  watch(devices.cameraId, async () => {
     turned.value = null
+    if (turn) await endTurn(true)
     const live = videoTrack
     const preview = previewTrack
     switched('camera', async () => {
