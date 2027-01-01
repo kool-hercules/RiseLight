@@ -9,7 +9,7 @@ const LOOK_MS = 1_000
 export const useRoomRemote = (viewer: ReturnType<typeof useMonitorViewer>) => {
   const nurseries = useNurseries()
   const remote = createRoomRemote({ say: viewer.tellRoom })
-  viewer.listenToRoom(remote.heard)
+  viewer.listenToRoom(remote.heard, remote.moved)
   const offered = computed(() => nurseries.list.value?.canControl === true)
   // First, so that nothing of the room before is shown or changed.
   watch(viewer.nurseryId, remote.forget, { flush: 'sync' })
