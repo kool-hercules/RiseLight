@@ -310,7 +310,8 @@ A family can have several nurseries, each with its own device:
   a family in `SHARPER_HOUSEHOLDS` gets 1920 × 1080 while one phone shows the picture so large that it
   would show (on its side, enlarged or zoomed), and in the dark 5 pictures a second, each with up to three times the light. On a
   poor connection, when the sound of any phone suffers, a locked one's too, or on an iPad that can't keep up,
-  it goes back to what it was, and remembers that for the phone (`utils/direct/sharperPicture.ts`). LiveKit is
+  it goes back to what it was, and remembers that for the phone (`utils/direct/sharperPicture.ts`). So it does for
+  every phone when the system takes the camera twice during 1920 × 1080, as it does on an iPad that is too hot. LiveKit is
   never sent more than the first. An iPad knows only its own phones: two on one Wi-Fi notice each other only by
   what it does to their connections. `lab/picture.mjs` measures it.
 - **Save a picture.** The camera button above a picture saves it to this phone, with
