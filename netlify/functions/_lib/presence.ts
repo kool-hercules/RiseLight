@@ -14,7 +14,7 @@ export interface NurseryPresence {
   capture: CaptureReport | null
   /** It has only just connected, and may not have said yet. */
   arriving?: boolean
-  /** Out of LiveKit because nobody watches, and comes when called. Its camera was ready, or it would have stayed. */
+  /** Out of LiveKit because nobody watches, and comes when called. Its camera is ready, unless it said otherwise. */
   asleep?: boolean
   /** Still out of LiveKit, but on its way there. */
   returning?: boolean
@@ -54,7 +54,7 @@ export const nurseryPresence = async (
         return [nursery.id, {
           online: true, lastSeenAt: new Date().toISOString(),
           // Called, or going back by itself, it isn't ready until it is there.
-          ...(known.asleep ? { capture: 'ready', asleep: true } : { capture: null, returning: true })
+          ...(known.asleep ? { capture: known.capture === undefined ? 'ready' : captureReport(known.capture) ?? 'failed', asleep: true } : { capture: null, returning: true })
         }]
       }
       const capture = captureReport(device.attributes?.[CAPTURE_ATTRIBUTE])

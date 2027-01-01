@@ -832,6 +832,12 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       const { rows: [{ last_seen_at }] } = await pool.query('select last_seen_at from devices where id = $1', [nursery.id])
       expect(Date.now() - last_seen_at.getTime()).toBeLessThan(60_000)
 
+      // It never reads Ready where the iPad said that something is wrong, whatever its word for it.
+      for (const [capture, shown] of [['failed', 'failed'], ['camera', 'camera'], ['a newer word', 'failed']]) {
+        says({ connectedDevice: nursery.id, asleep: true, capture })
+        expect(await listed(phone)).toMatchObject({ online: true, capture: shown, asleep: true })
+      }
+
       says({ connectedDevice: nursery.id, asleep: false })
       expect(await listed(phone)).toMatchObject({ online: true, capture: null, returning: true })
       for (const status of [{ connectedDevice: null, asleep: false }, { connectedDevice: randomUUID(), asleep: true }]) {

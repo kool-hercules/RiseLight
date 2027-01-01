@@ -55,6 +55,7 @@
       :capture-help="captureHelp"
       :monitor="monitorLine"
       @set-up="openSetUp"
+      @turn-alerts="monitorPublisher.turnNotices"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
@@ -157,6 +158,7 @@ import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { useNurserySetUp } from '../composables/useNurserySetUp'
 import { captureHelp as helpFor } from '../utils/capturePermission'
 import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
+import { noticeSign, noticeTrouble, reachesServer } from '../utils/roomNotice/noticeSign'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
 import NurserySetUp from '../components/NurserySetUp.vue'
 import KidScene from '../components/KidScene.vue'
@@ -220,7 +222,11 @@ const nurseryState = computed(() => settings.value.monitorEnabled && credentialR
     directSound: monitorPublisher.directSound.value,
     asking: monitorPublisher.asking.value,
     phones: family.loaded.value ? phonesWatching(family.devices.value, identity.name.value) : null,
-    error: monitorPublisher.error.value
+    error: monitorPublisher.error.value,
+    notice: noticeSign(monitorPublisher.noticesHere.value, reachesServer(monitorPublisher.state.value), monitorPublisher.viewerCount.value > 0,
+      monitorPublisher.direct.value || monitorPublisher.failed.value || monitorPublisher.asking.value || monitorPublisher.capture.value === 'blocked'),
+    noticeOff: Boolean(monitorPublisher.noticesHere.value.offHere),
+    noticeTrouble: noticeTrouble(monitorPublisher.noticesHere.value)
   })
   : null)
 const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value &&
@@ -232,7 +238,8 @@ const monitorLine = computed(() => {
   const role = credential.value?.role
   if (!credentialReady.value || settingsUnread.value || (role && role !== 'monitor')) return null
   if (!setUp.value) return { name: null, title: null }
-  return { name: identity.name.value, title: nurseryState.value?.title ?? 'Off. Nobody can watch' }
+  const alerts = settings.value.monitorEnabled ? monitorPublisher.noticeSwitch.value : null
+  return { name: identity.name.value, title: nurseryState.value?.title ?? 'Off. Nobody can watch', alerts, alertsForgotten: monitorPublisher.noticeSwitchForgotten.value }
 })
 /** Settings shows how to change something in Safari's own sheet. */
 const settingsShowSteps = ref(false)
@@ -345,6 +352,8 @@ const chime = useChime(computed(() => settings.value.chimeEnabled))
 const ambient = useAmbient()
 const activeSoundId = ambient.activeSoundId
 const isSoundPlaying = ambient.isPlaying
+// Its own sound would otherwise count as sound in the room.
+watch([isSoundPlaying, activeSoundId, () => settings.value.ambientVolume], () => monitorPublisher.ownSoundChanged())
 const playingSoundIcon = computed(() =>
   AMBIENT_SOUNDS.find(sound => sound.id === activeSoundId.value)?.icon ?? null
 )

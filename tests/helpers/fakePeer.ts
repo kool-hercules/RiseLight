@@ -16,7 +16,7 @@ export class FakePeer extends EventTarget {
   channel = new FakeChannel()
   transceivers = (['audio', 'video'] as const).map(kind => ({
     receiver: { track: { kind } }, direction: 'recvonly',
-    sender: { track: null as unknown, replaceTrack: vi.fn(async function (this: { track: unknown }, track: unknown) { this.track = track }), getParameters: () => ({ encodings: [{}] }), setParameters: async () => undefined }
+    sender: { track: null as unknown, replaceTrack: vi.fn(async function (this: { track: unknown }, track: unknown) { this.track = track }), getParameters: () => ({ encodings: [{}] }), setParameters: vi.fn(async (_: unknown) => undefined) }
   }))
   constructor() { super(); FakePeer.all.push(this) }
   getTransceivers() { return this.transceivers }

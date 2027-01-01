@@ -34,6 +34,8 @@ export const useDirectStreams = (options: {
   const sound = ref(false)
   interface Running { nurseryId: string; deviceId: string; direct: boolean; nursery: DirectNursery | null; signal: NurserySignal; sayReady: () => void }
   let running: Running | null = null
+  /** A sharper picture is on for this family (utils/direct/sharperPicture.ts). */
+  let sharper = false
 
   // Until an attempt fails, there is no reason to think it won't work.
   let microphoneWorks = true
@@ -73,7 +75,8 @@ export const useDirectStreams = (options: {
   }
 
   /** On for this nursery, as our server just said. Does nothing if it already is. */
-  const start = (credential: DeviceCredential, nurseryId: string, { direct: wanted = true, idle = false } = {}): void => {
+  const start = (credential: DeviceCredential, nurseryId: string, { direct: wanted = true, idle = false, sharper: sharp = false } = {}): void => {
+    sharper = sharp
     // Without WebRTC certificates (or the connection service), LiveKit alone.
     const direct = wanted && typeof RTCPeerConnection !== 'undefined' && 'generateCertificate' in RTCPeerConnection
     if (running?.nurseryId === nurseryId && running.deviceId === credential.deviceId && running.direct === direct) return
@@ -107,6 +110,7 @@ export const useDirectStreams = (options: {
       wanted: () => options.wanted() && running?.nursery === own,
       openMedia,
       mayAskAgain: options.mayAskAgain,
+      sharper: () => sharper,
       allowed: async () => (await getDirectAccess(credential)).devices,
       onPhones: (devices, both, hearing) => {
         if (running?.nursery !== own) return
@@ -140,7 +144,7 @@ export const useDirectStreams = (options: {
     /** LiveKit works, so the internet does: don't sit out a long wait for the connection service. */
     online: (): void => { running?.signal.check?.() },
     lineOpen: (): boolean => running?.signal.open?.() ?? false,
-    say: (message: { type: 'sleep' | 'awake' }): boolean => running?.signal.say(message) ?? false,
+    say: (message: Parameters<NurserySignal['say']>[0]): boolean => running?.signal.say(message) ?? false,
     /** This iPad is in LiveKit now, where a phone may have called it. */
     arrived: (): void => { running?.signal.arrived?.() }
   }

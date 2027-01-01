@@ -12,8 +12,23 @@ import { isSilent } from './silentSound'
 
 export type CaptureKind = 'audio' | 'video'
 
+/** Always as if the iPad lay on its side: Safari turns the picture by itself. */
+export interface CameraShape { width: number; height: number; frameRate: number }
+/** As useMonitorPublisher.ts opens the camera. */
+export const USUAL_SHAPE: CameraShape = { width: 1280, height: 720, frameRate: 15 }
+
 export interface Copy {
   readonly track: MediaStreamTrack
+  /**
+   * Another size or rate for this copy of the camera. Safari turns the camera itself up for it and
+   * scales it down again for the other copies; it turns it down only where no other copy is in use.
+   * Giving the copy back sets the camera back.
+   */
+  shape?(shape: CameraShape): Promise<void>
+  /** How many others have a copy of the same device now. */
+  others?(): number
+  /** Opens the device afresh for everyone, unless that could put a question on the screen. */
+  reopen?(): Promise<void>
   /** Stops this copy, and the device if it was the last one. May be called twice. */
   giveBack(): void
 }
@@ -29,6 +44,8 @@ export interface CaptureOptions {
   opens?(kind: CaptureKind): Promise<boolean>
   /** The system gives nothing from a device that is on, and it may not be reopened by itself; or it was found to work. Turning it off changes neither. */
   silenced?(kind: CaptureKind, silent: boolean): void
+  /** The camera was asked for another size or rate, and has answered or not: its picture looks different for a moment. */
+  reshaped?(): void
   /** Everything is off, and has been for a moment: a device being replaced doesn't count. */
   allOff?(): void
 }
@@ -38,9 +55,9 @@ export interface NurseryCapture {
    * A copy of the camera or microphone, opened if it isn't on. Everyone asking
    * at once shares one request. `gone` is called at most once, if the copy
    * stops and nobody here gave it back: the system ended the device, or
-   * renew() did. It has then been given back.
+   * renew() did (`renewed`). It has then been given back.
    */
-  borrow(kind: CaptureKind, gone: () => void): Promise<Copy>
+  borrow(kind: CaptureKind, gone: (renewed: boolean) => void): Promise<Copy>
   /**
    * Turns the device off for everyone, so the next borrow opens it afresh
    * (another camera, say). One still opening is thrown away and opened again.
@@ -72,7 +89,17 @@ interface Device {
   /** Stops listening to the device and the page. */
   forget: () => void
   /** Each copy, and what to do when the device stops. */
-  copies: Map<MediaStreamTrack, () => void>
+  copies: Map<MediaStreamTrack, (renewed: boolean) => void>
+}
+
+/** A camera that doesn't answer a change by then won't. Everything that watches over it would wait with it. */
+export const RESHAPE_LIMIT_MS = 5_000
+const reshape = async (track: MediaStreamTrack, { width, height, frameRate }: CameraShape): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    track.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: frameRate, max: frameRate } }),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The camera did not answer')), RESHAPE_LIMIT_MS) })
+  ]).finally(() => clearTimeout(timer))
 }
 
 /** Takes a device LiveKit opened out of its hands, still on: LiveKit would reopen it by itself. */
@@ -111,13 +138,13 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
     maybeOff()
   }
 
-  const stopForEveryone = (kind: CaptureKind, device: Device): void => {
+  const stopForEveryone = (kind: CaptureKind, device: Device, renewed = false): void => {
     const borrowers = [...device.copies]
     device.copies.clear()
     // Every copy first: Safari won't open a microphone again while one is live.
     for (const [copy] of borrowers) copy.stop()
     turnOff(kind, device)
-    for (const [, gone] of borrowers) gone()
+    for (const [, gone] of borrowers) gone(renewed)
   }
 
   const adopt = (kind: CaptureKind, source: MediaStreamTrack): Device => {
@@ -250,27 +277,47 @@ export const createNurseryCapture = (options: CaptureOptions): NurseryCapture =>
       }
       signal.throwIfAborted()
       const track = from.source.clone()
+      let shaped = false
       const forget = (): void => track.removeEventListener('ended', onEnded)
+      const reopen = async (): Promise<void> => {
+        if (await options.mayReopen(kind) && devices.get(kind) === from) stopForEveryone(kind, from, true)
+      }
+      const setBack = (): void => {
+        if (devices.get(kind) !== from) return
+        void reshape(from.source, USUAL_SHAPE).catch(() => {
+          // A call or another app has the camera, which answers nothing until it is given back.
+          if (from.source.muted) from.source.addEventListener('unmute', setBack, { once: true })
+          else return reopen()
+        }).catch(() => undefined).finally(() => options.reshaped?.())
+      }
       const giveBack = (): void => {
         forget()
         track.stop()
-        if (from.copies.delete(track) && from.copies.size === 0) turnOff(kind, from)
+        if (!from.copies.delete(track)) return
+        if (from.copies.size === 0) return turnOff(kind, from)
+        // Whoever opens the next copy, LiveKit for one, gets the camera as it was opened.
+        if (shaped) setBack()
       }
       // Only this copy: the device may still be fine for the others.
       const onEnded = (): void => {
         if (!from.copies.has(track)) return
         giveBack()
-        gone()
+        gone(false)
       }
       track.addEventListener('ended', onEnded)
-      from.copies.set(track, () => { forget(); gone() })
-      return { track, giveBack }
+      from.copies.set(track, renewed => { forget(); gone(renewed) })
+      const shape = async (wanted: CameraShape): Promise<void> => {
+        if (!from.copies.has(track)) return
+        shaped = true
+        await reshape(track, wanted).finally(() => options.reshaped?.())
+      }
+      return { track, shape, others: () => from.copies.size - 1, reopen, giveBack }
     },
     renew: kind => {
       renewals[kind]++
       repairs[kind] = { count: 0, notBefore: 0 }
       const device = devices.get(kind)
-      if (device) stopForEveryone(kind, device)
+      if (device) stopForEveryone(kind, device, true)
     },
     askAgain: () => { for (const kind of pending.keys()) renewals[kind]++ },
     closeAll: () => {

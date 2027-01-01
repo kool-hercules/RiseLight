@@ -1,0 +1,203 @@
+import { computed, onScopeDispose, reactive, readonly, ref } from 'vue'
+import type { CaptureKind, Copy } from '../utils/nurseryCapture'
+import type { Notice } from '../utils/roomNotice/noticeLimits'
+import type { NoticeChoice, NoticesHere } from '../utils/roomNotice/noticeSign'
+import { createRoomNotice, type NoticeState, type RoomNotice } from '../utils/roomNotice/roomNotice'
+import { canRead, getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+
+/** How often it looks whether something it needs can be opened, while it needs it. */
+const LOOK_EVERY_MS = 5_000
+const FIRST_RETRY_MS = 15_000
+const LONGEST_RETRY_MS = 10 * 60_000
+/** One that stops sooner than this didn't really work: tried less and less often, like one that won't open. */
+const WORKED_MS = 60_000
+
+/** Until storage says whether it was turned off here, nothing is on. */
+const READ_AGAIN_MS = 1_000
+
+/** Turned off by hand on this device. Outlives a reload, and whatever phones choose. */
+export const OFF_HERE_STORAGE_KEY = 'riselight-room-notices-off-v1'
+/** Null while storage gives no answer. */
+const readOffHere = (): boolean | null => {
+  const storage = getBrowserStorage()
+  return canRead(storage, OFF_HERE_STORAGE_KEY) ? safeGetItem(storage, OFF_HERE_STORAGE_KEY) !== null : null
+}
+
+/**
+ * Listens to and looks at this nursery's room for phones that want to be told, on
+ * copies of the camera and microphone that useMonitorPublisher owns. Keeps on only
+ * what a phone chose, and opens nothing where the browser could ask.
+ */
+export const useRoomNotices = (options: {
+  /** Whether it may have the camera and microphone at all now. */
+  mayRun: () => boolean
+  /** Whether opening this one is sure not to put a question on the screen. */
+  mayOpen: (kind: CaptureKind) => Promise<boolean>
+  borrow: (kind: CaptureKind, gone: (renewed: boolean) => void) => Promise<Copy>
+  watched: () => boolean
+  tell: (notice: Notice) => void
+}) => {
+  /** What phones want, and whether somebody here turned it off for all of them. Not known yet keeps it off too. */
+  const wanted = ref<NoticeChoice>('off')
+  const offHere = ref(readOffHere())
+  /** That could not be stored, so a reload ends it. */
+  const offForgotten = ref(false)
+  const choice = computed<NoticeChoice>(() => offHere.value === false ? wanted.value : 'off')
+  const given = reactive<NoticeState>({ hears: null, sees: null })
+  const on = reactive({ audio: false, video: false })
+  /** It wouldn't open, stopped by itself or gave nothing, and hasn't really been heard or seen since: opening alone proves nothing. */
+  const trouble = reactive({ audio: false, video: false })
+  /** It could put a question on the screen, so it was left alone. */
+  const held = reactive({ audio: false, video: false })
+  const copies: Partial<Record<CaptureKind, Copy>> = {}
+  let opening = false
+  const retry = { audio: { count: 0, at: 0 }, video: { count: 0, at: 0 } }
+  let own: RoomNotice | null = null
+  let timer: ReturnType<typeof setInterval> | null = null
+
+  const wants = (kind: CaptureKind): boolean => choice.value === 'sound and movement' || (choice.value === 'sound' && kind === 'audio')
+  const mayHave = (kind: CaptureKind): boolean => wants(kind) && options.mayRun()
+
+  const giveBack = (kind: CaptureKind): void => {
+    // First: what it says of one that was just turned off is no trouble.
+    on[kind] = false
+    own?.use(kind, null)
+    copies[kind]?.giveBack()
+    copies[kind] = undefined
+  }
+
+  const heard = (state: NoticeState): void => {
+    Object.assign(given, state)
+    for (const [kind, gives] of [['audio', state.hears], ['video', state.sees]] as const) {
+      if (on[kind] && gives !== null) trouble[kind] = gives === false
+    }
+  }
+
+  const postpone = (kind: CaptureKind): void => {
+    const { count } = retry[kind]
+    retry[kind] = { count: count + 1, at: performance.now() + Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** count) }
+  }
+
+  const open = async (kind: CaptureKind): Promise<void> => {
+    if (!mayHave(kind) || copies[kind] || performance.now() < retry[kind].at) return
+    try {
+      held[kind] = !await options.mayOpen(kind)
+      if (held[kind] || !mayHave(kind)) return
+      let ended = false
+      const from = performance.now()
+      const copy = await options.borrow(kind, renewed => {
+        ended = true
+        giveBack(kind)
+        // Another camera chosen here is no trouble.
+        if (!renewed && mayHave(kind)) trouble[kind] = true
+        if (performance.now() - from < WORKED_MS) postpone(kind)
+        else retry[kind] = { count: 0, at: 0 }
+      })
+      if (ended || !mayHave(kind)) return copy.giveBack()
+      copies[kind] = copy
+      own?.use(kind, copy.track)
+      on[kind] = true
+    } catch {
+      giveBack(kind)
+      if (!mayHave(kind)) return
+      trouble[kind] = true
+      postpone(kind)
+    }
+  }
+
+  const look = (): void => {
+    for (const kind of ['audio', 'video'] as const) if (!mayHave(kind) && copies[kind]) giveBack(kind)
+    if (opening || !mayHave('audio')) return
+    opening = true
+    // The microphone first, and one at a time, as for a phone that watches.
+    void open('audio').then(() => open('video')).finally(() => { opening = false })
+  }
+
+  const apply = (): void => {
+    for (const kind of ['audio', 'video'] as const) if (!wants(kind)) trouble[kind] = held[kind] = false
+    if (choice.value === 'off') {
+      if (timer) clearInterval(timer)
+      timer = null
+      look()
+      own?.stop()
+      own = null
+      return
+    }
+    own ??= createRoomNotice({ watched: options.watched, tell: options.tell, onState: heard })
+    timer ??= setInterval(look, LOOK_EVERY_MS)
+    look()
+  }
+
+  const choose = (next: NoticeChoice): void => {
+    wanted.value = next
+    apply()
+  }
+
+  /** Somebody here has just shown that they open: no more waiting. */
+  const again = (): void => {
+    retry.audio = { count: 0, at: 0 }
+    retry.video = { count: 0, at: 0 }
+    look()
+  }
+
+  /** By hand, on this device, and for every phone. Needs no internet: what is on goes off at once. */
+  const turnHere = (on: boolean): void => {
+    offHere.value = !on
+    offForgotten.value = on ? false : !safeSetItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY, '1')
+    if (on) safeRemoveItem(getBrowserStorage(), OFF_HERE_STORAGE_KEY)
+    apply()
+    if (on) again()
+  }
+  const reading = setInterval(() => {
+    offHere.value ??= readOffHere()
+    if (offHere.value === null) return
+    clearInterval(reading)
+    apply()
+  }, READ_AGAIN_MS)
+  if (offHere.value !== null) clearInterval(reading)
+  // Another tab of this device: the nursery may be running in either.
+  const elsewhere = ({ key }: StorageEvent): void => {
+    if (key !== OFF_HERE_STORAGE_KEY) return
+    offHere.value = readOffHere() ?? offHere.value
+    apply()
+  }
+  window.addEventListener('storage', elsewhere)
+  onScopeDispose(() => {
+    clearInterval(reading)
+    window.removeEventListener('storage', elsewhere)
+  }, true)
+
+  /** What is on, and whether it works: nothing is claimed before it is known. */
+  const here = computed<NoticesHere>(() => {
+    const waits = (['audio', 'video'] as const).every(kind => !wants(kind) || (held[kind] && !on[kind]))
+    // Trouble stays until it is over; without any, nothing is known yet.
+    const unknown = (kind: CaptureKind): false | null => trouble[kind] || (held[kind] && !on[kind] && !waits) ? false : null
+    const asks = (kind: CaptureKind): boolean => held[kind] && !on[kind] && (!waits || trouble[kind])
+    return {
+      choice: choice.value,
+      offHere: wanted.value !== 'off' && (offHere.value ?? 'unread'),
+      hears: (on.audio ? given.hears : null) ?? unknown('audio'),
+      sees: (on.video ? given.sees : null) ?? unknown('video'),
+      microphone: on.audio,
+      camera: on.video,
+      waits,
+      needsTap: asks('audio') ? 'microphone' : asks('video') ? 'camera' : null
+    }
+  })
+
+  return {
+    choice,
+    /** For the button here: null while there is nothing to turn off, 'unread' while storage doesn't say whether it is. */
+    switchHere: computed(() => offHere.value ? 'off' as const : wanted.value === 'off' ? null : offHere.value === null ? 'unread' as const : 'on' as const),
+    offForgotten: readonly(offForgotten),
+    turnHere,
+    here,
+    choose,
+    /** Something that mayRun() goes by has changed. */
+    look,
+    again,
+    relearn: (): void => own?.relearn(),
+    /** The camera was changed: no movement is told from the change itself. */
+    lookAfresh: (): void => own?.lookAfresh()
+  }
+}

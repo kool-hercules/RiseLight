@@ -25,6 +25,7 @@ defineProps<{
     </p>
     <!-- Not read out: it counts minutes while it checks. -->
     <p class="nameplate__detail" :class="{ 'nameplate__detail--attention': status.tone === 'attention' }" :aria-live="status.tone === 'unsure' ? 'off' : undefined">{{ status.detail }}</p>
+    <p v-if="status.notice" class="nameplate__detail nameplate__notice">{{ status.notice }}</p>
   </div>
   <div v-if="identifying" class="identify" role="alert" data-testid="identify">
     <!-- As dim as the clock: the size is what makes it readable. -->
@@ -75,6 +76,16 @@ defineProps<{
 .nameplate__dot--unsure { border-style: dotted; }
 .nameplate__dot--live { background: #f87171; border-color: #f87171; }
 .nameplate__dot--attention { background: currentColor; }
+
+/* Under the picture, where there is room for it whatever else is said above. */
+@media (orientation: portrait) and (max-aspect-ratio: 77/100) {
+  .nameplate__notice {
+    position: absolute;
+    top: calc(100vh - var(--top) - max(1.25rem, env(safe-area-inset-bottom, 1.25rem)) - 3.5rem);
+    width: calc(100vw - 2 * var(--left));
+    font-size: clamp(0.875rem, 2.2vmin, 1.25rem);
+  }
+}
 
 /* On its side: the strip to the left of the picture, as far down as it needs. */
 @media (orientation: landscape) {

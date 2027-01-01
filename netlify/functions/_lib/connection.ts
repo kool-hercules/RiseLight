@@ -26,7 +26,7 @@ export interface Service { url: string; key: CryptoKey }
 type Later = Partial<Pick<Context, 'waitUntil'>>
 
 const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
-const isListed = (households: string | undefined, householdId: string): boolean =>
+export const isListed = (households: string | undefined, householdId: string): boolean =>
   Boolean(households) && listed(households).includes(householdId.toLowerCase())
 
 const report = (what: string, error: unknown): void =>
@@ -49,6 +49,9 @@ export const connectionService = async (householdId: string): Promise<Service | 
 /** The service, if this family's phones may also be streamed to directly. */
 export const directService = async (householdId: string): Promise<Service | null> =>
   isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
+
+/** Whether this family's iPads may send a sharper picture on the home Wi-Fi. Nothing changes on LiveKit. */
+export const isSharper = (householdId: string): boolean => isListed(process.env.SHARPER_HOUSEHOLDS, householdId)
 
 /** Asked by the iPhone app, native or its pages. Android's and the browser's say otherwise. */
 export const isPhoneApp = (request: Request): boolean => /^riselight-ios\b/.test(clientVersion(request) ?? '')

@@ -18,7 +18,8 @@
     "cap:sync": "cap sync",
     "cap:ios": "cap sync ios && cap open ios",
     "cap:android": "cap sync android && cap open android",
-    "release:ios": "node scripts/release-ios.mjs"
+    "release:ios": "node scripts/release-ios.mjs",
+    "send-apple-push-key": "node scripts/send-apple-push-key.mjs"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.4",
@@ -47,6 +48,7 @@
     "@capacitor/core": "^6.2.4",
     "@capacitor/ios": "^6.2.4",
     "@capacitor/local-notifications": "^6.1.3",
+    "@capacitor/push-notifications": "^6.0.5",
     "@capacitor/share": "^6.0.4",
     "@headlessui/vue": "^1.7.16",
     "@heroicons/vue": "^2.0.18",

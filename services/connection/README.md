@@ -19,7 +19,13 @@ service can reach it.** On any doubt it joins LiveKit by itself.
   of a phone. Such a phone may rejoin without asking our server, so nobody would
   call the iPad.
 - Its screen would say **Ready**, and the page is on screen. An iPad that is still
-  checking whether the camera will ask again stays in LiveKit.
+  checking whether the camera will ask again stays in LiveKit. The exception: where a
+  phone wants to be told of sound or movement (`../../composables/useRoomNotices.ts`, not
+  switched on yet), the microphone is on all night, and one that fails or was refused
+  neither keeps the iPad in LiveKit nor brings it back. That could cost hours of LiveKit
+  each night. Instead it says `sleep` again with what is wrong, and phones read that. The
+  service repeats it in `sleep-ok`; without that, as from an older service, the iPad goes
+  back to LiveKit and says it there.
 - `/connection-check` has just reached it, and the service answered `sleep-ok`.
 
 While away it checks again every 2 minutes. It goes back at once if a check
@@ -48,7 +54,7 @@ if the iPad comes in time. The iPhone app's own sound connection asks once more.
 | `POST /v1/nurseries/:id/check` | Our server | Sends the iPad that asked `checked`, proving a wake would arrive. 10 a minute for each iPad |
 | `POST /v1/nurseries/:id/access-changed` | Our server | Closes the sockets, refuses older tickets and grants |
 | `POST /v1/nurseries/:id/access` | Our server, hourly | Everyone who may use this nursery. Closes anyone else's socket, in case a change was missed |
-| `GET /v1/nurseries/:id` | Our server | `{ connectedDevice, asleep }`, about the iPad only |
+| `GET /v1/nurseries/:id` | Our server | `{ connectedDevice, asleep, capture }`, about the iPad only |
 
 Every message is in `connectionProtocol.ts`. The service names each sender from
 its ticket. A phone's messages reach only the iPad, and the iPad's answer only the

@@ -1,0 +1,98 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createNoticeSender, TOO_OLD_MS, type SentNotice } from '../utils/roomNotice/sendNotice'
+
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => vi.useRealTimers())
+
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+const sender = (answer: () => Promise<unknown>) => {
+  const send = vi.fn((_to: string, _notice: SentNotice, _signal: AbortSignal) => answer())
+  return { send, ...createNoticeSender({ to: () => 'room', wanted: () => true, send }) }
+}
+const refused = (status: number) => Object.assign(new Error('no'), { status })
+
+it('sends one that gets through once', async () => {
+  const { send, tell } = sender(async () => undefined)
+  void tell('sound')
+  await pass(10 * 60_000)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it.each([['the network fails', new Error('offline')], ['our server fails', refused(503)]])('tries again when %s, as the same notice, and stops once it is through', async (_what, cause) => {
+  let fails = 2
+  const { send, tell } = sender(async () => { if (fails-- > 0) throw cause })
+  void tell('sound')
+  await pass(10 * 60_000)
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(new Set(send.mock.calls.map(([, { id }]) => id)).size).toBe(1)
+})
+
+it('gives every notice its own ID', async () => {
+  const { send, tell } = sender(async () => undefined)
+  await tell('sound')
+  await tell('sound')
+  expect(new Set(send.mock.calls.map(([, { id }]) => id)).size).toBe(2)
+})
+
+it('takes our server’s no for an answer', async () => {
+  const { send, tell } = sender(async () => { throw refused(403) })
+  void tell('sound')
+  await pass(10 * 60_000)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it.each([['fails', async () => { throw new Error('offline') }], ['never answers', () => new Promise(() => undefined)]])('sends none that is too old when the network %s', async (_what, answer) => {
+  const { send, tell } = sender(answer)
+  const from = Date.now()
+  const asked: number[] = []
+  send.mockImplementation(() => { asked.push(Date.now() - from); return answer() })
+  void tell('sound')
+  await pass(10 * 60_000)
+  expect(asked.length).toBeGreaterThan(1)
+  expect(Math.max(...asked)).toBeLessThan(TOO_OLD_MS)
+  // Nor may one still be on its way.
+  const signal = send.mock.calls.at(-1)![2]
+  if (_what === 'never answers') expect(signal.aborted).toBe(true)
+})
+
+it('sends none that is too old when the page was asleep in between', async () => {
+  const { send, tell } = sender(async () => { throw new Error('offline') })
+  void tell('sound')
+  await pass(0)
+  vi.setSystemTime(Date.now() + 60 * 60_000)
+  await pass(60_000)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('sends none that is too old when the clock is set back in between', async () => {
+  const { send, tell } = sender(async () => { throw new Error('offline') })
+  void tell('sound')
+  await pass(1_000)
+  vi.setSystemTime(Date.now() - 60 * 60_000)
+  await pass(2 * 60 * 60_000)
+  expect(send.mock.calls.length).toBeLessThan(6)
+})
+
+it('is dropped for good, with the request that is on its way', async () => {
+  const { send, tell, drop } = sender(() => new Promise(() => undefined))
+  void tell('sound')
+  await pass(1_000)
+  drop()
+  expect(send.mock.calls[0][2].aborted).toBe(true)
+  await pass(60_000)
+  expect(send).toHaveBeenCalledTimes(1)
+  // The next one is another matter.
+  void tell('sound')
+  await pass(0)
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
+it('tries only the newest again: a sound replaces a movement', async () => {
+  const { send, tell } = sender(async () => { throw new Error('offline') })
+  void tell('motion')
+  await pass(0)
+  void tell('sound')
+  await pass(60_000)
+  expect(send.mock.calls.map(([, { notice }]) => notice).filter(notice => notice === 'motion')).toHaveLength(1)
+  expect(send.mock.calls.length).toBeGreaterThan(2)
+})
