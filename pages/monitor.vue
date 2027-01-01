@@ -1174,6 +1174,8 @@ onBeforeUnmount(() => {
   .watch__view--one :deep(.nursery-switcher--many) { @apply flex-wrap overflow-y-auto; max-height: 5.75rem; }
   .watch__view--one > .watch__strip { grid-area: strip; @apply flex-wrap py-1; }
   .watch__view--one > .watch__strip :deep(.room-strip__title) { flex-basis: 100%; }
+  /* The button below is held while these words change: always on a line of their own, so that it stays under the finger. */
+  .watch__view--one:has(> .watch__talk) > .watch__strip :deep(.room-strip__status) { flex-basis: 100%; }
   .watch__view--one > .watch__talk { grid-area: talk; }
   .watch__view--one > .watch__notices { grid-area: notices; align-self: end; }
   /* Two pictures side by side, with the other rooms and ••• in the line under them. */
