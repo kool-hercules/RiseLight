@@ -67,18 +67,25 @@ describe('release:ios entitlements', () => {
   const plist = (body: string) => `<?xml version="1.0"?><plist version="1.0"><dict>${body}</dict></plist>`
 
   it('passes an archive signed with Time Sensitive notifications', () => {
-    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.usernotifications.time-sensitive</key><true/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'))).toEqual([])
+    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.usernotifications.time-sensitive</key><true/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array><key>aps-environment</key><string>development</string>'))).toEqual([])
   })
 
   it('refuses one without it, or with it set to false', () => {
-    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
-    expect(missingEntitlements(plist('<key>com.apple.developer.usernotifications.time-sensitive</key><false/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
+    expect(missingEntitlements(plist('<key>application-identifier</key><string>T.app</string><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array><key>aps-environment</key><string>development</string>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
+    expect(missingEntitlements(plist('<key>com.apple.developer.usernotifications.time-sensitive</key><false/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array><key>aps-environment</key><string>development</string>'))).toEqual(['com.apple.developer.usernotifications.time-sensitive'])
   })
 
   it('refuses one that would not open invitation links', () => {
-    const timeSensitive = '<key>com.apple.developer.usernotifications.time-sensitive</key><true/>'
+    const timeSensitive = '<key>com.apple.developer.usernotifications.time-sensitive</key><true/><key>aps-environment</key><string>production</string>'
     expect(missingEntitlements(plist(timeSensitive))).toEqual(['com.apple.developer.associated-domains'])
     expect(missingEntitlements(plist(`${timeSensitive}<key>com.apple.developer.associated-domains</key><array><string>applinks:example.com</string></array>`))).toEqual(['com.apple.developer.associated-domains'])
+  })
+
+  it('refuses one that can’t get push notifications', () => {
+    const others = '<key>com.apple.developer.usernotifications.time-sensitive</key><true/><key>com.apple.developer.associated-domains</key><array><string>applinks:riselight.netlify.app</string></array>'
+    expect(missingEntitlements(plist(others))).toEqual(['aps-environment'])
+    expect(missingEntitlements(plist(`${others}<key>aps-environment</key><string></string>`))).toEqual(['aps-environment'])
+    expect(missingEntitlements(read('ios/App/App/App.entitlements'))).toEqual([])
   })
 })
 

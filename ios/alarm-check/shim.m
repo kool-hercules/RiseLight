@@ -5,6 +5,7 @@
 #import <UserNotifications/UserNotifications.h>
 #import <netinet/in.h>
 #import <objc/runtime.h>
+#import <stdatomic.h>
 #import <sys/socket.h>
 #import <unistd.h>
 
@@ -16,6 +17,8 @@
 // from that port: each room's LiveKit server has its own. With "-home", what comes
 // from anywhere but the ports in ALARM_CHECK_LIVEKIT: the phone left the home Wi-Fi.
 static const char *dropFlag, *udpFlag, *homeFlag, *liveKitPorts;
+// All that got through this way, for ALARM_CHECK_COUNT.
+static atomic_long received;
 
 static int portOf(const struct sockaddr *from) {
     if (!from) return 0;
@@ -60,7 +63,11 @@ static ssize_t checked_recvmsg(int fd, struct msghdr *message, int flags) {
         message->msg_namelen = nameLength;
         message->msg_controllen = controlLength;
         ssize_t length = recvmsg(fd, message, flags);
-        if (length < 0 || message->msg_iovlen < 1 || !dropped(fd, message->msg_iov[0].iov_base, length, message->msg_name)) return length;
+        if (length < 0 || message->msg_iovlen < 1) return length;
+        if (!dropped(fd, message->msg_iov[0].iov_base, length, message->msg_name)) {
+            atomic_fetch_add(&received, length);
+            return length;
+        }
     }
 }
 
@@ -251,7 +258,17 @@ __attribute__((constructor)) static void deliver(void) {
     dispatch_resume(timer);
 }
 
-// 7. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
+// 7. With ALARM_CHECK_COUNT: once a second, how many bytes of sound and picture this phone has received.
+__attribute__((constructor)) static void count(void) {
+    static dispatch_source_t timer;
+    if (!getenv("ALARM_CHECK_COUNT") || !getenv("ALARM_CHECK_DROP")) return;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC, 0);
+    dispatch_source_set_event_handler(timer, ^{ note(@{@"received": @(atomic_load(&received))}); });
+    dispatch_resume(timer);
+}
+
+// 8. With a VPN on the Mac, WebRTC in a simulator offers nothing but the VPN's address, which can't reach
 // a server on the same Mac. This tells it to leave the VPN out.
 
 @interface NSObject (FactoryOptions)

@@ -21,5 +21,11 @@
 	<array>
 		<string>applinks:riselight.netlify.app</string>
 	</array>
+	<!--
+	Notifications of sound and motion come through Apple's push service. Xcode
+	signs what goes to TestFlight for "production" by itself.
+	-->
+	<key>aps-environment</key>
+	<string>development</string>
 </dict>
 </plist>
