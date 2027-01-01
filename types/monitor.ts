@@ -182,6 +182,8 @@ export interface NurseryList {
   accessEndsInSeconds?: number | null
   /** This person's account, if they connected one and signing in is offered. */
   signsInWith?: SignInProvider
+  /** There is something to show about accounts. Absent where signing in isn't set up. */
+  accounts?: true
   /** Accounts connected lately, to this person or to someone they manage. Absent when there are none. */
   newConnections?: NewConnection[]
   nurseries: Nursery[]

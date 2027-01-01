@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import { useNurseries } from '../../composables/useNurseries'
+import type { DeviceCredential } from '../../types/monitor'
 import AccountCard from '../family/AccountCard.vue'
 
-// A parent's own account, help and reset. A nursery has no account.
+// A parent's own account where signing in is set up, help and reset. A nursery has no account.
 
 const emit = defineEmits<{ 'show-help': []; 'reset-settings': [] }>()
 
@@ -12,6 +14,8 @@ const confirmingReset = ref(false)
 
 const { credential } = useMonitorCredential()
 const parent = computed(() => credential.value && credential.value.role !== 'monitor' ? credential.value : null)
+const nurseries = useNurseries()
+onMounted(() => { if (parent.value && !nurseries.list.value) void nurseries.refresh(parent.value as DeviceCredential).catch(() => undefined) })
 
 const confirmReset = () => {
   emit('reset-settings')
@@ -21,7 +25,7 @@ const confirmReset = () => {
 
 <template>
   <div class="settings-section">
-    <template v-if="parent">
+    <template v-if="parent && nurseries.list.value?.accounts">
       <h3 class="settings-section__heading">Your account</h3>
       <AccountCard :credential="parent" class="mb-8" />
     </template>

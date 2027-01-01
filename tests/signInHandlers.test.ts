@@ -1064,14 +1064,24 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
   })
 
   it('promises no sign-in where it is not offered', async () => {
-    const owner = await addPerson(await newFamily(), 'owner')
+    const family = await newFamily()
+    const [owner, sitter, other] = [await addPerson(family, 'owner'), await addPerson(family, 'sitter'), await addPerson(family, 'caregiver')]
     await connect(owner, 'promised')
-    expect((await call(nurseries, '/nurseries', owner)).body.signsInWith).toBe('google')
+    const shown = async (device: Device) => (({ accounts, signsInWith }) => ({ accounts, signsInWith }))((await call(nurseries, '/nurseries', device)).body)
+    expect(await shown(owner)).toEqual({ accounts: true, signsInWith: 'google' })
+    expect(await shown(other)).toEqual({ accounts: true })
+    for (const device of [sitter, family.nursery]) expect(await shown(device)).toEqual({})
+    const key = process.env.APPLE_PRIVATE_KEY!
     vi.stubEnv('GOOGLE_CLIENT_SECRET', '')
     try {
-      expect((await call(nurseries, '/nurseries', owner)).body.signsInWith).toBeUndefined()
+      // Google alone is missing here; with Apple missing too, only who has an account can still disconnect it.
+      expect(await shown(owner)).toEqual({ accounts: true })
+      vi.stubEnv('APPLE_PRIVATE_KEY', '')
+      expect(await shown(owner)).toEqual({ accounts: true })
+      expect(await shown(other)).toEqual({})
     } finally {
       vi.stubEnv('GOOGLE_CLIENT_SECRET', 'google-secret')
+      vi.stubEnv('APPLE_PRIVATE_KEY', key)
     }
   })
 

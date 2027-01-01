@@ -1,16 +1,25 @@
 import { query, transaction } from './db'
+import { can } from './permissions'
 import { forgettingSignInsOf } from './signIn'
 import type { AuthContext } from './server'
 import type { ConnectionChange, LetIn, LetInNursery, NewConnection, RaisedRole, SignInProvider } from '../../../types/monitor'
 
 const SHOWN_FOR_DAYS = 14
 
-/** How this device's person can sign in, if they connected an account and that way is offered. Never a reason to fail. */
-export const signsInWith = async ({ member }: AuthContext, offered: readonly SignInProvider[]): Promise<SignInProvider | null> => {
-  if (!member || !offered.length) return null
+/**
+ * `signsInWith`: how this device's person can sign in, if they connected an
+ * account and that way is offered. `accounts`: there is anything to show about
+ * accounts. While none can be connected that is only for who has one, to
+ * disconnect it. Never a reason to fail.
+ */
+export const accountOf = async ({ actor, member }: AuthContext, offered: readonly SignInProvider[]): Promise<{ signsInWith?: SignInProvider; accounts?: true }> => {
+  if (!member) return {}
   const [row] = await query<{ provider: SignInProvider }>(
     'select i.provider from members m join account_identities i on i.account_id = m.account_id where m.id = $1', [member.id]).catch(() => [])
-  return row && offered.includes(row.provider) ? row.provider : null
+  return {
+    ...(row && offered.includes(row.provider) && { signsInWith: row.provider }),
+    ...((row || (offered.length && can(actor, 'invite.own_device'))) && { accounts: true })
+  }
 }
 
 /**

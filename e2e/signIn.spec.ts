@@ -4,9 +4,9 @@ import { expect, test, type Page } from './fixtures'
 const KEY = 'riselight_riselight-monitor-credential-v1'
 const PENDING = 'riselight_riselight-sign-in-v1'
 const PARENT = { deviceId: 'phone', secret: 's'.repeat(43), role: 'owner', monitorId: 'blue', householdId: 'home', displayName: 'Phone' }
-const IN_FAMILY = { familyName: '', homeNurseryId: 'blue', canManage: true, nurseries: [{ id: 'blue', displayName: 'Blue room', online: true }], signsInWith: null as string | null, newConnections: [] as unknown[] }
+const IN_FAMILY = { familyName: '', homeNurseryId: 'blue', canManage: true, nurseries: [{ id: 'blue', displayName: 'Blue room', online: true }], accounts: true, signsInWith: null as string | null, newConnections: [] as unknown[] }
 
-const stub = async (page: Page, list: Partial<typeof IN_FAMILY> = {}) => {
+const stub = async (page: Page, list: Partial<Omit<typeof IN_FAMILY, 'accounts'> & { accounts?: boolean }> = {}) => {
   for (const path of ['media-token', 'family-devices', 'family-invites', 'connection-ticket', 'connection-check']) {
     await page.route(`**/${path}`, route => route.fulfill({ status: 503, json: { error: 'down' } }))
   }
@@ -53,6 +53,25 @@ test('codes still work while nobody can say whether signing in is offered', asyn
   await toLink(page)
   await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
   await expect(page.getByTestId('link-sign-in')).toHaveCount(0)
+})
+
+test('nothing about accounts shows while signing in isn’t set up', async ({ page }) => {
+  await stub(page, { accounts: undefined })
+  await page.route('**/account-sign-in', route => route.fulfill({ json: { providers: [] } }))
+  const asked: string[] = []
+  page.on('request', request => { if (new URL(request.url()).pathname === '/account') asked.push(request.method()) })
+  const offered = page.waitForResponse('**/account-sign-in')
+  await toLink(page)
+  await offered
+  await expect(page.getByTestId('link-sign-in')).toHaveCount(0)
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [KEY, JSON.stringify(PARENT)])
+  await page.goto('/monitor/')
+  await page.getByRole('button', { name: 'More' }).click()
+  await expect(page.getByRole('button', { name: /^People and invitations/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Leave this family' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Account/ })).toHaveCount(0)
+  await expect(page.getByTestId('new-connection')).toHaveCount(0)
+  expect(asked).toEqual([])
 })
 
 test('a linked phone connects an account from its menu, and stays linked', async ({ page }) => {

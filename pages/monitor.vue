@@ -1128,7 +1128,7 @@ onBeforeUnmount(() => {
           <button class="more__row" @click="openFamily('rooms')"><span>Rooms</span> <span>›</span></button>
         </template>
         <button class="more__row" @click="openFamily('people')"><span>People and invitations</span> <span>{{ familyInvites.waitingCount.value ? `${familyInvites.waitingCount.value} waiting` : '' }} ›</span></button>
-        <button class="more__row" @click="openFamily('account')"><span>Account</span> <span>{{ signsInWith ? PROVIDER_LABEL[signsInWith] : '' }} ›</span></button>
+        <button v-if="nurseries.list.value?.accounts" class="more__row" @click="openFamily('account')"><span>Account</span> <span>{{ signsInWith ? PROVIDER_LABEL[signsInWith] : '' }} ›</span></button>
         <h3 class="more__heading">This phone</h3>
         <NuxtLink to="/" class="more__row"><span>Use as a night light</span> <span>›</span></NuxtLink>
         <button class="more__row more__row--leave" @click="askToLeave">{{ signsInWith ? 'Sign out this phone' : 'Leave this family' }}</button>

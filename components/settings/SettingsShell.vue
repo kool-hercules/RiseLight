@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Settings } from '../../types'
 import type { MonitorConnectionState } from '../../types/monitor'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
+import { useNurseries } from '../../composables/useNurseries'
 import { DEFAULT_SECTION, SETTINGS_SECTIONS, sectionSummaries, type SettingsSectionId } from '../../utils/settingsSections'
 import { createCallGate } from '../../utils/callGate'
 import { pollDelay } from '../../utils/pollPace'
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const family = useMonitorFamily()
+const nurseries = useNurseries()
 
 // On a wide screen something is always showing; on a narrow one, null is the
 // section list.
@@ -52,7 +54,8 @@ const summaries = computed(() => sectionSummaries({
   monitorTitle: props.monitorStatus?.title,
   devices: family.devices.value,
   pendingCount: pendingCount.value,
-  isParentDevice: isParentDevice.value
+  isParentDevice: isParentDevice.value,
+  accounts: isParentDevice.value && nurseries.list.value?.accounts === true
 }))
 
 const shell = ref<HTMLElement | null>(null)

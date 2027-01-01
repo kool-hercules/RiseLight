@@ -61,6 +61,8 @@ export interface SummaryInput {
   pendingCount: number
   /** A parent's phone, which manages the family with no monitor of its own. */
   isParentDevice?: boolean
+  /** Signing in is set up, or this person has an account. */
+  accounts?: boolean
 }
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
@@ -90,6 +92,6 @@ export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId,
     nurseries: settings.monitorEnabled ? `Baby monitor: ${input.monitorTitle ?? MONITOR_STATE_LABEL[monitorState]}` : 'Baby monitor off',
     people,
     devices: `Child lock ${settings.childLock ? 'on' : 'off'}`,
-    account: isParentDevice ? 'Sign-in, help and reset' : 'Help and reset'
+    account: input.accounts ? 'Sign-in, help and reset' : 'Help and reset'
   }
 }
