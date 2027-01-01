@@ -28,10 +28,8 @@ const fits = async (page: Page) => expect(await page.evaluate(() => document.doc
 
 test.use({ serviceWorkers: 'block', viewport: { width: 320, height: 568 } })
 
-/** A browser that isn't a phone is asked first what it is for. */
 const toLink = async (page: Page) => {
   await page.goto('/link/')
-  await page.getByRole('button', { name: 'Watch a room' }).click()
 }
 
 test('a new browser signs in and shows the rooms, without a code', async ({ page }) => {
@@ -61,7 +59,7 @@ test('codes still work while nobody can say whether signing in is offered', asyn
   await stub(page)
   await page.route('**/account-sign-in', route => route.fulfill({ status: 503, json: { error: 'down' } }))
   await toLink(page)
-  await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Link this computer' })).toBeVisible()
   await expect(page.getByTestId('link-sign-in')).toHaveCount(0)
 })
 
@@ -110,7 +108,7 @@ test('a connected phone signs out, and ends its access', async ({ page }) => {
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('button', { name: 'Sign out this phone' }).click()
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Link this computer' })).toBeVisible()
   await expect.poll(() => ended).toEqual([expect.objectContaining({ action: 'sign_out' }), `Device phone.${PARENT.secret}`])
   expect(await page.evaluate(key => localStorage.getItem(key), KEY)).toBeNull()
 })

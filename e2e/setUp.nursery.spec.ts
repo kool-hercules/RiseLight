@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './fixtures'
+import { PARENT_CONTROLS } from './helpers'
 import { openNursery } from './nursery/open'
 import { outOfReach } from './watching/sight'
 
@@ -56,11 +57,19 @@ const open = async (page: Page, { room = 'Blue room', ...scene }: Parameters<typ
 const panel = (page: Page) => page.locator(PANEL)
 const reveal = async (page: Page) => {
   await page.locator('.night-light').click({ position: { x: 150, y: 250 } })
-  await expect(page.getByTestId('monitor-line')).toBeVisible()
+  await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+}
+/** A light on which nothing was begun yet keeps the monitor in its settings. */
+const toSetUp = async (page: Page) => {
+  const setUp = page.getByRole('button', { name: 'Set up baby monitor' })
+  if (await setUp.count()) return setUp.click()
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await page.locator('button[data-section="nurseries"]').click()
+  await page.getByRole('button', { name: /^Set up this room/ }).click()
 }
 const start = async (page: Page) => {
   await reveal(page)
-  await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+  await toSetUp(page)
 }
 /** The page's clock runs until this title is on screen. */
 const until = async (page: Page, title: string | RegExp) => {
@@ -74,9 +83,8 @@ const tap = (page: Page, name: string) => panel(page).getByRole('button', { name
 test('an iPad gets its room back: a code, the number, the phone’s confirmation, and Safari’s last step', async ({ page }) => {
   const { api, ask } = await open(page, { justOpened: true })
   await reveal(page)
-  await expect(page.getByTestId('monitor-line')).toContainText('Not set up in this browser')
-  await expect(page.getByTestId('monitor-line')).toContainText('Nobody can watch through it.')
-  await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+  await expect(page.getByTestId('monitor-line')).toHaveCount(0)
+  await toSetUp(page)
   await until(page, 'Scan this with the phone you watch on')
   await expect(panel(page).getByAltText('One-time code that sets up this device')).toBeVisible()
   expect(api.made).toBe(1)
@@ -123,19 +131,31 @@ test('the code renews itself, the screen goes after 15 minutes, and the light is
   await page.clock.runFor(8 * 60_000)
   await expect(panel(page)).toHaveCount(0)
   await expect(page.getByTestId('nameplate')).toHaveCount(0)
-  await reveal(page)
-  await expect(page.getByTestId('monitor-line')).toContainText('Not set up in this browser')
+  await nothingLeft(page)
 })
 
-test('Cancel, and Escape, bring the light back', async ({ page }) => {
-  await open(page, { justOpened: true })
+/** No identity, no name, no monitor: as before the set-up. */
+const nothingLeft = async (page: Page) => {
+  await page.clock.runFor(1_000)
+  await expect.poll(() => page.evaluate(() => [
+    localStorage.getItem('riselight_riselight-monitor-credential-v1'),
+    localStorage.getItem('riselight-nursery-unfinished-v1'),
+    JSON.parse(localStorage.getItem('nightlight-settings') ?? '{"settings":{"monitorEnabled":false}}').settings.monitorEnabled
+  ])).toEqual([null, null, false])
+}
+
+test('Cancel, and Escape, bring the light back and leave no hidden nursery', async ({ page }) => {
+  const { api } = await open(page, { justOpened: true })
   for (const leave of [() => tap(page, 'Cancel'), () => page.keyboard.press('Escape')]) {
     await start(page)
     await until(page, 'Scan this with the phone you watch on')
     await leave()
     await expect(panel(page)).toHaveCount(0)
     await expect(page.getByTestId('nameplate')).toHaveCount(0)
+    await nothingLeft(page)
   }
+  // The second set-up went on with the first one's identity: a new one counts at the server.
+  expect(api.made).toBe(1)
 })
 
 /** Nobody has set this up: the light says nothing of a monitor. */
@@ -167,7 +187,8 @@ test('neither does Cancel while the iPad’s identity is still on its way', asyn
   await tap(page, 'Cancel')
   arrive()
   await expect.poll(() => answered).toBe(true)
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('riselight_riselight-monitor-credential-v1'))).not.toBeNull()
+  await page.waitForTimeout(500)
+  await nothingLeft(page)
   await isLight(page)
 })
 
@@ -204,7 +225,8 @@ test('a nursery that lost its setup goes on warning until somebody switches it o
   const monitor = page.getByRole('switch', { name: 'Baby monitor' })
   await expect(monitor).toBeChecked()
   await monitor.click()
-  await expect(monitor).not.toBeChecked()
+  // Just a night light again, which offers to set the room up.
+  await expect(page.getByRole('button', { name: /^Set up this room/ })).toBeVisible()
   await expect(panel(page)).toHaveCount(0)
   await page.clock.runFor(1_000)
   await page.reload()
@@ -256,7 +278,6 @@ test.describe('a tab from before another one finished setting this iPad up', () 
     await until(other, 'Blue room is connected')
     await page.bringToFront()
     await reveal(page)
-    await expect(page.getByTestId('monitor-line')).toContainText('Not set up in this browser')
     return other
   }
   const staysOn = async (page: Page, other: Page) => {
@@ -275,7 +296,7 @@ test.describe('a tab from before another one finished setting this iPad up', () 
     test(`leaves the nursery on after a set-up of its own: ${how}`, async ({ page }) => {
       test.setTimeout(LONG_RUN_MS)
       const other = await both(page)
-      await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+      await toSetUp(page)
       await until(page, 'Scan this with the phone you watch on')
       await leave(page)
       await expect(panel(page)).toHaveCount(0)
@@ -382,13 +403,13 @@ for (const [device, [width, height]] of Object.entries(SCREENS)) {
       await page.evaluate(size => { document.documentElement.style.fontSize = `${size * 100}%` }, letters)
       const inReach = async () => { expect(await outOfReach(page, PANEL)).toEqual([]) }
       await reveal(page)
-      expect(await outOfReach(page, '[data-testid=monitor-line]')).toEqual([])
+      expect(await outOfReach(page, '[aria-label="Parent controls"]')).toEqual([])
       // The buttons at the bottom never lie over what scrolls above them.
       const row = (await page.getByRole('button', { name: 'Open settings' }).boundingBox())!
       const scroller = (await page.locator('.parent-scroll').boundingBox())!
       expect(scroller.y + scroller.height).toBeLessThanOrEqual(row.y)
       expect(row.y + row.height).toBeLessThanOrEqual(height)
-      await page.getByRole('button', { name: 'Set up baby monitor' }).click()
+      await toSetUp(page)
       await until(page, /^(Allow the camera|Scan this)/)
       await inReach()
       const without = panel(page).getByRole('button', { name: 'Finish setup without it' })

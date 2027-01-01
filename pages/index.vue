@@ -1,10 +1,10 @@
 <template>
   <div class="app-container">
     <NightLight
-      :current-color="light.color.value"
-      :brightness="light.brightness.value"
+      :current-color="shownColor"
+      :brightness="shownBrightness"
       :is-lit="light.state.value !== 'inactive'"
-      :is-preview="previewMode !== null"
+      :is-preview="shownMode !== null"
       :current-time="currentTime"
       :child-lock="settings.childLock"
       :announcement="announcement"
@@ -22,9 +22,9 @@
           v-if="settings.sceneEnabled"
           :state="light.state.value"
           :progress="progress"
-          :color="light.color.value"
-          :brightness="light.brightness.value"
-          :preview-mode="previewMode"
+          :color="shownColor"
+          :brightness="shownBrightness"
+          :preview-mode="shownMode"
           :muted="parentVisible"
           :style="light.scene.value === null ? undefined : { opacity: light.scene.value }"
         />
@@ -32,11 +32,11 @@
     </NightLight>
 
     <ParentControls
-      v-if="parentVisible"
+      v-if="parentVisible && !isFirstVisit"
       :headline="copy.headline"
       :detail="copy.detail"
-      :icon="isLit ? stateIcon(currentState) : 'power'"
-      :is-lit="isLit"
+      :icon="dayLight.shining.value ? 'book' : isLit ? stateIcon(currentState) : 'power'"
+      :is-lit="isLit || dayLight.shining.value"
       :can-nap="canNap"
       :last-nap-minutes="settings.lastNapMinutes"
       :plan="plan"
@@ -55,7 +55,10 @@
       :capture-check="captureCheck"
       :capture-help="captureHelp"
       :monitor="monitorLine"
+      :current="currentState === 'inactive' ? null : currentState"
+      :unwatched="unwatched"
       @set-up="openSetUp"
+      @change-times="changeTimes"
       @turn-alerts="monitorPublisher.turnNotices"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
@@ -71,6 +74,7 @@
     />
 
     <SettingsPanel
+      v-model:section="settingsSection"
       :is-open="isSettingsOpen"
       :settings="settings"
       :preview-mode="previewMode"
@@ -126,9 +130,20 @@
       @check-capture="monitorPublisher.checkCapture"
     />
 
+    <button v-if="offersLight" class="turn-on" @click="dayLight.turnOn">Turn on</button>
+
+    <FirstVisit
+      v-if="isFirstVisit"
+      :settings="settings"
+      @save="saveFirstTimes"
+      @help="showHelp = true"
+      @off="turnOffFirstVisit"
+      @unattended="firstVisit.end"
+    />
+
     <HelpPopover
       v-if="showHelp"
-      :settings="settings"
+      :stages="plan"
       @close="closeHelp"
     />
   </div>
@@ -146,8 +161,11 @@ import { useKeepAwake } from '../composables/useKeepAwake'
 import { useChime } from '../composables/useChime'
 import { useAmbient } from '../composables/useAmbient'
 import { useWakeAlarm } from '../composables/useWakeAlarm'
-import { MODE_PRESENTATION, describePhase, isSleepPhase, stateIcon } from '../utils/modes'
+import { describePhase, isSleepPhase, stateIcon } from '../utils/modes'
+import type { SettingsSectionId } from '../utils/settingsSections'
 import { formatClockTime } from '../utils/time'
+import { buildSameSchedule } from '../utils/settings'
+import { stagesOf, type Night } from '../utils/stages'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRemoteLight } from '../composables/useRemoteLight'
 import { useRemoteSound } from '../composables/useRemoteSound'
@@ -161,9 +179,14 @@ import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { useNurseryIdentity } from '../composables/useNurseryIdentity'
 import { useNurserySetUp } from '../composables/useNurserySetUp'
 import { captureHelp as helpFor } from '../utils/capturePermission'
-import { nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
+import { linkedPhones, nurseryStatus, phonesWatching } from '../utils/nurseryStatus'
 import { noticeSign, noticeTrouble, reachesServer } from '../utils/roomNotice/noticeSign'
 import { useLockResetNotice } from '../composables/useLockResetNotice'
+import { useDayLight } from '../composables/useDayLight'
+import { useFirstVisit } from '../composables/useFirstVisit'
+import { Capacitor } from '@capacitor/core'
+import FirstVisit from '../components/FirstVisit.vue'
+import type { Times } from '../components/TonightTimes.vue'
 import NurserySetUp from '../components/NurserySetUp.vue'
 import KidScene from '../components/KidScene.vue'
 import KidSceneLines from '../components/KidSceneLines.vue'
@@ -201,7 +224,7 @@ const monitorDevices = useMonitorDevices()
 // What this device says about itself as a nursery, on the light and in settings.
 const identity = useNurseryIdentity()
 const family = useMonitorFamily()
-const { credential, ready: credentialReady } = useMonitorCredential()
+const { credential, ready: credentialReady, error: credentialError } = useMonitorCredential()
 // The iPad app's keychain keeps this device a nursery when its settings are
 // lost. Its monitor goes on then, as nobody may be there to switch it on. While
 // they can't be read, it may have been switched off on purpose.
@@ -237,14 +260,33 @@ const needsCapture = computed(() => settings.value.monitorEnabled && setUp.value
   (monitorPublisher.failed.value || monitorPublisher.asking.value || (!monitorPublisher.publishing.value && monitorPublisher.capture.value !== 'ready')))
 const captureCheck = computed(() => monitorPublisher.failed.value || monitorPublisher.asking.value ? null : monitorPublisher.captureCheck.value)
 const setUpCameraOnly = computed(() => monitorPublisher.failed.value ? monitorPublisher.cameraOnly.value : monitorPublisher.cameraRefused.value)
+const inBrowser = !Capacitor.isNativePlatform()
+/** Certain that this is no nursery, and never was one that somebody still counts on. */
+const isOnlyLight = computed(() => credentialReady.value && !credentialError.value && !settingsUnread.value &&
+  !credential.value && !settings.value.monitorEnabled)
+/**
+ * A nursery in a browser that no phone is linked to, and only if that is
+ * certain: the server said so, or a set-up was left before any phone took part.
+ * Without an answer everything stays as it is for a real one.
+ */
+const unwatched = computed(() => {
+  if (!inBrowser || !credentialReady.value || settingsUnread.value || credential.value?.role !== 'monitor') return false
+  if (monitorPublisher.viewerCount.value > 0 || monitorPublisher.direct.value) return false
+  if (family.loaded.value) return family.certainFor.value === credential.value.householdId && linkedPhones(family.devices.value).length === 0
+  return identity.unfinished.value && !settings.value.monitorEnabled
+})
 /** The baby monitor's own line in the parent controls. Null on a parent's phone, and while nothing is known. */
 const monitorLine = computed(() => {
   const role = credential.value?.role
   if (!credentialReady.value || settingsUnread.value || (role && role !== 'monitor')) return null
+  // Only a night light: there is no monitor to warn about. It waits in Settings.
+  if (isOnlyLight.value) return null
   if (!setUp.value) return { name: null, title: null }
   const alerts = settings.value.monitorEnabled ? monitorPublisher.noticeSwitch.value : null
   return { name: identity.name.value, title: nurseryState.value?.title ?? 'Off. Nobody can watch', alerts, alertsForgotten: monitorPublisher.noticeSwitchForgotten.value }
 })
+/** The section of Settings that is open. */
+const settingsSection = ref<SettingsSectionId | null>(null)
 /** Settings shows how to change something in Safari's own sheet. */
 const settingsShowSteps = ref(false)
 const captureHelp = computed(() => helpFor(monitorPublisher.capture.value))
@@ -280,35 +322,33 @@ const {
 
 // What it shows: the plan, or what a parent changed from a phone.
 const light = useRemoteLight(runtime, settings)
+// By day the plan is dark. Somebody new in a browser sees the light all the
+// same (FirstVisit.vue). Everybody else gets it by a tap, offered only where
+// nobody can tell what this device is, or where no phone could watch it.
+const { showOnboarding: isNewHere } = useOnboarding()
+const firstVisit = useFirstVisit()
+const isFirstVisit = computed(() => firstVisit.active.value && inBrowser && isOnlyLight.value)
+const dayLight = useDayLight({
+  dark: computed(() => light.state.value === 'inactive' && !previewMode.value),
+  nursery: computed(() => credential.value?.role === 'monitor' && !unwatched.value)
+})
+const shownMode = computed<LightMode | null>(() => dayLight.shining.value ? 'bedtime' : previewMode.value)
+const shownColor = computed(() => dayLight.shining.value ? settings.value.colors.bedtime : light.color.value)
+const shownBrightness = computed(() => dayLight.shining.value ? settings.value.brightness.bedtime / 100 : light.brightness.value)
 const handleBrightness = (value: number): void => {
   if (!isLit.value) return
   light.here()
   updateBrightness(currentState.value as LightMode, value)
 }
 
-// "Tonight's plan": each phase with its time, reactive to settings and the
-// weekly schedule, so the routine is visible at a glance.
-const plan = computed(() => {
-  const night = runtime.plan.value
-  const auto = settings.value.autoSchedule
-  const rows: { key: 'bedtime' | 'night' | 'wake' | 'awake'; at: Date | null }[] = [
-    { key: 'bedtime', at: night.windStart },
-    { key: 'night', at: auto ? night.bedtime : null },
-    { key: 'wake', at: night.wakeAt },
-    { key: 'awake', at: night.okayAt }
-  ]
-  return rows
-    .filter(row => row.key !== 'bedtime' || (auto && settings.value.windDownMinutes > 0))
-    .map(row => ({
-      key: row.key,
-      label: MODE_PRESENTATION[row.key].label,
-      icon: MODE_PRESENTATION[row.key].icon,
-      color: settings.value.colors[row.key],
-      time: row.at ? formatClockTime(row.at) : 'Now'
-    }))
-})
+// "Tonight's plan": each part with its picture and time, reactive to settings
+// and the weekly schedule, so the routine is visible at a glance.
+const plan = computed(() => stagesOf(runtime.plan.value as Night, settings.value))
 
-const copy = computed(() => describePhase({
+const copy = computed(() => dayLight.shining.value ? {
+  headline: 'The light is on',
+  detail: settings.value.autoSchedule ? `Tonight starts at ${formatClockTime(runtime.plan.value.windStart)}` : 'Tap Off for now when you’re done.'
+} : describePhase({
   state: currentState.value,
   previewMode: previewMode.value,
   overrideKind: activeOverride.value?.kind ?? null,
@@ -345,7 +385,7 @@ watch(settingsUnread, unread => {
 // counterpart (no-op on web).
 // Also after a phone switched the light off: nobody is here to wake the screen,
 // and the camera would stop with it.
-const staysOn = computed(() => isArmed.value || (light.keepsAwake.value && settings.value.monitorEnabled))
+const staysOn = computed(() => isArmed.value || dayLight.shining.value || isFirstVisit.value || (light.keepsAwake.value && settings.value.monitorEnabled))
 const wakeLock = useWakeLock(staysOn)
 const keepAwake = useKeepAwake(staysOn)
 
@@ -395,7 +435,9 @@ useRoomControl({
 const handleToggleNightLight = () => {
   dismissFirstRunHint()
   light.here()
-  if (isLit.value) {
+  if (dayLight.shining.value) {
+    dayLight.turnOff()
+  } else if (isLit.value) {
     turnOffForNow()
   } else {
     void primeAudio()
@@ -407,6 +449,7 @@ const handleStartNap = (minutes: number) => {
   dismissFirstRunHint()
   void primeAudio()
   light.here()
+  dayLight.turnOff()
   updateLastNapMinutes(minutes)
   startNap(minutes)
 }
@@ -439,7 +482,8 @@ const {
   showsSteps: settingsShowSteps,
   toggleSettings,
   stopPreview,
-  firstRun: { pinned: showFirstRunPin, dismiss: dismissFirstRunHint },
+  // Only in the app, after its question. A nursery never introduces itself.
+  firstRun: { pinned: computed(() => showFirstRunPin.value && !inBrowser && credential.value?.role !== 'monitor'), dismiss: dismissFirstRunHint },
   toggleLight: handleToggleNightLight
 })
 
@@ -450,6 +494,41 @@ const nurserySetUp = useNurserySetUp({
   setEnabled: switchMonitor,
   publisher: monitorPublisher
 })
+// A nursery whose monitor is off is never told who could watch, nor one whose
+// list got lost. It asks once somebody opens its controls.
+watch([parentVisible, credential], () => {
+  if (inBrowser && parentVisible.value && credential.value?.role === 'monitor' && family.certainFor.value !== credential.value.householdId) askForPhones()
+}, { immediate: true })
+
+/** A dark screen that says how to light it, and nothing else. */
+const offersLight = computed(() => {
+  if (light.state.value !== 'inactive' || previewMode.value || dayLight.shining.value || isFirstVisit.value) return false
+  if (parentVisible.value || isSettingsOpen.value || showHelp.value || nurserySetUp.isOpen.value) return false
+  // A nursery that is known, and can be watched, is never touched.
+  if (credential.value) return unwatched.value
+  return settingsUnread.value || credentialError.value !== null || (inBrowser && isOnlyLight.value && isNewHere.value)
+})
+const saveFirstTimes = (times: Times): void => {
+  updateSchedule(buildSameSchedule({ bedtime: times.bedtime, okayTime: times.okayTime }))
+  updateWindDownMinutes(times.windDown)
+  updateWakeDuration(times.wake)
+  updateAwakeHoldMinutes(times.hold)
+  dismissFirstRunHint()
+  firstVisit.end()
+  // By day it is dark from here on: the controls say when it begins.
+  openParent()
+}
+const turnOffFirstVisit = (): void => {
+  dismissFirstRunHint()
+  firstVisit.end()
+  if (isLit.value) turnOffForNow()
+  openParent()
+}
+const changeTimes = (): void => {
+  handleToggleSettings()
+  settingsSection.value = 'light'
+}
+
 const openSetUp = (): void => {
   closeSettings()
   closeParent()
@@ -468,5 +547,11 @@ onBeforeUnmount(() => document.removeEventListener('contextmenu', handleContextM
 <style scoped>
 .app-container {
   @apply w-full h-full relative overflow-hidden;
+}
+.turn-on {
+  @apply absolute left-1/2 -translate-x-1/2 rounded-2xl border border-white/25 px-6 text-white/60 hover:text-white;
+  z-index: 15;
+  min-height: 48px;
+  bottom: max(2rem, calc(env(safe-area-inset-bottom, 0px) + 1rem));
 }
 </style>

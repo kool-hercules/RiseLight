@@ -68,7 +68,7 @@ let poll: ReturnType<typeof setTimeout> | null = null
 // Bumped when the attempt is left, so a late answer or camera is dropped.
 let attempt = 0
 
-const HOW = 'On the iPad, tap Set up baby monitor if it offers that. Otherwise open Settings > Nurseries there and tap Add to an existing family.'
+const HOW = 'On the iPad, tap Set up baby monitor if it offers that. Otherwise open Settings > Baby monitor there and tap Add to an existing family.'
 const PROBLEMS = {
   ranOut: { title: 'That code ran out', detail: 'The iPad is showing a new one. If its screen went back to the light, tap Set up baby monitor again.', button: 'Scan the new code' },
   unanswered: { title: 'Nobody tapped Approve in time', detail: 'Nothing has changed. Get a new code on the iPad and scan it.', button: 'Scan the new code' },
@@ -463,7 +463,7 @@ defineExpose({ open })
       <template v-if="step === 'scan'">
         <h3 ref="heading" tabindex="-1" class="add__title">Scan the iPad’s code</h3>
         <p v-if="chosen" class="add__text">For <b>{{ chosen.name }}</b>. <button class="add__inline" @click="chosen = accepted = null">Choose another room</button></p>
-        <p class="add__text">On the iPad, tap <b>Set up baby monitor</b> if it offers that. Otherwise open <b>Settings</b>, <b>Nurseries</b> there and tap <b>Add to an existing family</b>. Its code appears.</p>
+        <p class="add__text">On the iPad, tap <b>Set up baby monitor</b> if it offers that. Otherwise open <b>Settings</b>, <b>Baby monitor</b> there and tap <b>Add to an existing family</b>. Its code appears.</p>
         <video v-if="scanning" ref="scanVideo" class="add__camera" muted playsinline aria-label="QR scanner preview" />
         <p v-else-if="checking" class="add__text" role="status">Opening the camera…</p>
         <button v-else class="add__main" @click="scan">Scan the iPad’s code</button>

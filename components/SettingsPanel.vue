@@ -66,7 +66,7 @@ const emit = defineEmits<{
 // Which section is open. Kept here, outside the shell, so leaving a color
 // preview ("Adjust settings") comes back to the same section. Closing
 // settings starts over at the section list.
-const section = ref<SettingsSectionId | null>(null)
+const section = defineModel<SettingsSectionId | null>('section', { default: null })
 watch(() => props.isOpen, open => {
   if (!open) section.value = null
 })

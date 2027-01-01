@@ -18,7 +18,7 @@ export interface SettingsSection {
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'light', label: 'Light & schedule', icon: 'light' },
   { id: 'sound', label: 'Sound', icon: 'sound' },
-  { id: 'nurseries', label: 'Nurseries', icon: 'nursery' },
+  { id: 'nurseries', label: 'Baby monitor', icon: 'nursery' },
   { id: 'people', label: 'People & invites', icon: 'people' },
   { id: 'devices', label: 'Devices', icon: 'device' },
   { id: 'account', label: 'Account', icon: 'account' }
@@ -65,6 +65,7 @@ export interface SummaryInput {
   accounts?: boolean
 }
 
+const capitalized = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
 
 // One grey line per section on the phone's root list, so a parent can see the
@@ -89,7 +90,7 @@ export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId,
       ? `Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`
       : 'Runs when you tap Start now',
     sound: sound ? `${sound.label}, ${settings.ambientVolume}%` : 'Off',
-    nurseries: settings.monitorEnabled ? `Baby monitor: ${input.monitorTitle ?? MONITOR_STATE_LABEL[monitorState]}` : 'Baby monitor off',
+    nurseries: settings.monitorEnabled ? capitalized(input.monitorTitle ?? MONITOR_STATE_LABEL[monitorState]) : 'Off',
     people,
     devices: `Child lock ${settings.childLock ? 'on' : 'off'}`,
     account: input.accounts ? 'Sign-in, help and reset' : 'Help and reset'
