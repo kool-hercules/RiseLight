@@ -77,6 +77,8 @@ export interface NurseryStatusInput {
   error: string | null
   /** What is on to tell phones of sound or movement here (noticeSign()); null for nothing. */
   notice?: string | null
+  /** That only says that it was turned off here. */
+  noticeOff?: boolean
   /** What of that gives nothing (noticeTrouble()). */
   noticeTrouble?: 'failed' | 'both' | 'camera' | 'ask' | null
 }
@@ -154,7 +156,7 @@ export const nurseryStatus = (input: NurseryStatusInput): NurseryStatus => {
     return attention({ failed: 'Can’t hear the room', both: 'Can’t hear or see the room', camera: 'Can’t see the room', ask: 'Camera or microphone not allowed yet' }[input.noticeTrouble], input.notice)
   }
   // "Camera and microphone are off" would not be true.
-  return status.tone === 'ready' ? { ...status, detail: input.notice } : { ...status, notice: input.notice }
+  return status.tone === 'ready' && !input.noticeOff ? { ...status, detail: input.notice } : { ...status, notice: input.notice }
 }
 
 /** Beside the button that asks for the camera and microphone. */

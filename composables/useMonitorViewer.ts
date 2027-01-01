@@ -684,7 +684,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
    */
   const switchNursery = async (next: NurseryChoice): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential || credential.role === 'monitor' || disposed || isRefused(credential.deviceId)) return
+    if (!credential || credential.role === 'monitor' || disposed) return
+    // It says so, also where nothing was opened yet.
+    if (isRefused(credential.deviceId)) return connect()
     const current = target.value?.id ?? live.value?.id
     writeNurseryChoice(credential.deviceId, next)
     if (current === next.id && !nurseryUnavailable.value && state.value !== 'disabled') {
