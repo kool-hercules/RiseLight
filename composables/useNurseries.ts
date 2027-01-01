@@ -4,6 +4,7 @@ import { getNurseries, MonitorApiError, removeNursery, renameNursery } from '../
 import type { Staleness } from '../utils/nurseryStatus'
 import { createCallGate } from '../utils/callGate'
 import { getBrowserStorage } from '../utils/safeStorage'
+import { isPageSeen, onPageSeen } from '../utils/pictureWindow'
 
 // The family's nurseries, and which one this phone last chose. Which room is
 // actually playing belongs to each viewer (useMonitorViewer), not here, so
@@ -51,7 +52,7 @@ const stopSlowLook = (): void => {
   if (slowLook) clearTimeout(slowLook)
   slowLook = null
 }
-const isVisible = (): boolean => typeof document === 'undefined' || document.visibilityState === 'visible'
+const isVisible = (): boolean => typeof document === 'undefined' || isPageSeen()
 const cannotCheck = (): void => {
   stopSlowLook()
   // Nobody sees a hidden page: coming back to it starts with "Checking…".
@@ -293,6 +294,7 @@ interface Watcher {
   every: () => number | null
 }
 const watchers = new Set<Watcher>()
+let stopSeen: (() => void) | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let lookedAt = 0
 
@@ -352,7 +354,7 @@ export const useNurseriesRefresh = (
 ): (() => void) => {
   const watcher: Watcher = { credential, every }
   onMounted(() => {
-    if (!watchers.size) document.addEventListener('visibilitychange', onVisibility)
+    if (!watchers.size) stopSeen = onPageSeen(onVisibility)
     watchers.add(watcher)
     if (isVisible()) look()
     schedule()
@@ -360,7 +362,7 @@ export const useNurseriesRefresh = (
   watch([every, () => Boolean(credential())], () => { if (watchers.has(watcher)) schedule() })
   onBeforeUnmount(() => {
     watchers.delete(watcher)
-    if (!watchers.size) document.removeEventListener('visibilitychange', onVisibility)
+    if (!watchers.size) stopSeen?.()
     schedule()
   })
   return () => { if (watchers.has(watcher) && isVisible()) look() }

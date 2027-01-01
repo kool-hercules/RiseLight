@@ -1,6 +1,6 @@
 import { endpoint, HttpError, json, only } from './_lib/http'
 import { query } from './_lib/db'
-import { authenticate, credentialHash, enforceRateLimit, opaqueSecret } from './_lib/server'
+import { authenticate, credentialHash, databaseRule, enforceRateLimit, opaqueSecret } from './_lib/server'
 
 export const INVITE_LIFETIME_SECONDS = 300
 
@@ -16,10 +16,11 @@ export default endpoint(async request => {
   // One live pairing code per household: creating one retires the earlier
   // unused, unexpired ones in the same statement, so a code that was replaced
   // on screen cannot still be redeemed. Other invite kinds are left alone. The
-  // household is locked first, as claim_nursery does, so the two can't deadlock.
+  // household is locked first, as claim_nursery does, so the two can't deadlock,
+  // and a device that is being removed at this moment can't leave a code behind.
   const [created] = await query<{ id: string }>(
     `with family as materialized (
-       select id from households where id = $1 and deleted_at is null for key share
+       select a.household_id as id from lock_family_actor($3) a where a.household_id = $1
      ), retired as (
        update pairing_invites set expires_at = now()
         where household_id = (select id from family) and purpose = 'nursery_pairing' and consumed_at is null and expires_at > now()
@@ -34,7 +35,7 @@ export default endpoint(async request => {
        ) room
      returning id`,
     [device.household_id, device.monitor_id, device.id, member?.id ?? null, credentialHash(invite), expiresAt]
-  )
+  ).catch(error => databaseRule(error, { 'not authorized': new HttpError(403, 'This device can’t make a code') }))
   // This nursery joined another family while the code was being made.
   if (!created) throw new HttpError(409, 'This device has just moved to another family. Try again.')
   // A plain web link: any phone camera opens it straight into the join

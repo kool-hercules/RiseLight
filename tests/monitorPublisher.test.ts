@@ -79,7 +79,7 @@ const liveKit = vi.hoisted(() => {
     FakeRoom,
     module: {
       Room: FakeRoom,
-      RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected', RoomMetadataChanged: 'metadata', LocalTrackUnpublished: 'unpublished', ConnectionStateChanged: 'state' },
+      RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected', RoomMetadataChanged: 'metadata', LocalTrackUnpublished: 'unpublished', ConnectionStateChanged: 'state', DataReceived: 'data' },
       DisconnectReason: { CLIENT_INITIATED: 1 },
       Track: { Source: { Camera: 'camera', Microphone: 'microphone' } },
       TrackEvent: { Ended: 'ended', Restarted: 'restarted' },
@@ -114,6 +114,8 @@ import { useMonitorPublisher, WAITING_MS } from '../composables/useMonitorPublis
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { getMediaToken, MonitorApiError } from '../utils/monitorApi'
 import { nurseryStatus } from '../utils/nurseryStatus'
+import { CONTROL_TOPIC, encodeControl } from '../utils/roomControl/messages'
+import type { PhoneLine } from '../utils/roomControl/nursery'
 
 // A publisher left mounted would go on retrying during the next test.
 enableAutoUnmount(afterEach)
@@ -1884,5 +1886,28 @@ describe('a full LiveKit reconnect', () => {
     expect(liveKit.module.createLocalVideoTrack).toHaveBeenLastCalledWith(expect.objectContaining({ facingMode: 'environment' }))
     expect(room.unpublishedWhile).toEqual([])
     for (const track of tracks) expect(track.stop).toHaveBeenCalled()
+  })
+})
+
+describe('what a phone asks to change, through LiveKit', () => {
+  it('arrives as from the device in its token, and is answered to that phone alone', async () => {
+    liveKit.FakeRoom.last = null
+    const { publisher, room } = await mountNursery()
+    const heard: [PhoneLine, unknown][] = []
+    publisher.listenToPhones((line, message) => { heard.push([line, message]) })
+    const from = { identity: `${phone}:video` }
+    room.remoteParticipants.set(from.identity, from)
+    const ask = encodeControl({ type: 'control', ask: 'state' })
+    room.emit('data', ask, from, 0, 'another-topic')
+    room.emit('data', ask, undefined, 0, CONTROL_TOPIC)
+    expect(heard).toEqual([])
+    room.emit('data', ask, from, 0, CONTROL_TOPIC)
+    const [line, message] = heard[0]!
+    expect(line).toMatchObject({ device: phone, id: from.identity })
+    expect(message).toEqual({ type: 'control', ask: 'state' })
+    expect(line.say({ type: 'control', refused: 'access' })).toBe(true)
+    expect(room.localParticipant.publishData).toHaveBeenLastCalledWith(expect.anything(), { reliable: true, topic: CONTROL_TOPIC, destinationIdentities: [from.identity] })
+    room.remoteParticipants.delete(from.identity)
+    expect(line.say({ type: 'control', refused: 'access' })).toBe(false)
   })
 })

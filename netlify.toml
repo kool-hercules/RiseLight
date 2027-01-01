@@ -69,6 +69,11 @@
   status = 200
 
 [[redirects]]
+  from = "/room-control"
+  to = "/.netlify/functions/room-control"
+  status = 200
+
+[[redirects]]
   from = "/connection-check"
   to = "/.netlify/functions/connection-check"
   status = 200
@@ -101,6 +106,26 @@
 [[redirects]]
   from = "/nursery-claims/:id"
   to = "/.netlify/functions/nursery-claims?id=:id"
+  status = 200
+
+[[redirects]]
+  from = "/account-sign-in"
+  to = "/.netlify/functions/sign-in-start"
+  status = 200
+
+[[redirects]]
+  from = "/account-sign-in/finish"
+  to = "/.netlify/functions/sign-in-finish"
+  status = 200
+
+[[redirects]]
+  from = "/sign-in/callback/:provider"
+  to = "/.netlify/functions/sign-in-callback"
+  status = 200
+
+[[redirects]]
+  from = "/account"
+  to = "/.netlify/functions/account"
   status = 200
 
 [[redirects]]

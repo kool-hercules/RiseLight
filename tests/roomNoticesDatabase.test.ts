@@ -19,6 +19,7 @@ vi.mock('livekit-server-sdk', async original => ({
     updateRoomMetadata = updateRoomMetadata
     listRooms = listRooms
     listParticipants = inside
+    removeParticipant = async (): Promise<void> => undefined
   }
 }))
 const sendToPhones = vi.hoisted(() => vi.fn())
@@ -28,6 +29,7 @@ vi.mock('../netlify/functions/_lib/applePush', async original => ({
 
 import { useQueryForTests, type Query } from '../netlify/functions/_lib/db'
 import bootstrap from '../netlify/functions/monitor-bootstrap'
+import account from '../netlify/functions/account'
 import mediaToken from '../netlify/functions/media-token'
 import { expireSitters } from '../netlify/functions/expire-sitters'
 import devices from '../netlify/functions/family-devices'
@@ -142,7 +144,21 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     useQueryForTests((async (text: string, params?: unknown[]) => {
       queries(text)
       return (await pool.query(text, params)).rows
-    }) as Query)
+    }) as Query, async statements => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        const results = []
+        for (const [text, params] of statements) results.push((await client.query(text, params)).rows)
+        await client.query('commit')
+        return results
+      } catch (error) {
+        await client.query('rollback')
+        throw error
+      } finally {
+        client.release()
+      }
+    })
     vi.stubEnv('CREDENTIAL_PEPPER', 'integration-test-pepper-with-enough-entropy')
     vi.stubEnv('LIVEKIT_URL', 'wss://riselight-test.livekit.cloud')
     vi.stubEnv('LIVEKIT_API_KEY', 'test-key')
@@ -655,6 +671,74 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     forgetCalls()
     expect(await expireSitters(new Date('2026-06-01T09:00:00Z'))).toMatchObject({ expired: 1 })
     expect(woken()).toEqual([ipad.nursery])
+  })
+
+  describe('asks the iPads again when access ends with an account', () => {
+    /** An account connected on this phone; the event is what a notice of it names. */
+    const connected = async (phone: Device): Promise<{ member: string; event: number }> => {
+      const { rows: [{ member }] } = await pool.query(
+        `with a as (insert into accounts default values returning id), i as (
+           insert into account_identities (account_id, provider, subject) select id, 'google', $2 from a)
+         update members set account_id = (select id from a) where id = (select member_id from devices where id = $1) returning id as member`, [phone.id, randomUUID()])
+      const { rows: [{ id }] } = await pool.query(
+        `insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, detail)
+         values ($1, $2, $3, 'account_connected', $2, '{"provider":"google"}') returning id`, [phone.household, member, phone.id])
+      return { member, event: Number(id) }
+    }
+    const post = (phone: Device, body: unknown) => call(account, 'POST', phone, body)
+
+    it('by signing out a phone', async () => {
+      const ipad = await newNursery()
+      list(ipad.household)
+      const phone = await phoneWith(ipad, 'sound')
+      const other = await phoneWith(ipad, 'sound')
+      forgetCalls()
+      expect(await post(phone, { action: 'sign_out' })).toMatchObject({ status: 200 })
+      expect(await left(phone)).toEqual({ addresses: 0, choices: 0 })
+      expect(await left(other)).toEqual({ addresses: 1, choices: 1 })
+      expect(woken()).toEqual([ipad.nursery])
+      forgetCalls()
+      await post(other, { action: 'sign_out' })
+      expect(woken()).toEqual([ipad.nursery])
+      expect(await wanted(ipad)).toEqual({})
+    })
+
+    it('by disconnecting the account of somebody without a phone', async () => {
+      const ipad = await newNursery()
+      list(ipad.household)
+      const owner = await newPhone(ipad, 'owner')
+      const phone = await newPhone(ipad)
+      const { member } = await connected(phone)
+      await pool.query('update devices set revoked_at = now() where id = $1', [phone.id])
+      forgetCalls()
+      expect(await post(owner, { action: 'disconnect', memberId: member })).toMatchObject({ status: 200 })
+      expect((await pool.query('select removed_at from members where id = $1', [member])).rows[0].removed_at).not.toBeNull()
+      expect(woken()).toEqual([ipad.nursery])
+    })
+
+    it('by undoing a connection, whose phones are forgotten', async () => {
+      const ipad = await newNursery()
+      list(ipad.household)
+      const owner = await phoneWith(ipad, 'sound', undefined, 'owner')
+      const { member, event } = await connected(owner)
+      const stranger = await phoneWith(ipad, 'sound and movement')
+      await pool.query('update devices set member_id = $2 where id = $1', [stranger.id, member])
+      await pool.query(
+        `insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id)
+         values ($1, $2, $3, 'device_signed_in', $2, $3)`, [ipad.household, member, stranger.id])
+      forgetCalls()
+      // The iPad's old room stays open for a moment: closing it is tried again, and the iPad told again.
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+      vi.spyOn(console, 'info').mockImplementation(() => undefined)
+      deleteRoom.mockRejectedValueOnce(new Error('unreachable')).mockRejectedValueOnce(new Error('unreachable'))
+      expect(await post(owner, { action: 'undo', connectionId: event })).toMatchObject({ status: 200, body: { done: true, disconnected: false } })
+      await finish()
+      expect(deleteRoom).toHaveBeenCalledTimes(3)
+      expect(await left(stranger)).toEqual({ addresses: 0, choices: 0 })
+      expect(await left(owner)).toEqual({ addresses: 1, choices: 1 })
+      expect(woken()).toContain(ipad.nursery)
+      expect(await wanted(ipad)).toEqual({ notices: 'sound' })
+    })
   })
 
   it('tells the iPad when everybody it listens for will have lost access, and only then', async () => {

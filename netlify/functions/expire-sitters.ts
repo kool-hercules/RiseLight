@@ -1,6 +1,7 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
+import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
 import { accessEnded, forgetOldNotices } from './_lib/notices'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
@@ -132,12 +133,14 @@ const ROTATE_IF_CURRENT = `
   )
   select rotate_nursery_rooms(array(select id from current))`
 
+const isDaily = (now: Date): boolean => now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
+
 const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
   console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
 })
 
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
-  const daily = now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
+  const daily = isDaily(now)
   let connected: Participant[] = []
   try {
     connected = await connectedParticipants()
@@ -188,11 +191,21 @@ const closeWrongRooms = async (connected: Participant[]): Promise<number> => {
   return closing.size
 }
 
-/** Neither part waits for the other, or fails with it. */
+/** No part waits for another, or fails with it. */
 export const runScheduled = async (now = new Date()): Promise<void> => {
   await Promise.all([
     logged('Expiring sitters', expireSitters(now)),
-    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined
+    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined,
+    // Sign-ins nobody finished, with the user ID some of them hold.
+    isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,
+    // Counts for the limits, many by internet address. Only the tries at a
+    // request's six-digit code count for longer; those name no address.
+    isDaily(now)
+      ? logged('Clearing old counts', query(
+        `delete from api_rate_limits
+          where window_started_at < now() - case when key like 'approve-code:%' then make_interval(secs => $1) else interval '1 day' end`,
+        [APPROVAL_CODE_WINDOW_SECONDS]))
+      : undefined
   ])
 }
 

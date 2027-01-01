@@ -1,6 +1,7 @@
 import { onBeforeUnmount, watch } from 'vue'
 import type { DeviceCredential } from '../types/monitor'
 import { getMediaToken } from '../utils/monitorApi'
+import { isPageSeen, onPageSeen } from '../utils/pictureWindow'
 
 /** The first wait after a call. Each one after it is twice as long. */
 export const FIRST_CALL_WAIT_MS = 20_000
@@ -37,7 +38,7 @@ export const useCallAgain = (options: {
   }
   const plan = (): void => {
     stop()
-    if (!options.room() || !options.away() || document.visibilityState !== 'visible') return
+    if (!options.room() || !options.away() || !isPageSeen()) return
     const pause = left()
     if (pause > 0) timer = setTimeout(plan, pause)
     else call()
@@ -60,9 +61,9 @@ export const useCallAgain = (options: {
     last = null
   }, { flush: 'sync', immediate: true })
   watch([options.room, options.away], plan, { immediate: true })
-  document.addEventListener('visibilitychange', plan)
+  const stopSeen = onPageSeen(plan)
   onBeforeUnmount(() => {
     stop()
-    document.removeEventListener('visibilitychange', plan)
+    stopSeen()
   })
 }
