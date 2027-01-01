@@ -5,23 +5,25 @@ import { inLimit } from '../../../utils/inLimit'
 import { pushKey, sendToPhones } from './applePush'
 import { isListed, keepTrying, listed, nurseriesOf, wakeNursery } from './connection'
 import { query } from './db'
-import { tellRoom } from './rooms'
+import { closeRooms, tellIPad } from './rooms'
 import { isUuid } from './server'
 
 // Alerts of sound and movement in a room no phone is watching. Off unless the family
 // is listed in NOTICE_HOUSEHOLDS and Apple's push key is set (applePush.ts). For any
-// other family nothing here asks the database.
+// other family nothing here asks the database, except to forget.
 
-/** For each room within an hour. A crying hour takes 3. */
+/** For each room within an hour, of sound and of movement each. A crying hour takes 3. */
 export const MOST_PER_HOUR = 6
 /** Longer than sending can take (applePush.ts). After it, another try may send. */
 const SENDING_S = 15
+/** Timers can't wait for weeks, and a babysitter may have that long. */
+const ASK_AT_LEAST_EVERY_MS = 24 * 3_600_000
 /** A phone's or an iPad's token never waits longer for this. */
 const CHOICE_LIMIT_MS = 2_000
 
 interface NurseryDevice { kind: string; household_id: string; monitor_id: string }
 type Later = Partial<Pick<Context, 'waitUntil'>>
-interface PhoneToTell { device_id: string; choice: Exclude<NoticeChoice, 'off'>; kind: string; address: string }
+interface PhoneToTell { device_id: string; choice: Exclude<NoticeChoice, 'off'>; kind: string; address: string; ends_in_ms: number | null }
 
 export const noticesOn = (householdId: string): boolean => isListed(process.env.NOTICE_HOUSEHOLDS, householdId) && pushKey() !== null
 
@@ -30,39 +32,47 @@ const report = (what: string, error: unknown): void =>
 
 const phonesOf = (nurseryId: string): Promise<PhoneToTell[]> => query<PhoneToTell>('select * from notice_phones($1)', [nurseryId])
 
-/** What this room's phones want between them. */
-const chosenFor = async ({ monitor_id }: NurseryDevice): Promise<NoticeChoice> => {
-  const choices = (await phonesOf(monitor_id)).map(({ choice }) => choice)
-  return choices.includes('sound and movement') ? 'sound and movement' : choices[0] ?? 'off'
-}
-
-/**
- * What an iPad is asked to listen and look for, or null for nothing. Never for a page
- * that doesn't say it can report trouble: it would listen, but phones would read
- * Ready for a room that can't be heard. 'unknown' if it couldn't be looked up, which
- * is not Off, and never keeps the iPad from its token.
- */
-export const noticesFor = async (
-  device: NurseryDevice, reportsTrouble: boolean, chosen = chosenFor
-): Promise<Exclude<NoticeChoice, 'off'> | 'unknown' | null> => {
-  if (device.kind !== 'nursery' || !reportsTrouble || !noticesOn(device.household_id)) return null
-  try {
-    const choice = await inLimit(chosen(device), CHOICE_LIMIT_MS, () => undefined)
-    return choice === 'off' ? null : choice
-  } catch (error) {
-    report('looking up what phones chose', error)
-    return 'unknown'
+/** What this room's phones want between them, and how soon one of them loses access. */
+const chosenFor = async ({ monitor_id }: NurseryDevice): Promise<{ choice: NoticeChoice; endsInMs: number | null }> => {
+  const phones = await phonesOf(monitor_id)
+  const ends = phones.flatMap(({ ends_in_ms }) => ends_in_ms ?? [])
+  return {
+    choice: phones.some(({ choice }) => choice === 'sound and movement') ? 'sound and movement' : phones[0]?.choice ?? 'off',
+    endsInMs: ends.length ? Math.min(...ends) : null
   }
 }
 
-/** The same in an answer to the iPad. One that is not known is said apart, so that no page takes it for a choice. */
-export const saidNotices = (notices: Awaited<ReturnType<typeof noticesFor>>): { notices?: string; noticesUnknown?: true } =>
-  notices === 'unknown' ? { noticesUnknown: true } : notices ? { notices } : {}
+/** Nothing in it: nobody wants to be told. */
+export interface NoticesAnswer {
+  notices?: Exclude<NoticeChoice, 'off'>
+  /** So long this holds at most: then the iPad asks again, as somebody's access ends. Not a time of day, which its clock may not share. */
+  noticesAskInMs?: number
+  /** It couldn't be looked up, which is not Off. */
+  noticesUnknown?: true
+}
+
+/**
+ * What an iPad is asked to listen and look for, as every answer to it says. Nothing for a
+ * page that doesn't say it can report trouble: it would listen, but phones would read
+ * Ready for a room that can't be heard. Never keeps the iPad from its token.
+ */
+export const noticesFor = async (device: NurseryDevice, reportsTrouble: boolean, chosen = chosenFor): Promise<NoticesAnswer> => {
+  if (device.kind !== 'nursery' || !reportsTrouble || !noticesOn(device.household_id)) return {}
+  try {
+    const { choice, endsInMs } = await inLimit(chosen(device), CHOICE_LIMIT_MS, () => undefined)
+    if (choice === 'off') return {}
+    return { notices: choice, ...(endsInMs !== null && { noticesAskInMs: Math.min(endsInMs, ASK_AT_LEAST_EVERY_MS) }) }
+  } catch (error) {
+    report('looking up what phones chose', error)
+    return { noticesUnknown: true }
+  }
+}
 
 /**
  * Has these nurseries' iPads ask again what phones chose, so that a microphone nobody
  * wants any more goes off now, and not hours later. One in LiveKit hears it there, and
- * one that left is called back. Whatever doesn't get through is tried again after the
+ * one that left is called back. Not hearing it in the room is not being told: it may
+ * still be in an old one. Whatever doesn't get through is tried again after the
  * response. Never throws.
  */
 export const askAgain = async (householdId: string, nurseries: string[] | null, later: Later = {}): Promise<void> => {
@@ -73,8 +83,8 @@ export const askAgain = async (householdId: string, nurseries: string[] | null, 
     const rooms = await query<{ id: string; room_name: string; display_name: string }>(
       'select id, room_name, display_name from monitors where household_id = $1 and removed_at is null and ($2::uuid[] is null or id = any($2::uuid[]))',
       [householdId, left])
-    const told = await Promise.allSettled(rooms.map(room => tellRoom(room.room_name, { displayName: room.display_name, notices: asked })))
-    left = rooms.filter((_, at) => told[at].status === 'rejected').map(({ id }) => id)
+    const told = await Promise.allSettled(rooms.map(room => tellIPad(room.room_name, { displayName: room.display_name, notices: asked })))
+    left = rooms.filter((_, at) => { const result = told[at]; return result.status === 'rejected' || !result.value }).map(({ id }) => id)
     if (left.length) throw new Error('Not every iPad was told')
   }
   const wake = async (): Promise<void> => {
@@ -87,9 +97,16 @@ export const askAgain = async (householdId: string, nurseries: string[] | null, 
   await Promise.all([now('telling an iPad', tell), now('calling an iPad', wake)])
 }
 
-/** After somebody may have lost access: what the family's iPads were asked for may be nobody's wish any more. */
-export const accessEnded = async (householdId: string, later?: Later): Promise<void> => {
-  if (noticesOn(householdId)) await askAgain(householdId, null, later)
+/**
+ * After somebody may have lost access: what the family's iPads were asked for may be
+ * nobody's wish any more. `closed` says whether their old rooms were; an iPad left in one
+ * would hear of nothing there, so closing them is tried again after the response.
+ */
+export const accessEnded = async (householdId: string, later: Later = {}, oldRooms: string[] = [], closed: Promise<boolean> = Promise.resolve(true)): Promise<void> => {
+  if (!noticesOn(householdId)) return
+  await Promise.all([askAgain(householdId, null, later), closed.then(all => {
+    if (!all) later.waitUntil?.(keepTrying(async () => { if (!await closeRooms(oldRooms)) throw new Error('An old room is still open') }))
+  })])
 }
 /** The same where it isn't known whose access ended. */
 export const accessEndedSomewhere = async (): Promise<void> => {
@@ -119,22 +136,32 @@ export const tellPhones = async (
     return 'over'
   }
   const [{ taken }] = await query<{ taken: { status: 'send' | 'busy' | 'done' | 'limited'; told?: string[] } }>(
-    'select take_room_notice($1, $2, $3, $4) as taken', [id, nurseryId, MOST_PER_HOUR, SENDING_S])
+    'select take_room_notice($1, $2, $3, $4, $5) as taken', [id, nurseryId, notice, MOST_PER_HOUR, SENDING_S])
   if (taken.status !== 'send') return taken.status === 'busy' ? 'again' : 'over'
 
   const waiting = phones.filter(({ device_id }) => !taken.told?.includes(device_id))
   const results = await sendToPhones(key, waiting.map(({ address }) => ({ address, nurseryId, room: nursery.display_name, notice })))
   const told = waiting.filter((_, at) => results[at].outcome === 'sent').map(({ device_id }) => device_id)
   const over = results.every(({ outcome }) => outcome !== 'failed')
-  await query(
-    `update room_notices set told_device_ids = told_device_ids || $2::uuid[], sending_until = null,
-       done_at = case when $3::boolean then now() end where id = $1`, [id, told, over])
+  const save = (): Promise<unknown> => query(
+    `update room_notices set told_device_ids = $2::uuid[], sending_until = null,
+       done_at = case when $3::boolean then now() end where id = $1`, [id, [...taken.told ?? [], ...told], over])
+  let saved = true
+  await save().catch(error => {
+    saved = false
+    report('saving who was told', error)
+    // Not if the iPad tries again: what that saves is newer.
+    if (told.length) later?.waitUntil?.(keepTrying(save))
+  })
   const gone = results.flatMap((result, at) => result.outcome === 'gone' ? [forgetGone(waiting[at].device_id, waiting[at].address, result.since)] : [])
   if (gone.length) {
     await Promise.all(gone).catch(error => report('forgetting an address', error))
     await askAgain(household, [nurseryId], later)
   }
-  return over ? 'over' : 'again'
+  // Without a record of who was told, trying again would tell them twice. If this function
+  // dies before it gets here that can still happen, 15 seconds on: better than nobody
+  // being told. The second then takes the place of the first on the screen.
+  return over || (!saved && told.length) ? 'over' : 'again'
 }
 
 /** What this phone chose for each room it may watch. */
@@ -163,14 +190,13 @@ export const saveAddress = async (deviceId: string, kind: string, address: strin
   await Promise.all(concerned.map(({ household_id, nurseries }) => askAgain(household_id, nurseries, later)))
 }
 
-/** A phone that leaves its family, or wants none of it any more. */
+/** A phone that leaves its family, or wants none of it any more. Also where alerts are off by now. */
 export const forgetPhone = async (device: { id: string; household_id: string }, later?: Later): Promise<void> => {
-  const chosen = [...(await choicesOf(device.id)).keys()]
-  await query('with chosen as (delete from notice_choices where device_id = $1) delete from push_addresses where device_id = $1', [device.id])
+  const chosen = (await query<{ monitor_id: string }>(
+    'with gone as (delete from push_addresses where device_id = $1) delete from notice_choices where device_id = $1 returning monitor_id', [device.id]))
+    .map(({ monitor_id }) => monitor_id)
   if (chosen.length) await askAgain(device.household_id, chosen, later)
 }
 
-/** Once a day, what no iPad cleared with its next alert. */
-export const forgetOldNotices = async (): Promise<void> => {
-  if (process.env.NOTICE_HOUSEHOLDS) await query(`delete from room_notices where created_at <= now() - interval '1 hour'`)
-}
+/** Once a day, also while no family is listed: old alerts, and what is left of phones without access. */
+export const forgetOldNotices = async (): Promise<void> => { await query('select forget_old_notices()') }

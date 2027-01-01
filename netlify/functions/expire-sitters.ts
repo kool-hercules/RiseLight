@@ -149,13 +149,21 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (!daily && !needsChecking(connected, now)) return { expired: 0, closed: 0 }
 
   const [{ expired }] = await query<{ expired: number }>(RETIRE_EXPIRED)
-  if (expired) await accessEndedSomewhere()
-  if (daily) await logged('Forgetting old notices', forgetOldNotices())
+  try {
+    return { expired, closed: await closeWrongRooms(connected) }
+  } finally {
+    // Only now: ending live views comes first, and LiveKit may take its time here too.
+    if (expired) await accessEndedSomewhere()
+    if (daily) await logged('Forgetting old notices', forgetOldNotices())
+  }
+}
 
+/** How many it closed. Fails if one may still be open. */
+const closeWrongRooms = async (connected: Participant[]): Promise<number> => {
   const phones = connected
     .map(({ room, identity }) => ({ room, deviceId: deviceIdFromIdentity(identity) }))
     .filter(({ deviceId }) => isUuid(deviceId))
-  if (!phones.length) return { expired, closed: 0 }
+  if (!phones.length) return 0
   const wrong = await query<{ room: string; nursery_id: string | null; household_id: string | null }>(
     WRONG_ROOMS,
     [phones.map(({ room }) => room), phones.map(({ deviceId }) => deviceId)]
@@ -177,7 +185,7 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
     })
   ])
   if (!closed) throw new Error('A room that should be closed is still open; trying again next run')
-  return { expired, closed: closing.size }
+  return closing.size
 }
 
 /** Neither part waits for the other, or fails with it. */

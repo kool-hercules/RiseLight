@@ -1,12 +1,13 @@
 import { endpoint, HttpError, json, only, readJson } from './_lib/http'
-import { noticesFor, saidNotices, tellPhones } from './_lib/notices'
+import { noticesFor, tellPhones } from './_lib/notices'
 import { requireNursery } from './_lib/nurseries'
 import { authenticate, enforceRateLimit, isUuid } from './_lib/server'
 
 // From a nursery iPad:
 // GET   what its phones want to be told of now, for when it is told to ask again
 // POST  { nurseryId, id, notice }: there was sound or movement. `id` stays the same from
-//       try to try. Never what was heard or seen.
+//       try to try. Never what was heard or seen. Its answer says what GET says too, so
+//       that an iPad that missed a change stops here.
 export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST'])
   const auth = await authenticate(request)
@@ -14,7 +15,7 @@ export default endpoint(async (request, context) => {
   if (device.kind !== 'nursery') throw new HttpError(403, 'Only a nursery can do this')
   if (request.method === 'GET') {
     await enforceRateLimit(`room-notice-ask:${device.id}`, 60, 300)
-    return json(saidNotices(await noticesFor(device, true)))
+    return json(await noticesFor(device, true))
   }
 
   const { nurseryId, id, notice } = await readJson<{ nurseryId?: unknown; id?: unknown; notice?: unknown }>(request) ?? {}
@@ -23,6 +24,7 @@ export default endpoint(async (request, context) => {
   // Its own room only, and not one it was moved out of since.
   const nursery = await requireNursery(auth, nurseryId)
   // The iPad takes a 5xx for "try again", and stops at anything else.
-  if (await tellPhones(device.household_id, nursery, { id, notice }, context) === 'again') throw new HttpError(503, 'Not every phone was told')
-  return json({ taken: true })
+  const [told, answer] = await Promise.all([tellPhones(device.household_id, nursery, { id, notice }, context), noticesFor(device, true)])
+  if (told === 'again') throw new HttpError(503, 'Not every phone was told')
+  return json({ taken: true, ...answer })
 })

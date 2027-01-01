@@ -1,9 +1,9 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { noticesFor, saidNotices } from '../netlify/functions/_lib/notices'
+import { noticesFor } from '../netlify/functions/_lib/notices'
 
 const ipad = { id: 'ipad', kind: 'nursery', household_id: 'family', monitor_id: 'room' }
-const sound = vi.fn(async () => 'sound' as const)
+const sound = vi.fn(async () => ({ choice: 'sound' as const, endsInMs: null }))
 const key = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
 
 beforeEach(() => {
@@ -15,8 +15,8 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); 
 
 it('gives an iPad what its phones chose', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'other, FAMILY')
-  expect(await noticesFor(ipad, true, sound)).toBe('sound')
-  expect(await noticesFor(ipad, true, async () => 'off')).toBeNull()
+  expect(await noticesFor(ipad, true, sound)).toEqual({ notices: 'sound' })
+  expect(await noticesFor(ipad, true, async () => ({ choice: 'off', endsInMs: 5 }))).toEqual({})
 })
 
 it.each<[string, string | undefined, typeof ipad, boolean]>([
@@ -26,24 +26,29 @@ it.each<[string, string | undefined, typeof ipad, boolean]>([
   ['a phone', 'family', { ...ipad, kind: 'member' }, true]
 ])('gives %s nothing, and doesn’t even look', async (_who, households, device, reportsTrouble) => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', households)
-  expect(await noticesFor(device, reportsTrouble, sound)).toBeNull()
+  expect(await noticesFor(device, reportsTrouble, sound)).toEqual({})
   expect(sound).not.toHaveBeenCalled()
 })
 
 it('never has an iPad listen while nothing could be sent', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'family')
   vi.stubEnv('APPLE_PUSH_KEY', '')
-  expect(await noticesFor(ipad, true, sound)).toBeNull()
+  expect(await noticesFor(ipad, true, sound)).toEqual({})
   expect(sound).not.toHaveBeenCalled()
 })
 
 it('doesn’t take a failed look-up for Off, nor waits for a slow one', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'family')
-  expect(await noticesFor(ipad, true, async () => { throw new Error('no database') })).toBe('unknown')
+  expect(await noticesFor(ipad, true, async () => { throw new Error('no database') })).toEqual({ noticesUnknown: true })
   vi.useFakeTimers()
   const slow = noticesFor(ipad, true, () => new Promise(() => undefined))
   await vi.advanceTimersByTimeAsync(2_000)
-  expect(await slow).toBe('unknown')
-  expect(saidNotices('unknown')).toEqual({ noticesUnknown: true })
-  expect(saidNotices(null)).toEqual({})
+  expect(await slow).toEqual({ noticesUnknown: true })
+})
+
+it('says how long it holds, and never longer than a day, as a timer can’t wait for weeks', async () => {
+  vi.stubEnv('NOTICE_HOUSEHOLDS', 'family')
+  const ask = (endsInMs: number) => noticesFor(ipad, true, async () => ({ choice: 'sound', endsInMs }))
+  expect(await ask(61_000)).toEqual({ notices: 'sound', noticesAskInMs: 61_000 })
+  expect(await ask(40 * 86_400_000)).toEqual({ notices: 'sound', noticesAskInMs: 86_400_000 })
 })

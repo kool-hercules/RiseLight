@@ -7,9 +7,14 @@
 
 set local lock_timeout = '3s';
 
+drop trigger devices_forget_notices on devices;
+drop trigger members_forget_notices on members;
+drop function forget_phone_notices();
+drop function forget_old_notices();
 drop function save_push_address(uuid, text, text);
-drop function take_room_notice(uuid, uuid, integer, integer);
+drop function take_room_notice(uuid, uuid, text, integer, integer);
 drop function notice_phones(uuid);
+drop function phone_rooms(uuid);
 drop table room_notices;
 drop table notice_choices;
 drop table push_addresses;

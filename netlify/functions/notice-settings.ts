@@ -15,10 +15,12 @@ export default endpoint(async (request, context) => {
   const auth = await authenticate(request)
   const { device } = auth
   if (device.kind !== 'member') throw new HttpError(403, 'Only a phone can do this')
-  if (!noticesOn(device.household_id)) return json({ offered: false })
+  const forgets = request.method === 'DELETE'
+  // Whatever was saved can be forgotten also after alerts were switched off.
+  if (!forgets && !noticesOn(device.household_id)) return json({ offered: false })
   await enforceRateLimit(`notice-settings:${device.id}`, 120, 300)
 
-  if (request.method === 'DELETE') {
+  if (forgets) {
     await forgetPhone(device, context)
     return json({ forgotten: true })
   }

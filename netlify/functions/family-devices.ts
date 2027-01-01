@@ -51,10 +51,11 @@ export default endpoint(async (request, context) => {
     // view may still be open: say so, and expire-sitters.ts keeps trying.
     // The connection service is told about every nursery of the family, which
     // costs the ones not concerned only a reconnection.
+    const roomsClosed = closeRooms(previousRooms)
     const closed = await Promise.all([
-      closeRooms(previousRooms),
+      roomsClosed,
       accessChanged({ households: [current.household_id], nurseries: () => nurseriesOf(current.household_id) }, context),
-      accessEnded(current.household_id, context).then(() => true)
+      accessEnded(current.household_id, context, previousRooms, roomsClosed).then(() => true)
     ])
     return json({ revoked: true, disconnected: closed.every(Boolean) })
   }

@@ -67,6 +67,16 @@ export const tellRoom = async (room: string, news: NurseryNews): Promise<boolean
   }
 }
 
+/** The same, for its iPad. False if that isn't in it, whoever else is. */
+export const tellIPad = async (room: string, news: NurseryNews): Promise<boolean> => {
+  if (!await tellRoom(room, news)) return false
+  const inside = await before(Date.now() + PRESENCE_LIMIT_MS, roomService().listParticipants(room)).catch(error => {
+    if (isGone(error)) return []
+    throw error
+  })
+  return inside.some(({ metadata }) => /"role":\s*"monitor"/.test(metadata))
+}
+
 /**
  * Tells everyone in a nursery's room its name now, and with `identify` (a new
  * value each time) asks its device to show it large. False if nobody was told.
