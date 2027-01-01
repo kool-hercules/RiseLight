@@ -435,7 +435,8 @@ await step('one iPad vanishes: words at 30 s, a ring at 2 minutes only where it 
     for (const [who, phone] of [['Mom', one], ['Dad', two]]) {
       if (!said[who] && /since/.test(await warning(phone, leo))) said[who] = Date.now() - lostAt
       if (!await stillHears(phone, maya)) throw new Error(`${who} lost Maya too`)
-      if (await hears(phone, leo)) throw new Error(`${who} seems to hear Leo, whose iPad is off`)
+      // A room that plays is at about -18 dB. In WebKit, Maya's tone alone leaves up to -46 at Leo's.
+      if (await hears(phone, leo, -35)) throw new Error(`${who} seems to hear Leo, whose iPad is off`)
     }
     rang = (await rings(one))[earlier.one]?.from
     await sleep(250)
