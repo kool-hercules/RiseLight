@@ -389,6 +389,21 @@ A family can have several nurseries, each with its own device:
   (`createLossCount` in `utils/soundEvidence.ts`).
 - **A nursery never rings** and has no switch, also in a tab opened before the
   device became one (`composables/useLostSoundRing.ts`).
+- **Change the light and the sound from the phone** (off unless the family is in
+  `CONTROL_HOUSEHOLDS`). Under the picture: the light on, off, its brightness in
+  steps of 5 and a few colours; the sound on, off, its volume in steps of 5 and
+  which of the eight. The phone shows only what the iPad has confirmed. Owners,
+  admins and caregivers can, babysitters can't; the iPad asks our server who may
+  (`netlify/functions/room-control.ts`), obeys nobody once it couldn't for five
+  minutes, and checks every value itself
+  (`utils/roomControl/`). Changes fade and are never saved in Settings. They hold
+  until the plan's next change: a light switched off comes back with the sunrise,
+  one switched on by day makes way for story time, and a sound that was stopped,
+  started or made louder is as saved again when the plan next starts or stops it.
+  The sleep timer still ends a sound. Neither changes the other. Whoever changes
+  something at the iPad takes over at once. Where the iPad's browser wants a tap
+  before it plays, the phone says so. Messages use the connection that brings the
+  picture, at home or through LiveKit.
 - **The screen stays on** while a browser or the Android app has the monitor
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.

@@ -19,6 +19,8 @@ export type Actor =
 export type FamilyAction =
   | 'media.watch'
   | 'media.publish'
+  // Changing a room's light from a phone.
+  | 'room.control'
   // The in-person QR code the nursery shows today (role decided at approval).
   | 'invite.pairing_code'
   // Adding another phone for yourself.
@@ -59,6 +61,8 @@ export const canGrant = (actor: MemberRole, granted: MemberRole): boolean =>
 const MEMBER_RULES: Record<FamilyAction, (role: MemberRole) => boolean> = {
   'media.watch': () => true,
   'media.publish': () => false,
+  // A babysitter is let in to watch and listen, for a while.
+  'room.control': role => role !== 'sitter',
   'invite.pairing_code': role => role === 'owner' || role === 'admin',
   'invite.own_device': role => role !== 'sitter',
   'request.decide': role => role === 'owner' || role === 'admin',

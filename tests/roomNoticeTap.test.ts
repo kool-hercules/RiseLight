@@ -25,7 +25,7 @@ vi.mock('../composables/useMonitorViewer', () => ({ useMonitorViewer: () => ({
   videoAvailable: ref(true), homeStreaming: ref(false), picture: ref('moving'), resumePicture: vi.fn(), soundAvailable: ref(true), nurseryCapture: ref(null),
   nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
   accessRemovedMessage: 'removed', loadCredential: () => loading.wait, disconnect: vi.fn(), setVideoElement: vi.fn(), setAudioElement: vi.fn(), setMuted: vi.fn(),
-  soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }), enableAudio: vi.fn(), leave: vi.fn(), ...viewer
+  soundReceived: async () => ({ bytes: performance.now(), peak: 0.1 }), enableAudio: vi.fn(), leave: vi.fn(), tellRoom: () => false, listenToRoom: vi.fn(), ...viewer
 }) }))
 vi.mock('@zxing/browser', () => ({ BrowserQRCodeReader: class {} }))
 vi.mock('../components/monitor/TwoRooms.vue', () => ({ default: { template: '<div data-testid="two-rooms" />' } }))

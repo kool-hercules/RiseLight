@@ -69,6 +69,11 @@
   status = 200
 
 [[redirects]]
+  from = "/room-control"
+  to = "/.netlify/functions/room-control"
+  status = 200
+
+[[redirects]]
   from = "/connection-check"
   to = "/.netlify/functions/connection-check"
   status = 200

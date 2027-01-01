@@ -186,6 +186,8 @@ export interface NurseryList {
   /** The room a request that names none gets. Null when that one was removed or isn't theirs to watch. */
   homeNurseryId: string | null
   canManage: boolean
+  /** This phone may change these rooms' light. Absent where it may not, or where that is off. */
+  canControl?: true
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
   /** This person's account, if they connected one and signing in is offered. */

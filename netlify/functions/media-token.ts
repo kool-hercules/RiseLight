@@ -4,6 +4,8 @@ import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/se
 import { requireNursery } from './_lib/nurseries'
 import { directService, directServiceFor, idleService, isPhoneApp, isSharper, wakeNursery } from './_lib/connection'
 import { noticesFor } from './_lib/notices'
+import { can } from './_lib/permissions'
+import { controlIsOn } from './_lib/roomControl'
 import { isMediaPurpose, mediaIdentity, type MediaPurpose } from '../../utils/monitorIdentity'
 
 // The body is optional: older clients post `{}`, which means video (the web
@@ -53,7 +55,9 @@ export default endpoint(async (request, context) => {
     roomJoin: true,
     room: nursery.room_name,
     canPublish: device.kind === 'nursery',
-    canPublishData: device.kind === 'nursery',
+    // A phone: only to ask the iPad for a change. The iPad checks who asks (room-control.ts).
+    canPublishData: device.kind === 'nursery' ||
+      (purpose === 'video' && controlIsOn(device.household_id) && can(auth.actor, 'room.control')),
     // To say how its camera and microphone are (_lib/presence.ts).
     canUpdateOwnMetadata: device.kind === 'nursery',
     canSubscribe: device.kind === 'member'

@@ -11,6 +11,7 @@ import { holdListenContext, listenContextPlays, listenHold, lookAtListenContext,
 import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
+import type { PhoneSays } from '../utils/roomControl/messages'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
 import { showsDetail } from '../utils/direct/shownSize'
 import { closePictureWindow, isPictureInWindow, isPictureLeft, isPictureOnPage, isPictureSeen, onPictureSeen } from '../utils/pictureWindow'
@@ -787,6 +788,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     if (moved) throw moved
   }
 
+  /** What the iPad says about its light (useRoomRemote.ts). */
+  let controlSays = (_message: unknown): void => undefined
+  let roomMoved = (): void => undefined
+
   const pictureWanted = (): boolean => isPictureSeen(videoElement)
   /** The window is small, whatever size the picture has on the page, which a phone held sideways can make large. */
   const detailWanted = (): boolean => isPictureOnPage(videoElement) && showsDetail(videoElement)
@@ -878,6 +883,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         // It may be the nursery that left, and what it said with it. One still
         // here says it again within seconds.
         someoneLeft: () => heardCapture(null),
+        controlSays: (message: unknown) => controlSays(message),
+        moved: () => roomMoved(),
         renamed: (name: string) => {
           if (!live.value || name === live.value.displayName) return
           live.value = { ...live.value, displayName: name }
@@ -1136,6 +1143,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     saveCredential: credentials.save,
     connect,
     disconnect,
+    /** Asks the iPad something about its light, on the connection that brings the picture. False if it can't be asked now. */
+    tellRoom: (message: PhoneSays): boolean => state.value === 'connected' && (source?.tell?.(message) ?? false),
+    /** Its answers go to this one listener. */
+    listenToRoom: (heard: typeof controlSays, moved: typeof roomMoved = () => undefined): void => { controlSays = heard; roomMoved = moved },
     /** The room playing now, or being connected to. */
     nurseryId,
     nurseryName,
