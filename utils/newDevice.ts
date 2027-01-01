@@ -6,4 +6,4 @@ export const waitText = (until: string): string =>
 
 /** The same for connecting or disconnecting one's own account, which a browser can and the iPhone app can't. */
 export const accountWaitText = (until: string): string =>
-  `This phone is new in your family. You can connect or disconnect an account here from ${day(until)}. Everything else about watching works now.`
+  `This phone is new in your family. You can connect or disconnect an account here from ${day(until)}. Watching works already.`
