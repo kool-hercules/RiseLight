@@ -57,5 +57,14 @@ export const createAllowance = (clock = Date.now, steady = (): number => perform
     steadily.push([kind, here])
     save()
     return true
+  },
+  /** The last one of these reached nobody, so it doesn't count. */
+  giveBack: (kind: Kind): void => {
+    sent = read()
+    for (const list of [sent, steadily]) {
+      const at = list.map(([one]) => one).lastIndexOf(kind)
+      if (at >= 0) list.splice(at, 1)
+    }
+    save()
   }
 })

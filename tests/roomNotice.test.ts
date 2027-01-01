@@ -9,6 +9,7 @@ vi.mock('../utils/roomNotice/motionRule', async original => ({
 }))
 vi.mock('../utils/frameCount', () => ({ createFrameCount: () => ({ follow: () => undefined, stop: () => undefined, frames: () => performance.now() }) }))
 
+import { forgetAllowanceForTests } from '../utils/roomNotice/allowance'
 import { createRoomNotice, type NoticeState } from '../utils/roomNotice/roomNotice'
 
 // Listening for real is in e2e/roomNotice.spec.ts. Here the sound is made up, for what depends on the moment.
@@ -26,6 +27,8 @@ class Sound {
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  forgetAllowanceForTests()
   vi.useFakeTimers()
   vi.stubGlobal('AudioContext', Sound)
   vi.stubGlobal('MediaStream', class {})
@@ -95,5 +98,18 @@ it.each([['a parent’s voice, however long, is never told of, and the microphon
   expect(tell.mock.calls.length > 0).toBe(!ownVoice)
   expect(states.at(-1)).toBe(true)
   expect(states.slice(states.indexOf(true))).not.toContain(false)
+  notice.stop()
+}, 30_000)
+
+it.each([['nobody, and then tries again after a minute', false, 2], ['somebody, and then waits five', true, 1]])('tells of crying to %s', async (_what, taken, times) => {
+  const tell = vi.fn(async () => taken)
+  const notice = createRoomNotice({ watched: () => false, ownVoice: () => false, tell, onState: () => undefined })
+  notice.use('audio', { readyState: 'live', muted: false } as MediaStreamTrack)
+  await vi.advanceTimersByTimeAsync(20_000)
+  room.at = time => time % 1 < 0.7 ? 0.2 * Math.sin(2 * Math.PI * 450 * time) : 0
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(tell).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(tell).toHaveBeenCalledTimes(times)
   notice.stop()
 }, 30_000)

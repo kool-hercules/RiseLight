@@ -284,6 +284,17 @@ tells phones so:
    that can't be heard. In LiveKit even an older site reads it.
 3. The **service** may go back alone: an iPad with trouble then goes back to LiveKit.
 
+Before a family relies on it, try on a real iPad, with an iPhone that has chosen alerts:
+
+- **A talk, then crying.** Talk to the room from a phone for half a minute and close the
+  room there. No alert may come of the voice. Then play crying beside the iPad: the alert
+  has to come, though the room's sound is learned afresh for about ten seconds first.
+- **A volume change during crying.** While crying plays, turn the iPad's own sound up from
+  a phone and close the room there. The alert has to come for the crying. Then stop the
+  crying and turn the sound up again: no alert may come of the iPad's own sound.
+- **Crying that goes on.** With nobody watching, alerts come at once, after 5 and 10
+  minutes, and then every 15.
+
 To switch it off, choose **Off** for every room on the family's phones first. Their iPads
 stop listening within moments; check that the sign is gone. Then take the family out of
 `NOTICE_HOUSEHOLDS` and start a production deploy. Where that isn't possible, reload
