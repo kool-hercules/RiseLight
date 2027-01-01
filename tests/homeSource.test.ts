@@ -20,6 +20,7 @@ vi.mock('../utils/direct/phone', () => ({
 }))
 import { createHomeSource, DIRECT_FIRST_MS } from '../utils/direct/homeSource'
 import { createTrust } from '../utils/direct/soundPath'
+import { isPictureSeen } from '../utils/pictureWindow'
 
 const track = (id: string) => ({ kind: 'audio', id }) as unknown as MediaStreamTrack
 vi.stubGlobal('MediaStream', class { })
@@ -32,12 +33,13 @@ const room = (liveKitNow = false, pictureOnly = false) => {
   const grant = vi.fn()
   const check = vi.fn()
   const line = { open: false }
+  const seen = { picture: (): boolean => isPictureSeen(null) }
   const off = vi.fn()
   let say: (message: { type: 'presence'; nursery: boolean; direct: boolean }) => void = () => undefined
   const sent: string[] = []
   const source = createHomeSource({
     nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { say = message => heard(message, ''); return () => { say = () => undefined } }, check, open: () => line.open },
-    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => true, pictureOnly, liveKitNow, playing, closed, off,
+    identity: vi.fn(), grant, trust: createTrust(), pictureWanted: () => seen.picture(), pictureOnly, liveKitNow, playing, closed, off,
     liveKit: async told => {
       if (liveKit.fails) throw liveKit.fails
       await liveKit.token()
@@ -52,7 +54,7 @@ const room = (liveKitNow = false, pictureOnly = false) => {
   }, events)
   const joining = source.join()
   joining.catch(() => undefined)
-  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, line, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
+  return { source, events, liveKit, playing, closed, sent, joining, grant, check, off, line, seen, presence: (direct: boolean) => say({ type: 'presence', nursery: direct, direct }) }
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const directSound = () => {
@@ -594,6 +596,14 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
     stop()
     await pass(6_000)
     expect(home.liveKit.joined).toBe(1)
+  })
+
+  it('joins no LiveKit for a picture nobody sees, though WebKit calls the page visible', async () => {
+    home.seen.picture = () => false
+    links.at(-1)!.options.ended('ended')
+    await pass(20 * 60_000)
+    expect(document.visibilityState).toBe('visible')
+    expect(home.liveKit.joined).toBe(0)
   })
 
   it('leaves an iPad that cannot send them apart alone for half an hour', async () => {

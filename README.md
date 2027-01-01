@@ -116,9 +116,18 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    without it), so redeploy after changing it.
 4. Set `CREDENTIAL_PEPPER` in Netlify (`openssl rand -base64 48`) and keep a
    copy somewhere safe. Changing it signs out every paired device.
-5. Run `netlify dev` when testing API calls locally. `npm run dev` still works
+5. Optional: signing in with Google or Apple, so that a parent's next phone
+   needs no code. A provider's button appears once all its settings exist:
+   `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or `APPLE_SERVICES_ID`,
+   `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY`.
+   - **Give them a value for the Production deploy context only**, never one for
+     all contexts, deploy previews or branch deploys: those share the production
+     database, so unreviewed code there could sign people in. Scope: Functions.
+   - The return addresses to register are
+     `https://<your-site>.netlify.app/sign-in/callback/google` and `/apple`.
+6. Run `netlify dev` when testing API calls locally. `npm run dev` still works
    for light-only development but does not emulate the monitor functions.
-6. Build the apps with
+7. Build the apps with
    `NUXT_PUBLIC_MONITOR_API_BASE=https://<your-site>.netlify.app npm run build:native`.
    The native apps load from the device, so they need the deployed address;
    the build refuses to run without it.
@@ -132,6 +141,29 @@ pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
 rejoin. If the room can't be closed at that moment, the app says so and
 `expire-sitters` closes it within 15 minutes.
+
+**Signing in** (optional) only ever links a device; watching never asks Google or
+Apple anything, and nobody is signed out when they can't be reached. An account
+gives access to nothing by itself: it is connected first on a phone that already
+shows the rooms (**•••**, **Account**), the one that can do the most before the
+others. After that, **Sign in with Google** on the "Link this phone" page links
+another browser as the same person. RiseLight stores the provider's ID for the
+account and never an email address. Nurseries and babysitters can't connect one,
+and in the iPhone app there are only codes for now.
+
+- A connection is told on that person's devices and to whoever manages them. It
+  is still told once the account is disconnected, while anybody it let in has
+  access. "Undo it" names and removes all of them: who signed in with it, whom
+  they let in, and so on (`_lib/accountNotices.ts`). A nursery device added that
+  way is removed only if it is ticked, and somebody made owner or admin that way
+  is only named; the notice stays while either is left.
+- "That was me" counts for that person on all their devices, except when it is
+  tapped on the phone the account was connected on: then only there.
+- Removing a phone also disconnects the account, since a lost phone may still be
+  signed in to it. **Sign out this phone** affects that phone only.
+- **Disconnect and delete account** acts in the family it is tapped in. The
+  account is deleted once no family uses it.
+- Before the first use, apply the migrations. `/privacy/` says what is stored.
 
 On the nursery device, tap the light, then **Set up baby monitor** (also in
 Settings > Nurseries). It asks for the camera and microphone, then shows one
@@ -310,7 +342,8 @@ A family can have several nurseries, each with its own device:
   a family in `SHARPER_HOUSEHOLDS` gets 1920 × 1080 while one phone shows the picture so large that it
   would show (on its side, enlarged or zoomed), and in the dark 5 pictures a second, each with up to three times the light. On a
   poor connection, when the sound of any phone suffers, a locked one's too, or on an iPad that can't keep up,
-  it goes back to what it was, and remembers that for the phone (`utils/direct/sharperPicture.ts`). LiveKit is
+  it goes back to what it was, and remembers that for the phone (`utils/direct/sharperPicture.ts`). So it does for
+  every phone when the system takes the camera twice during 1920 × 1080, as it does on an iPad that is too hot. LiveKit is
   never sent more than the first. An iPad knows only its own phones: two on one Wi-Fi notice each other only by
   what it does to their connections. `lab/picture.mjs` measures it.
 - **Save a picture.** The camera button above a picture saves it to this phone, with

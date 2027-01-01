@@ -58,3 +58,9 @@ stays on "Sound only, no picture" is a fault.
 **Not covered here:** direct streaming in WebKit, which hides its address in a
 container. The iPhone app, with its notification at 30 s: `ios/alarm-check` (see
 `CAPACITOR.md`). Whatever only real devices show: `docs/phase-1-device-test.html`.
+
+# Data in the small window
+
+`node lab/windowSize.mjs` measures what a phone away from home gets from LiveKit with the
+picture on the page and in the small window, what the iPad sends meanwhile, and the longest
+time without a new picture when the size changes. It needs Docker and `npm ci`, and takes about 6 minutes.
