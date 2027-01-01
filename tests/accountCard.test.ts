@@ -139,6 +139,7 @@ describe('an account was connected', () => {
     expect(nextAddition([named, { id: 9 }] as never)).toMatchObject({ id: 9 })
     await tap('That was me')
     expect(nextAddition([named] as never)).toBeNull()
+    expect(nextAddition([named, { id: 9 }] as never)).toMatchObject({ id: 9 })
     expect(nextAddition([named, { id: 10, listedIn: [7] }] as never)).toMatchObject({ id: 10 })
   })
 
@@ -256,6 +257,16 @@ describe('an account was connected', () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     document.dispatchEvent(new Event('visibilitychange'))
     visibility.mockRestore()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Google was connected')
+  })
+
+  it.each([{ letIn: [stranger] }, { nurseries: [attic] }])('but says at once whom it let in: %o', async named => {
+    tell({ ...connection, here: true })
+    noteConnectedHere()
+    const { wrapper } = await show(NewConnectionNotice)
+    expect(wrapper.text()).toBe('')
+    tell({ ...connection, here: true, ...named })
     await flushPromises()
     expect(wrapper.text()).toContain('Google was connected')
   })

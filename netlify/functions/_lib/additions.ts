@@ -10,7 +10,11 @@ import type { MemberRole, NewAddition, SignInProvider } from '../../../types/mon
 // joining two entries. Admins also hear that the owner connected an
 // account, which only the owner can undo.
 
-/** The newest: a phone that answered only for itself is sent the same ones again. */
+/**
+ * Those still linked before those that are gone, or signing in and out often
+ * enough would push out one that is linked. Then the newest: a phone that
+ * answered only for itself is sent the same ones again.
+ */
 const TOLD_AT_ONCE = 50
 
 /**
@@ -54,10 +58,10 @@ export const newAdditions = async ({ device, member, actor }: AuthContext): Prom
           and e.subject_device_id is distinct from me.id
           and not exists (select 1 from family_events f where f.household_id = me.household_id and f.kind = 'addition_confirmed'
                              and f.subject_member_id = me.member_id and f.detail->>'additionId' = e.id::text)
-        order by e.id desc limit ${TOLD_AT_ONCE}`,
+        order by gone, e.id desc limit ${TOLD_AT_ONCE}`,
       [device.id, ruleStart()]
     )
-    return rows.reverse().map(row => ({
+    return rows.sort((a, b) => Number(a.id) - Number(b.id)).map(row => ({
       id: Number(row.id), kind: row.kind, at: row.at, person: row.person, role: row.role, provider: row.provider, by: row.by, here: row.here, gone: row.gone, ...(row.was && { was: row.was }),
       ...(row.listed_in && { listedIn: row.listed_in }),
       name: row.kind === 'nursery_added' || row.kind === 'nursery_replaced' ? row.room : row.device_name,

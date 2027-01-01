@@ -333,7 +333,7 @@ export interface MonitorBootstrapResponse {
  * The API's message to a device that has to wait, with reason 'too_new' and the
  * time in `until`. Older clients print it; newer ones say the time (utils/newDevice.ts).
  */
-export const TOO_NEW = 'This device is new in your family, so it can’t do this during its first 7 days. Use a phone or iPad that has been in your family longer. If you no longer have one: on your phone, tap •••, Leave this family (or Sign out this phone), then set up an iPad that isn’t linked to your family as a new one.'
+export const TOO_NEW = 'This device is new in your family, so it can’t do this during its first 7 days. Use a phone or iPad that has been in your family longer. If you no longer have one: on your phone, tap •••, Leave this family (or Sign out this phone), then start a new family with an iPad that isn’t linked to yours.'
 
 /** The API's 404 message for a nursery that is gone, or that this device may not watch. */
 export const NURSERY_NOT_FOUND = 'That nursery is not available to this device'

@@ -39,10 +39,11 @@ export const noteConnectedHere = (): void => {
   onceHidden(() => { justConnectedHere.value = false })
 }
 
-/** The next one to tell about here, or null. */
+/** The next one to tell about here, or null. Right after connecting it is quiet, but not once somebody came in that way. */
 export const nextConnection = (connections: readonly NewConnection[] | undefined): NewConnection | null => {
   const seen = readSeen()
-  return connections?.find(({ id, here }) => !seen.includes(id) && !(here && justConnectedHere.value)) ?? null
+  return connections?.find(({ id, here, letIn, nurseries }) =>
+    !seen.includes(id) && !(here && justConnectedHere.value && !letIn.length && !nurseries.length)) ?? null
 }
 
 /** Let in on this phone since the page was opened. */

@@ -446,6 +446,43 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       expect(all.at(-1).id).toBe(last.eventId)
     })
 
+    it('those still linked, however many came and went since', async () => {
+      const { home, owner } = await oldFamily()
+      const linked = await join(home, owner, 'Uncle')
+      const gone = await join(home, owner, 'Aunt')
+      await sql('update devices set revoked_at = now() where id = $1', [gone.deviceId])
+      await sql(`insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id)
+                 select household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id from family_events, generate_series(1, 60) where id = $1`, [gone.eventId])
+      const all = await told(owner)
+      expect(all).toHaveLength(50)
+      expect(all[0]).toMatchObject({ id: linked.eventId, gone: false })
+      const ids = all.map(({ id }) => id)
+      expect(ids).toEqual([...ids].sort((a, b) => a - b))
+    })
+
+    it('with an account’s notice only what that names: no device that is gone, and no other account', async () => {
+      const { home, owner, admin } = await oldFamily()
+      for (const { memberId } of [owner, admin]) {
+        const [{ id }] = await sql('insert into accounts default values returning id')
+        await sql("insert into account_identities (account_id, provider, subject) values ($1, 'google', $2)", [id, randomUUID()])
+        await sql('update members set account_id = $1 where id = $2', [id, memberId])
+      }
+      const event = async (kind: string, by: string, memberId: string, deviceId: string) => Number((await sql(
+        `insert into family_events (household_id, actor_device_id, kind, subject_member_id, subject_device_id, detail)
+         values ($1, $2, $3, $4, $5, '{"provider":"google"}') returning id`, [home.householdId, by, kind, memberId, deviceId]))[0].id)
+      const root = await event('account_connected', admin.deviceId, admin.memberId, admin.deviceId)
+      const [here, left] = [await addDevice(home, admin.memberId, 0), await addDevice(home, admin.memberId, 0)]
+      const signedIn = await event('device_signed_in', here.deviceId, admin.memberId, here.deviceId)
+      const signedOut = await event('device_signed_in', left.deviceId, admin.memberId, left.deviceId)
+      await sql('update devices set revoked_at = now() where id = $1', [left.deviceId])
+      const owners = await addDevice(home, owner.memberId, 0)
+      const added = await event('device_added', here.deviceId, owner.memberId, owners.deviceId)
+      const another = await event('account_connected', owners.deviceId, owner.memberId, owners.deviceId)
+      expect((await told(admin)).map(({ id, listedIn }) => ({ id, listedIn }))).toEqual([
+        { id: signedIn, listedIn: [root] }, { id: signedOut, listedIn: undefined }, { id: added, listedIn: [root] }, { id: another, listedIn: undefined }
+      ])
+    })
+
     it('not what was there before the rule', async () => {
       const { home, owner, admin } = await oldFamily()
       await join(home, owner, 'Uncle')
