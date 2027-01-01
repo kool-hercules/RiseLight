@@ -210,9 +210,11 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       off = true
       options.off()
       // Then it may have LiveKit again: our server knows.
-      if (noLiveKit) homeOnlyAt = -Infinity
-      noLiveKit = false
-      liveKitAgain()
+      if (noLiveKit) {
+        homeOnlyAt = -Infinity
+        noLiveKit = false
+        liveKitAgain()
+      }
     }
     // The iPad ended it while the app slept: only a new one can tell.
     const ended = link
