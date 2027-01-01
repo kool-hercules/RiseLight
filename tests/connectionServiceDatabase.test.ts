@@ -27,6 +27,7 @@ vi.mock('livekit-server-sdk', async original => ({
   }
 }))
 
+import { useMarksForTests } from '../netlify/functions/_lib/familyMark'
 import { useQueryForTests, type Query } from '../netlify/functions/_lib/db'
 import bootstrap from '../netlify/functions/monitor-bootstrap'
 import mediaToken from '../netlify/functions/media-token'
@@ -42,6 +43,7 @@ import { credentialHash } from '../netlify/functions/_lib/server'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { GRANT_LIFETIME_MS, importPublicKey, readStatement } from '../utils/connectionProtocol'
 import { randomSecret } from '../utils/monitorSecurity'
+import { fakeMarks } from './helpers/fakeMarks'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `connection_test_${randomUUID().replace(/-/g, '')}`
@@ -157,6 +159,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
   })
 
   afterEach(() => {
+    useMarksForTests(null)
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -408,6 +411,21 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect(await asked(70, 120)).toEqual([70, 75, 80, 90, 105])
     })
 
+    it('has the family asked anew when it moves a room', async () => {
+      const marks = fakeMarks()
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      await pool.query('update devices set revoked_at = now() where id = $1', [phone.id])
+      liveKit.rooms.set(await roomOf(nursery.nursery), [[`${phone.id}:video`, 'owner']])
+      useMarksForTests(marks)
+      try {
+        expect(await expireSitters(at)).toEqual({ expired: 0, closed: 1 })
+      } finally {
+        useMarksForTests(null)
+      }
+      expect(marks.kept.size).toBe(1)
+    })
+
     it('are not kept from losing their access by a service that fails', async () => {
       const nursery = await newNursery()
       const phone = await newPhone(nursery)
@@ -605,6 +623,22 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       switchOn(nursery.household)
       expect(await claim(newer, owner, { displayName: 'Leo' })).toMatchObject({ status: 'approved', disconnected: true })
       expect(told()).toEqual([[newer.nursery, 'access-changed']])
+    })
+
+    it('has both families asked anew when an iPad moves from one to the other', async () => {
+      const marks = fakeMarks()
+      const marked: string[] = []
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      useMarksForTests({ ...marks, write: async key => { marked.push(key) } })
+      try {
+        expect(await claim(await newNursery(), owner, { replaceNurseryId: nursery.nursery })).toMatchObject({ status: 'approved' })
+      } finally {
+        useMarksForTests(null)
+      }
+      // The iPad says yes, for its own; then the phone, for both.
+      expect(marked).toHaveLength(3)
+      expect(new Set(marked.slice(1)).size).toBe(2)
     })
 
     it('says so when the service was not told, and goes on trying with the same date', async () => {
@@ -942,6 +976,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       const nursery = await newNursery()
       const phone = await newPhone(nursery)
       idleOn(nursery.household)
+      useMarksForTests(fakeMarks())
       const look = async (pass?: string) => {
         queries.mockClear()
         const response = await nurseries(new Request('https://riselight.test/nurseries', {

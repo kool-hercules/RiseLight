@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const liveKit = vi.hoisted(() => ({
   deleteRoom: vi.fn(async () => undefined),
   listParticipants: vi.fn(async (_room: string) => [] as { identity: string; joinedAt?: bigint; attributes?: Record<string, string> }[]),
+  removeParticipant: vi.fn(async (_room: string, _identity: string) => undefined),
   updateRoomMetadata: vi.fn(async (_room: string, _metadata: string) => undefined)
 }))
 
@@ -16,6 +17,7 @@ vi.mock('livekit-server-sdk', async original => ({
   RoomServiceClient: class {
     deleteRoom = liveKit.deleteRoom
     listParticipants = liveKit.listParticipants
+    removeParticipant = liveKit.removeParticipant
     updateRoomMetadata = liveKit.updateRoomMetadata
   }
 }))
@@ -26,10 +28,13 @@ import type { MemberRole } from '../netlify/functions/_lib/permissions'
 import family from '../netlify/functions/family-devices'
 import mediaToken from '../netlify/functions/media-token'
 import nurseries from '../netlify/functions/nurseries'
+import account from '../netlify/functions/account'
+import { SETTLED_AFTER_MS, useMarksForTests } from '../netlify/functions/_lib/familyMark'
 import { passEnd } from '../netlify/functions/_lib/nurseryPass'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import type { NurseryList, PresenceUpdate } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
+import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `nurseries_test_${randomUUID().replace(/-/g, '')}`
@@ -307,7 +312,11 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
 
   describe('the list with a pass', () => {
     const queries = vi.fn()
+    let marks = fakeMarks()
+    afterAll(() => useMarksForTests(null))
     beforeEach(async () => {
+      useMarksForTests(marks = fakeMarks())
+      afterwards.length = 0
       // Every pass of a test has to hold until the test is over.
       const left = passEnd(Date.now(), null) - Date.now()
       if (left < 5_000) await new Promise(resolve => setTimeout(resolve, left + 1))
@@ -321,9 +330,11 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
     })
     const turnOn = ({ roomName, camera }: Room, capture = 'ready') => on.set(roomName, [{ identity: `${camera.deviceId}:video`, attributes: { capture } }])
     type Answer = Partial<NurseryList & PresenceUpdate> & { error?: string }
+    const afterwards: Promise<unknown>[] = []
+    const going = { ip: '10.0.0.1', waitUntil: (work: Promise<unknown>) => { afterwards.push(work) } } as never
     const ask = async (device: Device, pass?: string) => {
       queries.mockClear()
-      const response = await nurseries(new Request('https://riselight.test/nurseries', { headers: { ...auth(device), ...(pass && { 'x-riselight-pass': pass }) } }), context)
+      const response = await nurseries(new Request('https://riselight.test/nurseries', { headers: { ...auth(device), ...(pass && { 'x-riselight-pass': pass }) } }), going)
       return { status: response.status, body: await response.json() as Answer, queries: queries.mock.calls.length }
     }
     /** Maya is on, Leo is off. */
@@ -377,6 +388,128 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect((await ask(phone, body.pass)).queries).toBeGreaterThan(0)
     })
 
+    const revoke = (phone: Device, by: Device) => family(new Request(`https://riselight.test/family-devices/${phone.deviceId}`, { method: 'DELETE', headers: auth(by) }), going)
+    const namesOf = ({ nurseries: rooms }: Answer) => rooms?.map(({ displayName }) => displayName)
+
+    it('tells of a renamed room at the very next look, and then needs the database no more', async () => {
+      const { leo, phone, owner, pass } = await home('caregiver')
+      expect((await rename(owner, leo.id, 'Leonard')).status).toBe(200)
+      const renamed = await ask(phone, pass)
+      expect(namesOf(renamed.body)).toEqual(['Maya', 'Leonard'])
+      // Until the change is surely over, a pass from now doesn't count, then or later.
+      const clock = vi.spyOn(Date, 'now')
+      const start = Date.now()
+      const at = async (ms: number, text?: string) => { clock.mockReturnValue(start + ms); return ask(phone, text) }
+      const during = await at(SETTLED_AFTER_MS - 5_000, renamed.body.pass)
+      expect(during.queries).toBeGreaterThan(0)
+      const settled = await at(SETTLED_AFTER_MS + 5_000, during.body.pass)
+      expect(settled.queries).toBeGreaterThan(0)
+      expect(namesOf(settled.body)).toEqual(['Maya', 'Leonard'])
+      expect((await at(SETTLED_AFTER_MS + 65_000, settled.body.pass)).queries).toBe(0)
+      clock.mockRestore()
+    })
+
+    it('tells of a removed room at the very next look, although its iPad still looks on', async () => {
+      const { maya, phone, owner, pass } = await home('caregiver')
+      expect((await ask(phone, pass)).queries).toBe(0)
+      await nurseries(new Request(`https://riselight.test/nurseries/${maya.id}`, { method: 'DELETE', headers: auth(owner) }), going)
+      expect(namesOf((await ask(phone, pass)).body)).toEqual(['Leo'])
+    })
+
+    it('tells a room that is on in its new LiveKit room from one that is off', async () => {
+      const { householdId, rooms, maya, leo, phone, owner, pass } = await home()
+      // Leo was off when somebody was removed, so its room moved unseen.
+      await revoke(await addMember({ householdId, rooms }, 'caregiver'), owner)
+      for (const room of [maya, leo]) turnOn({ ...room, roomName: (await one('select room_name from monitors where id = $1', [room.id])).room_name })
+      expect((await ask(phone, pass)).body.nurseries!.map(room => room.online)).toEqual([true, true])
+    })
+
+    it('tells a removed or signed-out phone nothing more, also when LiveKit will not close its room', async () => {
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        for (const end of [
+          ({ phone, owner }: { phone: Device; owner: Device }) => revoke(phone, owner),
+          ({ phone }: { phone: Device }) => account(post('/account', { action: 'sign_out' }, phone), going)
+        ]) {
+          const given = await home('caregiver')
+          expect((await ask(given.phone, given.pass)).queries).toBe(0)
+          expect((await end(given)).status).toBe(200)
+          // Everything in LiveKit looks as it did.
+          expect(await ask(given.phone, given.pass)).toMatchObject({ status: 401, body: { error: expect.any(String) } })
+        }
+      } finally {
+        vi.useRealTimers()
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+      }
+    })
+
+    it('marks the family before the change is saved, so a look in between is not trusted later', async () => {
+      const { leo, phone, owner } = await home('caregiver')
+      let between: Awaited<ReturnType<typeof ask>> | undefined
+      useQueryForTests(async (text, params) => {
+        if (text.includes('rename_nursery(') && !between) between = await ask(phone)
+        queries()
+        return (await pool.query(text, params)).rows
+      }, inTransaction)
+      await rename(owner, leo.id, 'Leonard')
+      expect(namesOf(between!.body)).toEqual(['Maya', 'Leo'])
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SETTLED_AFTER_MS + 1_000)
+      expect(namesOf((await ask(phone, between!.body.pass)).body)).toEqual(['Maya', 'Leonard'])
+    })
+
+    it('asks the database while the mark is missing, can’t be read, or takes too long', async () => {
+      const { phone, pass } = await home()
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      for (const read of [async () => null, async () => { throw new Error('unavailable') }, () => new Promise<never>(() => undefined)]) {
+        useMarksForTests({ ...marks, read })
+        const { status, body, queries: asked } = await ask(phone, pass)
+        expect([status, asked > 0, body.nurseries?.length]).toEqual([200, true, 2])
+        // Nor does a pass from then count.
+        useMarksForTests(marks)
+        expect((await ask(phone, body.pass)).queries).toBeGreaterThan(0)
+      }
+    })
+
+    it('gives a family its first mark by itself', async () => {
+      const { phone } = await home()
+      useMarksForTests(marks = fakeMarks(null))
+      await ask(phone)
+      await Promise.all(afterwards.splice(0))
+      expect(marks.kept.size).toBe(1)
+      const [[key, mark]] = marks.kept
+      // Nothing in the store names the family.
+      const { household_id } = await one('select household_id from devices where id = $1', [phone.deviceId])
+      expect(key).toMatch(/^[0-9a-f]{64}$/)
+      expect(`${key}${mark}`).not.toContain(household_id.slice(0, 8))
+    })
+
+    it('goes on marking a change after the response when that fails at first', async () => {
+      const { leo, phone, owner, pass } = await home('caregiver')
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      let working = false
+      useMarksForTests({ ...marks, write: async (...given) => { if (!working) throw new Error('unavailable'); await marks.write(...given) } })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        afterwards.length = 0
+        expect((await nurseries(post(`/nurseries/${leo.id}`, { displayName: 'Leonard' }, owner), going)).status).toBe(200)
+        expect(afterwards).toHaveLength(1)
+        working = true
+        await vi.advanceTimersByTimeAsync(5_000)
+        await afterwards[0]
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(namesOf((await ask(phone, pass)).body)).toEqual(['Maya', 'Leonard'])
+    })
+
+    it('notices both of two changes at once', async () => {
+      const { maya, leo, phone, owner, pass } = await home('caregiver')
+      await Promise.all([rename(owner, maya.id, 'May'), rename(owner, leo.id, 'Leonard')])
+      expect(namesOf((await ask(phone, pass)).body)).toEqual(['May', 'Leonard'])
+    })
+
     it('refuses a removed phone at the next look: its room was moved', async () => {
       const { phone, owner, pass, maya } = await home('caregiver')
       expect((await ask(phone, pass)).queries).toBe(0)
@@ -388,7 +521,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect((await ask(phone, pass)).status).toBe(401)
     })
 
-    it('refuses a removed phone within 15 minutes, whatever the rooms look like', async () => {
+    it('refuses a removed phone within 15 minutes even if that was never marked', async () => {
       const { phone, pass } = await home('caregiver')
       await pool.query('update devices set revoked_at = now() where id = $1', [phone.deviceId])
       let latest = pass

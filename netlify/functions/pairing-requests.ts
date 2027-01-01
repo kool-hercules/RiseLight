@@ -1,5 +1,6 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
+import { familyChanges } from './_lib/familyMark'
 import { authenticate, clientApiLevel, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid, type AuthContext } from './_lib/server'
 import { APPROVAL_CODE_TRIES, countApprovalTry, requiredCode } from './_lib/invites'
 import type { InvitePurpose, MonitorDeviceRole } from '../../types/monitor'
@@ -50,7 +51,7 @@ const checkTypedCode = async (request: Request, requestId: string, { device, act
   throw new HttpError(410, 'Too many wrong codes, so this request was turned down. Make a new invitation to try again.')
 }
 
-export default endpoint(async request => {
+export default endpoint(async (request, context) => {
   const givenId = routeId(request, 'pairing-requests')
   if (!isUuid(givenId)) throw new HttpError(400, 'Pairing request ID required')
   // Postgres ignores an ID's capitals, but the counters keyed by it would not.
@@ -112,6 +113,7 @@ export default endpoint(async request => {
   const auth = await authenticate(request)
   const body = await readJson<{ action?: 'approve' | 'reject'; code?: unknown }>(request)
   if (body.action !== 'approve' && body.action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
+  await familyChanges(auth.device.household_id, context)
   if (body.action === 'approve') await checkTypedCode(request, requestId, auth, body.code)
 
   try {

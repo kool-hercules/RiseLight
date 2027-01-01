@@ -3,6 +3,7 @@ import { query, transaction } from './_lib/db'
 import { closeRooms, tellNursery } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type AuthContext } from './_lib/server'
 import { accessChanged, idleService, wakeNursery } from './_lib/connection'
+import { familyChanges, settledMark } from './_lib/familyMark'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { answerFromPass, nurseriesPass } from './_lib/nurseryPass'
@@ -105,6 +106,7 @@ export default endpoint(async (request, context) => {
     if (!own && !can(auth.actor, 'nursery.manage')) throw new HttpError(403, 'This device cannot perform that action')
     let displayName = validName(body.displayName)
     await enforceRateLimit(`nursery-rename:${auth.device.id}`, 30, 3600)
+    await familyChanges(auth.device.household_id, context)
     if (own) {
       displayName = await renameOwn(auth, displayName, body.ifUnnamed === true)
     } else {
@@ -132,6 +134,7 @@ export default endpoint(async (request, context) => {
     const nurseryId = routeId(request, 'nurseries')
     if (!isUuid(nurseryId)) throw new HttpError(400, 'Nursery ID required')
     await enforceRateLimit(`nursery-remove:${device.id}`, 30, 3600)
+    await familyChanges(device.household_id, context)
     let result: { nurseryName: string; previousRooms: string[] }
     try {
       [{ result }] = await query<{ result: typeof result }>('select remove_nursery($1, $2) as result', [device.id, nurseryId])
@@ -155,11 +158,11 @@ export default endpoint(async (request, context) => {
   }
 
   const at = Date.now()
-  const known = await answerFromPass(request)
+  const known = await answerFromPass(request, context)
   if ('answer' in known) return json(known.answer)
 
   const auth = await authenticate(request)
-  const nurseries = await accessibleNurseries(auth)
+  const [mark, nurseries] = await Promise.all([settledMark(auth.device.household_id, context), accessibleNurseries(auth)])
   const [{ rooms, presence }, connections, account] = await Promise.all([
     lookAtNurseries(auth.device.household_id, nurseries, known.seen), newConnections(auth), accountOf(auth, providersFor(request))
   ])
@@ -181,6 +184,6 @@ export default endpoint(async (request, context) => {
       displayName: nursery.display_name,
       ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null, capture: null })
     })),
-    pass: nurseriesPass(request, auth, rooms, Object.fromEntries(presence), at)
+    pass: nurseriesPass(request, auth, mark, rooms, Object.fromEntries(presence), at)
   } satisfies NurseryList)
 })

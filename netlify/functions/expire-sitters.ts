@@ -1,5 +1,6 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
+import { familyChanges } from './_lib/familyMark'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
 import { closeRooms, connectedParticipants } from './_lib/rooms'
@@ -161,7 +162,11 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   // Someone without access is in a nursery's current room: give it a new one
   // first, or the token LiveKit last renewed for them would let them back in.
   const current = wrong.filter(({ nursery_id }) => nursery_id)
-  if (current.length) await query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)])
+  if (current.length) await Promise.all([
+    query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)]),
+    // Beside it, as there is no time to spare: either way a pass from before no longer counts.
+    ...[...new Set(current.map(({ household_id }) => household_id!))].map(id => familyChanges(id))
+  ])
   // Their connections to the connection service end too. That is not checked:
   // sendAccess() repeats it.
   const [closed] = await Promise.all([

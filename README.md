@@ -103,12 +103,18 @@ of its own. What happens without anybody doing something:
 
 | What | How often it needs the database |
 |---|---|
-| The watching page, every minute while it is on the screen | At :00, :15, :30 and :45, and when an iPad is no longer where it was. In between a signed pass answers, good for 15 minutes at most (`netlify/functions/_lib/nurseryPass.ts`) |
+| The watching page, every minute while it is on the screen | At :00, :15, :30 and :45, when an iPad is no longer where it was, and for 2 minutes after anything about the family changed. In between a signed pass answers, good for 15 minutes at most (`netlify/functions/_lib/nurseryPass.ts`) |
 | `expire-sitters`, every 5 minutes | At :00. Also at :15, :30 and :45 while a phone is on LiveKit, and on every run while a phone has been in a room without its iPad for less than 15 minutes |
 | An iPad that streams on the home Wi-Fi, and one whose room a phone may change | Half a minute after :00 |
 | A phone with an open invitation, while it watches | Half a minute after :00, :15, :30 and :45 |
 
 Something new that asks by itself sets its timer with `untilSharedMoment()` (`utils/sharedMinute.ts`), so that it asks in the same minute, or should do without the database.
+
+Each family has a mark in Netlify Blobs, which needs no setup and is part of the plan: a time and a random ID, under a key
+that says nothing about the family (`netlify/functions/_lib/familyMark.ts`). A pass counts only while that mark is the same.
+**Whatever changes a family's rooms, devices, people, roles or accounts must call `familyChanges()` before it saves.** After a
+change made by hand in the database, other phones may show the old state for up to 15 minutes. If the function log
+says `Family mark: … failed`, every look needs the database again, as it did before there were passes.
 
 Netlify's free plan allows 125,000 function calls a month and pauses the whole
 site beyond that, so nothing may ask the server often for long. While a phone

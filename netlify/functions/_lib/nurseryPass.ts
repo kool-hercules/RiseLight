@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { PresenceUpdate } from '../../../types/monitor'
+import type { Later } from './connection'
+import { settledMark } from './familyMark'
 import type { AuthContext } from './server'
 import { plainlyOn, presenceOf, type NurseryPresence, type SeenNursery } from './presence'
 
@@ -9,11 +11,11 @@ import { plainlyOn, presenceOf, type NurseryPresence, type SeenNursery } from '.
 // with a signed pass: which rooms this phone was just allowed to see, and how
 // they were. With it, the next ones are answered without the database.
 //
-// It opens nothing: no stream, no token, no name. It can't be taken back, so it
-// is short, never outlives a babysitter's access, and counts only while
-// everything is as it was. An iPad that is no longer plainly where the pass
-// says may mean that it went off, or that someone lost access and the room was
-// moved: then the database decides, in the same request.
+// It opens nothing: no stream, no token, no name. It counts only while nothing
+// about the family has changed (familyMark.ts) and every iPad is plainly where
+// the pass says, and never outlives a babysitter's access. Otherwise the
+// database decides, in the same request. It is short all the same, for a change
+// that could not be marked.
 
 /** Sent with GET /nurseries. */
 export const PASS_HEADER = 'x-riselight-pass'
@@ -27,6 +29,8 @@ const AFTER_THE_JOB_MS = 20_000
 
 interface Pass {
   household: string
+  /** The family's mark by then. Null if something was changing: such a pass never counts. */
+  mark: string | null
   exp: number
   /** When a babysitter's access ends. */
   ends: number | null
@@ -66,10 +70,10 @@ const withPresence = (rooms: readonly SeenNursery[], presence: Presence): Pass['
 
 /** For a phone the database has just let in with this request, and what it was just told. `at`: before that was asked. */
 export const nurseriesPass = (
-  request: Request, { device, member }: AuthContext, rooms: readonly SeenNursery[], presence: Presence, at: number
+  request: Request, { device, member }: AuthContext, mark: string | null, rooms: readonly SeenNursery[], presence: Presence, at: number
 ): string => {
   const ends = member?.access_expires_at ? new Date(member.access_expires_at).getTime() : null
-  return sign({ household: device.household_id, exp: passEnd(at, ends), ends, rooms: withPresence(rooms, presence) }, request.headers.get('authorization') ?? '')
+  return sign({ household: device.household_id, mark, exp: passEnd(at, ends), ends, rooms: withPresence(rooms, presence) }, request.headers.get('authorization') ?? '')
 }
 
 /** When each iPad was last seen, by its device ID: the database isn't told while passes are used. */
@@ -79,16 +83,17 @@ export type LastSeen = ReadonlyMap<string, string>
  * The answer to a phone with a pass, without the database. Otherwise why not:
  * the database has to be asked, and `seen` is what it doesn't know yet.
  */
-export const answerFromPass = async (request: Request, now = Date.now()): Promise<{ answer: PresenceUpdate } | { seen: LastSeen }> => {
+export const answerFromPass = async (request: Request, later: Later = {}, now = Date.now()): Promise<{ answer: PresenceUpdate } | { seen: LastSeen }> => {
   const text = request.headers.get(PASS_HEADER)
   const authorization = request.headers.get('authorization')
   const pass = text && authorization ? read(text, authorization, now) : null
   if (!pass) return { seen: new Map() }
+  const seen = { seen: new Map(pass.rooms.flatMap(({ camera }) => camera?.seen ? [[camera.id, camera.seen] as const] : [])) }
+  // First: whoever lost access learns nothing more.
+  if (!pass.mark || await settledMark(pass.household, later) !== pass.mark) return seen
   const presence = Object.fromEntries(await presenceOf(pass.household, pass.rooms))
   const same = pass.rooms.every(({ id, on }) => presence[id].online !== null && (!on || plainlyOn(presence[id])))
-  if (!same || (pass.ends !== null && pass.ends <= Date.now())) {
-    return { seen: new Map(pass.rooms.flatMap(({ camera }) => camera?.seen ? [[camera.id, camera.seen] as const] : [])) }
-  }
+  if (!same || (pass.ends !== null && pass.ends <= Date.now())) return seen
   return {
     answer: {
       presence,

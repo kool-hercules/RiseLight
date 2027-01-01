@@ -1,5 +1,6 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query } from './_lib/db'
+import { familyChanges } from './_lib/familyMark'
 import { authenticate, credentialHash, databaseRule, enforceRateLimit, isUuid, opaqueSecret, type AuthContext, type MemberRecord } from './_lib/server'
 import { can, canGrant, type MemberRole } from './_lib/permissions'
 import {
@@ -265,11 +266,12 @@ const cancel = async (inviteId: string | null, auth: AuthContext): Promise<void>
   throw new HttpError(409, 'That invitation has already been used or has ended')
 }
 
-export default endpoint(async request => {
+export default endpoint(async (request, context) => {
   only(request, ['GET', 'POST', 'DELETE'])
   const auth = await authenticate(request)
   if (request.method === 'GET') return json(await list(auth))
   if (request.method === 'POST') return json(await create(request, auth), 201)
+  await familyChanges(auth.device.household_id, context)
   await cancel(routeId(request, 'family-invites'), auth)
   return json({ cancelled: true })
 })

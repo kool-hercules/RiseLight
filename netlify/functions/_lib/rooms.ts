@@ -27,7 +27,7 @@ export const before = async <T>(deadline: number, call: Promise<T>): Promise<T> 
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([call, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('LiveKit took too long')), Math.max(0, deadline - Date.now()))
+      timer = setTimeout(() => reject(new Error('No answer in time')), Math.max(0, deadline - Date.now()))
     })])
   } finally {
     clearTimeout(timer)

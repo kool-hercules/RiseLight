@@ -1,6 +1,7 @@
 import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson, routeId, clientIp } from './_lib/http'
 import { query } from './_lib/db'
+import { familyChanges } from './_lib/familyMark'
 import { accessChanged } from './_lib/connection'
 import { closeRooms } from './_lib/rooms'
 import {
@@ -245,6 +246,9 @@ const decide = async (request: Request, requestId: string, context: Context): Pr
   const auth = await authenticate(request)
   const { action } = await readJson<{ action?: string }>(request)
   if (action !== 'approve' && action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
+  // The family it joins, and the one it leaves, where its own pass is from.
+  const [left] = await query<{ household_id: string }>('select household_id from pairing_requests where id = $1', [requestId])
+  await Promise.all([...new Set([auth.device.household_id, ...(left ? [left.household_id] : [])])].map(id => familyChanges(id, context)))
   let result: { status: 'confirm' | 'approved' | 'rejected'; householdId?: string; monitorId?: string; nurseryName?: string; previousRooms?: string[] }
   try {
     [{ result }] = await query<{ result: typeof result }>(
