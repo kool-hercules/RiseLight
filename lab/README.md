@@ -36,6 +36,7 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | Idle | Both iPads leave LiveKit and still say Ready. Opening one room wakes only that iPad, showing both wakes the other |
 | Ring | Off until it is turned on, which plays the beeps once |
 | Second phone | Takes nothing away from the first when it comes or goes |
+| Changes from a phone | Light, volume and camera of one iPad: both phones show the same, get the other camera's picture, and hear the room meanwhile |
 | Reload of an iPad | Both phones hear it again untouched. A watching tab from before it was a nursery is open on it from here on |
 | Leaving the Wi-Fi (`direct` only) | LiveKit takes over, and the phone goes back to direct by itself |
 | No internet (`direct` only, LiveKit is stopped) | Both rooms are still heard, and the iPads say "On the home Wi-Fi only" |
