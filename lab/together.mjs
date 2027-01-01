@@ -89,8 +89,9 @@ if (OLD_SITE) await lab.serve(old, OLD_SITE)
 const family = await lab.family(['Maya', 'Leo'], ['Mom', 'Dad', 'Old tab'])
 const [maya, leo] = family.rooms
 const [mom, dad, before] = family.phones
-if (home) process.env.LIVEKIT_HOUSEHOLDS = crypto.randomUUID()
-else process.env.CONNECTION_HOUSEHOLDS = family.household
+// Only approved families may use LiveKit: here another one, and with `direct` and `livekit` this one through the older list.
+process.env.LIVEKIT_HOUSEHOLDS = crypto.randomUUID()
+if (!home) process.env.CONNECTION_HOUSEHOLDS = family.household
 if (!home) process.env.IDLE_HOUSEHOLDS = idle ? family.household : ''
 if (!home) process.env.TALK_HOUSEHOLDS = family.household
 if (!home) process.env.CONTROL_HOUSEHOLDS = family.household
@@ -105,7 +106,8 @@ const stays = async (...pads) => {
   for (const from = Date.now(); Date.now() - from < 90_000; await sleep(1000)) for (const room of pads) if (!await inLiveKit(room, room.pad) && (await sleep(2000), !await inLiveKit(room, room.pad))) throw new Error(`${room.name} left LiveKit with idle off`)
   return 'still in LiveKit after 90 s'
 }
-const asleep = async room => (await listed(room)).asleep === true && !await inLiveKit(room, room.pad)
+/** An iPad without LiveKit is never said to be asleep: it is ready over its line alone. */
+const asleep = async room => home ? (now => now.online === true && now.capture === 'ready')(await listed(room)) : (await listed(room)).asleep === true && !await inLiveKit(room, room.pad)
 
 // --- The devices ------------------------------------------------------------
 // Each room sends a tone of its own, so what a phone plays tells whose it is. WebKit in a
@@ -159,6 +161,11 @@ const inPage = ({ credential, tone, ring, fast, away = false }) => {
   const Peer = window.RTCPeerConnection
   window.RTCPeerConnection = class extends Peer {
     constructor(config, ...rest) { super(config, ...rest); if (config?.certificates) own.peers.push(this) }
+    // Without this the iPad would still reach the phone by itself.
+    get localDescription() {
+      const real = super.localDescription
+      return real && own.away && own.peers.includes(this) ? { type: real.type, sdp: real.sdp.replace(/a=candidate:.*\r\n/g, '') } : real
+    }
     setRemoteDescription(description, ...rest) {
       if (own.away && own.peers.includes(this)) description = { type: description.type, sdp: description.sdp.replace(/a=candidate:.*\r\n/g, '') }
       return super.setRemoteDescription(description, ...rest)

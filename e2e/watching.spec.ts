@@ -345,6 +345,26 @@ for (const both of [false, true]) {
   })
 }
 
+for (const viewport of PHONES) for (const both of [false, true]) for (const letters of [1, 1.4]) {
+  test(`without LiveKit: says where watching works, and never looks like a quiet room, ${viewport.width}x${viewport.height}, ${both ? 'both rooms' : 'one room'}${letters > 1 ? ', larger letters' : ''}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const out = { homeOnly: true, state: 'away', arriving: false, picture: 'none' } as const
+    await openWatching(page, { both, letters, ring: 'on', facts: { [BLUE]: { ...out, outOfReach: 'away' }, [GREEN]: { ...out, outOfReach: 'full' } } })
+    await page.clock.runFor(200_000)
+    for (const words of ['Not on the same Wi-Fi', 'Watching works when this phone is on the same Wi-Fi as the iPad in Blue room.', ...(both ? ['Two phones are already watching Green room'] : [])]) {
+      await page.getByText(words).filter({ visible: true }).first().scrollIntoViewIfNeeded()
+      await expect(page.getByText(words).filter({ visible: true }).first()).toBeInViewport({ ratio: 1 })
+    }
+    await expect(page.getByText('Not monitoring').filter({ visible: true }).first()).toBeVisible()
+    await expect(live(page)).toHaveCount(0)
+    await expect(page.locator('.room-alarm, [data-testid=room-alert]')).toHaveCount(0)
+    expect(await loudness(page)).toBe(0)
+    await page.getByRole('button', { name: /^Try (again|Blue room again)$/ }).first().click()
+    await page.clock.runFor(3_000)
+    await expect(live(page).first()).toBeVisible()
+  })
+}
+
 test('nothing lies over a picture, one room or two', async ({ page }) => {
   await page.setViewportSize(PHONES[0]!)
   for (const both of [false, true]) {
