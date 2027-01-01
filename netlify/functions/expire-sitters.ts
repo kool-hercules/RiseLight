@@ -206,7 +206,7 @@ export const runScheduled = async (now = new Date()): Promise<void> => {
   if (isDaily(now)) console.log(describeLiveKitRule())
   await Promise.all([
     logged('Expiring sitters', expireSitters(now)),
-    isDaily(now) && liveKitIsLimited() ? logged('Counting families', describeHomeFamilies().then(console.log)) : undefined,
+    isDaily(now) && liveKitIsLimited() ? logged('Counting families', describeHomeFamilies().then(({ text, warn }) => warn ? console.warn(text) : console.log(text))) : undefined,
     isHourly(now) ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.
     isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,

@@ -177,6 +177,76 @@ keeps the page it has open until it is reloaded.
    marked serious, switch the family off. One part is
    [still to be done](#follow-up-home-wi-fi-without-internet-on-real-devices).
 
+## Who may use LiveKit
+
+LiveKit costs money for every connected minute. `LIVEKIT_HOUSEHOLDS` names the families that
+may use it. Everybody else watches for free on the home Wi-Fi: the iPad and the phones find
+each other through this service, picture and sound go straight between them, and our server
+never gives them a LiveKit token.
+
+- **Approved** is a family in `LIVEKIT_HOUSEHOLDS` **or** in `CONNECTION_HOUSEHOLDS`. A slip in
+  one list is made up for by the other.
+- A family that is only in `LIVEKIT_HOUSEHOLDS` needs no other list: it streams directly at
+  home, uses LiveKit elsewhere, and its iPads leave LiveKit while nobody watches.
+- **While the setting is missing, empty or has no valid ID in it, everybody may use LiveKit,**
+  as before there was this rule. A slip never leaves a monitor dark, but it does cost
+  LiveKit minutes. Once a day the log of the `expire-sitters` function says which it is.
+
+### Switching the rule on, in this order
+
+1. Merge and deploy with `LIVEKIT_HOUSEHOLDS` unset. Nothing changes for anybody.
+2. Reload RiseLight on every iPad and phone of your own family, and check picture and sound.
+3. Check that your family is in `CONNECTION_HOUSEHOLDS`. Put its ID in `LIVEKIT_HOUSEHOLDS`
+   too, for **Production only**. Deploy previews use the real database: they need the same
+   setting, or no LiveKit keys.
+4. Start a production deploy. Then check your own family at home **and** on mobile data with
+   Wi-Fi off. If it doesn't play away from home, remove the setting and deploy again.
+5. Look at the function log: `LiveKit is limited to N approved families` must name the right
+   number, and no "entries that are not IDs".
+6. Link a phone to an iPad that was never used before. It should watch at home, and say where
+   watching works when its Wi-Fi is off.
+7. Deploys from before the rule still give tokens to everybody, as they have the key. Once all
+   works, make a new LiveKit API key, set it, deploy, and delete the old one. From then on don't
+   go back to a deploy from before the rule.
+
+Families that were connected through LiveKit before are moved off it within the hour. Their
+iPads and phones need a page or app at least as new as the rule. An older page says "Reload this
+page to go on watching", an older app "Update RiseLight to go on watching".
+
+### Approving a family
+
+1. Its owner opens **•••**, **People and invitations** on their phone and taps **Copy** beside
+   **Family code**, and sends it to you. Only families without LiveKit see it. The code opens
+   nothing by itself, but don't post it anywhere public.
+2. Add it to `LIVEKIT_HOUSEHOLDS` on Netlify, after a comma, for **Production only**.
+3. Start a production deploy. Changed settings do nothing before that. Several families can
+   wait for one deploy, as each uses build minutes.
+4. They reload RiseLight on the iPad, then on the phones.
+
+To end it, take the code out again and deploy. Their rooms in LiveKit are closed within the
+hour.
+
+Not built, as it needs a change to the database: a button that asks for it, and a page where
+the owner taps Approve. It would need one table with the family, who asked and when, and when it
+was approved and by whom. Our server would then look there as well as in the setting, and no
+deploy would be needed. The setting should stay as it is for the owner's own family.
+
+### How many may watch for free
+
+`HOME_FAMILIES_LIMIT`, **10** while it is missing or not a number. They all share the free plans with
+your own monitor, and when one of those runs out every family's monitor stops. Counted are
+families that aren't approved and whose iPad and phone were both used in the last 30 days.
+
+- At the limit a **new** family can't link its first phone. The phone says so kindly, and the
+  invitation stays good. Whoever has linked a phone before goes on as always, and approved
+  families are never stopped.
+- Once a day, at 9:00 UTC, the log of `expire-sitters` says `Free families in the last 30 days:
+  4 of 10`. With 3 places or fewer left it is a warning: `NEARLY FULL: 3 left`, then `FULL`.
+- The first to run out is Neon's free plan, at about 10 families by estimate. Look at its
+  hours, and at Netlify's function calls, before raising the limit.
+- The plain night light asks our server nothing once it is loaded, so the limit never
+  touches it.
+
 ## Follow-up: home Wi-Fi without internet, on real devices
 
 Skipped in the device test of December 28, 2026. Still to do:

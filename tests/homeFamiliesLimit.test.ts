@@ -5,6 +5,7 @@ import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useQueryForTests } from '../netlify/functions/_lib/db'
 import { describeHomeFamilies, homeFamiliesLimit, USUAL_LIMIT } from '../netlify/functions/_lib/homeFamilies'
+import { runScheduled } from '../netlify/functions/expire-sitters'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import bootstrap from '../netlify/functions/monitor-bootstrap'
 import pairingInvites from '../netlify/functions/pairing-invites'
@@ -13,6 +14,19 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { randomSecret } from '../utils/monitorSecurity'
 
 afterEach(() => { vi.unstubAllEnvs() })
+
+it('is logged once a day, with the numbers alone', async () => {
+  vi.stubEnv('LIVEKIT_HOUSEHOLDS', randomUUID())
+  vi.stubEnv('HOME_FAMILIES_LIMIT', '10')
+  const said = ['log', 'warn', 'error'].map(level => vi.spyOn(console, level as 'log').mockImplementation(() => undefined))
+  useQueryForTests((async (text: string) => text.includes('as active') ? [{ active: 8 }] : [{ expired: 0 }]) as never)
+  await runScheduled(new Date('2027-01-02T09:00:10Z'))
+  await runScheduled(new Date('2027-01-02T10:00:10Z'))
+  useQueryForTests(null)
+  expect(said[0]!.mock.calls).toEqual([['LiveKit is limited to 1 approved families']])
+  expect(said[1]!.mock.calls).toEqual([['Free families in the last 30 days: 8 of 10. NEARLY FULL: 2 left']])
+  vi.restoreAllMocks()
+})
 
 describe('the setting', () => {
   it.each([[undefined, USUAL_LIMIT], ['', USUAL_LIMIT], ['lots', USUAL_LIMIT], ['-1', USUAL_LIMIT], [' 40 ', 40], ['0', 0]])('%j means %i', (value, limit) => {
@@ -114,7 +128,7 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
     vi.stubEnv('HOME_FAMILIES_LIMIT', '0')
     expect((await join(approved)).status).toBe(202)
     expect((await join(evan)).status).toBe(202)
-    expect(await describeHomeFamilies()).toBe('Families on the home Wi-Fi alone in the last 30 days: 0 of 0')
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 0 of 0. FULL: new ones are turned away', warn: true })
   })
 
   it('counts only families that use it', async () => {
@@ -123,7 +137,11 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
     expect((await join(await newIpad())).status).toBe(202)
     await family('29 days')
     expect((await join(await newIpad())).status).toBe(403)
-    expect(await describeHomeFamilies()).toBe('Families on the home Wi-Fi alone in the last 30 days: 1 of 1')
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 1. FULL: new ones are turned away', warn: true })
+    vi.stubEnv('HOME_FAMILIES_LIMIT', '4')
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 4. NEARLY FULL: 3 left', warn: true })
+    vi.stubEnv('HOME_FAMILIES_LIMIT', undefined)
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 10', warn: false })
   })
 
   it('changes nothing while LiveKit is open to all', async () => {

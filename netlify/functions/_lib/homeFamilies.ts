@@ -39,8 +39,16 @@ export const isFull = async (column: 'invite_hash' | 'short_code_hash', invite: 
   return Boolean(found) && found.active >= homeFamiliesLimit()
 }
 
-/** For the daily log: numbers only. */
-export const describeHomeFamilies = async (): Promise<string> => {
+/** With this few places left, the daily line is a warning. */
+const NEARLY_FULL = 3
+
+/** For the daily log (expire-sitters.ts), so that the owner hears before it is full: numbers only, no family. */
+export const describeHomeFamilies = async (): Promise<{ text: string; warn: boolean }> => {
   const [{ active }] = await query<{ active: number }>(`select (${ACTIVE}) as active`, [liveKitFamilies(), ACTIVE_DAYS])
-  return `Families on the home Wi-Fi alone in the last ${ACTIVE_DAYS} days: ${active} of ${homeFamiliesLimit()}`
+  const limit = homeFamiliesLimit()
+  const left = limit - active
+  return {
+    text: `Free families in the last ${ACTIVE_DAYS} days: ${active} of ${limit}${left <= 0 ? '. FULL: new ones are turned away' : left <= NEARLY_FULL ? `. NEARLY FULL: ${left} left` : ''}`,
+    warn: left <= NEARLY_FULL
+  }
 }
