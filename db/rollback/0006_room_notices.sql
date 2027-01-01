@@ -6,8 +6,9 @@
 -- What phones chose, and where they are reached, is gone after it.
 
 set local lock_timeout = '3s';
--- In the order in which removing a person takes them, so that none fails at this moment.
-lock table members, devices, monitors in access exclusive mode;
+-- Devices first, unlike in the migration: these locks stop reading too, and every request
+-- starts with its device. In the other order, requests and removals failed at this moment.
+lock table devices, members, monitors in access exclusive mode;
 
 drop trigger devices_forget_notices on devices;
 drop trigger members_forget_notices on members;
