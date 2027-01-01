@@ -91,7 +91,7 @@ describe('the sound, changed from a phone', () => {
     const room = await load(at(16, 21))
     expect(room.now()).toMatchObject({ playing: 'rain', usual: 'rain', volume: 50, next: { at: at(17, 7).getTime(), what: 'stops' } })
     expect(await room.change({ play: 'ocean' })).toBeNull()
-    expect(player.play).toHaveBeenLastCalledWith('ocean', 4)
+    expect(player.play).toHaveBeenLastCalledWith('ocean', 4, .5)
     expect(await room.change({ play: null })).toBeNull()
     expect(player.fadeOutAndStop).toHaveBeenLastCalledWith(4)
     expect(room.now()).toMatchObject({ playing: null, next: { at: at(17, 19, 10).getTime(), what: 'starts' } })
@@ -139,7 +139,7 @@ describe('the sound, changed from a phone', () => {
     await room.change({ play: 'fan' })
     expect(room.now()).toMatchObject({ playing: 'fan', next: { at: at(17, 19, 10).getTime(), what: 'starts' } })
     await room.go(at(17, 19, 11))
-    expect(player.play).toHaveBeenLastCalledWith('rain', 4)
+    expect(player.play).toHaveBeenLastCalledWith('rain', 4, .5)
     expect(room.now().playing).toBe('rain')
   })
 
@@ -205,7 +205,7 @@ describe('the sound, changed from a phone', () => {
     // A phone turned it up.
     const up = await reloaded(30, async room => { await turnTo(room, loud); await vi.advanceTimersByTimeAsync(1_000) })
     expect(up.began).toEqual(['rain', 30])
-    expect(player.play).toHaveBeenLastCalledWith('rain', 4)
+    expect(player.play).toHaveBeenLastCalledWith('rain', 4, .3)
     await vi.advanceTimersByTimeAsync(6_000)
     expect(player.volumes.at(-1)).toBeCloseTo(60, 0)
     await vi.advanceTimersByTimeAsync(7_000)

@@ -65,9 +65,9 @@ const glide = (to: number): void => {
   keepLevel(level)
   const step = GLIDE_PER_SECOND * GLIDE_STEP_MS / 1_000
   gliding = setInterval(() => {
-    if (Math.abs(to - level) <= step) return setLevel(to)
-    level += Math.sign(to - level) * step
-    player.setVolume(level / 100)
+    if (Math.abs(to - level) <= step) arriveAt(to)
+    else level += Math.sign(to - level) * step
+    player.setVolume(level / 100, true)
   }, GLIDE_STEP_MS)
 }
 
@@ -265,11 +265,10 @@ export const useAmbient = () => {
   /** Begins no louder than what counts now, whatever the volume was on its way from. */
   const begin = async (id: AmbientSoundId, fadeSeconds: number): Promise<boolean> => {
     const most = phone.value?.volume ?? settings.settings.value.ambientVolume
-    if (level <= most) return await (fadeSeconds ? player.play(id, fadeSeconds) : player.play(id))
-    arriveAt(most)
-    const unlocked = await player.play(id, fadeSeconds, most / 100)
-    // Also if it didn't begin.
-    player.setVolume(level / 100)
+    if (level > most) arriveAt(most)
+    const unlocked = await player.play(id, fadeSeconds, level / 100)
+    // What didn't begin didn't take the volume along.
+    if (!unlocked || !player.isPlaying()) player.setVolume(level / 100)
     return unlocked
   }
 

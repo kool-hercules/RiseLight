@@ -6,9 +6,10 @@
 // recording is preferred when present and reachable, otherwise the synthesized
 // approximation always plays, so a sound is never silent.
 //
-// The graph is always:  source subgraph → bus → masterGain → destination
+// The graph is always:  source subgraph → bus → master → destination
 //                                          bus → analyser (feeds the sound icons)
-// One persistent masterGain owns the user's volume and survives sound switches.
+// The master owns the user's volume. A sound that begins while another goes out
+// gets a bus and a master of its own, so neither changes the other's volume.
 //
 // iOS autoplay: playback always *starts* from a user tap (picking a sound), so
 // the unlock is the easy case. We still reuse the chime's prime() idea so a later
@@ -81,11 +82,11 @@ export const defaultAmbientContextFactory: AmbientContextFactory = () => {
 // tap. With no Web Audio at all there is nothing to unlock, so they resolve true.
 export interface AmbientPlayer {
   prime: () => Promise<boolean>
-  // `fadeSeconds`: come in that slowly, while what played before goes out.
-  /** `to`: the volume from the moment it begins. What played before goes out as loud as it was. */
+  /** Comes in over `fadeSeconds`, at the volume `to`, while what played before goes out as loud as it was. */
   play: (id: AmbientSoundId, fadeSeconds?: number, to?: number) => Promise<boolean>
   stop: () => Promise<void>
-  setVolume: (volume: number) => void
+  /** At once, also for what still goes out. `step`: one of many on a slow way, which leaves that alone. */
+  setVolume: (volume: number, step?: boolean) => void
   fadeOutAndStop: (seconds: number) => Promise<void>
   isPlaying: () => boolean
   currentId: () => AmbientSoundId | null
@@ -251,8 +252,16 @@ interface Voice {
   gain: GainNode
   sources: Array<AudioBufferSourceNode | OscillatorNode>
   baseGain: number
-  // While it still comes in.
-  rises?: { from: number; to: number }
+  // Its way in or out, in the context's time.
+  ramp?: { at: number; until: number; from: number; to: number }
+}
+
+// A volume of its own, with the bus in front of it that voices feed. A sound
+// that goes out keeps its outlet while the next one begins at another volume.
+interface Outlet {
+  bus: GainNode
+  master: GainNode
+  volume: number
 }
 
 interface FilterConfig {
@@ -279,6 +288,9 @@ interface Layer {
 
 const NOISE_SECONDS = 6
 const HEARTBEAT_SECONDS = 1.05
+// Long enough that a switch doesn't click.
+const DECLICK_SECONDS = 0.04
+const SILENT = 0.0001
 
 export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
   const factory = deps.factory ?? defaultAmbientContextFactory
@@ -290,13 +302,14 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
   const assetUrlFor = deps.assetUrlFor ?? (() => undefined)
 
   let context: AmbientAudioContext | null = null
-  let masterGain: GainNode | null = null
-  // Every voice feeds this bus; the bus feeds the master volume and, in
+  // Every voice feeds a bus; the bus feeds its master volume and, in
   // parallel, the analyser, so the icons see the sound regardless of volume.
-  let bus: GainNode | null = null
+  let outlet: Outlet | null = null
   let analyser: AnalyserNode | null = null
-  let current: { id: AmbientSoundId; voice: Voice } | null = null
+  let current: { id: AmbientSoundId; voice: Voice; outlet: Outlet } | null = null
+  let going: Array<{ voice: Voice; outlet: Outlet }> = []
   let volume = 1
+  let volumeChanges = 0
   let playToken = 0
 
   const noiseBuffers = new Map<NoiseKind, AudioBuffer>()
@@ -330,33 +343,50 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     return context
   }
 
-  // Returns the node voices connect to (the bus in front of the master).
-  const ensureInput = (ctx: AmbientAudioContext): GainNode => {
-    if (masterGain && bus) {
-      return bus
-    }
-    const gain = ctx.createGain()
-    gain.gain.setValueAtTime(volume, ctx.currentTime)
-    gain.connect(ctx.destination)
-    masterGain = gain
+  const createOutlet = (ctx: AmbientAudioContext, level: number): Outlet => {
+    const master = ctx.createGain()
+    master.gain.setValueAtTime(level, ctx.currentTime)
+    master.connect(ctx.destination)
 
-    const input = ctx.createGain()
-    input.gain.setValueAtTime(1, ctx.currentTime)
-    input.connect(gain)
-    bus = input
+    const bus = ctx.createGain()
+    bus.gain.setValueAtTime(1, ctx.currentTime)
+    bus.connect(master)
 
     try {
-      const node = ctx.createAnalyser?.() ?? null
-      if (node) {
-        node.fftSize = ANALYSER_FFT_SIZE
-        node.smoothingTimeConstant = 0.6
-        input.connect(node)
-        analyser = node
+      if (!analyser) {
+        analyser = ctx.createAnalyser?.() ?? null
+        if (analyser) {
+          analyser.fftSize = ANALYSER_FFT_SIZE
+          analyser.smoothingTimeConstant = 0.6
+        }
+      }
+      if (analyser) {
+        bus.connect(analyser)
       }
     } catch {
       analyser = null
     }
-    return input
+    return { bus, master, volume: level }
+  }
+
+  const ensureOutlet = (ctx: AmbientAudioContext): Outlet => {
+    outlet ??= createOutlet(ctx, volume)
+    return outlet
+  }
+
+  // For a sound that begins at this volume at once, wherever the one before
+  // it is, or is on its way to.
+  const outletAt = (ctx: AmbientAudioContext, level: number): Outlet => {
+    const now = ctx.currentTime
+    going = going.filter(({ voice }) => voice.ramp && voice.ramp.until > now)
+    if (!outlet || current || going.length) {
+      outlet = createOutlet(ctx, level)
+    } else {
+      outlet.volume = level
+      outlet.master.gain.cancelScheduledValues(now)
+      outlet.master.gain.setValueAtTime(level, now)
+    }
+    return outlet
   }
 
   const resumeIfNeeded = async (ctx: AmbientAudioContext): Promise<void> => {
@@ -522,28 +552,44 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     return decoded
   }
 
-  // Ramp a voice to silence over `fadeSeconds`, then stop its sources. A short
-  // fade (≈40ms) de-clicks a switch; a long one is the sleep-timer fade-out.
-  const stopVoice = (ctx: AmbientAudioContext, voice: Voice, fadeSeconds: number, louder = 1): void => {
+  const gainNow = ({ baseGain, ramp }: Voice, now: number): number => ramp
+    ? ramp.from + (ramp.to - ramp.from) * Math.min(1, Math.max(0, (now - ramp.at) / (ramp.until - ramp.at)))
+    : baseGain
+
+  const rampVoice = (voice: Voice, now: number, from: number, to: number, seconds: number): void => {
+    voice.ramp = { at: now, until: now + seconds, from, to }
+    voice.gain.gain.cancelScheduledValues(now)
+    voice.gain.gain.setValueAtTime(from, now)
+    voice.gain.gain.linearRampToValueAtTime(to, now + seconds)
+  }
+
+  // Ramp a voice to silence over `fadeSeconds` from where it is now, then stop
+  // its sources. A short fade (≈40ms) de-clicks a switch; a long one is the
+  // sleep-timer fade-out.
+  const stopVoice = (ctx: AmbientAudioContext, voice: Voice, fadeSeconds: number): void => {
     const now = ctx.currentTime
-    const endAt = now + Math.max(0.001, fadeSeconds)
-    // Stopped while it came in, it goes out from where it had got to.
-    const { rises } = voice
-    const risen = rises ? Math.min(1, Math.max(0, (now - rises.from) / (rises.to - rises.from))) : 1
+    const seconds = Math.max(0.001, fadeSeconds)
     try {
-      voice.gain.gain.cancelScheduledValues(now)
-      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.baseGain * risen * louder), now)
-      voice.gain.gain.linearRampToValueAtTime(0.0001, endAt)
+      rampVoice(voice, now, Math.max(SILENT, gainNow(voice, now)), SILENT, seconds)
     } catch {
       // Ignore scheduling errors — we still stop the sources below.
     }
     for (const source of voice.sources) {
       try {
-        source.stop(endAt)
+        source.stop(now + seconds)
       } catch {
         // Already stopped.
       }
     }
+  }
+
+  const stopCurrent = (ctx: AmbientAudioContext, fadeSeconds: number): void => {
+    if (!current) {
+      return
+    }
+    stopVoice(ctx, current.voice, fadeSeconds)
+    going.push({ voice: current.voice, outlet: current.outlet })
+    current = null
   }
 
   const prime = async (): Promise<boolean> => {
@@ -552,7 +598,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
       return true
     }
     await resumeIfNeeded(ctx)
-    ensureInput(ctx)
+    ensureOutlet(ctx)
     return ctx.state === 'running'
   }
 
@@ -563,6 +609,7 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
     }
 
     const token = ++playToken
+    const changes = volumeChanges
     await resumeIfNeeded(ctx)
     if (ctx.state !== 'running') {
       return false
@@ -572,79 +619,84 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
       return true
     }
 
-    const master = ensureInput(ctx)
-
-    // Build the new voice first (recording if available, else synth). This may
-    // await a fetch/decode, so re-check the token before mutating state.
-    let voice: Voice
+    // Load the recording first, if there is one. This may await a fetch/decode,
+    // so re-check the token before mutating state.
+    let recording: AudioBuffer | null = null
     const url = assetUrlFor(id)
     if (url) {
       try {
-        const buffer = await loadBuffer(ctx, url)
-        if (token !== playToken) {
-          return true
-        }
-        voice = startBufferVoice(ctx, master, buffer, 0.8)
+        recording = await loadBuffer(ctx, url)
       } catch {
-        if (token !== playToken) {
-          return true
-        }
-        voice = buildSynthVoice(ctx, master, id)
+        // The synthesized one plays instead.
       }
-    } else {
-      voice = buildSynthVoice(ctx, master, id)
+      if (token !== playToken) {
+        return true
+      }
     }
 
-    if (fadeSeconds > 0) {
-      const now = ctx.currentTime
-      voice.rises = { from: now, to: now + fadeSeconds }
-      voice.gain.gain.cancelScheduledValues(now)
-      voice.gain.gain.setValueAtTime(0.0001, now)
-      voice.gain.gain.linearRampToValueAtTime(voice.baseGain, now + fadeSeconds)
+    // Somebody may have changed the volume meanwhile: then that one counts.
+    if (to !== undefined && changes === volumeChanges) {
+      volume = Math.min(1, Math.max(0, to))
     }
-    if (current) {
-      // Both go through the master: what goes out makes up for what that loses.
-      stopVoice(ctx, current.voice, Math.max(0.04, fadeSeconds), to ? Math.max(1, volume / to) : 1)
+    const out = outletAt(ctx, volume)
+    const voice = recording
+      ? startBufferVoice(ctx, out.bus, recording, 0.8)
+      : buildSynthVoice(ctx, out.bus, id)
+
+    // The new one comes in just as fast as all others go out, so that together
+    // they are never louder than one of them.
+    const now = ctx.currentTime
+    const seconds = Math.max(DECLICK_SECONDS, fadeSeconds)
+    if (fadeSeconds > 0 || current || going.length) {
+      rampVoice(voice, now, SILENT, voice.baseGain, seconds)
     }
-    if (to !== undefined) {
-      volume = to
-      masterGain?.gain.cancelScheduledValues(ctx.currentTime)
-      masterGain?.gain.setValueAtTime(to, ctx.currentTime)
+    for (const { voice: other } of going) {
+      if (other.ramp && other.ramp.until > now + seconds) {
+        stopVoice(ctx, other, seconds)
+      }
     }
-    current = { id, voice }
+    stopCurrent(ctx, seconds)
+    current = { id, voice, outlet: out }
     return true
   }
 
-  const stop = async (): Promise<void> => {
-    playToken++
-    if (context && current) {
-      stopVoice(context, current.voice, 0.04)
-    }
-    current = null
-  }
+  const stop = (): Promise<void> => fadeOutAndStop(0)
 
   const fadeOutAndStop = async (seconds: number): Promise<void> => {
     playToken++
-    if (context && current) {
-      stopVoice(context, current.voice, Math.max(0.04, seconds))
+    if (context) {
+      stopCurrent(context, Math.max(DECLICK_SECONDS, seconds))
     }
     current = null
   }
 
-  const setVolume = (value: number): void => {
+  const turnTo = (out: Outlet, level: number, now: number): void => {
+    out.volume = level
+    try {
+      // A short glide avoids zipper noise on slider drags.
+      out.master.gain.setTargetAtTime(level, now, 0.02)
+    } catch {
+      try {
+        out.master.gain.setValueAtTime(level, now)
+      } catch {
+        // Give up silently.
+      }
+    }
+  }
+
+  const setVolume = (value: number, step = false): void => {
     volume = Math.min(1, Math.max(0, value))
-    if (!masterGain || !context) {
+    volumeChanges++
+    if (!outlet || !context) {
       return
     }
     const now = context.currentTime
-    try {
-      // A short glide avoids zipper noise on slider drags.
-      masterGain.gain.setTargetAtTime(volume, now, 0.02)
-    } catch {
-      try {
-        masterGain.gain.setValueAtTime(volume, now)
-      } catch {
-        // Give up silently.
+    turnTo(outlet, volume, now)
+    // What goes out never gets louder, and quieter only if somebody wants it
+    // quiet at once.
+    for (const { outlet: other } of step ? [] : going) {
+      if (other.volume > volume) {
+        turnTo(other, volume, now)
       }
     }
   }
@@ -681,8 +733,8 @@ export const createAmbientPlayer = (deps: AmbientDeps = {}): AmbientPlayer => {
   const dispose = async (): Promise<void> => {
     playToken++
     current = null
-    masterGain = null
-    bus = null
+    going = []
+    outlet = null
     analyser = null
     noiseBuffers.clear()
     decodedBuffers.clear()
