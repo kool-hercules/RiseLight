@@ -361,6 +361,8 @@ await step('a parent talks to one room: only that iPad plays it, and nobody is w
   }
 })
 await step('a talk that is never let go ends after a minute, and the room is heard before the next one', async () => {
+  // Right after the last talk, its seconds would count too.
+  await sleep(4_000)
   const button = await talk(one, maya)
   try {
     await until('the button says that Maya hears it', 12, async () => /Talking/.test(await button.innerText()))
@@ -378,31 +380,6 @@ await step('a talk that is never let go ends after a minute, and the room is hea
     await one.page.mouse.up()
     await sleep(500)
     await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
-  }
-})
-await step('a microphone dies: talking to that room doesn’t make it pass for a live one', async () => {
-  await pads.leo.page.evaluate(() => window.lab.die())
-  const died = Date.now()
-  await until('Mom is warned about Leo', 50, async () => /since/.test(await warning(one, leo)))
-  const warned = Date.now() - died
-  if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
-  const before = await warning(one, leo)
-  const button = await talk(two, leo)
-  try {
-    const from = Date.now()
-    while (Date.now() - from < 12_000) {
-      await sleep(250)
-      if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
-      if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
-      if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
-    }
-    const heard = await button.innerText()
-    return `warned after ${s(warned)}, and still after 12 s of talking ("${heard.trim()}")`
-  } finally {
-    await two.page.mouse.up()
-    await closePad(pads.leo)
-    pads.leo = await openPad(leo)
-    await Promise.all([live(one, leo, 90), live(two, leo, 90)])
   }
 })
 await step('an iPad is reloaded while watched, with a watching tab from before it was a nursery', async () => {
@@ -486,6 +463,33 @@ await step('a phone is reloaded: both rooms, and the ring still on', async () =>
   const took = Math.max(...await Promise.all([live(one, maya), live(one, leo)]))
   if (await ringSwitch(one, ring => ring.getAttribute('aria-checked')) !== 'true') throw new Error('the ring is off')
   return `after ${s(took)}`
+})
+await step('a microphone dies: talking to that room doesn’t make it pass for a live one', async () => {
+  await pads.leo.page.evaluate(() => window.lab.die())
+  const died = Date.now()
+  await until('Mom is warned about Leo', 50, async () => /since/.test(await warning(one, leo)))
+  const warned = Date.now() - died
+  if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
+  const before = await warning(one, leo)
+  const button = await talk(two, leo)
+  try {
+    const from = Date.now()
+    while (Date.now() - from < 12_000) {
+      await sleep(250)
+      if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
+      if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
+      if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
+    }
+    const heard = await button.innerText()
+    return `warned after ${s(warned)}, and still after 12 s of talking ("${heard.trim()}")`
+  } finally {
+    await two.page.mouse.up()
+    await closePad(pads.leo)
+    pads.leo = await openPad(leo)
+    await Promise.all([live(one, leo, 90), live(two, leo, 90)])
+    // A talk ends when the path to the room changes, and the next step talks.
+    if (path === 'direct') await onPath(two, leo, 120)
+  }
 })
 await step('the second phone vanishes while its parent talks, and the first hears on', async () => {
   if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
