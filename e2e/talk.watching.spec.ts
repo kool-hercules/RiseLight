@@ -61,6 +61,31 @@ for (const viewport of VIEWS) for (const letters of [1, 1.4]) for (const both of
   })
 }
 
+for (const viewport of VIEWS) for (const both of [false, true]) {
+  const what = `controls-${viewport.width}x${viewport.height}${both ? '-two' : ''}`
+  test(`has the room's controls under it, and neither is in the other's way: ${what}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await open(page, { both, canControl: true })
+    const light = page.getByRole('button', { name: /^Light in / }).first()
+    await expect(light).toBeVisible()
+    await shot(page, what)
+    expect(await outOfReach(page, '.talk')).toEqual([])
+    expect(await outOfReach(page, '.room-control')).toEqual([])
+    await talk(page).first().scrollIntoViewIfNeeded()
+    const before = (await talk(page).first().boundingBox())!
+    await down(page)
+    await page.clock.runFor(2_000)
+    await expect(talk(page).first()).toHaveText('Talking. Let go to stop')
+    expect(await talk(page).first().boundingBox()).toEqual(before)
+    await shot(page, `${what}-talking`)
+    await page.mouse.up()
+    await light.click()
+    await page.getByRole('button', { name: 'Brighter' }).first().click()
+    await page.clock.runFor(500)
+    await expect(page.getByTestId('light-now').first()).toHaveText('40%')
+  })
+}
+
 test('is not there where the iPad says nothing of it', async ({ page }) => {
   await open(page, { facts: { [BLUE]: { talk: null } } })
   await expect(page.locator('.room-strip')).toBeVisible()
