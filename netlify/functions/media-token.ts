@@ -1,6 +1,7 @@
 import { AccessToken, TrackSource } from 'livekit-server-sdk'
 import { endpoint, HttpError, json, only, clientIp } from './_lib/http'
-import { authenticate, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
+import { authenticate, clientApiLevel, enforceRateLimit, isUuid, liveKitConfig } from './_lib/server'
+import { isHomeOnly } from './_lib/liveKitAccess'
 import { requireNursery } from './_lib/nurseries'
 import { directService, directServiceFor, idleService, isPhoneApp, isSharper, wakeNursery } from './_lib/connection'
 import { talkIsOn } from './_lib/talk'
@@ -28,6 +29,17 @@ const optionsOf = async (request: Request): Promise<{ purpose: MediaPurpose | Ta
   return { purpose, nurseryId, reportsTrouble: reportsTrouble === true }
 }
 
+/** Pages and apps from here on know an answer without a token (`homeOnly`). */
+const HOME_ONLY_API_LEVEL = 3
+/** For those from before, which would go on asking for a token for ever. They print this as it is. */
+const cannotBeHomeOnly = (request: Request, kind: string): HttpError => kind === 'nursery'
+  // The one answer that makes an iPad's old page stop, and say that it isn't working.
+  ? new HttpError(403, 'Reload this page to go on monitoring.')
+  : new HttpError(426, isPhoneApp(request) ? 'Update RiseLight to go on watching.' : 'Reload this page to go on watching.')
+
+// POST /media-token { purpose?, nurseryId?, reportsTrouble? }: how a device watches, or
+// is watched: with a LiveKit token, or `homeOnly`, over the home Wi-Fi alone. The only
+// place that makes tokens (tests/liveKitAccess.test.ts), so nobody gets one unseen.
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
   const auth = await authenticate(request)
@@ -45,6 +57,23 @@ export default endpoint(async (request, context) => {
     await authenticate(request)
     throw error
   })
+  if (isHomeOnly(device.household_id)) {
+    if (talking) throw new HttpError(409, 'Talking to the room works on the home Wi-Fi only')
+    if (clientApiLevel(request) < HOME_ONLY_API_LEVEL) throw cannotBeHomeOnly(request, device.kind)
+    // Without the connection service there is no way at all to watch.
+    if (!await directService(device.household_id)) throw new Error('The connection service is not set up, and this family has nothing else')
+    return json({
+      homeOnly: true,
+      role: device.role,
+      purpose,
+      nursery: { id: nursery.id, displayName: nursery.display_name },
+      nurseryCount: nursery.nursery_count,
+      direct: true,
+      ...(device.kind === 'member' && isPhoneApp(request) && { directInApp: true }),
+      ...(talk && { talk: true }),
+      ...(device.kind === 'nursery' && isSharper(device.household_id) && { sharper: true })
+    })
+  }
   const config = liveKitConfig()
   const access = new AccessToken(config.apiKey, config.apiSecret, {
     // `<deviceId>:<purpose>`, so a parent's native audio and web video

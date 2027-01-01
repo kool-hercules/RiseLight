@@ -3,6 +3,7 @@ import { query } from './_lib/db'
 import { familyChanges } from './_lib/familyMark'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
+import { describeLiveKitRule, liveKitFamilies, liveKitIsLimited } from './_lib/liveKitAccess'
 import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
@@ -29,6 +30,8 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 //     the first 15 minutes after a phone came: a room may be off all night;
 //   - every 15 minutes while any phone is connected, for a revoked phone whose
 //     room could not be closed at the time;
+//   - once an hour while anyone is connected and LiveKit is only for approved
+//     families, for one that was connected before that and has been renewed since;
 //   - once a day regardless, to tidy up;
 //   - once an hour if any family uses the connection service, to tell it who
 //     may use each nursery, in case it missed a change. Not on every run, for
@@ -62,6 +65,7 @@ const needsChecking = (connected: Participant[], now: Date): boolean => {
     const { accessExpiresAt } = metadataOf(participant)
     return typeof accessExpiresAt === 'string' && Date.parse(accessExpiresAt) <= now.getTime()
   })) return true
+  if (connected.length && liveKitIsLimited() && isHourly(now)) return true
   const { withPhones, waiting } = roomsOf(connected)
   if (connected.some(({ room, joinedAt }) => waiting.includes(room) && !(now.getTime() - joinedAt >= CHECK_PHONES_MINUTES * 60_000))) return true
   return withPhones.size > 0 && now.getUTCMinutes() % CHECK_PHONES_MINUTES < EVERY_MINUTES
@@ -99,7 +103,8 @@ const RETIRE_EXPIRED = `
   select count(*)::int as expired from expired`
 
 // Rooms to close, among those with someone in them: rooms that are no longer a
-// nursery's, and rooms holding someone who may not be in that one. Devices this database
+// nursery's, rooms of a family that may not use LiveKit ($3 is every family that
+// may, or null for all), and rooms holding someone who may not be in that one. Devices this database
 // doesn't know are ignored: they belong to another environment.
 const WRONG_ROOMS = `
   select distinct seen.room, n.id as nursery_id, n.household_id
@@ -107,6 +112,7 @@ const WRONG_ROOMS = `
     join devices d on d.id = seen.device_id
     left join monitors n on n.room_name = seen.room and n.household_id = d.household_id and n.removed_at is null
    where n.id is null
+      or not coalesce(n.household_id = any($3::uuid[]), $3::uuid[] is null)
       or d.revoked_at is not null
       or not exists (select 1 from households h where h.id = d.household_id and h.deleted_at is null)
       or (d.kind = 'nursery' and n.id <> d.monitor_id)
@@ -136,6 +142,7 @@ const ROTATE_IF_CURRENT = `
   )
   select rotate_nursery_rooms(array(select id from current))`
 
+const isHourly = (now: Date): boolean => now.getUTCMinutes() < EVERY_MINUTES
 const isDaily = (now: Date): boolean => now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
 
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
@@ -161,7 +168,7 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (!phones.length) return { expired, closed: 0 }
   const wrong = await query<{ room: string; nursery_id: string | null; household_id: string | null }>(
     WRONG_ROOMS,
-    [phones.map(({ room }) => room), phones.map(({ deviceId }) => deviceId)]
+    [phones.map(({ room }) => room), phones.map(({ deviceId }) => deviceId), liveKitIsLimited() ? liveKitFamilies() : null]
   )
   const closing = new Set(wrong.map(({ room }) => room))
   // Someone without access is in a nursery's current room: give it a new one
@@ -194,9 +201,11 @@ const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.
 
 /** No part waits for another, or fails with it. */
 export const runScheduled = async (now = new Date()): Promise<void> => {
+  // So that a setting that went missing is noticed.
+  if (isDaily(now)) console.log(describeLiveKitRule())
   await Promise.all([
     logged('Expiring sitters', expireSitters(now)),
-    now.getUTCMinutes() < EVERY_MINUTES ? logged('Telling the connection service who has access', sendAccess()) : undefined,
+    isHourly(now) ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.
     isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,
     // Counts for the limits, many by internet address. Only the tries at a

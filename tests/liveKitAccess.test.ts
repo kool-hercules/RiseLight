@@ -1,0 +1,273 @@
+// Who may use LiveKit, and that nobody else gets to it by any path, against a real
+// Postgres. That part runs only when MONITOR_TEST_DATABASE_URL points at a disposable database.
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import pg from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const liveKit = vi.hoisted(() => ({
+  /** Who is in each room, as [identity, role]. */
+  rooms: new Map<string, [string, string][]>(),
+  asked: vi.fn(),
+  deleteRoom: vi.fn(async (_room: string): Promise<void> => undefined)
+}))
+vi.mock('livekit-server-sdk', async original => ({
+  ...await original<typeof import('livekit-server-sdk')>(),
+  RoomServiceClient: class {
+    deleteRoom = liveKit.deleteRoom
+    updateRoomMetadata = async () => undefined
+    listRooms = async () => [...liveKit.rooms.keys()].map(name => ({ name }))
+    listParticipants = async (room: string) => {
+      liveKit.asked(room)
+      return (liveKit.rooms.get(room) ?? []).map(([identity, role]) => ({ identity, metadata: JSON.stringify({ role }) }))
+    }
+  }
+}))
+
+import { useQueryForTests } from '../netlify/functions/_lib/db'
+import { describeLiveKitRule, liveKitFamilies, liveKitIsLimited, standingOf } from '../netlify/functions/_lib/liveKitAccess'
+import { credentialHash } from '../netlify/functions/_lib/server'
+import connectionTicket from '../netlify/functions/connection-ticket'
+import directAccess from '../netlify/functions/direct-access'
+import directGrant from '../netlify/functions/direct-grant'
+import { expireSitters } from '../netlify/functions/expire-sitters'
+import mediaToken from '../netlify/functions/media-token'
+import nurseries from '../netlify/functions/nurseries'
+import { migrate } from '../scripts/lib/migrations.mjs'
+import { randomSecret } from '../utils/monitorSecurity'
+
+const [mine, theirs, other] = ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb-2222-4222-8222-222222222222', 'cccccccc-3333-4333-8333-333333333333']
+afterEach(() => { vi.unstubAllEnvs() })
+
+describe('who may use LiveKit', () => {
+  it.each([undefined, '', '  ,, ', 'yes', 'aaaaaaaa-1111', `"${mine}"`])('leaves everything as it was while the setting is %j', value => {
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', value)
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', mine)
+    expect(liveKitIsLimited()).toBe(false)
+    for (const family of [mine, theirs]) expect(standingOf(family)).toBe('byHand')
+    expect(describeLiveKitRule()).toMatch(/open to every family/)
+  })
+
+  it('takes either list as approval, however it is written', () => {
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', `\n ${theirs.toUpperCase()} , nonsense`)
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', mine)
+    expect([mine, theirs, other].map(standingOf)).toEqual(['byHand', 'approved', 'homeOnly'])
+    expect(liveKitFamilies().sort()).toEqual([mine, theirs])
+  })
+
+  it('logs numbers, never a family', () => {
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', `${theirs} nonsense`)
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', mine)
+    expect(describeLiveKitRule()).toBe('LiveKit is limited to 2 approved families. LIVEKIT_HOUSEHOLDS has 1 entries that are not IDs')
+  })
+})
+
+describe('the ways to LiveKit in the code', () => {
+  const root = join(import.meta.dirname, '..')
+  const files = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
+    .flatMap(entry => entry.isDirectory() ? files(`${dir}/${entry.name}`) : /\.(ts|mjs)$/.test(entry.name) ? [`${dir}/${entry.name}`] : [])
+  const sources = files('netlify').filter(file => !file.includes('node_modules')).map(file => [file, readFileSync(join(root, file), 'utf8')] as const)
+  const using = (what: RegExp): string[] => sources.filter(([, text]) => what.test(text)).map(([file]) => file)
+
+  it('makes tokens in one place, which turns everybody else away first', () => {
+    expect(using(/AccessToken/)).toEqual(['netlify/functions/media-token.ts'])
+    const text = sources.find(([file]) => file.endsWith('/media-token.ts'))![1]
+    expect(text.match(/new AccessToken/g)).toHaveLength(1)
+    expect(text.indexOf('if (isHomeOnly(device.household_id)) {')).toBeGreaterThan(0)
+    expect(text.indexOf('if (isHomeOnly(device.household_id)) {')).toBeLessThan(text.indexOf('liveKitConfig()'))
+  })
+
+  it('reads the secret in one place, and nowhere a page is built from', () => {
+    expect(using(/LIVEKIT_API_SECRET/)).toEqual(['netlify/functions/_lib/server.ts'])
+    expect(using(/liveKitConfig\(/).sort()).toEqual(['netlify/functions/_lib/server.ts', 'netlify/functions/media-token.ts'])
+    expect(readFileSync(join(root, 'nuxt.config.ts'), 'utf8')).not.toMatch(/LIVEKIT_/)
+  })
+})
+
+const url = process.env.MONITOR_TEST_DATABASE_URL
+const schema = `livekit_${randomUUID().replace(/-/g, '')}`
+const fingerprint = `AB${':0A'.repeat(31)}`
+let pool: pg.Pool
+let address = 0
+interface Device { id: string; secret: string }
+interface Family { id: string; room: string; roomName: string; ipad: Device; owner: Device; sitter: Device }
+const WEB = 'riselight-web; api=3'
+const APP = 'riselight-ios; api=3'
+
+const call = async (handler: typeof mediaToken, path: string, device: Device, body?: unknown, client = WEB) => {
+  const response = await handler(new Request(`https://riselight.test${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: { ...(client && { 'x-riselight-client': client }), 'content-type': 'application/json', authorization: `Device ${device.id}.${device.secret}` }
+  }), { ip: `10.4.${address >> 8}.${address++ & 255}` } as never)
+  const text = await response.text()
+  return { status: response.status, text, body: JSON.parse(text) as Record<string, any> }
+}
+const claimsOf = (token: string) => {
+  const { exp: _exp, nbf: _nbf, iat: _iat, jti: _jti, ...claims } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString())
+  return claims
+}
+
+describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
+  const one = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows[0]
+  const family = async (): Promise<Family> => {
+    const { id } = await one('insert into households default values returning id')
+    const room = await one('insert into monitors (household_id, room_name, display_name) values ($1, new_monitor_room_name(), $2) returning id, room_name', [id, 'Maya'])
+    const device = async (role: string | null, ends: Date | null = null): Promise<Device> => {
+      const member = role && await one('insert into members (household_id, display_name, access_role, access_expires_at) values ($1, $2, $3, $4) returning id', [id, role, role, ends])
+      if (role === 'sitter') await pool.query('insert into member_nurseries (member_id, monitor_id) values ($1, $2)', [member.id, room.id])
+      const secret = randomSecret()
+      const made = await one(`insert into devices (household_id, monitor_id, member_id, display_name, kind, credential_hash)
+        values ($1, $2, $3, 'Device', $4, $5) returning id`, [id, room.id, member?.id ?? null, member ? 'member' : 'nursery', credentialHash(secret)])
+      return { id: made.id, secret }
+    }
+    return { id, room: room.id, roomName: room.room_name, ipad: await device(null), owner: await device('owner'), sitter: await device('sitter', new Date(Date.now() + 3_600_000)) }
+  }
+  let evan: Family
+  let friend: Family
+  let stranger: Family
+  const limit = (...families: Family[]) => vi.stubEnv('LIVEKIT_HOUSEHOLDS', families.map(({ id }) => id).join(','))
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: url })
+    await admin.connect()
+    await admin.query(`create schema ${schema}`)
+    await admin.query(`set search_path to ${schema}`)
+    await migrate(admin)
+    await admin.end()
+    pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` })
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+  })
+  afterAll(async () => {
+    useQueryForTests(null)
+    await pool.query(`drop schema ${schema} cascade`)
+    await pool.end()
+  })
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    liveKit.rooms.clear()
+    vi.stubEnv('CREDENTIAL_PEPPER', 'integration-test-pepper-with-enough-entropy')
+    vi.stubEnv('CONNECTION_SIGNING_KEY', generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'))
+    vi.stubEnv('CONNECTION_SERVICE_URL', 'http://127.0.0.1:9')
+    vi.stubEnv('LIVEKIT_URL', 'wss://livekit.test')
+    vi.stubEnv('LIVEKIT_API_KEY', 'key')
+    vi.stubEnv('LIVEKIT_API_SECRET', 'secret-secret-secret-secret-secret')
+    ;[evan, friend, stranger] = [await family(), await family(), await family()]
+    // As in production: one family, set up by hand.
+    for (const list of ['CONNECTION', 'DIRECT', 'DIRECT_APP', 'IDLE', 'TALK']) vi.stubEnv(`${list}_HOUSEHOLDS`, evan.id)
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const asks = ['audio', 'video', 'talk', undefined].flatMap(purpose => [WEB, APP, 'riselight-android; api=3', 'riselight-web; api=2', 'riselight-ios; api=2', 'riselight-web; api=99', ''].map(client => ({ purpose, client })))
+
+  it.each(asks)('gives no device of any other family a token ($purpose, "$client")', async ({ purpose, client }) => {
+    limit(evan, friend)
+    vi.stubEnv('TALK_HOUSEHOLDS', stranger.id)
+    for (const device of [stranger.ipad, stranger.owner, stranger.sitter]) {
+      for (const nurseryId of [undefined, stranger.room, evan.room, friend.room]) {
+        const { text, status } = await call(mediaToken, '/media-token', device, { purpose, nurseryId }, client)
+        expect(text).not.toMatch(/eyJ|livekit|wsUrl|"token"|roomName/i)
+        expect(text).not.toContain(stranger.roomName)
+        if (nurseryId === evan.room || nurseryId === friend.room) expect(status).toBeGreaterThanOrEqual(400)
+      }
+    }
+  })
+
+  it('tells such a family that it watches at home, with all it needs for that', async () => {
+    limit(evan)
+    const ask = async (device: Device, client = WEB) => (await call(mediaToken, '/media-token', device, { purpose: 'video' }, client)).body
+    const nursery = { id: stranger.room, displayName: 'Maya' }
+    expect(await ask(stranger.owner)).toEqual({ homeOnly: true, role: 'owner', purpose: 'video', nursery, nurseryCount: 1, direct: true })
+    expect(await ask(stranger.owner, APP)).toMatchObject({ homeOnly: true, direct: true, directInApp: true })
+    expect(await ask(stranger.ipad)).toMatchObject({ homeOnly: true, direct: true, nursery })
+    for (const device of [stranger.owner, stranger.sitter, stranger.ipad]) for (const client of [WEB, APP]) {
+      expect((await call(connectionTicket, '/connection-ticket', device, { fingerprint, ...(device !== stranger.ipad && { purpose: 'video' }) }, client)).body)
+        .toMatchObject({ enabled: true, url: expect.any(String), ticket: expect.any(String), grant: expect.any(String) })
+      expect((await call(directGrant, '/direct-grant', device, { fingerprint }, client)).body).toMatchObject({ enabled: true, grant: expect.any(String) })
+    }
+    expect((await call(directAccess, '/direct-access', stranger.ipad)).body.devices.sort()).toEqual([stranger.owner.id, stranger.sitter.id].sort())
+  })
+
+  it('never looks for such a family in LiveKit, nor says that its iPad is off when it can’t know', async () => {
+    limit(evan)
+    const { body } = await call(nurseries, '/nurseries', stranger.owner)
+    expect(body).toMatchObject({ homeOnly: true, nurseries: [{ id: stranger.room, online: null }] })
+    expect(liveKit.asked).not.toHaveBeenCalled()
+    expect((await call(nurseries, '/nurseries', evan.owner)).body).not.toHaveProperty('homeOnly')
+    expect(liveKit.asked).toHaveBeenCalledWith(evan.roomName)
+  })
+
+  it('tells pages and apps from before in their own words, and never that they lost their access', async () => {
+    limit(evan)
+    const ask = async (device: Device, client: string) => {
+      const { status, body } = await call(mediaToken, '/media-token', device, { purpose: 'video' }, client)
+      return [status, body.error]
+    }
+    expect(await ask(stranger.owner, 'riselight-ios; api=2')).toEqual([426, 'Update RiseLight to go on watching.'])
+    expect(await ask(stranger.owner, 'riselight-web; api=2')).toEqual([426, 'Reload this page to go on watching.'])
+    expect(await ask(stranger.ipad, 'riselight-web; api=2')).toEqual([403, 'Reload this page to go on monitoring.'])
+  })
+
+  it('has nothing to give where the connection service isn’t set up, rather than a token', async () => {
+    limit(evan)
+    vi.stubEnv('CONNECTION_SERVICE_URL', '')
+    const { status, text } = await call(mediaToken, '/media-token', stranger.owner, { purpose: 'video' })
+    expect(status).toBe(503)
+    expect(text).not.toMatch(/eyJ/)
+  })
+
+  it('changes nothing for the family that was set up by hand, whatever the setting says', async () => {
+    const answers = async () => {
+      const given = []
+      for (const device of [evan.ipad, evan.owner, evan.sitter]) for (const client of [WEB, APP, 'riselight-web; api=2', 'riselight-ios; api=2']) {
+        for (const purpose of ['audio', 'video', ...(device === evan.ipad ? [] : ['talk'])]) {
+          const { status, body } = await call(mediaToken, '/media-token', device, { purpose }, client)
+          expect(status).toBe(200)
+          given.push({ ...body, token: claimsOf(body.token) })
+        }
+        const ticket = await call(connectionTicket, '/connection-ticket', device, { fingerprint }, client)
+        given.push(Object.keys(ticket.body).sort(), ticket.body.enabled)
+      }
+      given.push((await call(nurseries, '/nurseries', evan.owner)).body.nurseries.map(({ lastSeenAt: _seen, ...rest }: Record<string, unknown>) => rest))
+      return given
+    }
+    const today = await answers()
+    for (const setting of [evan.id, `${friend.id}`, 'misspelled', '', evan.id.toUpperCase(), `${evan.id}x ${friend.id}`]) {
+      vi.stubEnv('LIVEKIT_HOUSEHOLDS', setting)
+      expect(await answers()).toEqual(today)
+    }
+  })
+
+  it('keeps the monitor of an approved family going if it was forgotten in the old list, and the other way round', async () => {
+    limit(evan)
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', '')
+    const token = async (device: Device) => (await call(mediaToken, '/media-token', device, { purpose: 'video' })).body
+    expect(await token(evan.owner)).toMatchObject({ token: expect.any(String), direct: true })
+    expect(await token(evan.ipad)).toMatchObject({ token: expect.any(String), direct: true, idle: true })
+    limit(friend)
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', evan.id)
+    expect(await token(evan.owner)).toMatchObject({ token: expect.any(String), direct: true })
+  })
+
+  it('lets a family in as soon as it is approved, without anything else to set', async () => {
+    limit(evan)
+    expect((await call(mediaToken, '/media-token', friend.owner, {})).body).toMatchObject({ homeOnly: true })
+    limit(evan, friend)
+    expect((await call(mediaToken, '/media-token', friend.owner, {}, APP)).body).toMatchObject({ token: expect.any(String), direct: true, directInApp: true })
+    expect((await call(mediaToken, '/media-token', friend.ipad, {})).body).toMatchObject({ token: expect.any(String), direct: true, idle: true })
+  })
+
+  it('ends what such a family still has open in LiveKit within the hour, and nothing of anyone else', async () => {
+    for (const { roomName, ipad, owner } of [evan, friend, stranger]) liveKit.rooms.set(roomName, [[`${ipad.id}:video`, 'monitor'], [`${owner.id}:video`, 'owner']])
+    const hourly = new Date('2026-06-01T11:02:00Z')
+    expect(await expireSitters(hourly)).toEqual({ expired: 0, closed: 0 })
+    limit(evan, friend)
+    expect(await expireSitters(hourly)).toEqual({ expired: 0, closed: 1 })
+    expect(liveKit.deleteRoom.mock.calls).toEqual([[stranger.roomName]])
+    // What LiveKit renewed for them is for a room that is no longer theirs.
+    expect((await one('select room_name from monitors where id = $1', [stranger.room])).room_name).not.toBe(stranger.roomName)
+    expect((await one('select room_name from monitors where id = $1', [evan.room])).room_name).toBe(evan.roomName)
+  })
+})
