@@ -39,8 +39,10 @@ export const isPictureLeft = (video: HTMLVideoElement | null): boolean => away &
 /** Whether anybody can see this picture: on the page, or in the window. */
 export const isPictureSeen = (video: HTMLVideoElement | null): boolean => document.visibilityState === 'visible' && !isPictureLeft(video)
 
-/** Whether this picture is looked at on the page, at the size it has there. The window is small. */
-export const isPictureOnPage = (video: HTMLVideoElement | null): boolean => isPageSeen() && (video === null || video !== shown)
+/** Whether this picture is in the window, which is small whatever size it has on the page. */
+export const isPictureInWindow = (video: HTMLVideoElement | null): boolean => video !== null && video === shown
+/** Whether it is looked at on the page, at the size it has there. */
+export const isPictureOnPage = (video: HTMLVideoElement | null): boolean => isPageSeen() && !isPictureInWindow(video)
 
 /** Whenever isPictureSeen() may have changed. */
 export const onPictureSeen = (listener: () => void): (() => void) => {

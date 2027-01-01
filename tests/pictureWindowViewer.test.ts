@@ -23,12 +23,12 @@ vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: ()
 const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getNurseries: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api, monitorApiBase: () => 'https://riselight.test' }))
 
-interface Opened { events: RoomSourceEvents; join: ReturnType<typeof vi.fn>; leave: ReturnType<typeof vi.fn>; setPictureWanted: ReturnType<typeof vi.fn> }
+interface Opened { events: RoomSourceEvents; pictureSmall: () => boolean; join: ReturnType<typeof vi.fn>; leave: ReturnType<typeof vi.fn>; setPictureWanted: ReturnType<typeof vi.fn> }
 const rooms = vi.hoisted(() => ({ opened: [] as unknown[] }))
 const opened = rooms.opened as Opened[]
 vi.mock('../utils/roomSource', () => ({
-  createLiveKitSource: (_: unknown, events: RoomSourceEvents) => {
-    const source = { events, join: vi.fn(async () => undefined), leave: vi.fn(), setPictureWanted: vi.fn(), startAudio: async () => undefined, soundBytes: async () => null, pictureBytes: async () => null }
+  createLiveKitSource: ({ pictureSmall }: { pictureSmall: () => boolean }, events: RoomSourceEvents) => {
+    const source = { events, pictureSmall, join: vi.fn(async () => undefined), leave: vi.fn(), setPictureWanted: vi.fn(), startAudio: async () => undefined, soundBytes: async () => null, pictureBytes: async () => null }
     rooms.opened.push(source)
     return source
   }
@@ -142,6 +142,21 @@ describe('the window closes', () => {
     viewer.setBackgroundSound(false)
     expect(exit).toHaveBeenCalledOnce()
   })
+})
+
+it('asks for the smaller copy while the picture is in the window, and for the full one when the app is back', async () => {
+  const asked: boolean[] = []
+  const { video } = await watching()
+  const room = opened.at(-1)!
+  expect(room.setPictureWanted).toHaveBeenLastCalledWith(true)
+  room.setPictureWanted.mockImplementation(() => { asked.push(room.pictureSmall()) })
+  expect(room.pictureSmall()).toBe(true)
+  await say('away')
+  expect(asked.at(-1)).toBe(true)
+  await say('front')
+  expect(asked.at(-1)).toBe(false)
+  expect(isPictureSeen(video)).toBe(true)
+  expect(room.leave).not.toHaveBeenCalled()
 })
 
 describe('once nobody can see the picture', () => {

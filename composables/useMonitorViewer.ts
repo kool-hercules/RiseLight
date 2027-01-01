@@ -12,7 +12,7 @@ import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
-import { closePictureWindow, isPictureLeft, isPictureSeen, onPictureSeen } from '../utils/pictureWindow'
+import { closePictureWindow, isPictureInWindow, isPictureLeft, isPictureSeen, onPictureSeen } from '../utils/pictureWindow'
 import { leavingFamily } from '../utils/leavingFamily'
 import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
 import { MICROPHONE_FLOOR, roomPeak, type SoundReceived } from '../utils/soundEvidence'
@@ -854,6 +854,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         // Native owns audio on iOS; never play a web audio track there.
         pictureOnly: nativeAudio,
         pictureWanted,
+        pictureSmall: () => isPictureInWindow(videoElement),
         pixelDensity
       }, events)
       // Where direct streaming was on last time, it is tried first, and a token
