@@ -144,7 +144,9 @@ export interface MediaTokenResponse {
   idle?: true
   /** This iPad may tell phones of sound or movement while nobody watches: what they want between them. Absent when none does. */
   notices?: 'sound' | 'sound and movement'
-  /** And how soon it must ask again (utils/roomNotice/askChoices.ts). */
+  /** Alerts can be chosen on this phone. Only the iPhone app is told. */
+  alerts?: true
+  /** And how soon the iPad must ask again (utils/roomNotice/askChoices.ts). */
   noticesAskInMs?: number
   noticesUnknown?: true
 }

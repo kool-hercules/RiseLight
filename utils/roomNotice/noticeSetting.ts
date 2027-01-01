@@ -13,7 +13,7 @@ export const NOTICE_CHOICES: readonly { value: NoticeChoice; label: string }[] =
  * Whether an alert would get to this phone: it shows none ('blocked'), or our
  * server doesn't have its push address yet ('unknown').
  */
-export type PhoneToTell = 'ready' | 'blocked' | 'unknown'
+export type PhoneToTell = 'ready' | 'blocked' | 'unknown' | 'checking'
 
 export interface RoomToTellOf extends Pick<Nursery, 'id' | 'displayName' | 'online' | 'capture' | 'returning' | 'arriving'> {
   /** What this phone chose. */
@@ -31,14 +31,16 @@ export interface NoticeLine { tone: 'on' | 'plain' | 'problem'; text: string }
 const problem = (text: string): NoticeLine => ({ tone: 'problem', text })
 
 /** That alerts are on only if the iPad says so itself, and this phone can get them. Null where Off is all there is to say. */
-export const noticeLine = ({ choice, save, online, capture, returning, arriving, notices }: RoomToTellOf, phone: PhoneToTell, stale: Staleness = false): NoticeLine | null => {
+export const noticeLine = ({ choice, save, online, capture, returning, arriving, notices }: RoomToTellOf, phone: PhoneToTell, stale: Staleness | 'old' = false): NoticeLine | null => {
   if (save === 'saving') return { tone: 'plain', text: 'Saving…' }
   if (save === 'failed') return problem('That wasn’t saved. Try again.')
   if (notices === 'off') return choice === 'off' ? { tone: 'plain', text: 'Off on the iPad.' } : problem('Off on the iPad. Turn alerts on there to get them.')
   if (choice === 'off') return null
   if (phone === 'blocked') return problem('This phone can’t show alerts yet.')
+  if (phone === 'checking') return { tone: 'plain', text: 'Checking this phone…' }
   if (phone !== 'ready') return problem('No alerts yet. This phone isn’t set up for them.')
   if (stale === 'checking') return { tone: 'plain', text: 'Checking the iPad…' }
+  if (stale === 'old') return { tone: 'plain', text: 'This was a while ago. Check again to see how it is now.' }
   if (stale || online === null) return problem('Can’t check the iPad right now. Alerts may not come.')
   if (!online) return problem('No alerts. The iPad is off, or RiseLight is closed there.')
   if (!notices && (returning || arriving)) return { tone: 'plain', text: 'Alerts are starting up on the iPad…' }

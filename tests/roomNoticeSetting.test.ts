@@ -38,6 +38,10 @@ describe('what a phone says of alerts from a room', () => {
     ['an iPad that couldn’t be checked', { online: null }],
     ['old news of the iPad', {}, 'ready', true],
     ['news on its way', {}, 'ready', 'checking'],
+    ['news from a while ago', {}, 'ready', 'old'],
+    ['a phone that isn’t checked yet', {}, 'checking'],
+    ['an iPad that waits for somebody to allow it', { notices: 'waits' }],
+    ['an iPad that is on its way', { notices: undefined, capture: null, returning: true }],
     ['an iPad that says nothing', { capture: null }],
     ['an iPad from before it said anything', { capture: undefined }],
     ...(['unsure', 'ask', 'blocked', 'failed'] as const).map((capture): [string, Partial<RoomToTellOf>] => [`an iPad that says ${capture}`, { capture }])
@@ -65,6 +69,10 @@ describe('what a phone says of alerts from a room', () => {
     ['No alerts until somebody allows the microphone on the iPad.', { notices: { hears: false, sees: false }, capture: 'ask' }]
   ])('is, for sound and motion: %s', (text, change) => {
     expect(noticeLine({ ...both, ...change }, 'ready')?.text).toBe(text)
+  })
+
+  it('asks nobody to reload an iPad that is only on its way', () => {
+    for (const change of [{ returning: true }, { arriving: true }]) expect(words({ notices: undefined, capture: null, ...change })?.text).toBe('Alerts are starting up on the iPad…')
   })
 
   it('doesn’t mind the dark where only sound was chosen', () => {

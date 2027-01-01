@@ -93,6 +93,8 @@ vi.mock('../composables/useMonitorCredential', () => ({
   })
 }))
 
+const notices = vi.hoisted(() => ({ forget: vi.fn(async (): Promise<void> => undefined), unregister: vi.fn(async () => undefined) }))
+vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: { unregister: notices.unregister } }))
 const api = vi.hoisted(() => ({
   getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' })),
   getNurseries: vi.fn(async (): Promise<unknown> => ({}))
@@ -101,6 +103,7 @@ vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),
   getMediaToken: api.getMediaToken,
   getNurseries: api.getNurseries,
+  forgetNoticeSettings: notices.forget,
   monitorApiBase: () => 'https://riselight.test'
 }))
 
@@ -527,6 +530,21 @@ describe('parent viewer on native iOS', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('has our server forget its alerts while it still knows this phone, and leaves also when that fails', async () => {
+    for (const fails of [false, true]) {
+      credential.value = { ...original }
+      storage.clear.mockClear()
+      notices.forget.mockReset().mockImplementation(async () => { if (fails) throw new MonitorApiError(503, 'no table yet') })
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await viewer.leave()
+      expect(notices.forget.mock.calls).toEqual([[original, expect.anything()]])
+      expect(notices.forget.mock.invocationCallOrder[0]).toBeLessThan(storage.clear.mock.invocationCallOrder[0])
+      expect(viewer.credential.value).toBeNull()
+    }
+    expect(notices.unregister).toHaveBeenCalledTimes(1)
   })
 
   it('starts native audio again for a new family after leaving', async () => {

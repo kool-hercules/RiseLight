@@ -10,13 +10,13 @@ const server = vi.hoisted(() => ({
   }))
 }))
 
-vi.mock('../netlify/functions/_lib/server', () => ({ ...server, clientVersion: () => null, isUuid: (value: unknown) => typeof value === 'string' }))
+vi.mock('../netlify/functions/_lib/server', () => ({ ...server, clientVersion: (request: Request) => request.headers.get('x-riselight-client'), isUuid: (value: unknown) => typeof value === 'string' }))
 // Which nurseries a caller may open is covered on Postgres (nurseriesDatabase.test.ts).
 vi.mock('../netlify/functions/_lib/nurseries', () => ({
   requireNursery: vi.fn(async () => ({ id: 'nursery', display_name: 'Nursery', room_name: 'private-room', nursery_count: 1 }))
 }))
 
-const notices = vi.hoisted(() => ({ noticesFor: vi.fn(async (): Promise<object> => ({})) }))
+const notices = vi.hoisted(() => ({ noticesFor: vi.fn(async (): Promise<object> => ({})), noticesOn: vi.fn(() => false) }))
 vi.mock('../netlify/functions/_lib/notices', async original => ({ ...await original<object>(), ...notices }))
 
 import mediaToken from '../netlify/functions/media-token'
@@ -122,6 +122,13 @@ describe('monitor media token endpoint', () => {
     const body = await (await requestToken()).json() as object
     if (choice) expect(body).toMatchObject({ notices: choice, noticesAskInMs: 5 })
     else expect(body).not.toHaveProperty('notices')
+  })
+
+  it.each([['riselight-ios; api=2', true, true], ['riselight-web; api=2', true, false], ['riselight-ios; api=2', false, false]])('offers alerts only in the iPhone app, and only where they are on (%s, %s)', async (client, on, offers) => {
+    server.authenticate.mockResolvedValue(parent)
+    notices.noticesOn.mockReset().mockReturnValue(on)
+    const response = await mediaToken(new Request('https://riselight.test/media-token', { method: 'POST', body: '{}', headers: { 'x-riselight-client': client } }), context)
+    expect('alerts' in (await response.json() as object)).toBe(offers)
   })
 
   it('turns away an unauthenticated caller before reading its body', async () => {

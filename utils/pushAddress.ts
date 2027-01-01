@@ -9,6 +9,23 @@ const ANSWER_LIMIT_MS = 15_000
 
 export const canHavePush = (): boolean => Capacitor.getPlatform() === 'ios'
 
+/** iOS puts its question on the screen only once. After that, only the Settings app can change the answer. */
+export const mayAskForPush = async (): Promise<boolean> => {
+  if (!canHavePush()) return false
+  try {
+    const { PushNotifications } = await import('@capacitor/push-notifications')
+    return (await PushNotifications.checkPermissions()).receive.startsWith('prompt')
+  } catch {
+    return false
+  }
+}
+
+/** Nothing reaches this phone any more, whatever address our server still has. Until pushAddress() is asked again. */
+export const stopPush = async (): Promise<void> => {
+  const { PushNotifications } = await import('@capacitor/push-notifications')
+  await PushNotifications.unregister()
+}
+
 /**
  * This phone's address, 'refused' without permission for notifications, or null if there
  * was no answer. It can change, so it is asked for again each time the app opens: with

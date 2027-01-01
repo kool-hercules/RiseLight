@@ -1,0 +1,78 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useNoticeSettings } from '../../composables/useNoticeSettings'
+import { useNurseries } from '../../composables/useNurseries'
+import type { DeviceCredential } from '../../types/monitor'
+import type { RoomToTellOf } from '../../utils/roomNotice/noticeSetting'
+import type { NoticeChoice } from '../../utils/roomNotice/noticeSign'
+import RoomNotices from './RoomNotices.vue'
+
+// Alerts from rooms nobody watches, in their sheet: what this phone chose, and what
+// each iPad says of it. Loads both when it opens and when this phone comes back to it.
+// It has no timer: each look may wake the database.
+
+const props = defineProps<{ credential: DeviceCredential | null }>()
+const credential = (): DeviceCredential | null => props.credential
+const { settings, failed, phone, saves, choices, load, choose, allow } = useNoticeSettings(credential)
+const nurseries = useNurseries()
+const looking = ref(0)
+const lookFailed = ref(false)
+const lookAtIPads = async (): Promise<void> => {
+  looking.value++
+  lookFailed.value = await nurseries.refresh(credential()).then(() => false, () => true)
+  looking.value--
+}
+/** Nobody may have asked since it opened, which is not the same as no answer. */
+const stale = computed(() => !nurseries.stale.value ? false : looking.value ? 'checking' : lookFailed.value ? true : nurseries.stale.value === true ? 'old' : 'checking')
+
+/** An iPad needs a moment to start, and only says so when it is asked. So twice after a choice, and no more. */
+const LOOK_AFTER_MS = [8_000, 25_000]
+let looks: ReturnType<typeof setTimeout>[] = []
+const stopLooking = (): void => { looks.forEach(clearTimeout); looks = [] }
+const lookSoon = (): void => {
+  stopLooking()
+  looks = LOOK_AFTER_MS.map(after => setTimeout(() => void lookAtIPads(), after))
+}
+// The iPads start only now that alerts can get here.
+watch(phone, (now, before) => { if (now === 'ready' && before !== 'checking') lookSoon() })
+
+const again = (): void => {
+  void lookAtIPads()
+  void load()
+}
+const onVisible = (): void => { if (document.visibilityState === 'visible') again() }
+onMounted(() => {
+  again()
+  // Back from the Settings app, perhaps with notifications allowed.
+  document.addEventListener('visibilitychange', onVisible)
+})
+onBeforeUnmount(() => {
+  stopLooking()
+  document.removeEventListener('visibilitychange', onVisible)
+})
+
+const save = async (id: string, choice: NoticeChoice): Promise<void> => {
+  if (await choose(id, choice) && choice !== 'off') lookSoon()
+}
+
+const rooms = computed<RoomToTellOf[]>(() => (nurseries.list.value?.nurseries ?? []).flatMap(room => {
+  const choice = choices.value.get(room.id)
+  return choice ? [{ ...room, choice, save: saves.get(room.id) ?? null }] : []
+}))
+</script>
+
+<template>
+  <div data-testid="notice-settings">
+    <p v-if="settings?.offered === false" role="status">Alerts are off for your family right now.</p>
+    <template v-else-if="failed && !settings">
+      <p role="alert">Couldn’t load your alerts. Check your connection.</p>
+      <button class="notice-settings__again" @click="again">Try again</button>
+    </template>
+    <p v-else-if="!settings || !nurseries.list.value" role="status">Loading…</p>
+    <RoomNotices v-else :rooms="rooms" :phone="phone" :stale="stale" @choose="save" @allow="allow" @again="again" />
+  </div>
+</template>
+
+<style scoped>
+.notice-settings__again { @apply mt-3 min-h-[2.75rem] w-full rounded-xl bg-white/10 px-4 font-semibold; touch-action: manipulation; }
+</style>

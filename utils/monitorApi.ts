@@ -2,6 +2,8 @@ import { directIsOff } from './direct/grant'
 import { createPatience, inLimit, TOKEN_LIMIT_MS } from './inLimit'
 import type { ChoicesAnswer } from './roomNotice/askChoices'
 import type { SentNotice } from './roomNotice/sendNotice'
+import type { NoticeChoice } from './roomNotice/noticeSign'
+import type { PushAddress } from './pushAddress'
 import type {
   CreatedFamilyInvite,
   CreateFamilyInvite,
@@ -199,6 +201,20 @@ export const sendRoomNotice = async (credential: DeviceCredential, notice: SentN
 /** From a nursery: what its phones want to be told of now. */
 export const getNoticeChoice = (credential: DeviceCredential, signal: AbortSignal): Promise<ChoicesAnswer> =>
   request('/room-notice', { signal }, credential)
+
+/** GET /notice-settings: what this phone chose for each room it may watch. */
+export type NoticeSettings = { offered: false } | { offered: true; reachable: boolean; rooms: { id: string; choice: NoticeChoice }[] }
+export const getNoticeSettings = (credential: DeviceCredential, signal: AbortSignal): Promise<NoticeSettings> =>
+  request('/notice-settings', { signal }, credential)
+/** One choice for one room, or where this phone is reached. False where alerts are off by now. */
+export const saveNoticeSetting = async (
+  credential: DeviceCredential, setting: { nurseryId: string; choice: NoticeChoice } | PushAddress, signal: AbortSignal
+): Promise<boolean> => (await request<{ offered?: boolean }>('/notice-settings', { method: 'POST', body: JSON.stringify(setting), signal }, credential)).offered === true
+/** For a phone that leaves its family: no alerts any more, and no address kept. */
+export const forgetNoticeSettings = async (credential: DeviceCredential, signal: AbortSignal): Promise<void> => {
+  const { forgotten } = await request<{ forgotten?: boolean }>('/notice-settings', { method: 'DELETE', signal }, credential)
+  if (forgotten !== true) throw new Error('Nothing was forgotten')
+}
 
 export const getMediaToken = (
   credential: DeviceCredential,

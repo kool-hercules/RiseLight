@@ -11,10 +11,11 @@ const props = defineProps<{
   /** Whether alerts get to this phone. */
   phone: PhoneToTell
   /** What is known of the iPads may be over. */
-  stale?: Staleness
+  /** 'old': it was fine, and nobody has asked since. */
+  stale?: Staleness | 'old'
 }>()
 /** `allow`: iOS asks only once. After a no, this has to lead to the Settings app instead. */
-const emit = defineEmits<{ choose: [roomId: string, choice: NoticeChoice]; allow: [] }>()
+const emit = defineEmits<{ choose: [roomId: string, choice: NoticeChoice]; allow: []; again: [] }>()
 
 // A tapped button is on at once, for the browser and VoiceOver, whatever becomes
 // of the choice. Vue only sets it again when the choice itself changes.
@@ -49,6 +50,7 @@ const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
       </div>
       <p v-for="line in [noticeLine(room, phone, stale)]" :key="room.id" role="status" :class="`room-notices__line room-notices__line--${line?.tone ?? 'plain'}`">{{ line?.text }}</p>
     </fieldset>
+    <button v-if="stale === 'old' || stale === true || phone === 'unknown'" class="room-notices__again" @click="emit('again')">Check again</button>
     <p><strong>No alert doesn’t mean all is well.</strong> This is a help, not a safety device. It can miss things.</p>
     <p class="room-notices__more">Sleep or another Focus can hide alerts. Motion needs some light in the room. While alerts are on, the iPad shows a sign.</p>
   </div>
@@ -68,5 +70,6 @@ const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
 .room-notices__line--problem { @apply text-amber-300; }
 .room-notices__blocked { @apply flex flex-col items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-center text-gray-900; }
 .room-notices__blocked button { @apply min-h-[2.75rem] w-full rounded-full bg-gray-900 px-4 font-semibold text-white; touch-action: manipulation; }
+.room-notices__again { @apply min-h-[2.75rem] w-full shrink-0 rounded-xl bg-white/10 px-4 font-semibold; touch-action: manipulation; }
 .room-notices__more { @apply text-white/75; }
 </style>

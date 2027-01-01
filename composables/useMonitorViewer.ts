@@ -26,6 +26,7 @@ import {
 import { useLostSoundRing } from './useLostSoundRing'
 import { useLoudAlerts } from './useLoudAlerts'
 import { useMonitorCredential } from './useMonitorCredential'
+import { leaveNotices, noteNoticesOffered } from './useNoticeSettings'
 import { usePictureWatch } from './usePictureWatch'
 import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
@@ -738,6 +739,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     disconnect()
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
     let moved: AlreadyInFamilyError | null = null
+    // While our server still knows this phone. Whatever comes of it, the phone leaves.
+    if (credentials.credential.value) await leaveNotices(credentials.credential.value)
     try {
       await credentials.clear()
     } catch (cause) {
@@ -814,6 +817,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         live.value = media.nursery ?? null
         nurseryCount.value = media.nurseryCount ?? 1
         nurseryUnavailable.value = false
+        noteNoticesOffered(media.alerts === true)
         rememberDirect(credential.deviceId, isDirect(media), wanted ? undefined : media.nursery)
         return media
       }
