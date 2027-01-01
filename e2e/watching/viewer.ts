@@ -4,9 +4,10 @@ import type { SoundHold } from '../../utils/soundHold'
 import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import { AMBIENT_SOUNDS } from '../../utils/ambient'
 import { createRoomControl } from '../../utils/roomControl/nursery'
 import { colorsFor } from '../../utils/roomControl/lightColors'
-import { decodeControl, encodeControl, readLightChange, type LightNow } from '../../utils/roomControl/messages'
+import { decodeControl, encodeControl, readLightChange, readSoundChange, type LightNow, type SoundNow } from '../../utils/roomControl/messages'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
 // browser can show the real watching page in every state without a camera, a
@@ -31,11 +32,17 @@ export interface Facts {
   /** Of what a phone asks about the light: an iPad that answers, one whose page is from before, one that can't check the phone, one that is slow: until this says otherwise. */
   control: 'answers' | 'old' | 'unsure' | 'slow'
   light: LightNow
+  /** Null for a page that can change only the light. */
+  sound: SoundNow | null
+  /** The iPad's browser plays nothing before a tap there. */
+  needsTap: boolean
 }
 const COLORS = { bedtime: '#ffb347', night: '#ffb347', wake: '#ffd166', awake: '#7bd88f' }
 const NIGHT: LightNow = { phase: 'night', level: 35, color: COLORS.night, colors: colorsFor('night', COLORS.night, COLORS), next: new Date('2027-01-12T06:30:00').getTime() }
 
-/** The iPad's own rules, with a made-up light. */
+const RAIN: SoundNow = { playing: 'rain', usual: 'rain', volume: 50, sounds: AMBIENT_SOUNDS.map(({ id }) => id), next: { at: new Date('2027-01-12T07:00:00').getTime(), what: 'stops' } }
+
+/** The iPad's own rules, with a made-up light and sound. */
 const iPadOf = (id: string) => {
   const control = createRoomControl({
     access: { may: async () => room(id).control === 'unsure' ? null : true, forget: () => undefined },
@@ -52,9 +59,20 @@ const iPadOf = (id: string) => {
         else Object.assign(light, next)
         return null
       }
-    } }
+    }, ...(room(id).sound && { sound: {
+      now: () => ({ ...room(id).sound! }),
+      change: async (set: unknown) => {
+        const { sound, needsTap } = room(id)
+        const next = readSoundChange(set)
+        if (!next) return 'value' as const
+        if (next.volume !== undefined) sound!.volume = next.volume
+        else if (next.play && needsTap) return 'tap' as const
+        else Object.assign(sound!, { playing: next.play, next: next.play ? RAIN.next : { at: new Date('2027-01-12T19:00:00').getTime(), what: 'starts' } })
+        return null
+      }
+    } }) }
   })
-  watch(() => room(id).light, control.changed, { deep: true })
+  watch(() => [room(id).light, room(id).sound], control.changed, { deep: true })
   return control
 }
 const iPads: Record<string, ReturnType<typeof iPadOf>> = {}
@@ -63,7 +81,7 @@ const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, control: 'answers', light: { ...NIGHT }, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 

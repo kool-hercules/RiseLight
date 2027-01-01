@@ -138,6 +138,7 @@ it('a phone that may changes the light, the slider here shows it, and whoever us
   page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
   const { now } = await from('phone', { ask: 'state' }) as { now: RoomNow }
   expect(now.light).toMatchObject({ phase: 'night', level: 20 })
+  expect(now.sound).toMatchObject({ playing: null, volume: 50 })
   const change = { id: '1', epoch: now.epoch, rev: now.light.rev, part: 'light', set: { level: 30 } }
   expect(await from('sitter', change)).toEqual({ type: 'control', refused: 'access', id: '1' })
   expect(await from('phone', change)).toMatchObject({ now: { light: { level: 30 } }, answer: { id: '1' } })
@@ -150,6 +151,9 @@ it('a phone that may changes the light, the slider here shows it, and whoever us
   await flushPromises()
   expect(said.at(-1)).toMatchObject({ now: { light: { level: 45 } } })
   expect(page.getComponent(NightLight).props('brightness')).toBe(.45)
+  const louder = said.at(-1) as { now: RoomNow }
+  expect(await from('phone', { id: '2', epoch: now.epoch, rev: louder.now.sound!.rev, part: 'sound', set: { volume: 60 } })).toMatchObject({ now: { sound: { volume: 60 } }, answer: { id: '2' } })
+  expect(controls.attributes('volume')).toBe('60')
   controls.vm.$emit('toggle-light')
   await flushPromises()
   expect(said.at(-1)).toMatchObject({ now: { light: { phase: 'inactive', level: null } } })

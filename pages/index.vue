@@ -40,14 +40,14 @@
       :can-nap="canNap"
       :last-nap-minutes="settings.lastNapMinutes"
       :plan="plan"
-      :has-sound="settings.ambientSound !== null"
+      :has-sound="settings.ambientSound !== null || isSoundPlaying"
       :is-sound-playing="isSoundPlaying"
       :screen-may-sleep="screenMaySleep"
       :pinned="showFirstRunHint"
       :lock-reset-notice="lockResetNotice.show.value"
       :child-lock="settings.childLock"
       :brightness="light.level.value"
-      :volume="settings.ambientVolume"
+      :volume="ambient.volume.value"
       :monitor-viewer-count="monitorPublisher.viewerCount.value"
       :sound-icon="playingSoundIcon"
       :needs-capture="needsCapture"
@@ -150,6 +150,7 @@ import { MODE_PRESENTATION, describePhase, isSleepPhase, stateIcon } from '../ut
 import { formatClockTime } from '../utils/time'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRemoteLight } from '../composables/useRemoteLight'
+import { useRemoteSound } from '../composables/useRemoteSound'
 import { useRoomControl } from '../composables/useRoomControl'
 import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
@@ -279,7 +280,6 @@ const {
 
 // What it shows: the plan, or what a parent changed from a phone.
 const light = useRemoteLight(runtime, settings)
-useRoomControl({ light, credential, on: () => settings.value.monitorEnabled && setUp.value, listen: monitorPublisher.listenToPhones })
 const handleBrightness = (value: number): void => {
   if (!isLit.value) return
   light.here()
@@ -366,19 +366,27 @@ const ambient = useAmbient()
 const activeSoundId = ambient.activeSoundId
 const isSoundPlaying = ambient.isPlaying
 // Its own sound would otherwise count as sound in the room.
-watch([isSoundPlaying, activeSoundId, () => settings.value.ambientVolume], () => monitorPublisher.ownSoundChanged())
+watch([isSoundPlaying, activeSoundId, ambient.volume], () => monitorPublisher.ownSoundChanged())
 const playingSoundIcon = computed(() =>
   AMBIENT_SOUNDS.find(sound => sound.id === activeSoundId.value)?.icon ?? null
 )
 
-const { needsAudioUnlock, startAmbient, primeAudio } = useRoutineAudio({
-  // A phone changes only the light. What sounds goes on as planned.
+const { needsAudioUnlock, startAmbient, primeAudio, phoneDecided } = useRoutineAudio({
+  // Not the light a phone switched on or off: the sound goes on as planned.
   currentState: light.soundState,
   settings,
   isArmed,
   chime,
   ambient,
   mayChime: () => currentState.value === 'awake'
+})
+
+useRoomControl({
+  light,
+  sound: useRemoteSound({ ambient, settings, currentTime: runtime.currentTime, override: light.soundOverride, decided: phoneDecided }),
+  credential,
+  on: () => settings.value.monitorEnabled && setUp.value,
+  listen: monitorPublisher.listenToPhones
 })
 
 // "Start now" / "Off for now". Starting is a guaranteed gesture, so unlock

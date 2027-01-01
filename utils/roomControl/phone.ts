@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { newUuid } from '../uuid'
-import { LOWEST_LEVEL, MOST_AT_ONCE, readRoom, type LightChange, type PhoneSays, type Refusal, type RoomNow } from './messages'
+import { LOWEST_LEVEL, MOST_AT_ONCE, readRoom, type Changes, type Part, type PhoneSays, type Refusal, type RoomNow } from './messages'
 
 // The phone's side: it shows only what the iPad has said, and asks for one
 // change at a time. Whatever the iPad doesn't confirm hasn't happened.
@@ -17,15 +17,21 @@ const STALE_MS = 25_000
 export type RemoteState = 'none' | 'waiting' | 'ready' | 'old' | 'unsure'
 export type Problem = Refusal | 'no-answer' | 'lost'
 
+/** The brightness or the volume in a change, or how it is now: what goes by steps. */
+const amountIn = (part: Part, set: Changes[Part]): number | undefined => part === 'light' ? (set as Changes['light']).level : (set as Changes['sound']).volume
+const amountNow = (part: Part, room: RoomNow | null): number | null => (part === 'light' ? room?.light.level : room?.sound?.volume) ?? null
+
 export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean; now?: () => number }) => {
   const now = options.now ?? (() => performance.now())
   const room = shallowRef<RoomNow | null>(null)
   const state = ref<RemoteState>('none')
-  const problem = ref<Problem | null>(null)
+  const problem = shallowRef<{ part: Part; why: Problem } | null>(null)
   /** Asked for, and not confirmed. */
-  const pending = shallowRef<{ id: string; set: LightChange; at: number } | null>(null)
+  const pending = shallowRef<{ id: string; part: Part; set: Changes[Part]; at: number } | null>(null)
   /** What the parent has asked for since. Only the latest counts. */
-  const wanted = shallowRef<LightChange | null>(null)
+  const wanted = shallowRef<Partial<Changes>>({})
+  const want = (part: Part, set: Changes[Part] | undefined): void => { wanted.value = { ...wanted.value, [part]: set } }
+  const wantedPart = (): Part | undefined => (['light', 'sound'] as const).find(part => wanted.value[part])
   let allowed = false
   let connected = false
   let heardAt = -Infinity
@@ -34,8 +40,10 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   let unanswered = 0
 
   const drop = (why: Problem | null): void => {
-    if (why && (pending.value || wanted.value)) problem.value = why
-    pending.value = wanted.value = null
+    const part = pending.value?.part ?? wantedPart()
+    if (why && part) problem.value = { part, why }
+    pending.value = null
+    wanted.value = {}
   }
 
   const ask = (): void => {
@@ -46,19 +54,28 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   }
 
   const sendNext = (): void => {
-    const next = wanted.value
+    const part = wantedPart()
+    const next = part && wanted.value[part]
     if (!next || pending.value || !room.value) return
-    const { epoch, light } = room.value
-    let set = next
-    if (next.level !== undefined) {
-      if (light.level === null) return drop('not-now')
-      if (light.level === next.level) { wanted.value = null; return }
-      set = { level: light.level + Math.max(-MOST_AT_ONCE, Math.min(MOST_AT_ONCE, next.level - light.level)) }
+    const { epoch } = room.value
+    const rev = room.value[part]?.rev
+    if (rev === undefined) return drop('not-now')
+    let set: Changes[Part] = next
+    const amount = amountIn(part, next)
+    if (amount !== undefined) {
+      const from = amountNow(part, room.value)
+      if (from === null) return drop('not-now')
+      if (from === amount) {
+        want(part, undefined)
+        return sendNext()
+      }
+      const to = from + Math.max(-MOST_AT_ONCE, Math.min(MOST_AT_ONCE, amount - from))
+      set = part === 'light' ? { level: to } : { volume: to }
     }
-    if (set.level === undefined || set.level === next.level) wanted.value = null
+    if (amountIn(part, set) === amount) want(part, undefined)
     const id = newUuid()
-    pending.value = { id, set, at: now() }
-    if (!options.say({ type: 'control', id, epoch, rev: light.rev, part: 'light', set })) {
+    pending.value = { id, part, set, at: now() }
+    if (!options.say({ type: 'control', id, epoch, rev, part, set })) {
       drop('lost')
       state.value = 'waiting'
     }
@@ -82,8 +99,12 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
       state.value = 'ready'
     }
     if (!said.answer || said.answer.id !== pending.value?.id) return
-    if (said.answer.refused) return drop(said.answer.refused)
+    const { part } = pending.value
     pending.value = null
+    if (said.answer.refused) {
+      problem.value = { part, why: said.answer.refused }
+      want(part, undefined)
+    }
     sendNext()
   }
 
@@ -108,7 +129,7 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   return {
     room, state, problem,
     /** What it is changing to, for "Changing…". */
-    changing: computed<LightChange | null>(() => wanted.value ?? pending.value?.set ?? null),
+    changing: computed<Partial<Changes>>(() => ({ ...(pending.value && { [pending.value.part]: pending.value.set }), ...Object.fromEntries(Object.entries(wanted.value).filter(([, set]) => set)) })),
     heard,
     look,
     /** Whether this phone may at all, and is connected to this room now. */
@@ -139,15 +160,15 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
       askedAt = -Infinity
       if (allowed) state.value = 'waiting'
     },
-    change: (set: LightChange): void => {
+    change: <P extends Part>(part: P, set: Changes[P]): void => {
       if (state.value !== 'ready') return
       problem.value = null
-      wanted.value = set
+      want(part, set)
       sendNext()
     },
     /** One step up or down from what is there, or from what was asked for a moment ago. */
-    step: (by: number): number | null => {
-      const from = wanted.value?.level ?? pending.value?.set.level ?? room.value?.light.level ?? null
+    step: (part: Part, by: number): number | null => {
+      const from = (wanted.value[part] && amountIn(part, wanted.value[part])) ?? (pending.value?.part === part ? amountIn(part, pending.value.set) : undefined) ?? amountNow(part, room.value)
       return from === null ? null : Math.min(100, Math.max(Math.min(LOWEST_LEVEL, from), from + by))
     }
   }
