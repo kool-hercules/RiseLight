@@ -101,7 +101,7 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
     path: 'livekit',
     iPad: () => {
       const says = nursery()?.attributes[TALK_ATTRIBUTE]
-      return says === 'ready' || says === 'busy' || says === 'pause' ? says : null
+      return says === 'ready' || says === 'busy' || says === 'busy-alive' || says === 'pause' ? says : null
     },
     listen: ears.listen,
     nursery: () => nursery()?.identity ?? null

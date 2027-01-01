@@ -37,7 +37,7 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | Ring | Off until it is turned on, which plays the beeps once |
 | Second phone | Takes nothing away from the first when it comes or goes |
 | A parent talks | Only that room's iPad plays the voice. No phone hears it come back or loses the other room, and none is warned. The room is heard again after letting go, also when the phone vanishes in mid-sentence. After a minute it ends by itself, and the room is heard before the next one |
-| A microphone dies | The warning stays while somebody talks to that room |
+| A microphone dies while somebody talks to that room | The warning comes as soon as without that, and stays while somebody talks |
 | Reload of an iPad | Both phones hear it again untouched. A watching tab from before it was a nursery is open on it from here on |
 | Leaving the Wi-Fi (`direct` only) | LiveKit takes over, and the phone goes back to direct by itself |
 | No internet (`direct` only, LiveKit is stopped) | Both rooms are still heard, and the iPads say "On the home Wi-Fi only" |

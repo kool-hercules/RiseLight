@@ -59,7 +59,7 @@ const room = (path: TalkLine['path'] = 'direct', says: RoomTalkState | null = 'r
   return {
     wrapper, viewer, sent, now, lines, tell: ears.tell, words: () => button().text(),
     /** A finger: it takes its time. */
-    press: () => { point('pointerdown', 1, button().element, 0) }, release: (pointerId = 1) => point('pointerup', pointerId, window, 500),
+    press: () => { point('pointerdown', 1, button().element, 0) }, release: (pointerId = 1, after = 500) => point('pointerup', pointerId, window, after),
     /** VoiceOver's double tap: all at once. */
     doubleTap: () => { at += 2_000; point('pointerdown', 1, button().element, 0); point('pointerup', 1, window, 1); click(1) },
     click: (after = 2_000) => click(after),
@@ -244,6 +244,14 @@ describe('hold to talk', () => {
     expect(session.value).not.toBe('play-and-record')
   })
 
+  it('can’t be held while somebody else talks, also when the iPad says that its microphone works', async () => {
+    const { press, words } = await shown('direct', 'busy-alive')
+    expect(words()).toBe('Someone else is talking')
+    press()
+    await settle()
+    expect(getUserMedia).not.toHaveBeenCalled()
+  })
+
   it('starts with one double tap of VoiceOver and stops with the next', async () => {
     const { doubleTap, offer, say, words } = await shown()
     doubleTap()
@@ -260,6 +268,15 @@ describe('hold to talk', () => {
     doubleTap()
     await settle()
     expect(getUserMedia).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([[39, true], [41, false], [90, false]])('takes a press of %i ms for a double tap of VoiceOver: %s', async (ms, goesOn) => {
+    const { press, release } = await shown()
+    press()
+    await settle()
+    release(1, ms)
+    await settle()
+    expect(track.stop.mock.calls.length === 0).toBe(goesOn)
   })
 
   it('does the same for a click without a press, within the same limits', async () => {

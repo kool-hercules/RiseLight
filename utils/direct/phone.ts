@@ -6,7 +6,7 @@ import { isApart, LINK_CHANNEL, parseMessage, withoutApart, type LinkMessage, ty
 import { gathered } from './nursery'
 import { arrivedOn, type Arrived } from './soundPath'
 import { createTalkEars, type TalkLine } from '../talk/talkLine'
-import type { RoomTalkState } from '../talk/talkMessages'
+import { isBusy, type RoomTalkState } from '../talk/talkMessages'
 
 // The phone's side of one direct connection to one nursery. Used once: a new
 // attempt is a new link.
@@ -81,7 +81,9 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
   let talkSaid: { state: RoomTalkState; at: number } | null = null
   const talkLine: TalkLine = {
     path: 'direct',
-    iPad: () => talkSaid && performance.now() - talkSaid.at < LEVEL_HOLDS_MS ? talkSaid.state : null,
+    // One that falls silent while somebody talks may go on sending something else
+    // than its microphone, and no longer vouches for that.
+    iPad: () => !talkSaid ? null : performance.now() - talkSaid.at < LEVEL_HOLDS_MS ? talkSaid.state : isBusy(talkSaid.state) ? 'busy' : null,
     listen: ears.listen,
     say: message => {
       if (over || link?.readyState !== 'open') return false
@@ -147,7 +149,8 @@ export const createDirectLink = (options: DirectLinkOptions): DirectLink => {
       if (message?.type === 'bye') end('ended')
       const report = message?.type === 'capture' ? captureReport(message.capture) : null
       if (report && !over) options.nurserySays?.(report)
-      if (message?.type === 'talk-ready') talkSaid = { state: message.busy === true ? 'busy' : message.pause === true ? 'pause' : 'ready', at: performance.now() }
+      if (message?.type === 'talk-ready') talkSaid = { state: message.busy === true ? message.alive === true ? 'busy-alive' : 'busy' : message.pause === true ? 'pause' : 'ready', at: performance.now() }
+      if (message?.type === 'talk-off') talkSaid = null
       if (message?.type === 'talk-answer' || message?.type === 'talk-refused' || message?.type === 'talk-heard') ears.tell(message)
       if (message?.type === 'picture' && message.sent === false) saysNone++
       if (message?.type === 'microphone' && Number.isFinite(message.level)) said = { level: message.level, at: performance.now() }

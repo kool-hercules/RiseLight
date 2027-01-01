@@ -45,9 +45,11 @@ export interface SoundReceived {
   /**
    * A parent talks to the room, and its iPad sends something else instead of the
    * microphone (utils/talk). That it arrives proves the connection, and nothing
-   * it sounds like says anything about the room, good or bad.
+   * it sounds like says anything about the room, good or bad. Only the iPad can
+   * tell: `alive` if it hears that its microphone works. Without its word it
+   * counts as one that gives nothing.
    */
-  covered?: boolean
+  covered?: 'alive' | 'unknown'
   /**
    * What this device makes of it, where that can be told. `plays`: real sound
    * came out just now. `silent`: for sure none does, although it arrives.
@@ -73,6 +75,7 @@ export const createSoundEvidence = (): SoundEvidence => {
   let previousBytes = 0
   let lastArrival: number | null = null
   let silentSince: number | null = null
+  let looked = 0
   /** Something louder than digital silence came, and nothing since has put it in doubt. */
   let heard = false
   let real = false
@@ -93,12 +96,18 @@ export const createSoundEvidence = (): SoundEvidence => {
       // stream, which proves nothing yet.
       if (sample.bytes > previousBytes) lastArrival = now
       previousBytes = sample.bytes
-      if (sample.covered && isArriving(now)) return
-      real = isArriving(now) && (sample.peak === null || sample.peak > MICROPHONE_FLOOR)
-      if (sample.peak === null || !isArriving(now)) {
+      const passed = now - looked
+      looked = now
+      if (sample.covered === 'alive' && isArriving(now)) {
+        if (silentSince !== null) silentSince += passed
+        return
+      }
+      const peak = sample.covered ? 0 : sample.peak
+      real = isArriving(now) && (peak === null || peak > MICROPHONE_FLOOR)
+      if (peak === null || !isArriving(now)) {
         silentSince = null
         heard = false
-      } else if (sample.peak > MICROPHONE_FLOOR) {
+      } else if (peak > MICROPHONE_FLOOR) {
         silentSince = null
         heard = true
       } else {

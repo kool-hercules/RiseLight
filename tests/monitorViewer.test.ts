@@ -1059,12 +1059,14 @@ describe('parent viewer on the web: listening boost', () => {
       expect(await sample()).toMatchObject({ talks: null })
       expect(await sample()).not.toHaveProperty('covered')
       device.attributes.talk = 'busy'
-      expect(await sample()).toMatchObject({ covered: true, peak: null, talks: 'someone' })
+      expect(await sample()).toMatchObject({ covered: 'unknown', peak: null, talks: 'someone' })
+      device.attributes.talk = 'busy-alive'
+      expect(await sample()).toMatchObject({ covered: 'alive', talks: 'someone' })
       viewer.hush(true)
-      expect(await sample()).toMatchObject({ covered: true, talks: 'you' })
+      expect(await sample()).toMatchObject({ covered: 'alive', talks: 'you' })
       viewer.hush(false)
       // For the moment in which the iPad gives its microphone back.
-      expect(await sample()).toMatchObject({ covered: true, talks: 'you' })
+      expect(await sample()).toMatchObject({ covered: 'alive', talks: 'you' })
       device.attributes.talk = 'pause'
       expect(await sample()).toMatchObject({ talks: null })
     })
