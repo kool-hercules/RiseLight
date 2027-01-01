@@ -156,7 +156,11 @@ export const createTalkSpeaker = (options: {
   const look = async (): Promise<void> => {
     const looked = now
     if (!looked) return
-    const got = await looked.arrived?.().catch(() => null) ?? null
+    // A browser may take long to say, or never do. The clock must not wait for it.
+    const got = await Promise.race([
+      looked.arrived?.().catch(() => null) ?? null,
+      new Promise<null>(resolve => setTimeout(() => resolve(null), LOOK_MS))
+    ])
     if (now !== looked) return
     const at = performance.now()
     if (got && got.packets > looked.packets) {

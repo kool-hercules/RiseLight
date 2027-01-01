@@ -174,6 +174,25 @@ describe('a parent’s voice on the iPad', () => {
     await speaking('c')
   })
 
+  it('ends by the clock though the browser no longer says what arrives', async () => {
+    const silent = turn('a')
+    await speaker.begin(silent)
+    speaker.play('a', {} as MediaStreamTrack, () => new Promise(() => undefined))
+    await pass(GONE_MS + 1_000)
+    expect(silent.over).toHaveBeenCalledOnce()
+    await pass(10_000)
+    // And the longest talk, with one that answers only now and then.
+    const long = turn('b')
+    await speaker.begin(long)
+    let asked = 0
+    speaker.play('b', {} as MediaStreamTrack, () => ++asked % 8 ? new Promise(() => undefined) : Promise.resolve({ packets: asked, samples: null }))
+    await pass(TALK_LIMIT_MS - 1_000)
+    expect(long.over).not.toHaveBeenCalled()
+    await pass(2_000)
+    expect(long.over).toHaveBeenCalledOnce()
+    expect(speaker.state()).not.toBe('ready')
+  })
+
   it('doesn’t start the limit over when the button is let go for a moment', async () => {
     await speaking()
     await pass(40_000)
