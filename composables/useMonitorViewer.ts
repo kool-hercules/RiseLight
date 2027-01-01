@@ -10,6 +10,8 @@ import { getBrowserStorage } from '../utils/safeStorage'
 import { holdListenContext, listenContextPlays, listenHold, lookAtListenContext, quietListenContext, releaseListenContext, resumeListenContext } from '../utils/listenContext'
 import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
+import type { RoomTalks } from '../utils/roomStatus'
+import { createTalkCover } from '../utils/talk/talkCover'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
 import { leavingFamily } from '../utils/leavingFamily'
@@ -62,6 +64,8 @@ export const forgetRefusedDevicesForTests = (): void => refusedDeviceIds.clear()
 /** Between two looks at whether frames arrive for a picture that shows nothing. */
 const BLANK_LOOK_MS = 1_000
 
+const OWN_TALK_ENDS_MS = 3_000
+
 /** What one look at the level covers: a little more than the time between two. */
 const LEVEL_MS = 200
 
@@ -87,6 +91,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   /** The parent talks to this room just now: its sound is off meanwhile, which isn't their choice to mute it. */
   let hushed = false
   const quiet = (): boolean => muted.value || hushed
+  const cover = createTalkCover()
+  /** Somebody talks to the room, as its iPad says. */
+  const talks = ref<RoomTalks | null>(null)
+  let hushedAt = -Infinity
   const audioBlocked = ref(false)
   const videoAvailable = ref(false)
   /** There is a sound track; useRoomWatch says whether anything arrives on it. */
@@ -986,6 +994,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   /** While the parent talks to this room, so that the phone doesn't send its own sound back to it. */
   const hush = (on: boolean): void => {
     hushed = on
+    hushedAt = performance.now()
     if (!nativeAudio) applyQuiet()
   }
 
@@ -1099,6 +1108,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     setAudioElement,
     setMuted,
     hush,
+    /** Who talks to the room now: nobody hears it meanwhile. */
+    talks: computed(() => state.value === 'connected' ? talks.value : null),
     /** How the parent can talk to this room now (useTalk.ts). Not in the iPhone app yet: its sound is native, and can't be hushed from here. */
     talkLine: () => !nativeAudio && state.value === 'connected' ? source?.talk?.() ?? null : null,
     backgroundSound: readonly(backgroundSound),
@@ -1113,8 +1124,17 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     /** What has arrived of the room's sound, whether or not it is being heard. Null while there is none. */
     soundReceived: async (): Promise<SoundReceived | null> => {
       checkSound()
+      const now = performance.now()
+      const talked = cover.look(source?.talk?.()?.iPad() ?? null, now)
+      // The iPad says so a moment longer than the parent held the button.
+      talks.value = !talked.talks ? null : hushed || now - hushedAt < OWN_TALK_ENDS_MS ? 'you' : 'someone'
       const bytes = await source?.soundBytes() ?? null
       if (bytes === null) return null
+      if (talked.covered) {
+        // Nor does it say anything about what this device plays.
+        energyBefore = null
+        return { bytes, peak: null, covered: true }
+      }
       // Measured in our own graph: WebRTC's figures read zero in Chrome while
       // the element is muted, which it always is next to the graph.
       const peak = listenGraph && listenContext?.state === 'running' ? listenGraph.peak() : null

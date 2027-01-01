@@ -30,7 +30,7 @@ import { readOpensOn, writeOpensOn } from '../utils/startPage'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LOCKED_WORDS, lockedPhone } from '../utils/lockedPhone'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
-import { loudLabel } from '../utils/roomStatus'
+import { loudLabel, TALKS } from '../utils/roomStatus'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
 import NameRoom from '../components/monitor/NameRoom.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
@@ -443,6 +443,7 @@ const statusLabel = computed(() => {
   if (viewer.state.value === 'connected' && viewer.picture.value === 'waiting') return 'Connected · waiting for picture'
   if (viewer.state.value === 'connected' && viewer.picture.value === 'unchecked') return 'Connected · picture not checked'
   if (pictureStuck.value) return viewer.picture.value === 'frozen' ? 'Picture frozen' : 'No picture'
+  if (viewer.state.value === 'connected' && viewer.talks.value && ['live', 'unknown'].includes(sounding.value)) return TALKS[viewer.talks.value]
   if (viewer.state.value === 'connected' && sounding.value !== 'live') {
     return {
       silent: 'Microphone is silent', unknown: 'Connected · microphone not checked', none: heardBefore.value || viewer.nativeStatus.value?.alerting ? 'Connected · no sound' : 'Connected · no sound yet',

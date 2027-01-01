@@ -27,6 +27,15 @@ export const deviceIdFromIdentity = (identity: string): string => {
 export const talkingDevice = (identity: string): string | null =>
   identity.endsWith(`:${TALK_PURPOSE}`) ? identity.slice(0, -TALK_PURPOSE.length - 1) : null
 
+/** Whether a participant's metadata, which our server wrote into its token, says that it is a nursery iPad. */
+export const isNurseryMetadata = (metadata: string | undefined): boolean => {
+  try {
+    return (JSON.parse(metadata ?? '') as { role?: unknown } | null)?.role === 'monitor'
+  } catch {
+    return false
+  }
+}
+
 /** How many distinct devices are behind a set of LiveKit identities. */
 export const uniqueDeviceCount = (identities: Iterable<string>): number =>
   new Set(Array.from(identities, deviceIdFromIdentity)).size

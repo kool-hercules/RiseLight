@@ -6,6 +6,7 @@ import type { RoomSourceEvents } from '../utils/roomSource'
 // Which path a room plays on, with both paths played by the test.
 
 const links = vi.hoisted(() => [] as { options: DirectLinkOptions; sound: boolean; packets: number; closed: boolean }[])
+const lines = vi.hoisted(() => ({ direct: { path: 'direct' }, liveKit: { path: 'livekit' } as object | null }))
 vi.mock('../utils/direct/phone', () => ({
   LINK_LIMIT_MS: 8_000,
   createDirectLink: (options: DirectLinkOptions) => {
@@ -13,7 +14,7 @@ vi.mock('../utils/direct/phone', () => ({
     links.push(link)
     return {
       arrived: async () => (link.sound ? { packets: ++link.packets, samples: link.packets * 960 } : { packets: link.packets, samples: link.packets * 960 }),
-      soundBytes: async () => link.packets * 100, pictureBytes: async () => link.packets * 1000, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
+      soundBytes: async () => link.packets * 100, pictureBytes: async () => link.packets * 1000, talk: () => link.closed ? null : lines.direct, microphoneLevel: () => 0.25, pictureChanged: vi.fn(), close: () => { link.closed = true }
     }
   }
 }))
@@ -45,7 +46,8 @@ const room = (liveKitNow = false, pictureOnly = false) => {
         join: async () => { liveKit.joined++; told.track({ kind: 'audio', mediaStreamTrack: track('livekit'), attach: vi.fn(), detach: vi.fn() }) },
         leave: () => { liveKit.left++ }, startAudio: async () => undefined, setPictureWanted: vi.fn(),
         soundBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
-        pictureBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes)
+        pictureBytes: async () => (liveKit.sound ? liveKit.bytes += 100 : liveKit.bytes),
+        talk: () => lines.liveKit as never
       }
     }
   }, events)
@@ -104,6 +106,20 @@ describe('a room that plays directly when it can', () => {
   let home: ReturnType<typeof room>
   beforeEach(() => { vi.useFakeTimers(); links.length = 0 })
   afterEach(() => { home.source.leave(); vi.useRealTimers() })
+
+  it('is talked to on the path it plays on, and on none while there is none', async () => {
+    home = room()
+    expect(home.source.talk!()).toBeNull()
+    directSound()
+    await pass(1_000)
+    expect(home.source.talk!()).toBe(lines.direct)
+    home.source.leaveDirect!()
+    await pass(3_000)
+    expect(home.playing.mock.lastCall).toEqual(['livekit'])
+    expect(home.source.talk!()).toBe(lines.liveKit)
+    home.source.leave()
+    expect(home.source.talk!()).toBeNull()
+  })
 
   it('moves to LiveKit for good when the page can’t play what comes directly, and not before its sound is here', async () => {
     home = room()

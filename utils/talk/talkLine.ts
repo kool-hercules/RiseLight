@@ -1,10 +1,10 @@
-import type { TalkAnswer, TalkRequest } from './talkMessages'
+import type { RoomTalkState, TalkAnswer, TalkRequest } from './talkMessages'
 
 /** How a phone reaches the iPad of the room it watches, to talk to it. Gone with the path it belongs to. */
 export interface TalkLine {
   path: 'direct' | 'livekit'
   /** What the iPad last said. Null: that it can play a parent's voice, it hasn't said. */
-  iPad(): 'ready' | 'busy' | null
+  iPad(): RoomTalkState | null
   listen(heard: (message: TalkAnswer) => void): () => void
   /** Direct only. False if it can't be sent now. */
   say?(message: TalkRequest): boolean

@@ -22,7 +22,13 @@ export interface RoomFacts {
   speaker: 'playing' | 'muted' | 'blocked' | 'interrupted'
   /** Sound has arrived since this view opened. */
   heardBefore: boolean
+  /** Who talks to the room just now, which can't be heard meanwhile. */
+  talks?: RoomTalks | null
 }
+
+export type RoomTalks = 'someone' | 'you'
+/** In place of Live: nobody hears the room then. */
+export const TALKS: Record<RoomTalks, string> = { someone: 'Someone’s talking', you: 'You’re talking' }
 
 export interface RoomStatus {
   label: string
@@ -55,6 +61,7 @@ export const roomStatus = (facts: RoomFacts): RoomStatus => {
     if (facts.speaker === 'interrupted') return { label: 'Sound interrupted', tone: 'bad' }
     if (facts.speaker === 'blocked') return { label: 'Picture only, no sound yet', tone: 'waiting' }
     if (facts.speaker === 'muted') return { label: facts.microphone === 'live' ? 'Muted' : 'Muted, microphone not checked', tone: 'waiting' }
+    if (facts.talks) return { label: TALKS[facts.talks], tone: 'waiting' }
     return facts.microphone === 'live' ? { label: 'Live', tone: 'good' } : { label: 'Microphone not checked', tone: 'waiting' }
   }
   const seen = facts.picture === 'moving' || facts.picture === 'unchecked'

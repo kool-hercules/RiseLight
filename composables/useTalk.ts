@@ -14,7 +14,14 @@ const START_MS = { direct: 2_500, livekit: 6_000 }
 const GIVE_UP_MS = 12_000
 const LOOK_MS = 250
 const NOTE_MS = 6_000
+/** The iPad ends the longest talk. This is for one that doesn't get to say so. */
+const LIMIT_MS = TALK_LIMIT_MS + 3_000
+/** It calls itself busy a moment longer than this parent talked, and lets them go on at once. */
+const OWN_TALK_ENDS_MS = 3_000
 const UNHEARD = 'They can’t hear you'
+const BUSY = 'Someone else is talking'
+/** After the longest talk, until the room has been heard for a while. */
+const PAUSE = 'Wait a moment to talk again'
 
 /** 'opening': the microphone may be on, and nobody has said yet that it is heard. */
 export type TalkPhase = 'off' | 'opening' | 'heard' | 'unheard'
@@ -34,7 +41,9 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
   const note = ref<string | null>(null)
   /** This room's iPad said that it can be talked to. Kept while the room is on: a lost one is told, not hidden. */
   const offered = ref(false)
-  const busy = ref(false)
+  /** Nobody can talk to it now, and why. */
+  const not = ref<string | null>(null)
+  let spokeAt = -Infinity
   const room = createTalkRoom()
   let stop: (() => void) | null = null
   let noteTimer: ReturnType<typeof setTimeout> | null = null
@@ -48,13 +57,13 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
   const look = (): void => {
     const iPad = viewer.talkLine()?.iPad() ?? null
     offered.value ||= iPad !== null
-    busy.value = iPad === 'busy' && phase.value === 'off'
+    not.value = phase.value !== 'off' ? null : iPad === 'pause' ? PAUSE : iPad === 'busy' && performance.now() - spokeAt > OWN_TALK_ENDS_MS ? BUSY : null
   }
 
   const press = (): void => {
     if (stop || talking) return
     look()
-    if (busy.value) return say('Someone else is talking')
+    if (not.value) return say(not.value)
     const line = viewer.talkLine()
     const credential = viewer.credential.value
     const nurseryId = viewer.nurseryId.value
@@ -87,6 +96,7 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
       room.rest()
       viewer.hush(false)
       phase.value = 'off'
+      spokeAt = performance.now()
       talking = null
       say(words)
     }
@@ -112,14 +122,14 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
     const call = startTalkCall({
       line,
       microphone: microphone.track,
-      publish: async track => (await enter()).send(track),
+      publish: async (track, named) => (await enter()).send(track, named),
       heard: heard => {
         if (heard) lastHeard = performance.now()
         phase.value = heard ? 'heard' : lastHeard === null ? phase.value : 'unheard'
       },
       failed: (why: TalkRefusal) => {
         // Without a microphone there is nothing to connect, and that is told already.
-        if (stop === end) finish(why === 'busy' ? 'Someone else is talking' : why === 'tap' ? `${UNHEARD}. Touch the iPad once.` : UNHEARD)
+        if (stop === end) finish(why === 'busy' ? BUSY : why === 'pause' ? PAUSE : why === 'tap' ? `${UNHEARD}. Touch the iPad once.` : UNHEARD)
       }
     })
     const timer = setInterval(() => {
@@ -127,7 +137,7 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
       // Another room, another path, or none: the parent holds the button again for it.
       if (viewer.talkLine() !== line || viewer.nurseryId.value !== nurseryId) return finish(UNHEARD)
       if (!open) return
-      if (now - began > TALK_LIMIT_MS) return finish('Let go, then hold again')
+      if (now - began > LIMIT_MS) return finish(PAUSE)
       if (now - (lastHeard ?? began) > (lastHeard === null ? START_MS[line.path] : HEARD_LASTS_MS)) phase.value = 'unheard'
       if (lastHeard === null ? now - began > GIVE_UP_MS : now - lastHeard > GIVE_UP_MS) finish(UNHEARD)
     }, LOOK_MS)
@@ -162,7 +172,7 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
     phase: readonly(phase),
     microphoneOn: readonly(microphoneOn),
     words: computed(() => ({
-      off: note.value ?? (busy.value ? 'Someone else is talking' : 'Hold to talk'),
+      off: note.value ?? not.value ?? 'Hold to talk',
       opening: 'Wait…',
       heard: 'Talking. Let go to stop',
       unheard: UNHEARD

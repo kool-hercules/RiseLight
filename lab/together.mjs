@@ -170,7 +170,9 @@ const inPage = ({ credential, tone, ring, fast }) => {
     if (audio) {
       const context = own.microphone ??= new AudioContext(), note = context.createOscillator(), out = context.createMediaStreamDestination()
       note.frequency.value = tone
-      note.connect(out)
+      // A microphone that is on and gives nothing.
+      if (!own.dead) note.connect(out)
+      own.die = () => { own.dead = true; note.disconnect() }
       note.start()
       void context.resume()
       tracks.push(...out.stream.getTracks())
@@ -341,7 +343,7 @@ await step('a parent talks to one room: only that iPad plays it, and nobody is w
         if (await hears(phone, maya)) throw new Error(`${who} hears Maya's microphone meanwhile`)
         // At full volume it would be at -19 dB. WebKit's cut tones alone give -50 dB there, with nobody talking.
         if (await hears(phone, VOICE, -40)) throw new Error(`${who} hears the voice come back`)
-        if (await warning(phone, maya) || !/^live$/i.test((await status(phone, maya)).trim())) throw new Error(`${who} is warned: ${await status(phone, maya)} ${await warning(phone, maya)}`)
+        if (await warning(phone, maya) || !(phone === one ? /^you’re talking$/i : /^someone’s talking$/i).test((await status(phone, maya)).trim())) throw new Error(`${who} is warned: ${await status(phone, maya)} ${await warning(phone, maya)}`)
       }
     }
     await one.page.mouse.up()
@@ -356,6 +358,51 @@ await step('a parent talks to one room: only that iPad plays it, and nobody is w
     // The voice was meant to be heard: only what comes after it counts again.
     await sleep(500)
     await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
+  }
+})
+await step('a talk that is never let go ends after a minute, and the room is heard before the next one', async () => {
+  const button = await talk(one, maya)
+  try {
+    await until('the button says that Maya hears it', 12, async () => /Talking/.test(await button.innerText()))
+    const from = Date.now()
+    await until('it ends by itself', 70, async () => /Wait a moment/.test(await button.innerText()))
+    const took = Date.now() - from
+    if (took < 50_000) throw new Error(`ended after ${s(took)}`)
+    if (await one.page.evaluate(() => window.lab.captured.readyState) !== 'ended') throw new Error('the microphone is still on')
+    await one.page.mouse.up()
+    const back = Date.now()
+    await Promise.all([live(one, maya, 6), live(two, maya, 6)])
+    await until('Maya can be talked to again', 15, async () => /Hold to talk/.test(await button.innerText()))
+    return `ended after ${s(took)}, both hear Maya again, and she can be talked to ${s(Date.now() - back)} later`
+  } finally {
+    await one.page.mouse.up()
+    await sleep(500)
+    await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
+  }
+})
+await step('a microphone dies: talking to that room doesn’t make it pass for a live one', async () => {
+  await pads.leo.page.evaluate(() => window.lab.die())
+  const died = Date.now()
+  await until('Mom is warned about Leo', 50, async () => /since/.test(await warning(one, leo)))
+  const warned = Date.now() - died
+  if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
+  const before = await warning(one, leo)
+  const button = await talk(two, leo)
+  try {
+    const from = Date.now()
+    while (Date.now() - from < 12_000) {
+      await sleep(250)
+      if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
+      if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
+      if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
+    }
+    const heard = await button.innerText()
+    return `warned after ${s(warned)}, and still after 12 s of talking ("${heard.trim()}")`
+  } finally {
+    await two.page.mouse.up()
+    await closePad(pads.leo)
+    pads.leo = await openPad(leo)
+    await Promise.all([live(one, leo, 90), live(two, leo, 90)])
   }
 })
 await step('an iPad is reloaded while watched, with a watching tab from before it was a nursery', async () => {
@@ -403,12 +450,15 @@ await step('one iPad vanishes: words at 30 s, a ring at 2 minutes only where it 
   const earlier = { one: (await rings(one)).length, two: (await rings(two)).length }
   await closePad(pads.leo)
   lostAt = Date.now()
+  // Seen on the same mix that Maya goes on playing in: or nothing here would prove that a room is heard.
+  await Promise.all([silent(one, leo), silent(two, leo)])
   const said = {}
   let rang = null
   while (!rang && Date.now() - lostAt < 140_000) {
     for (const [who, phone] of [['Mom', one], ['Dad', two]]) {
       if (!said[who] && /since/.test(await warning(phone, leo))) said[who] = Date.now() - lostAt
       if (!await stillHears(phone, maya)) throw new Error(`${who} lost Maya too`)
+      if (await hears(phone, leo)) throw new Error(`${who} seems to hear Leo, whose iPad is off`)
     }
     rang = (await rings(one))[earlier.one]?.from
     await sleep(250)

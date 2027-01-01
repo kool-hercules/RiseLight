@@ -15,14 +15,19 @@ const setSession = (type: 'play-and-record'): void => {
   }
 }
 
+/** The latest press. An earlier one that still lets go of its microphone leaves the phone's sound as this one needs it. */
+let latest: object | null = null
+
 /** Call it from the press itself. `close` may come at any time, also before it is open. */
 export const openPhoneMicrophone = (): { track: Promise<MediaStreamTrack>; close: () => void } => {
+  const own = latest = {}
   let closed = false
   let opened: MediaStreamTrack | null = null
   setSession('play-and-record')
   const giveBack = (): void => {
     // The other way round, the browser would end the microphone, or keep the phone's sound as in a call.
     opened?.stop()
+    if (latest !== own) return
     setPlaybackAudioSession(hasListenContext())
     // Other rooms go on. If the phone took their sound for a moment, this is still the parent's touch.
     if (hasListenContext()) void resumeListenContext()
