@@ -6,6 +6,8 @@ import { LOWEST_LEVEL, MOST_AT_ONCE, readRoom, type Changes, type Part, type Pho
 // change at a time. Whatever the iPad doesn't confirm hasn't happened.
 
 export const ANSWER_LIMIT_MS = 6_000
+/** A camera that won't open is given up on after a while, and then the other has to come back. */
+export const CAMERA_LIMIT_MS = 45_000
 const ASK_EVERY_MS = 15_000
 const ASK_AGAIN_MS = 3_000
 /** So many questions without a word: its page is from before this. */
@@ -18,8 +20,9 @@ export type RemoteState = 'none' | 'waiting' | 'ready' | 'old' | 'unsure'
 export type Problem = Refusal | 'no-answer' | 'lost'
 
 /** The brightness or the volume in a change, or how it is now: what goes by steps. */
-const amountIn = (part: Part, set: Changes[Part]): number | undefined => part === 'light' ? (set as Changes['light']).level : (set as Changes['sound']).volume
-const amountNow = (part: Part, room: RoomNow | null): number | null => (part === 'light' ? room?.light.level : room?.sound?.volume) ?? null
+const amountIn = (part: Part, set: Changes[Part]): number | undefined =>
+  part === 'light' ? (set as Changes['light']).level : part === 'sound' ? (set as Changes['sound']).volume : undefined
+const amountNow = (part: Part, room: RoomNow | null): number | null => (part === 'light' ? room?.light.level : part === 'sound' ? room?.sound?.volume : null) ?? null
 
 export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean; now?: () => number }) => {
   const now = options.now ?? (() => performance.now())
@@ -31,7 +34,7 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   /** What the parent has asked for since. Only the latest counts. */
   const wanted = shallowRef<Partial<Changes>>({})
   const want = (part: Part, set: Changes[Part] | undefined): void => { wanted.value = { ...wanted.value, [part]: set } }
-  const wantedPart = (): Part | undefined => (['light', 'sound'] as const).find(part => wanted.value[part])
+  const wantedPart = (): Part | undefined => (['light', 'sound', 'camera'] as const).find(part => wanted.value[part])
   let allowed = false
   let connected = false
   let heardAt = -Infinity
@@ -111,7 +114,7 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   /** Once a second. */
   const look = (): void => {
     if (!allowed || !connected) return
-    if (pending.value && now() - pending.value.at > ANSWER_LIMIT_MS) {
+    if (pending.value && now() - pending.value.at > (pending.value.part === 'camera' ? CAMERA_LIMIT_MS : ANSWER_LIMIT_MS)) {
       drop('no-answer')
       state.value = 'waiting'
       askedAt = -Infinity

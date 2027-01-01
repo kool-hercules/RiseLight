@@ -25,6 +25,15 @@ describe('nursery camera and microphone choice', () => {
     expect(devices.cameraId.value).toBeNull()
   })
 
+  it('counts the cameras without reading the list, which would make a saved one count', async () => {
+    const list = [device('videoinput', 'front', 'Front Camera'), device('videoinput', 'back', 'Back Camera'), device('audioinput', 'mic', 'Mic')]
+    const devices = await load([])
+    devices.selectCamera('back')
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue(list)
+    expect(await devices.countCameras()).toBe(2)
+    expect([devices.cameras.value, devices.cameraId.value, devices.chosenCamera.value]).toEqual([[], null, 'back'])
+  })
+
   it('remembers an explicit choice on this device and ignores it once unplugged', async () => {
     let devices = await load([device('videoinput', 'front', 'Front Camera'), device('videoinput', 'usb', 'USB Camera'), device('audioinput', 'mic', 'USB Mic')])
     devices.selectCamera('usb')
