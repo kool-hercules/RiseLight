@@ -146,6 +146,29 @@ describe('monitor media token endpoint', () => {
       expect(claims(nursery.body.token).video).toMatchObject({ canPublish: true, canSubscribe: true })
       expect((await answer(iPad, 'talk')).status).toBe(409)
     })
+
+    it('limits talking and watching apart, so that much talking never costs the watching', async () => {
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id)
+      const { HttpError } = await import('../netlify/functions/_lib/http')
+      server.enforceRateLimit.mockImplementation((async (key: string) => { if (key.startsWith('talk:')) throw new HttpError(429, 'Too many') }) as never)
+      try {
+        expect((await answer(phone, 'talk')).status).toBe(429)
+        expect((await answer(phone)).status).toBe(200)
+        expect(server.enforceRateLimit.mock.calls.map(([key]: unknown[]) => key)).toEqual(
+          ['talk', 'media'].map(kind => `${kind}:${parentDevice.id}:127.0.0.1`))
+      } finally {
+        server.enforceRateLimit.mockImplementation(async () => undefined)
+      }
+    })
+
+    it('tells an iPad that asks again whether it is still on, without direct streaming too', async () => {
+      const { default: directAccess } = await import('../netlify/functions/direct-access')
+      server.authenticate.mockResolvedValue(iPad)
+      const ask = async () => (await directAccess(new Request('https://riselight.test/direct-access'), context)).json()
+      expect(await ask()).toEqual({ devices: [] })
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id)
+      expect(await ask()).toEqual({ devices: [], talk: true })
+    })
   })
 
   it.each([['{}', false], ['{"reportsTrouble":"yes"}', false], ['{"reportsTrouble":true}', true], [undefined, false]])('believes only a page that says it can report trouble (%j)', async (body, can) => {
