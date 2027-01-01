@@ -221,15 +221,15 @@ const listen = () => [...window.lab.taps.map(tap => ['context', tap]), ...window
   return `${from} ${tap.context.state}: ${[700, 1000, 1400].map(hertz => `${hertz} Hz ${near(hertz)} dB`).join(', ')}`
 })
 /** Whether this room's tone comes out of the phone's speaker right now. */
-const hears = (phone, room) => phone.page.evaluate(tone => [...window.lab.taps, ...window.lab.elements.filter(({ media, track }) => window.lab.audible(media) === track).map(({ tap }) => tap)].some(tap => {
+const hears = (phone, room, above = -50) => phone.page.evaluate(([tone, above]) => [...window.lab.taps, ...window.lab.elements.filter(({ media, track }) => window.lab.audible(media) === track).map(({ tap }) => tap)].some(tap => {
   if (tap.context.state !== 'running') return false
   const bins = new Float32Array(tap.frequencyBinCount)
   tap.getFloatFrequencyData(bins)
   // Both rooms come out of one mix, so each tone is looked for by itself. WebKit in a container plays the pretend microphone a little too low.
   const at = hertz => Math.round(hertz * tap.fftSize / tap.context.sampleRate)
   const loudest = Math.max(...bins.subarray(at(tone * 0.9), at(tone * 1.03)))
-  return loudest > -50 && loudest > Math.max(...bins) - 30
-}), TONE[room.name])
+  return loudest > above && loudest > Math.max(...bins) - 30
+}), [TONE[room.name], above])
 const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/g, ' '))
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)
 const status = (phone, room) => tile(phone, room).locator('.room-strip__status').innerText({ timeout: 1000 })
@@ -339,7 +339,8 @@ await step('a parent talks to one room: only that iPad plays it, and nobody is w
         const who = phone.credential.displayName
         if (!await stillHears(phone, leo)) throw new Error(`${who} lost Leo`)
         if (await hears(phone, maya)) throw new Error(`${who} hears Maya's microphone meanwhile`)
-        if (await hears(phone, VOICE)) throw new Error(`${who} hears the voice come back`)
+        // At full volume it would be at -19 dB. WebKit's cut tones alone give -50 dB there, with nobody talking.
+        if (await hears(phone, VOICE, -40)) throw new Error(`${who} hears the voice come back`)
         if (await warning(phone, maya) || !/^live$/i.test((await status(phone, maya)).trim())) throw new Error(`${who} is warned: ${await status(phone, maya)} ${await warning(phone, maya)}`)
       }
     }
