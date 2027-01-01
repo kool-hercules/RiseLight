@@ -1,0 +1,41 @@
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
+
+// Where Apple delivers notifications to this phone. Only the iPhone app has one.
+
+/** `kind`: other kinds of phone may get addresses of their own later. */
+export interface PushAddress { kind: 'apple'; address: string }
+
+const ANSWER_LIMIT_MS = 15_000
+
+export const canHavePush = (): boolean => Capacitor.getPlatform() === 'ios'
+
+/**
+ * This phone's address, 'refused' without permission for notifications, or null if there
+ * was no answer. It can change, so it is asked for again each time the app opens: with
+ * `mayAsk` false, which never puts a question on the screen.
+ */
+export const pushAddress = async (mayAsk: boolean): Promise<PushAddress | 'refused' | null> => {
+  if (!canHavePush()) return null
+  const listening: Promise<PluginListenerHandle>[] = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const { PushNotifications } = await import('@capacitor/push-notifications')
+    const { receive } = mayAsk ? await PushNotifications.requestPermissions() : await PushNotifications.checkPermissions()
+    if (receive !== 'granted') return 'refused'
+    const answer = new Promise<PushAddress | null>(resolve => {
+      listening.push(
+        PushNotifications.addListener('registration', ({ value }) => resolve({ kind: 'apple', address: value.toLowerCase() })),
+        PushNotifications.addListener('registrationError', () => resolve(null))
+      )
+      timer = setTimeout(() => resolve(null), ANSWER_LIMIT_MS)
+    })
+    await Promise.all(listening)
+    await PushNotifications.register()
+    return await answer
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+    for (const one of listening) void one.then(handle => handle.remove()).catch(() => undefined)
+  }
+}

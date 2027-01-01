@@ -18,6 +18,7 @@ export const openDirect = async ({ app }) => {
   const state = { app }
   return {
     state,
+    port: Number(new URL(origin).port),
     script: bundle.outputFiles[0].text,
     close: kill,
     /** As the functions of the same names answer. Null for any other path. */

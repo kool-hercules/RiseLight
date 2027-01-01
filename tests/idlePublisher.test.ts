@@ -61,9 +61,13 @@ const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
 // The direct streams themselves are tested in directNursery.test.ts.
-const direct = vi.hoisted(() => ({ phones: (_devices: string[], _complete: boolean, _sound: boolean): void => undefined }))
+const direct = vi.hoisted(() => ({
+  phones: (_devices: string[], _complete: boolean, _sound: boolean): void => undefined,
+  open: async (_kind: 'audio' | 'video', _gone: () => void): Promise<unknown> => undefined
+}))
 vi.mock('../utils/direct/nursery', () => ({
-  createDirectNursery: ({ onPhones }: { onPhones: typeof direct.phones }) => {
+  createDirectNursery: ({ onPhones, openMedia }: { onPhones: typeof direct.phones; openMedia: typeof direct.open }) => {
+    direct.open = openMedia
     direct.phones = onPhones
     return { opened: vi.fn(), recheck: vi.fn(), allow: vi.fn(), tell: vi.fn(), asking: vi.fn(), close: vi.fn() }
   }
@@ -81,12 +85,13 @@ vi.mock('../utils/roomNotice/roomNotice', () => ({
       notice.used[kind] = track
       // As the real one: none gives nothing, and nothing is known of a new one.
       notice.state({ ...last, [kind === 'audio' ? 'hears' : 'sees']: track ? null : false })
-    }, relearn: vi.fn(), stop: () => { notice.stopped++ } }
+    }, relearn: vi.fn(), lookAfresh: vi.fn(), stop: () => { notice.stopped++ } }
   }
 }))
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))
 
 import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
+import { OFF_HERE_STORAGE_KEY } from '../composables/useRoomNotices'
 import { ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 import { CHECK_EVERY_MS, QUIET_MS, TICK_MS, UNSEEN_MS } from '../utils/connection/idleRest'
@@ -674,6 +679,235 @@ describe('an iPad that phones want to be told by', () => {
     expect(running()).toEqual([])
   })
 
+  describe('turned off on the iPad', () => {
+    const on = async () => {
+      chosen('sound and movement')
+      const pad = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+      expect(pad.publisher.noticeSwitch.value).toBe('on')
+      return pad
+    }
+
+    it('has nothing on at once, also without internet, and says so', async () => {
+      const { publisher } = await on()
+      api.getMediaToken.mockRejectedValue(new Error('offline'))
+      room().state = 'disconnected'
+      room().emit('disconnected', 2)
+      await pass(5_000)
+      publisher.turnNotices(false)
+      expect([...Device.on]).toEqual([])
+      expect(notice.stopped).toBe(1)
+      expect(sign(publisher)).toBe('Alerts are turned off here.')
+      expect(publisher.noticeSwitch.value).toBe('off')
+      await pass(10 * 60_000)
+      expect(running()).toEqual([])
+    })
+
+    it('stays off through whatever phones choose, and leaves LiveKit as without alerts', async () => {
+      const { publisher, light } = await on()
+      publisher.turnNotices(false)
+      for (const choice of ['sound', undefined, 'sound and movement']) {
+        chosen(choice)
+        void publisher.connect()
+        await pass(1_000)
+        expect(running()).toEqual([])
+        expect(publisher.noticeSwitch.value).toBe('off')
+        expect(sign(publisher)).toBe(choice ? 'Alerts are turned off here.' : null)
+      }
+      await pass(UNSEEN_MS + 2 * TICK_MS)
+      expect(publisher.state.value).toBe('asleep')
+      expect(light()).toBe('Ready')
+    })
+
+    it('stays off after a reload, and is on again once somebody turns it on there', async () => {
+      const first = await on()
+      first.publisher.turnNotices(false)
+      first.settings.value.monitorEnabled = false
+      await pass(1_000)
+      microphone.mockClear()
+      const { publisher } = await nursery()
+      await pass(10_000)
+      expect(microphone).not.toHaveBeenCalled()
+      expect(publisher.noticeSwitch.value).toBe('off')
+      publisher.turnNotices(true)
+      await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+      expect(localStorage.getItem(OFF_HERE_STORAGE_KEY)).toBeNull()
+    })
+
+    it('goes off in another tab too', async () => {
+      const { publisher } = await on()
+      localStorage.setItem(OFF_HERE_STORAGE_KEY, '1')
+      window.dispatchEvent(new StorageEvent('storage', { key: OFF_HERE_STORAGE_KEY }))
+      expect(running()).toEqual([])
+      expect(publisher.noticeSwitch.value).toBe('off')
+    })
+
+    it('is off all the same where it can’t be stored, and says that a reload ends it', async () => {
+      const { publisher } = await on()
+      vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full') }, removeItem: () => undefined })
+      publisher.turnNotices(false)
+      expect(running()).toEqual([])
+      expect(publisher.noticeSwitchForgotten.value).toBe(true)
+    })
+
+    it('leaves a phone that watches its picture and sound', async () => {
+      const { publisher, light } = await on()
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      await pass(5_000)
+      expect(light()).toBe('Streaming')
+      publisher.turnNotices(false)
+      await pass(5_000)
+      expect(light()).toBe('Streaming')
+      expect(running()).toEqual(['audio', 'video'])
+      room().remoteParticipants.clear()
+      room().emit('leave', {}, 1)
+      await pass(5_000)
+      expect(running()).toEqual([])
+    })
+
+    it('opens nothing while storage can’t say whether it was turned off, and goes by it once it can', async () => {
+      for (const off of [true, false]) {
+        chosen('sound and movement')
+        const storage = { getItem: (): string | null => { throw new Error('locked') }, setItem: () => undefined, removeItem: () => undefined }
+        vi.stubGlobal('localStorage', storage)
+        const { publisher, settings } = await nursery()
+        await pass(10_000)
+        expect(running()).toEqual([])
+        expect(publisher.noticeSwitch.value).toBe('unread')
+        expect(sign(publisher)).toBe('Alerts are off. What was saved here can’t be read.')
+        storage.getItem = ((key: string) => off && key === OFF_HERE_STORAGE_KEY ? '1' : null) as never
+        await pass(1_000)
+        expect(publisher.noticeSwitch.value).toBe(off ? 'off' : 'on')
+        if (off) expect(running()).toEqual([])
+        else await vi.waitFor(() => expect(running()).toEqual(['audio', 'video']))
+        settings.value.monitorEnabled = false
+        await pass(1_000)
+      }
+    })
+
+    it('reads it again by itself when only the first look failed', async () => {
+      chosen('sound')
+      const real = localStorage
+      let looks = 0
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => { if (key === OFF_HERE_STORAGE_KEY && looks++ === 0) throw new Error('locked'); return real.getItem(key) },
+        setItem: (key: string, value: string) => real.setItem(key, value), removeItem: (key: string) => real.removeItem(key)
+      })
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      expect(publisher.noticeSwitch.value).toBe('on')
+      expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+      const before = looks
+      await pass(60_000)
+      expect(looks).toBe(before)
+    })
+
+    it('can be turned on by hand while storage can’t be read', async () => {
+      chosen('sound')
+      vi.stubGlobal('localStorage', { getItem: () => { throw new Error('locked') }, setItem: () => undefined, removeItem: () => undefined })
+      const { publisher } = await nursery()
+      publisher.turnNotices(true)
+      await vi.waitFor(() => expect(running()).toEqual(['audio']))
+      await pass(5_000)
+      expect(publisher.noticeSwitch.value).toBe('on')
+    })
+
+    const broken = async () => { throw new Error('in use') }
+    it.each<[string, () => void]>([
+      ['failed', () => { microphone.mockImplementation(broken as never) }],
+      ['was refused', () => { microphone.mockImplementation(refuse as never) }]
+    ])('has no trouble left from a microphone that %s for alerts alone, and leaves LiveKit', async (_what, breaks) => {
+      for (const byPhone of [false, true]) {
+        chosen('sound')
+        breaks()
+        const { publisher, settings, light } = await nursery()
+        await vi.waitFor(() => expect(publisher.failed.value || publisher.capture.value === 'blocked').toBe(true))
+        if (byPhone) { chosen(); void publisher.connect() } else publisher.turnNotices(false)
+        await pass(1_000)
+        expect(publisher.failed.value).toBe(false)
+        expect(publisher.capture.value).toBe('ready')
+        await pass(UNSEEN_MS + 2 * TICK_MS)
+        expect(publisher.state.value).toBe('asleep')
+        expect(light()).toBe('Ready')
+        settings.value.monitorEnabled = false
+        await pass(1_000)
+        localStorage.clear()
+      }
+    })
+
+    it('has no trouble left from a microphone that another app took from alerts alone', async () => {
+      const { publisher } = await on()
+      const [source] = [...Device.on].filter(device => device.kind === 'audio')
+      microphone.mockImplementation(broken as never)
+      source.muted = true
+      source.dispatchEvent(new Event('mute'))
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true), 20_000)
+      publisher.turnNotices(false)
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(false)
+    })
+
+    it('has no trouble left from a microphone that fails only after that', async () => {
+      chosen('sound')
+      let fail = (): void => undefined
+      microphone.mockImplementation((() => new Promise((_, reject) => { fail = () => reject(new Error('in use')) })) as never)
+      const { publisher } = await nursery()
+      await vi.waitFor(() => expect(microphone).toHaveBeenCalled())
+      publisher.turnNotices(false)
+      fail()
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(false)
+    })
+
+    it('keeps the trouble a phone that watched had too', async () => {
+      chosen('sound')
+      microphone.mockImplementation(broken as never)
+      const { publisher, light } = await nursery()
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+      room().remoteParticipants.set('phone:video', {})
+      room().emit('join')
+      await pass(5_000)
+      room().remoteParticipants.clear()
+      room().emit('leave', {}, 1)
+      await pass(60_000)
+      publisher.turnNotices(false)
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(light()).toBe('Camera or microphone failed')
+    })
+
+    it('keeps the trouble that a phone on the home Wi-Fi had too', async () => {
+      vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => { throw new Error('not needed here') } })
+      api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, direct: true, idle: true, notices: 'sound' })
+      microphone.mockImplementation(broken as never)
+      const { publisher, light } = await nursery()
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+      await expect(direct.open('audio', () => undefined)).rejects.toThrow('in use')
+      publisher.turnNotices(false)
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(light()).not.toBe('Ready')
+    })
+
+    it('keeps the trouble that the preview on this screen had too', async () => {
+      chosen('sound and movement')
+      camera.mockImplementation(broken as never)
+      const { publisher, light } = await nursery()
+      await vi.waitFor(() => expect(publisher.failed.value).toBe(true))
+      await publisher.previewCamera(document.createElement('video'))
+      publisher.turnNotices(false)
+      await pass(1_000)
+      expect(publisher.failed.value).toBe(true)
+      expect(light()).not.toBe('Ready')
+    })
+
+    it('has nothing to turn off while no phone chose it', async () => {
+      const { publisher } = await nursery()
+      expect(publisher.noticeSwitch.value).toBeNull()
+    })
+  })
+
   describe('tells our server', () => {
     const sent = () => api.sendRoomNotice.mock.calls.map(([, { notice: word }]) => word)
     beforeEach(() => { api.sendRoomNotice.mockReset().mockResolvedValue(undefined) })
@@ -689,6 +923,7 @@ describe('an iPad that phones want to be told by', () => {
     })
 
     it.each<[string, (pad: Awaited<ReturnType<typeof nursery>>) => void]>([
+      ['alerts are turned off here', ({ publisher }) => { publisher.turnNotices(false) }],
       ['the last phone chooses Off', ({ publisher }) => { chosen(); void publisher.connect() }],
       ['Monitor is switched off', ({ settings }) => { settings.value.monitorEnabled = false }],
       ['its setup is cleared', () => { stored.value = null }],
@@ -721,7 +956,8 @@ describe('an iPad that phones want to be told by', () => {
         await pass(500)
         chosen('sound')
         void publisher.connect()
-      }]
+      }],
+      ['alerts are turned off here for a moment', async ({ publisher }) => { publisher.turnNotices(false); await pass(100); publisher.turnNotices(true) }]
     ])('nothing old after %s', async (_what, change) => {
       chosen('sound')
       const pad = await nursery()

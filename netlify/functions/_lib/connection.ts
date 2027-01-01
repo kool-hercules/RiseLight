@@ -50,6 +50,9 @@ export const connectionService = async (householdId: string): Promise<Service | 
 export const directService = async (householdId: string): Promise<Service | null> =>
   isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
 
+/** Whether this family's iPads may send a sharper picture on the home Wi-Fi. Nothing changes on LiveKit. */
+export const isSharper = (householdId: string): boolean => isListed(process.env.SHARPER_HOUSEHOLDS, householdId)
+
 /** Asked by the iPhone app, native or its pages. Android's and the browser's say otherwise. */
 export const isPhoneApp = (request: Request): boolean => /^riselight-ios\b/.test(clientVersion(request) ?? '')
 

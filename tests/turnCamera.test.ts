@@ -14,6 +14,8 @@ const world = vi.hoisted(() => {
     constructor(readonly kind: string, readonly facing: string | undefined, public muted: boolean, readonly device: { copies: Set<Source> }) { super(); device.copies.add(this) }
     getSettings() { return { facingMode: this.facing } }
     clone() { return new Source(this.kind, this.facing, this.muted, this.device) }
+    /** Another size or rate, for a sharper picture at home (sharperPicture.ts). */
+    applyConstraints(wanted: object) { state.reshaped.push([this.facing, wanted]); return state.answers ? Promise.resolve() : new Promise(() => undefined) }
     stop() { this.readyState = 'ended'; this.device.copies.delete(this) }
   }
   const state = {
@@ -22,7 +24,8 @@ const world = vi.hoisted(() => {
     on: [] as { kind: string; facing?: string; copies: Set<Source> }[],
     /** Let the cameras that were asked for go on, the first one first. */
     waiting: [] as (() => void)[],
-    most: 0, asked: [] as string[], says: true, microphones: 0
+    most: 0, asked: [] as string[], says: true, microphones: 0,
+    reshaped: [] as [string | undefined, object][], answers: true
   }
   const running = (kind: string) => state.on.filter(device => device.kind === kind && device.copies.size)
   const track = (kind: string, facing?: string, muted = false) => {
@@ -80,10 +83,18 @@ const cameras = ref<object[]>([])
 vi.mock('../composables/useMonitorDevices', () => ({
   useMonitorDevices: () => ({ cameras, cameraId: computed(() => chosen.value), microphoneId: ref(null), refresh: async () => undefined, selectCamera: (id: string | null) => { chosen.value = id } })
 }))
-const shared = { on: false }
+const shared: { on: boolean; notices?: string } = { on: false }
+// Listening and looking itself is tested in roomNotice*.test.ts.
+const notice = vi.hoisted(() => ({ used: { audio: null, video: null } as Record<string, { facing?: string; readyState: string } | null>, forgot: 0, seen: [] as (string | null)[] }))
+vi.mock('../utils/roomNotice/roomNotice', () => ({
+  createRoomNotice: () => ({
+    use: (kind: string, track: { facing?: string; readyState: string } | null) => { notice.used[kind] = track; if (kind === 'video') notice.seen.push(track?.facing ?? null) },
+    relearn: vi.fn(), lookAfresh: () => { notice.forgot++; notice.seen.push('forgotten') }, stop: vi.fn()
+  })
+}))
 vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),
-  getMediaToken: async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'monitor', purpose: 'video', direct: shared.on })
+  getMediaToken: async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'monitor', purpose: 'video', direct: shared.on, ...(shared.notices && { nursery: { id: 'm', displayName: 'N' }, notices: shared.notices }) })
 }))
 // A phone that is streamed to directly, which borrows as utils/direct/nursery.ts does.
 let borrow: (kind: CaptureKind, gone: () => void) => Promise<Copy>
@@ -120,7 +131,11 @@ const turn = async (publisher: ReturnType<typeof useMonitorPublisher>, to: 'user
 
 beforeEach(() => {
   vi.useFakeTimers()
-  Object.assign(world.state, { ways: { user: 'works', environment: 'works' }, on: [], waiting: [], most: 0, asked: [], says: true, microphones: 0 })
+  delete shared.notices
+  localStorage.clear()
+  notice.forgot = 0
+  notice.seen = []
+  Object.assign(world.state, { ways: { user: 'works', environment: 'works' }, on: [], waiting: [], most: 0, asked: [], says: true, microphones: 0, reshaped: [], answers: true })
   chosen.value = null
   cameras.value = [{}, {}]
 })
@@ -315,10 +330,90 @@ it('gives a phone at home the new camera too, and the old one back', async () =>
   expect(world.running('video')).toEqual([])
 })
 
+it.each([true, false])('turns a camera that a phone at home had made sharper or slower, whether it answered that (%s) or not', async answers => {
+  shared.on = true
+  const { publisher } = await watched()
+  let has: Copy | null = null
+  const take = async (): Promise<void> => { has = await borrow('video', () => { has = null; void take() }) }
+  await take()
+  world.state.answers = answers
+  void has!.shape!({ width: 1280, height: 720, frameRate: 5 }).catch(() => undefined)
+  await pass(0)
+  const old = has!
+  expect(await turn(publisher, 'environment')).toBeNull()
+  expect(picture()).toEqual(['environment'])
+  expect((has!.track as unknown as { facing: string }).facing).toBe('environment')
+  // The new one is as it was opened, and nothing meant for the old one reaches it.
+  await old.shape!({ width: 1920, height: 1080, frameRate: 15 })
+  old.giveBack()
+  await pass(30_000)
+  expect(world.state.reshaped.map(([facing]) => facing)).toEqual(['user'])
+  expect(picture()).toEqual(['environment'])
+  expect(world.state.most).toBe(1)
+})
+
 it('offers nothing where the camera doesn’t say which way it faces', async () => {
   shared.on = false
   world.state.says = false
   const { publisher } = await watched()
   expect(publisher.camera.value).toEqual({ facing: null, can: false })
   expect(await turn(publisher, 'environment')).toBe('not-now')
+})
+
+describe('while phones want to be told of sound and movement', () => {
+  beforeEach(() => { Object.assign(shared, { on: false, notices: 'sound and movement' }) })
+  const leave = async () => {
+    world.FakeRoom.last.remoteParticipants.clear()
+    world.FakeRoom.last.handlers.get('join')!()
+    await pass(100)
+  }
+  const alerts = () => (['audio', 'video'] as const).map(kind => notice.used[kind]?.readyState === 'live' ? notice.used[kind]!.facing ?? kind : null)
+
+  it('goes on listening throughout, and looks through the new camera once nobody watches', async () => {
+    const { publisher } = await watched()
+    await pass(5_000)
+    expect(alerts()).toEqual(['audio', 'user'])
+    const heard = notice.used.audio
+    expect(await turn(publisher, 'environment')).toBeNull()
+    expect(picture()).toEqual(['environment'])
+    expect(notice.used.audio).toBe(heard)
+    await leave()
+    await pass(20_000)
+    expect(alerts()).toEqual(['audio', 'environment'])
+    // Never one view compared with the other.
+    expect(notice.seen.slice(notice.seen.lastIndexOf('user') + 1)).toContain('forgotten')
+    expect([world.state.most, world.state.microphones, world.running('video').length]).toEqual([1, 1, 1])
+    publisher.turnNotices(false)
+    await pass(1_000)
+    expect([world.running('video'), world.running('audio')]).toEqual([[], []])
+    expect(publisher.failed.value).toBe(false)
+  })
+
+  it.each(['busy', 'black', 'hangs'] as const)('has the old camera again when the new one is %s, and no trouble left', async way => {
+    const { publisher } = await watched()
+    await pass(5_000)
+    world.state.ways.environment = way
+    expect(await turn(publisher, 'environment')).toBe('failed')
+    expect(picture()).toEqual(['user'])
+    await leave()
+    await pass(60_000)
+    expect(alerts()).toEqual(['audio', 'user'])
+    expect(publisher.noticesHere.value.needsTap).toBeNull()
+    expect(publisher.failed.value).toBe(false)
+    expect([world.state.most, world.state.microphones, world.running('video').length]).toEqual([1, 1, 1])
+  })
+
+  it('tells our server of trouble while the camera doesn’t come back, and goes on listening', async () => {
+    const { publisher } = await watched()
+    await pass(5_000)
+    world.state.ways = { user: 'busy', environment: 'busy' }
+    expect(await turn(publisher, 'environment')).toBe('failed')
+    await leave()
+    expect(alerts()).toEqual(['audio', null])
+    expect(publisher.failed.value).toBe(true)
+    world.state.ways = { user: 'works', environment: 'works' }
+    await pass(11 * 60_000)
+    expect(alerts()).toEqual(['audio', 'user'])
+    expect(publisher.failed.value).toBe(false)
+  })
 })
