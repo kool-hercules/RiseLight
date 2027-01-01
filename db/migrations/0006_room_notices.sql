@@ -10,6 +10,9 @@
 
 -- Give up rather than hold up every request behind us. Nothing is applied then.
 set local lock_timeout = '3s';
+-- All at once, in the order in which removing a person takes them. One after the other, as
+-- the statements below would, a removal at this moment could fail.
+lock table members, devices, monitors in share row exclusive mode;
 
 create table push_addresses (
   device_id uuid primary key references devices(id) on delete cascade,
@@ -73,13 +76,26 @@ language sql stable as $$
      and nursery_id in (select phone_rooms(d.id))
 $$;
 
+-- Forgets what these phones chose and where they are reached. Gives the rooms they had
+-- chosen for. Always in this order: two that forget the same phone must not block each other.
+create function forget_phones(phone_ids uuid[]) returns setof uuid
+language plpgsql as $$
+begin
+  return query delete from notice_choices c where c.device_id = any(phone_ids) returning c.monitor_id;
+  delete from push_addresses a where a.device_id = any(phone_ids);
+end;
+$$;
+
 -- Forgets a phone that is unlinked, and all phones of a person who is removed, whatever
--- did it. `on delete cascade` never does: neither row is ever deleted.
+-- did it. `on delete cascade` never does: neither row is ever deleted. Ending the access
+-- comes first: if this fails, that goes through, and forget_old_notices makes up for it.
 create function forget_phone_notices() returns trigger
 language plpgsql as $$
 begin
-  delete from push_addresses a using devices d where d.id = a.device_id and new.id in (d.id, d.member_id);
-  delete from notice_choices c using devices d where d.id = c.device_id and new.id in (d.id, d.member_id);
+  perform forget_phones(array(select d.id from devices d where d.id = new.id or d.member_id = new.id));
+  return null;
+exception when others then
+  raise warning 'forgetting a phone''s notices failed: %', sqlstate;
   return null;
 end;
 $$;

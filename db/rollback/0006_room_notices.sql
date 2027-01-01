@@ -6,10 +6,13 @@
 -- What phones chose, and where they are reached, is gone after it.
 
 set local lock_timeout = '3s';
+-- In the order in which removing a person takes them, so that none fails at this moment.
+lock table members, devices, monitors in access exclusive mode;
 
 drop trigger devices_forget_notices on devices;
 drop trigger members_forget_notices on members;
 drop function forget_phone_notices();
+drop function forget_phones(uuid[]);
 drop function forget_old_notices();
 drop function save_push_address(uuid, text, text);
 drop function take_room_notice(uuid, uuid, text, integer, integer);

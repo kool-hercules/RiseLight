@@ -15,8 +15,8 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); 
 
 it('gives an iPad what its phones chose', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'other, FAMILY')
-  expect(await noticesFor(ipad, true, sound)).toEqual({ notices: 'sound' })
-  expect(await noticesFor(ipad, true, async () => ({ choice: 'off', endsInMs: 5 }))).toEqual({})
+  expect(await noticesFor(ipad, true, sound)).toEqual({ notices: 'sound', noticesAskInMs: 86_400_000 })
+  expect(await noticesFor(ipad, true, async () => ({ choice: 'off', endsInMs: null }))).toEqual({ noticesAskInMs: 86_400_000 })
 })
 
 it.each<[string, string | undefined, typeof ipad, boolean]>([

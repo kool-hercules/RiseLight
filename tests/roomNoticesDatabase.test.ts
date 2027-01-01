@@ -95,7 +95,12 @@ const phoneWith = async (nursery: Device, choice: string, options?: Parameters<t
   return phone
 }
 const alert = (ipad: Device, notice = 'sound', id: string = randomUUID()) => call(roomNotice, 'POST', ipad, { nurseryId: ipad.nursery, id, notice })
-const wanted = async (ipad: Device) => (await call(roomNotice, 'GET', ipad)).body
+const ask = async (ipad: Device) => (await call(roomNotice, 'GET', ipad)).body
+/** Without how long it holds, which has its own tests. */
+const wanted = async (ipad: Device) => {
+  const { noticesAskInMs: _holds, ...answer } = await ask(ipad)
+  return answer
+}
 /** The phones Apple was asked to tell, each time. */
 const told = () => sendToPhones.mock.calls.map(([, pushes]) => (pushes as RoomPush[]).map(({ address }) => address).sort())
 const addresses = (...phones: Device[]) => phones.map(addressOf).sort()
@@ -173,8 +178,8 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     expect(await call(settings, 'GET', phone)).toEqual({ status: 200, body: { offered: false } })
     expect((await choose(phone, 'sound')).body).toEqual({ offered: false })
     expect((await reach(phone)).body).toEqual({ offered: false })
-    expect(await wanted(ipad)).toEqual({})
-    expect((await call(mediaToken, 'POST', ipad, { reportsTrouble: true })).body).not.toHaveProperty('notices')
+    expect(await ask(ipad)).toEqual({})
+    expect((await call(mediaToken, 'POST', ipad, { reportsTrouble: true })).body).not.toHaveProperty('noticesAskInMs')
     expect((await call(devices, 'DELETE', phone, undefined, `/family-devices/${other.id}`)).status).toBe(200)
     expect(await alert(ipad)).toEqual(TAKEN)
     expect(queries.mock.calls.filter(([text]) => /notice|push_address/.test(text.replace(/room-notice|rate_limit\w*/g, '')))).toEqual([])
@@ -467,11 +472,11 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     const ipad = await newNursery()
     list(ipad.household)
     await phoneWith(ipad, 'sound')
-    expect(await wanted(ipad)).toEqual({ notices: 'sound' })
+    expect(await ask(ipad)).toEqual({ notices: 'sound', noticesAskInMs: 86_400_000 })
     const ends = (minutes: number) => ({ ends: new Date(Date.now() + minutes * 60_000) })
     await phoneWith(ipad, 'sound', ends(90), 'sitter')
     await phoneWith(ipad, 'sound and movement', ends(30), 'sitter')
-    for (const answer of [await wanted(ipad), (await alert(ipad)).body, (await call(mediaToken, 'POST', ipad, { reportsTrouble: true })).body]) {
+    for (const answer of [await ask(ipad), (await alert(ipad)).body, (await call(mediaToken, 'POST', ipad, { reportsTrouble: true })).body]) {
       expect(answer.notices).toBe('sound and movement')
       expect(answer.noticesAskInMs).toBeGreaterThan(29 * 60_000)
       expect(answer.noticesAskInMs).toBeLessThanOrEqual(30 * 60_000)
@@ -482,7 +487,7 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     const ipad = await newNursery()
     list(ipad.household)
     await phoneWith(ipad, 'sound', { ends: new Date(Date.now() + 400) }, 'sitter')
-    const { noticesAskInMs } = await wanted(ipad) as { noticesAskInMs: number }
+    const { noticesAskInMs } = await ask(ipad) as { noticesAskInMs: number }
     expect(noticesAskInMs).toBeGreaterThan(0)
     await new Promise(resolve => setTimeout(resolve, noticesAskInMs))
     expect(await wanted(ipad)).toEqual({})
@@ -492,9 +497,9 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     const ipad = await newNursery()
     list(ipad.household)
     const phone = await phoneWith(ipad, 'sound')
-    expect((await alert(ipad)).body).toEqual({ taken: true, notices: 'sound' })
+    expect((await alert(ipad)).body).toEqual({ taken: true, notices: 'sound', noticesAskInMs: 86_400_000 })
     await choose(phone, 'off')
-    expect((await alert(ipad)).body).toEqual({ taken: true })
+    expect((await alert(ipad)).body).toEqual({ taken: true, noticesAskInMs: 86_400_000 })
   })
 
   it('counts movement apart from sound', async () => {
@@ -606,6 +611,7 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     vi.useFakeTimers({ toFake: ['setTimeout'] })
     // Closing fails in both tries, then works. Only after that the iPad is in the new one, where a phone waits.
     deleteRoom.mockRejectedValueOnce(new Error('unreachable')).mockRejectedValueOnce(new Error('unreachable'))
+    const quiet = vi.spyOn(console, 'info').mockImplementation(() => undefined)
     inside.mockResolvedValueOnce([{ identity: 'phone', metadata: '{"role":"owner"}' }])
     expect((await call(devices, 'DELETE', owner, undefined, `/family-devices/${phone.id}`)).body).toEqual({ revoked: true, disconnected: false })
     expect(updateRoomMetadata).toHaveBeenCalledTimes(1)
@@ -613,6 +619,43 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
     await finish()
     expect(updateRoomMetadata).toHaveBeenCalledTimes(2)
     expect(deleteRoom).toHaveBeenCalledTimes(3)
+    expect(quiet).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(console.error).mock.calls.flat().join()).not.toContain('Room notices')
+  })
+
+  it('never keeps anybody’s access from ending, even if forgetting fails', async () => {
+    const ipad = await newNursery()
+    list(ipad.household)
+    const owner = await newPhone(ipad, 'owner')
+    const phone = await phoneWith(ipad, 'sound')
+    const sitter = await phoneWith(ipad, 'sound', { ends: new Date(Date.now() + 3_600_000) }, 'sitter')
+    const { rows: [{ body }] } = await pool.query(`select pg_get_functiondef('forget_phones(uuid[])'::regprocedure) as body`)
+    await pool.query(`create or replace function forget_phones(phone_ids uuid[]) returns setof uuid language plpgsql as $$ begin raise exception 'broken'; end; $$`)
+    try {
+      expect((await call(devices, 'DELETE', owner, undefined, `/family-devices/${phone.id}`)).status).toBe(200)
+      expect((await call(settings, 'GET', phone)).status).toBe(401)
+      await pool.query(`update members set access_expires_at = now() - interval '1 second' where id = (select member_id from devices where id = $1)`, [sitter.id])
+      expect(await expireSitters(new Date('2026-06-01T09:00:00Z'))).toMatchObject({ expired: 1 })
+    } finally {
+      await pool.query(body)
+    }
+    // The same daily run made up for it.
+    for (const gone of [phone, sitter]) expect(await left(gone)).toEqual({ addresses: 0, choices: 0 })
+  })
+
+  it('unlinks a phone that leaves at the same moment, every time', async () => {
+    const ipad = await newNursery()
+    list(ipad.household)
+    const owner = await newPhone(ipad, 'owner')
+    for (let round = 0; round < 25; round++) {
+      const phone = await phoneWith(ipad, 'sound')
+      const [unlinked, leaving] = await Promise.all([
+        call(devices, 'DELETE', owner, undefined, `/family-devices/${phone.id}`), call(settings, 'DELETE', phone)])
+      expect(unlinked.status).toBe(200)
+      expect([200, 401]).toContain(leaving.status)
+      expect(await left(phone)).toEqual({ addresses: 0, choices: 0 })
+    }
+    expect((await pool.query('select 1 from notice_choices where monitor_id = $1', [ipad.nursery])).rowCount).toBe(0)
   })
 
   it('ends live views before it tells iPads that an access ended', async () => {
@@ -650,13 +693,13 @@ describe.skipIf(!databaseUrl)('alerts of sound and movement, on our server', () 
         `select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
                   where n.nspname = $1 and c.relname in ('push_addresses', 'notice_choices', 'room_notices'))::int as tables,
                 (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-                  where n.nspname = $1 and p.proname in ('notice_phones', 'take_room_notice', 'save_push_address', 'phone_rooms', 'forget_phone_notices', 'forget_old_notices'))::int as functions,
+                  where n.nspname = $1 and p.proname in ('notice_phones', 'take_room_notice', 'save_push_address', 'phone_rooms', 'forget_phones', 'forget_phone_notices', 'forget_old_notices'))::int as functions,
                 (select count(*) from pg_trigger where tgname like '%_forget_notices' and tgrelid::regclass::text in ('devices', 'members'))::int as triggers`, [schema])).rows[0]
       await client.query('begin')
       await client.query(read('rollback'))
       expect(await made()).toEqual({ tables: 0, functions: 0, triggers: 0 })
       await client.query(read('migrations'))
-      expect(await made()).toEqual({ tables: 3, functions: 6, triggers: 2 })
+      expect(await made()).toEqual({ tables: 3, functions: 7, triggers: 2 })
     } finally {
       await client.query('rollback')
       client.release()

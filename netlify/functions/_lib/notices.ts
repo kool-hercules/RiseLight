@@ -16,7 +16,9 @@ import { isUuid } from './server'
 export const MOST_PER_HOUR = 6
 /** Longer than sending can take (applePush.ts). After it, another try may send. */
 const SENDING_S = 15
-/** Timers can't wait for weeks, and a babysitter may have that long. */
+/** After the response. Netlify ends a function after 60 seconds, and closing rooms before and in the last try can take 11 each. */
+const RETRY_FOR_MS = 30_000
+/** In case word of a change never arrived. Timers couldn't wait for weeks anyway. */
 const ASK_AT_LEAST_EVERY_MS = 24 * 3_600_000
 /** A phone's or an iPad's token never waits longer for this. */
 const CHOICE_LIMIT_MS = 2_000
@@ -42,10 +44,13 @@ const chosenFor = async ({ monitor_id }: NurseryDevice): Promise<{ choice: Notic
   }
 }
 
-/** Nothing in it: nobody wants to be told. */
+/** An iPad that is off, asleep or on its way: nothing is broken. */
+class NotThere extends Error {}
+
+/** Without `notices`, nobody wants to be told. Empty where alerts are off altogether. */
 export interface NoticesAnswer {
   notices?: Exclude<NoticeChoice, 'off'>
-  /** So long this holds at most: then the iPad asks again, as somebody's access ends. Not a time of day, which its clock may not share. */
+  /** So long this holds at most, because somebody's access ends then: the iPad asks again. Not a time of day, which its clock may not share. */
   noticesAskInMs?: number
   /** It couldn't be looked up, which is not Off. */
   noticesUnknown?: true
@@ -60,8 +65,7 @@ export const noticesFor = async (device: NurseryDevice, reportsTrouble: boolean,
   if (device.kind !== 'nursery' || !reportsTrouble || !noticesOn(device.household_id)) return {}
   try {
     const { choice, endsInMs } = await inLimit(chosen(device), CHOICE_LIMIT_MS, () => undefined)
-    if (choice === 'off') return {}
-    return { notices: choice, ...(endsInMs !== null && { noticesAskInMs: Math.min(endsInMs, ASK_AT_LEAST_EVERY_MS) }) }
+    return { ...(choice !== 'off' && { notices: choice }), noticesAskInMs: Math.min(endsInMs ?? Infinity, ASK_AT_LEAST_EVERY_MS) }
   } catch (error) {
     report('looking up what phones chose', error)
     return { noticesUnknown: true }
@@ -85,14 +89,16 @@ export const askAgain = async (householdId: string, nurseries: string[] | null, 
       [householdId, left])
     const told = await Promise.allSettled(rooms.map(room => tellIPad(room.room_name, { displayName: room.display_name, notices: asked })))
     left = rooms.filter((_, at) => { const result = told[at]; return result.status === 'rejected' || !result.value }).map(({ id }) => id)
-    if (left.length) throw new Error('Not every iPad was told')
+    if (told.some(({ status }) => status === 'rejected')) throw new Error('Not every iPad was told')
+    if (left.length) throw new NotThere()
   }
   const wake = async (): Promise<void> => {
     await Promise.all((nurseries ?? await nurseriesOf(householdId)).map(id => wakeNursery(householdId, id, later)))
   }
   const now = (what: string, work: () => Promise<void>): Promise<void> => work().catch(error => {
-    report(what, error)
-    later.waitUntil?.(keepTrying(work))
+    if (error instanceof NotThere) console.info('Room notices: an iPad is not in its room now')
+    else report(what, error)
+    later.waitUntil?.(keepTrying(work, RETRY_FOR_MS))
   })
   await Promise.all([now('telling an iPad', tell), now('calling an iPad', wake)])
 }
@@ -105,7 +111,7 @@ export const askAgain = async (householdId: string, nurseries: string[] | null, 
 export const accessEnded = async (householdId: string, later: Later = {}, oldRooms: string[] = [], closed: Promise<boolean> = Promise.resolve(true)): Promise<void> => {
   if (!noticesOn(householdId)) return
   await Promise.all([askAgain(householdId, null, later), closed.then(all => {
-    if (!all) later.waitUntil?.(keepTrying(async () => { if (!await closeRooms(oldRooms)) throw new Error('An old room is still open') }))
+    if (!all) later.waitUntil?.(keepTrying(async () => { if (!await closeRooms(oldRooms)) throw new Error('An old room is still open') }, RETRY_FOR_MS))
   })])
 }
 /** The same where it isn't known whose access ended. */
@@ -151,7 +157,7 @@ export const tellPhones = async (
     saved = false
     report('saving who was told', error)
     // Not if the iPad tries again: what that saves is newer.
-    if (told.length) later?.waitUntil?.(keepTrying(save))
+    if (told.length) later?.waitUntil?.(keepTrying(save, RETRY_FOR_MS))
   })
   const gone = results.flatMap((result, at) => result.outcome === 'gone' ? [forgetGone(waiting[at].device_id, waiting[at].address, result.since)] : [])
   if (gone.length) {
@@ -193,7 +199,7 @@ export const saveAddress = async (deviceId: string, kind: string, address: strin
 /** A phone that leaves its family, or wants none of it any more. Also where alerts are off by now. */
 export const forgetPhone = async (device: { id: string; household_id: string }, later?: Later): Promise<void> => {
   const chosen = (await query<{ monitor_id: string }>(
-    'with gone as (delete from push_addresses where device_id = $1) delete from notice_choices where device_id = $1 returning monitor_id', [device.id]))
+    'select forget_phones(array[$1::uuid]) as monitor_id', [device.id]))
     .map(({ monitor_id }) => monitor_id)
   if (chosen.length) await askAgain(device.household_id, chosen, later)
 }

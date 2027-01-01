@@ -161,8 +161,8 @@ const call = async (service: Service, nurseryId: string, action: Action, details
 }
 
 /** Goes on after the response, until this works or time runs out. Reported once already. */
-export const keepTrying = async (work: () => Promise<unknown>): Promise<void> => {
-  const stopAt = Date.now() + RETRY_FOR_MS
+export const keepTrying = async (work: () => Promise<unknown>, forMs = RETRY_FOR_MS): Promise<void> => {
+  const stopAt = Date.now() + forMs
   while (Date.now() < stopAt) {
     await new Promise(resolve => { setTimeout(resolve, RETRY_EVERY_MS) })
     if (await work().then(() => true, () => false)) return
