@@ -27,6 +27,7 @@ import type {
   NurseryList,
   PairingInvite,
   PairingRequest,
+  PresenceUpdate,
   RemovedNursery,
   SignedIn,
   SignInProvider,
@@ -315,6 +316,9 @@ export const getDirectAccess = (credential: DeviceCredential): Promise<{ devices
 export const getRoomControl = (credential: DeviceCredential): Promise<{ devices: string[] }> => request('/room-control', {}, credential)
 
 export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
+/** With the pass of the last answer: only how the iPads are, or the whole list if more may have changed. */
+export const getNurseryPresence = (credential: DeviceCredential, pass: string): Promise<NurseryList | PresenceUpdate> =>
+  request('/nurseries', { headers: { 'x-riselight-pass': pass } }, credential)
 
 export const renameNursery = (
   id: string,

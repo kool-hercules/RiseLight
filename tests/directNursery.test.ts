@@ -8,6 +8,7 @@ import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
 import type { RoomTalkState } from '../utils/talk/talkMessages'
 import type { PhoneLine } from '../utils/roomControl/nursery'
 import type { CaptureKind } from '../utils/nurseryCapture'
+import { heardServerTime } from '../utils/sharedMinute'
 
 // The iPad's rules for who is streamed to, with connections that always work.
 
@@ -23,6 +24,7 @@ const nursery = () => {
   const goneOf = {} as Record<CaptureKind, () => void>
   const options = {
     on: true,
+    clockBehind: 0,
     sharper: false,
     shape: vi.fn(async () => undefined),
     allowed: vi.fn(async (): Promise<string[]> => ['one', 'two', 'three']),
@@ -48,7 +50,7 @@ const nursery = () => {
   const direct = createDirectNursery({
     nurseryId: 'maya',
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
-    identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() }),
+    identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() + options.clockBehind }),
     wanted: () => options.on,
     openMedia: options.openMedia,
     control: (line, message) => options.control(line, message),
@@ -78,6 +80,9 @@ describe('who a nursery streams to directly', () => {
   const staying: ReturnType<typeof setInterval>[] = []
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] })
+    // Just after an iPad's hourly question.
+    vi.setSystemTime(new Date('2027-01-01T20:00:30Z'))
+    heardServerTime(Date.now())
     vi.stubGlobal('RTCPeerConnection', FakePeer)
     FakePeer.all = []
     maya = nursery()
@@ -454,6 +459,30 @@ describe('who a nursery streams to directly', () => {
     expect(maya.options.allowed).toHaveBeenCalledTimes(2)
     clearInterval(here)
   })
+
+  it('asks at the same moment of the hour as every other iPad, by our server\'s clock, and never waits longer than an hour', async () => {
+    const asked: string[] = []
+    maya.options.allowed.mockImplementation(async () => { asked.push(new Date().toISOString().slice(11, 19)); return ['one'] })
+    await vi.advanceTimersByTimeAsync(31 * 60_000)
+    stay(await maya.join('one'))
+    await vi.advanceTimersByTimeAsync(2 * RECHECK_MS)
+    expect(asked).toEqual(['21:00:30', '22:00:30'])
+    // This iPad's clock turns out to be 10 minutes slow.
+    maya.options.clockBehind = 10 * 60_000
+    asked.length = 0
+    await vi.advanceTimersByTimeAsync(2 * RECHECK_MS)
+    expect(asked).toEqual(['23:00:30', '23:50:30'])
+  }, 30_000)
+
+  it('asks at the next hour too when nobody was watching at the last', async () => {
+    await vi.advanceTimersByTimeAsync(61 * 60_000)
+    expect(maya.options.allowed).not.toHaveBeenCalled()
+    stay(await maya.join('one'))
+    maya.options.allowed.mockResolvedValue([])
+    await vi.advanceTimersByTimeAsync(RECHECK_MS)
+    expect(maya.options.allowed).toHaveBeenCalledTimes(1)
+    expect(maya.phones()).toEqual([])
+  }, 30_000)
 
   const opens = (kind: CaptureKind) => maya.options.openMedia.mock.calls.filter(([opened]) => opened === kind).length
   const sending = (peer: FakePeer) => peer.transceivers.map(({ sender }) => (sender.track as { kind: string } | null)?.kind ?? null)

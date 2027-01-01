@@ -104,7 +104,7 @@ export const openNurserySignal = (
 
 /** A phone's line to one nursery. */
 export const openPhoneSignal = (
-  credential: DeviceCredential, nurseryId: string, withGrant: WithGrant, accessChanged: () => void,
+  credential: DeviceCredential, nurseryId: string, withGrant: WithGrant, accessChanged: () => void, refused: () => void,
   answered?: (ticket: OpenTicket) => void
 ): OpenSignal<PhoneMessage, NurseryMessage | Presence> => {
   const { tell, listen } = audience<NurseryMessage | Presence>()
@@ -127,7 +127,7 @@ export const openPhoneSignal = (
       for (const [key, message] of waiting) if (message.type === 'offer') waiting.delete(key)
       accessChanged()
     },
-    refused: () => undefined
+    refused
   })
   return {
     send: message => {

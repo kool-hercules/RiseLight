@@ -3,6 +3,7 @@ import type { CreatedFamilyInvite, CreateFamilyInvite, FamilyInvitesResponse } f
 import { cancelFamilyInvite, createFamilyInvite, decidePairing, getFamilyInvites, MonitorApiError } from '../utils/monitorApi'
 import { createCallGate } from '../utils/callGate'
 import { pollDelay } from '../utils/pollPace'
+import { QUARTER_MS, untilSharedMoment } from '../utils/sharedMinute'
 import { useCodeEntry } from './useCodeEntry'
 import { useMonitorCredential } from './useMonitorCredential'
 import { isPageSeen, onPageSeen } from '../utils/pictureWindow'
@@ -40,9 +41,11 @@ export const OPEN_POLL_MS = 8_000
 /**
  * Behind the video this only feeds the badge that says someone is waiting for
  * approval. So look rarely, and only while an invite is out: the page also
- * looks when it is opened, and on coming back from sending the invite.
+ * looks when it is opened, and on coming back from sending the invite. Each
+ * look needs the server's database, so at the quarters of an hour, when the
+ * list of nurseries does too (nurseryPass.ts).
  */
-export const BACKGROUND_POLL_MS = 10 * 60_000
+export const BACKGROUND_POLL_MS = QUARTER_MS
 
 export const useFamilyInvites = () => {
   const credentials = useMonitorCredential()
@@ -152,7 +155,7 @@ export const useFamilyInvitesPolling = (options: { open: boolean }): void => {
     timer = setTimeout(() => {
       if (options.open || invites.hasOpenInvite.value) void look(false)
       else next()
-    }, Math.max(gate.wait(), options.open ? pollDelay(quickSince, OPEN_POLL_MS) : BACKGROUND_POLL_MS))
+    }, Math.max(gate.wait(), options.open ? pollDelay(quickSince, OPEN_POLL_MS) : untilSharedMoment(BACKGROUND_POLL_MS)))
   }
   // `now`: somebody opened this or came back to it.
   const look = async (now = true): Promise<void> => {

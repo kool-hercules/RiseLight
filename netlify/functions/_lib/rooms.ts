@@ -1,4 +1,5 @@
 import type { NurseryNews } from '../../../utils/nurseryNews'
+import { keepTrying, type Later } from './connection'
 import { roomService } from './server'
 
 // Closing a LiveKit room is what ends an open live view: revoking someone in
@@ -14,6 +15,9 @@ const ATTEMPTS = 2
 // one region (5 s), look up the others (2 s) and be answered by the next.
 const READ_LIMIT_MS = 15_000
 const CLOSE_LIMIT_MS = 11_000
+// After the response: 11 + 30 + 5 + 4 seconds at worst, of the 60 there are.
+const RETRY_FOR_MS = 30_000
+const RETRY_LIMIT_MS = 4_000
 
 /** Lists don't wait longer than this for who is online. */
 export const PRESENCE_LIMIT_MS = 3_000
@@ -23,7 +27,7 @@ export const before = async <T>(deadline: number, call: Promise<T>): Promise<T> 
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([call, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('LiveKit took too long')), Math.max(0, deadline - Date.now()))
+      timer = setTimeout(() => reject(new Error('No answer in time')), Math.max(0, deadline - Date.now()))
     })])
   } finally {
     clearTimeout(timer)
@@ -50,10 +54,21 @@ const closeRoom = async (room: string, deadline: number): Promise<boolean> => {
   }
 }
 
-/** Drops everyone in these rooms, the nursery included; it then joins the current one. False if any may still be open. */
-export const closeRooms = async (rooms: Iterable<string>): Promise<boolean> => {
-  const deadline = Date.now() + CLOSE_LIMIT_MS
-  return (await Promise.all(Array.from(new Set(rooms), room => closeRoom(room, deadline)))).every(Boolean)
+/**
+ * Drops everyone in these rooms, the nursery included; it then joins the current
+ * one. False if any may still be open. With `later` it goes on trying after the
+ * response: only for rooms that have been replaced, as nobody new joins those.
+ */
+export const closeRooms = async (rooms: Iterable<string>, later: Later = {}): Promise<boolean> => {
+  const left = new Set(rooms)
+  const close = async (limit: number): Promise<boolean> => {
+    const deadline = Date.now() + limit
+    await Promise.all(Array.from(left, async room => { if (await closeRoom(room, deadline)) left.delete(room) }))
+    return !left.size
+  }
+  if (await close(CLOSE_LIMIT_MS)) return true
+  later.waitUntil?.(keepTrying(async () => { if (!await close(RETRY_LIMIT_MS)) throw new Error('A room is still open') }, RETRY_FOR_MS))
+  return false
 }
 
 /** Tells everyone in this room. Fails if they may not have heard; false if nobody is in it. */
@@ -90,14 +105,14 @@ export const tellNursery = async (room: string, news: NurseryNews): Promise<bool
   }
 }
 
-/** Who LiveKit says is connected. A room that can't be read is logged and left for the next run. */
-export const connectedParticipants = async (): Promise<{ room: string; identity: string; metadata: string }[]> => {
+/** Who LiveKit says is connected. `joinedAt` is NaN where it doesn't say since when. A room that can't be read is logged and left for the next run. */
+export const connectedParticipants = async (): Promise<{ room: string; identity: string; metadata: string; joinedAt: number }[]> => {
   const service = roomService()
   const deadline = Date.now() + READ_LIMIT_MS
   const rooms = await before(deadline, service.listRooms())
   return (await Promise.all(rooms.map(async ({ name }) => {
     try {
-      return (await before(deadline, service.listParticipants(name))).map(({ identity, metadata }) => ({ room: name, identity, metadata }))
+      return (await before(deadline, service.listParticipants(name))).map(({ identity, metadata, joinedAt }) => ({ room: name, identity, metadata, joinedAt: Number(joinedAt) * 1000 || NaN }))
     } catch (error) {
       if (!isGone(error)) console.error('Reading a live room failed', error instanceof Error ? error.message : 'Unknown error')
       return []

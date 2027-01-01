@@ -85,10 +85,12 @@ export const openHomeRoom = (options: {
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
   /** Each ticket for the connection service, which also says what this family has. */
   ticket?: (ticket: OpenTicket) => void
+  /** Our server turned this phone away from the room: whoever shows it finds out why. */
+  refused: () => void
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
-  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.ticket)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.refused, options.ticket)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,

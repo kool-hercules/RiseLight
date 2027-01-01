@@ -5,7 +5,7 @@ import { inLimit } from '../../../utils/inLimit'
 import { pushKey, sendToPhones } from './applePush'
 import { isListed, keepTrying, nurseriesOf, wakeNursery } from './connection'
 import { query } from './db'
-import { closeRooms, tellIPad } from './rooms'
+import { tellIPad } from './rooms'
 
 // Alerts of sound and movement in a room no phone is watching. Off unless the family
 // is listed in NOTICE_HOUSEHOLDS and Apple's push key is set (applePush.ts). For any
@@ -110,14 +110,11 @@ export const askAgain = async (householdId: string, nurseries: string[] | null, 
 
 /**
  * After somebody may have lost access: what the family's iPads were asked for may be
- * nobody's wish any more. `closed` says whether their old rooms were; an iPad left in one
- * would hear of nothing there, so closing them is tried again after the response.
+ * nobody's wish any more. One left in an old room would hear of nothing there, but
+ * closeRooms() goes on closing those by itself.
  */
-export const accessEnded = async (householdId: string, later: Later = {}, oldRooms: string[] = [], closed: Promise<boolean> = Promise.resolve(true)): Promise<void> => {
-  if (!noticesOn(householdId)) return
-  await Promise.all([askAgain(householdId, null, later), closed.then(all => {
-    if (!all) later.waitUntil?.(keepTrying(async () => { if (!await closeRooms(oldRooms)) throw new Error('An old room is still open') }, RETRY_FOR_MS))
-  })])
+export const accessEnded = async (householdId: string, later: Later = {}): Promise<void> => {
+  if (noticesOn(householdId)) await askAgain(householdId, null, later)
 }
 
 /** Forgets an address Apple says is gone, unless the phone gave it to us again since. */

@@ -27,26 +27,29 @@ const withReport = (notices: NoticesReport | null): { notices?: NoticesReport } 
 /** A nursery says how its camera is as soon as it connects. */
 const ARRIVING_MS = 15_000
 
+/** A nursery and its own device, if it has one. */
+export interface SeenNursery {
+  id: string
+  room_name: string
+  camera: { id: string; seen: string | null } | null
+}
+
+/** Connected where it belongs, or asleep and ready to come: nothing to look into. */
+export const plainlyOn = (presence: NurseryPresence | undefined): boolean => presence?.online === true && !presence.returning
+
 /**
  * Whether each nursery's own device is on and reachable now. The only place
  * that decides it: in its LiveKit room, or, where iPads may leave that, asleep
- * and heard from by the connection service within the last minute.
+ * and heard from by the connection service within the last minute. Doesn't ask
+ * the database (nurseryPass.ts).
  */
-export const nurseryPresence = async (
-  householdId: string,
-  nurseries: readonly { id: string; room_name: string }[]
-): Promise<Map<string, NurseryPresence>> => {
-  const cameras = await query<{ id: string; monitor_id: string; last_seen_at: Date | string | null }>(
-    `select id, monitor_id, last_seen_at from devices where household_id = $1 and kind = 'nursery' and revoked_at is null`,
-    [householdId]
-  )
-  const cameraOf = new Map(cameras.map(camera => [camera.monitor_id, camera]))
+export const presenceOf = async (householdId: string, nurseries: readonly SeenNursery[]): Promise<Map<string, NurseryPresence>> => {
   const outside = outsideLiveKit(householdId, nurseries.map(nursery => nursery.id))
   // One limit for all rooms, and a room that can't be read hides only its own.
   const deadline = Date.now() + PRESENCE_LIMIT_MS
-  const presence = new Map(await Promise.all(nurseries.map(async (nursery): Promise<[string, NurseryPresence]> => {
-    const camera = cameraOf.get(nursery.id)
-    const seen = camera?.last_seen_at ? new Date(camera.last_seen_at).toISOString() : null
+  return new Map(await Promise.all(nurseries.map(async (nursery): Promise<[string, NurseryPresence]> => {
+    const { camera } = nursery
+    const seen = camera?.seen ?? null
     try {
       const participants = await before(deadline, roomService().listParticipants(nursery.room_name))
       const device = participants.find(participant => deviceIdFromIdentity(participant.identity) === camera?.id)
@@ -69,11 +72,46 @@ export const nurseryPresence = async (
       return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
     }
   })))
+}
+
+/**
+ * The same for nurseries as the database has them. `lastSeen`: when a device was
+ * seen since the database was last told, by its ID.
+ */
+export const lookAtNurseries = async (
+  householdId: string, nurseries: readonly { id: string; room_name: string }[], lastSeen: ReadonlyMap<string, string> = new Map()
+): Promise<{ rooms: SeenNursery[]; presence: Map<string, NurseryPresence> }> => {
+  const cameras = await query<{ id: string; monitor_id: string; last_seen_at: Date | string | null }>(
+    `select id, monitor_id, last_seen_at from devices where household_id = $1 and kind = 'nursery' and revoked_at is null`,
+    [householdId]
+  )
+  const cameraOf = new Map(cameras.map(({ id, monitor_id, last_seen_at }) => {
+    const known = last_seen_at ? new Date(last_seen_at).toISOString() : null
+    const since = lastSeen.get(id)
+    return [monitor_id, { id, known, seen: since && (!known || since > known) ? since : known }]
+  }))
+  const rooms = nurseries.map(({ id, room_name }): SeenNursery => {
+    const camera = cameraOf.get(id)
+    return { id, room_name, camera: camera ? { id: camera.id, seen: camera.seen } : null }
+  })
+  const presence = await presenceOf(householdId, rooms)
   // A connected nursery makes no requests for hours. Note that it was there,
   // so that once it is off, "last seen" isn't when it last happened to ask.
-  const here = nurseries.filter(nursery => presence.get(nursery.id)?.online).map(nursery => cameraOf.get(nursery.id)!.id)
-  if (here.length) {
-    await query('update devices set last_seen_at = now() where id = any($1::uuid[]) and revoked_at is null', [here]).catch(() => undefined)
+  const seen = nurseries.flatMap(({ id }): [string, string][] => {
+    const camera = cameraOf.get(id)
+    const at = presence.get(id)?.lastSeenAt
+    return camera && at && at !== camera.known ? [[camera.id, at]] : []
+  })
+  if (seen.length) {
+    await query(
+      `update devices d set last_seen_at = greatest(d.last_seen_at, least(seen.at, now()))
+         from unnest($1::uuid[], $2::timestamptz[]) as seen(id, at) where d.id = seen.id and d.revoked_at is null`,
+      [seen.map(([id]) => id), seen.map(([, at]) => at)]
+    ).catch(() => undefined)
   }
-  return presence
+  return { rooms, presence }
 }
+
+export const nurseryPresence = async (
+  householdId: string, nurseries: readonly { id: string; room_name: string }[]
+): Promise<Map<string, NurseryPresence>> => (await lookAtNurseries(householdId, nurseries)).presence

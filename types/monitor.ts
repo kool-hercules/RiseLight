@@ -202,6 +202,20 @@ export interface NurseryList {
   /** Accounts connected lately, to this person or to someone they manage. Absent when there are none. */
   newConnections?: NewConnection[]
   nurseries: Nursery[]
+  /** Sent along with the next question, it may bring a PresenceUpdate. Absent from older servers. */
+  pass?: string
+}
+
+/**
+ * What can change about a room without anything being saved: how its iPad is.
+ * A new field of that kind belongs here, and in NurseryPresence on the server.
+ * Any other field of a room or of the list needs nothing: the page keeps it as
+ * the last whole list had it, and whatever changes it calls familyChanges().
+ */
+export type PresenceField = 'online' | 'lastSeenAt' | 'capture' | 'asleep' | 'returning' | 'arriving' | 'notices'
+/** GET /nurseries with a pass, while nothing else can have changed: only how the iPads are, by nursery ID. */
+export interface PresenceUpdate extends Pick<NurseryList, 'accessEndsInSeconds' | 'pass'> {
+  presence: Record<string, Pick<Nursery, PresenceField>>
 }
 
 export type SignInProvider = 'google' | 'apple'

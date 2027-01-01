@@ -2,10 +2,14 @@ import type { Room, RoomEvent } from 'livekit-client'
 import { createDirectTalk, type DirectTalk, type TalkingPhone } from '../utils/talk/directTalk'
 import { followRoomTalk, type RoomTalk } from '../utils/talk/roomTalk'
 import { createTalkSpeaker, type TalkSpeaker } from '../utils/talk/talkSpeaker'
+import { untilSharedMoment } from '../utils/sharedMinute'
 import { TALK_BEAT_MS, type RoomTalkState, type TalkRequest } from '../utils/talk/talkMessages'
 
-/** How often our server is asked whether parents may still talk, as for who may watch (utils/direct/nursery.ts). */
-const ASK_EVERY_MS = 60 * 60_000
+/**
+ * Our server is asked every hour whether parents may still talk, at the moment every iPad asks it (sharedMinute.ts).
+ * This much later, as the answer to who may watch says it too (utils/direct/nursery.ts): then it isn't asked twice.
+ */
+const AFTER_WATCHERS_MS = 5_000
 /** Something hints at a change, but it was asked just now. */
 const ASKED_LATELY_MS = 60_000
 /** Our server can't be reached. */
@@ -81,7 +85,7 @@ export const useRoomSpeaker = (options: {
     if (!on) return off()
     heardAt = performance.now()
     clearTimeout(askTimer)
-    askTimer = setTimeout(() => { void ask() }, ASK_EVERY_MS)
+    askTimer = setTimeout(() => { void ask() }, untilSharedMoment() + AFTER_WATCHERS_MS)
   }
   /** What our server says with a new connection. */
   const permit = (on: boolean): void => {

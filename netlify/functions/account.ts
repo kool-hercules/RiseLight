@@ -4,6 +4,7 @@ import { query } from './_lib/db'
 import { confirmConnection, undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
 import { accessEnded } from './_lib/notices'
+import { familyChanges } from './_lib/familyMark'
 import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, type AuthContext } from './_lib/server'
@@ -67,13 +68,12 @@ const undo = async (auth: AuthContext, eventId: number, nurseryIds: string[], co
   if (typeof undone === 'string') throw refusal(undone)
   const { previousRooms, removedNurseryIds, ...left } = undone
   const household = auth.device.household_id
-  const roomsClosed = closeRooms(previousRooms)
   const closed = await Promise.all([
-    roomsClosed,
+    closeRooms(previousRooms, context),
     previousRooms.length ? accessChanged({
       households: [household], nurseries: async () => [...await nurseriesOf(household), ...removedNurseryIds]
     }, context) : true,
-    accessEnded(household, context, previousRooms, roomsClosed).then(() => true)
+    accessEnded(household, context).then(() => true)
   ])
   return { disconnected: closed.every(Boolean), ...left }
 }
@@ -93,6 +93,8 @@ export default endpoint(async (request, context) => {
 
   const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown; nurseryIds?: unknown }>(request)
   await enforceRateLimit(`account:${auth.device.id}`, 30)
+  // Each of these ends somebody's access, or changes a notice others see.
+  await familyChanges(auth.device.household_id, context)
   try {
     switch (body.action) {
       case 'sign_out':

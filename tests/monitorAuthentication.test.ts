@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useQueryForTests, type Query } from '../netlify/functions/_lib/db'
 import { authenticate } from '../netlify/functions/_lib/server'
 import { endpoint, json } from '../netlify/functions/_lib/http'
+import { PASS_HEADER } from '../netlify/functions/_lib/nurseryPass'
 
 const deviceId = '7837fa47-f652-44dd-8347-9b94a192692a'
 const secret = 'a'.repeat(43)
@@ -127,6 +128,7 @@ describe('cross-origin access for the native apps', () => {
     expect(response.headers.get('access-control-allow-headers')).toContain('authorization')
     expect(response.headers.get('access-control-allow-headers')).toContain('x-pairing-device-secret')
     expect(response.headers.get('access-control-allow-headers')).toContain('x-riselight-client')
+    expect(response.headers.get('access-control-allow-headers')).toContain(PASS_HEADER)
   })
 
   it('allows the native origin on real responses', async () => {

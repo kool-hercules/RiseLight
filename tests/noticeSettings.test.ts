@@ -2,7 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ getNoticeSettings: vi.fn(), saveNoticeSetting: vi.fn(), forgetNoticeSettings: vi.fn(), getNurseries: vi.fn() }))
+const api = vi.hoisted(() => ({ getNoticeSettings: vi.fn(), saveNoticeSetting: vi.fn(), forgetNoticeSettings: vi.fn(), getNurseries: vi.fn(), getNurseryPresence: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 const push = vi.hoisted(() => ({ canHavePush: vi.fn(() => true), mayAskForPush: vi.fn(), pushAddress: vi.fn(), stopPush: vi.fn(), showsAlerts: vi.fn() }))
 vi.mock('../utils/pushAddress', () => push)
@@ -11,7 +11,7 @@ vi.mock('../utils/nativeMonitorAudio', () => ({ MonitorAudio: plugin }))
 
 import NoticeSettings from '../components/monitor/NoticeSettings.vue'
 import { LEAVE_LIMIT_MS, leaveNotices, noteNoticesOffered, PUSH_ADDRESS_STORAGE_KEY, refreshAddress, SAVES_LIMIT_MS, stayInNotices, stopLeftoverAlerts, USED_STORAGE_KEY, useNoticesOffered } from '../composables/useNoticeSettings'
-import { FRESH_FOR_MS, useNurseries } from '../composables/useNurseries'
+import { FRESH_FOR_MS, useNurseries, useNurseriesRefresh } from '../composables/useNurseries'
 import type { DeviceCredential } from '../types/monitor'
 import { MonitorApiError } from '../utils/monitorApi'
 
@@ -59,6 +59,26 @@ describe('the alerts sheet', () => {
     expect(push.pushAddress).not.toHaveBeenCalled()
     expect(sent()).toEqual([])
     expect(sheet.findAll('input').map(({ element }) => element.checked)).toEqual([true, false, false])
+  })
+
+  it('goes by a short answer about the iPad as by a whole one', async () => {
+    const room = { online: true, lastSeenAt: null, capture: 'ready' }
+    const short = (notices?: object) => api.getNurseryPresence.mockResolvedValue({ presence: { a: { ...room, ...(notices && { notices }) } }, accessEndsInSeconds: null, pass: 'p' })
+    short({ hears: null, sees: null })
+    api.getNurseries.mockResolvedValue({ ...list({ notices: { hears: null, sees: null } }), pass: 'p' })
+    mount({ setup: () => { useNurseriesRefresh(() => phone); return () => null } })
+    const sheet = await open()
+    await tap(sheet, 1)
+    await settle(120_000)
+    const whole = api.getNurseries.mock.calls.length
+    short({ hears: true, sees: null })
+    await settle(60_000)
+    expect(line(sheet)).toBe('Alerts are on for sound. The iPad’s mic is on.')
+    // The iPad's page no longer says anything of alerts: they aren't on.
+    short()
+    await settle(60_000)
+    expect(line(sheet)).not.toContain('Alerts are on')
+    expect(api.getNurseries).toHaveBeenCalledTimes(whole)
   })
 
   it('sends the address before the first choice, and looks twice how the iPad gets on', async () => {

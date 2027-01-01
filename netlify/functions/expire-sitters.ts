@@ -1,9 +1,10 @@
 import type { Config } from '@netlify/functions'
 import { query } from './_lib/db'
-import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
+import { familyChanges } from './_lib/familyMark'
+import { accessChanged, sendAccess, wakeWaiting, type Later } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
 import { accessEnded, forgetOldNotices } from './_lib/notices'
-import { closeRooms, connectedParticipants } from './_lib/rooms'
+import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 
@@ -25,7 +26,8 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 // scale-to-zero database awake around the clock. It is asked:
 //   - whenever a participant's metadata says their window has ended;
 //   - whenever phones are in a room without a nursery, which is how it looks
-//     when the nursery was left behind in an old room;
+//     when the nursery was left behind in an old room. On every run only for
+//     the first 15 minutes after a phone came: a room may be off all night;
 //   - every 15 minutes while any phone is connected, for a revoked phone whose
 //     room could not be closed at the time;
 //   - once a day regardless, to tidy up;
@@ -36,6 +38,8 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 const EVERY_MINUTES = 5
 const CHECK_PHONES_MINUTES = 15
 const DAILY_SWEEP_HOUR_UTC = 9
+/** Netlify ends a scheduled function after 30 seconds. */
+const GO_ON_UNTIL_MS = 27_000
 
 type Participant = Awaited<ReturnType<typeof connectedParticipants>>[number]
 
@@ -60,7 +64,7 @@ const needsChecking = (connected: Participant[], now: Date): boolean => {
     return typeof accessExpiresAt === 'string' && Date.parse(accessExpiresAt) <= now.getTime()
   })) return true
   const { withPhones, waiting } = roomsOf(connected)
-  if (waiting.length) return true
+  if (connected.some(({ room, joinedAt }) => waiting.includes(room) && !(now.getTime() - joinedAt >= CHECK_PHONES_MINUTES * 60_000))) return true
   return withPhones.size > 0 && now.getUTCMinutes() % CHECK_PHONES_MINUTES < EVERY_MINUTES
 }
 
@@ -141,6 +145,10 @@ const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.
 
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
   const daily = isDaily(now)
+  const startedAt = Date.now()
+  /** What others go on with after their response; here it is waited for, as long as there is time. */
+  const goingOn: Promise<unknown>[] = []
+  const later: Later = { waitUntil: work => { goingOn.push(work) } }
   let connected: Participant[] = []
   try {
     connected = await connectedParticipants()
@@ -153,16 +161,16 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
 
   const [{ expired, families }] = await query<{ expired: number; families: string[] }>(RETIRE_EXPIRED)
   try {
-    return { expired, closed: await closeWrongRooms(connected) }
+    return { expired, closed: await closeWrongRooms(connected, later) }
   } finally {
     // Only now: ending live views comes first, and LiveKit may take its time here too.
-    await Promise.all(families.map(family => accessEnded(family)))
+    await before(startedAt + GO_ON_UNTIL_MS, Promise.all(families.map(family => accessEnded(family))).then(() => Promise.all(goingOn))).catch(() => undefined)
     if (daily) await logged('Forgetting old notices', forgetOldNotices())
   }
 }
 
 /** How many it closed. Fails if one may still be open. */
-const closeWrongRooms = async (connected: Participant[]): Promise<number> => {
+const closeWrongRooms = async (connected: Participant[], later: Later): Promise<number> => {
   const phones = connected
     .map(({ room, identity }) => ({ room, deviceId: deviceIdFromIdentity(identity) }))
     .filter(({ deviceId }) => isUuid(deviceId))
@@ -175,7 +183,11 @@ const closeWrongRooms = async (connected: Participant[]): Promise<number> => {
   // Someone without access is in a nursery's current room: give it a new one
   // first, or the token LiveKit last renewed for them would let them back in.
   const current = wrong.filter(({ nursery_id }) => nursery_id)
-  if (current.length) await query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)])
+  if (current.length) await Promise.all([
+    query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)]),
+    // Beside it, as there is no time to spare: either way a pass from before no longer counts.
+    ...[...new Set(current.map(({ household_id }) => household_id!))].map(id => familyChanges(id, later))
+  ])
   // Their connections to the connection service end too. That is not checked:
   // sendAccess() repeats it.
   const [closed] = await Promise.all([

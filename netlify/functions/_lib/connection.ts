@@ -23,7 +23,7 @@ const RETRY_FOR_MS = 40_000
 export interface Service { url: string; key: CryptoKey }
 
 /** Netlify's: lets work go on after the response. A scheduled function has none. */
-type Later = Partial<Pick<Context, 'waitUntil'>>
+export type Later = Partial<Pick<Context, 'waitUntil'>>
 
 export const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
 export const isListed = (households: string | undefined, householdId: string): boolean =>

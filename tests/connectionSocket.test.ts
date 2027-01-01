@@ -171,17 +171,17 @@ describe('direct streaming over that line', () => {
   it('passes on what a phone’s ticket says of its family, and nothing where there is none', async () => {
     const heard = vi.fn()
     api.ticket.mockResolvedValueOnce({ enabled: false })
-    openPhoneSignal(credential, 'maya', request => request(), () => undefined, heard).close()
+    openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined, heard).close()
     await pass(0)
     expect(heard).not.toHaveBeenCalled()
     api.ticket.mockResolvedValueOnce({ enabled: true, url: 'wss://service.test', ticket: 't', alerts: true })
-    open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, heard)
+    open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined, heard)
     await pass(0)
     expect(heard.mock.calls).toEqual([[expect.objectContaining({ alerts: true })]])
   })
 
   it("holds a phone's newest offer until the line is open", async () => {
-    const signal = open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+    const signal = open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined)
     await pass(0)
     expect(api.ticket).toHaveBeenCalledWith(credential, 'maya', undefined)
     signal.send(offer('a'))
@@ -220,7 +220,7 @@ describe('direct streaming over that line', () => {
 
     it('asks for another ticket after 15 seconds, and a late one opens nothing', async () => {
       answers = (_path, n) => n === 1 ? 36 : 0
-      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined)
       await pass(14_900)
       expect(ticketsAsked()).toBe(1)
       await pass(1_200)
@@ -234,7 +234,7 @@ describe('direct streaming over that line', () => {
 
     it.each([17, 25, 40])('gets its line although every answer takes %s seconds', async seconds => {
       answers = () => seconds
-      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined)
       await pass((seconds > 30 ? 15 + 1 + 30 + 2 : 15 + 1) * 1_000 + seconds * 1_000 + 100)
       expect(FakeSocket.all).toHaveLength(1)
       expect(ticketsAsked()).toBe(seconds > 30 ? 3 : 2)
@@ -258,7 +258,7 @@ describe('direct streaming over that line', () => {
 
     it('asks less and less often', async () => {
       answers = () => 'never'
-      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined)
+      open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined)
       await pass(2 * 60 * 60_000)
       expect(ticketsAsked()).toBeGreaterThan(8)
       expect(ticketsAsked()).toBeLessThan(20)
@@ -277,7 +277,7 @@ describe('direct streaming over that line', () => {
       const word = `${btoa(JSON.stringify({ at: now, exp: now + 3_600_000 }))}.x`
       const ask = vi.fn(async () => ({ grant: word, publicKey: 'k' }))
       const identity = createIdentity(ask)
-      open = openPhoneSignal(credential, 'maya', identity.with, () => undefined)
+      open = openPhoneSignal(credential, 'maya', identity.with, () => undefined, () => undefined)
       const first = identity.get().then(() => 'came', () => 'failed')
       await pass(15_100)
       expect(await first).toBe('failed')
@@ -289,7 +289,7 @@ describe('direct streaming over that line', () => {
 
   it('does not send an offer from before access changed', async () => {
     const changed = vi.fn()
-    const signal = open = openPhoneSignal(credential, 'maya', request => request(), changed)
+    const signal = open = openPhoneSignal(credential, 'maya', request => request(), changed, () => undefined)
     await pass(0)
     signal.send(offer('a'))
     signal.send({ type: 'need-livekit' })
@@ -298,6 +298,21 @@ describe('direct streaming over that line', () => {
     await pass(500)
     FakeSocket.last.welcome()
     expect(FakeSocket.last.said()).toEqual([{ type: 'need-livekit' }])
+  })
+
+  it('says once when our server refuses this phone after its access changed, and asks no more', async () => {
+    const refused = vi.fn()
+    open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, refused)
+    await pass(0)
+    FakeSocket.last.welcome()
+    api.ticket.mockRejectedValue(new MonitorApiError(401, 'no'))
+    FakeSocket.last.end(CLOSE.accessChanged)
+    await pass(500)
+    expect(refused).toHaveBeenCalledTimes(1)
+    const asked = api.ticket.mock.calls.length
+    await pass(60 * 60_000)
+    expect(refused).toHaveBeenCalledTimes(1)
+    expect(api.ticket).toHaveBeenCalledTimes(asked)
   })
 
   it('takes who an offer is from only from the service', async () => {

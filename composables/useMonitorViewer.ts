@@ -924,6 +924,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           liveKitNow: media !== null || remembered?.away === true,
           // At home it may never ask for a token, which says the same.
           ticket: ({ alerts }) => { if (!stale()) noteNoticesOffered(credential, alerts === true) },
+          refused: recheckRoom,
           liveKit: async events => {
             const token = media ?? await askForToken()
             // It lets one connection in; the next needs a new one.
