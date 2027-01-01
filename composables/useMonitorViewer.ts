@@ -12,7 +12,8 @@ import { CLEARLY_LOUD, createDeafWatch, type Output } from '../utils/deafSound'
 import { createSoundHold } from '../utils/soundHold'
 import { createLiveKitSource, type RoomSource, type RoomSourceEvents, type RoomTrack } from '../utils/roomSource'
 import { directRemembered, openHomeRoom, rememberDirect } from '../utils/direct/homeRoom'
-import { closePictureWindow, isPictureInWindow, isPictureLeft, isPictureSeen, onPictureSeen } from '../utils/pictureWindow'
+import { showsDetail } from '../utils/direct/shownSize'
+import { closePictureWindow, isPictureInWindow, isPictureLeft, isPictureOnPage, isPictureSeen, onPictureSeen } from '../utils/pictureWindow'
 import { leavingFamily } from '../utils/leavingFamily'
 import { mutedRooms, setRoomMuted } from '../utils/mutedRooms'
 import { MICROPHONE_FLOOR, roomPeak, type SoundReceived } from '../utils/soundEvidence'
@@ -692,7 +693,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
    */
   const switchNursery = async (next: NurseryChoice): Promise<void> => {
     const credential = credentials.credential.value
-    if (!credential || credential.role === 'monitor' || disposed || isRefused(credential.deviceId)) return
+    if (!credential || credential.role === 'monitor' || disposed) return
+    // It says so, also where nothing was opened yet.
+    if (isRefused(credential.deviceId)) return connect()
     const current = target.value?.id ?? live.value?.id
     writeNurseryChoice(credential.deviceId, next)
     if (current === next.id && !nurseryUnavailable.value && state.value !== 'disabled') {
@@ -785,6 +788,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   const pictureWanted = (): boolean => isPictureSeen(videoElement)
+  /** The window is small, whatever size the picture has on the page, which a phone held sideways can make large. */
+  const detailWanted = (): boolean => isPictureOnPage(videoElement) && showsDetail(videoElement)
   // The app's page used to stand still behind other apps, and its connections ended. After a
   // small window it runs on, and would hold or make them all night. Only the picture's: native has its own.
   const isLeft = (): boolean => nativeAudio && isPictureLeft(videoElement)
@@ -887,6 +892,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           credential,
           nurseryId: room.id,
           pictureWanted,
+          detailWanted,
           pictureOnly: nativeAudio,
           liveKitNow: media !== null || remembered?.away === true,
           liveKit: async events => {

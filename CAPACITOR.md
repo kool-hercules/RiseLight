@@ -48,7 +48,10 @@ native apps are an additional target that reuses 100% of it.
   the parent joins the LiveKit room twice, natively for audio (identity
   `<deviceId>:audio`) and in the web view for video only (`<deviceId>:video`).
   The plugin fetches its own `/media-token` on every (re)connect because the
-  web view is frozen in the background, reconnects with backoff to 30s, stops
+  web view is frozen in the background, reconnects with backoff to 30s (5s while
+  our server gives no answer at all, as iOS doesn't always say when reception is
+  back; if the connection service does answer, it is the server's fault, and
+  those waits grow to 10s: `ReconnectBackoff`), stops
   for good once 401/403 comes twice in a row, 5 seconds apart ("access removed", with a notification so a locked phone
   doesn't stop silently), and recovers after calls, Siri and headphone
   changes. If WebRTC's playout engine stops, the app rejoins to restart it,
@@ -385,6 +388,18 @@ Moving to another domain means changing the entitlement, the check in
 To check on a real iPhone: tap a link in Messages with the app closed, then
 with it open; both land on the join screen, once.
 
+## The phone's side of sound and motion notifications
+
+- `utils/pushAddress.ts` asks for permission and gets this phone's push address from
+  Apple. **Nothing calls it yet**, so no phone is asked anything.
+- `plugins/roomNoticeTap.client.ts` opens the room a tapped notification is about.
+- `App.entitlements` has `aps-environment`, and `release:ios` refuses an archive signed
+  without it. **Before the next TestFlight build**, the owner switches on Push
+  Notifications for `com.riselight.app` in Apple's developer account.
+- The simulator shows how a tap works, without Apple (`room.apns` is a file with
+  `{"aps":{"alert":{"title":"Blue room","body":"Sound in the room."}},"nurseryId":"ID"}`):
+  `xcrun simctl push booted com.riselight.app room.apns`
+
 ## TestFlight
 
 ```
@@ -537,6 +552,7 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `dead-microphone`, `dead-from-start` | The nursery sends digital silence |
 | `quiet 36` | A silent room for 36 minutes, half of it with the app in the background, then `no-packets` |
 | `outage` | No network for 45s, twice, and for 150s: alarms, and the sound comes back by itself |
+| `quick-reconnect` | LiveKit resumes the connection while the nursery sends a picture: the phone, which asked only for the sound, still receives nothing else |
 | `broken-sound` | 27s lost, 1.5s heard, over and over: alarms, and moments of sound don't stop it |
 | `call` | The app is told of a phone call while nothing arrives: no alarm or rejoin until it ends, then both |
 | `hiccups` | Gaps of 2 to 20s, frozen networks of 3 to 15s, no network for 12 and 20s |
@@ -568,6 +584,10 @@ node ios/alarm-check/run.mjs <path to a simulator build's App.app> <check>
 | `direct-old-ipad` | An iPad on an older page: LiveKit, and no repeated tries. Needs `IPAD`, `direct-nursery.ts` in a checkout from before |
 | `direct-shared` | The audio engine stops, and a call |
 | `direct-ring`, `direct-ring-calls` | The notification and the ring while streaming directly: off, on, on a nursery, moments of sound, a dead microphone, and calls |
+| `direct-reception` | Away from home without any reception for 10 s, 1 and 10 minutes, reception that comes and goes, and home again during a retry; iOS says nothing of it. How soon the sound is back, and how many tokens that takes. About 20 minutes |
+| `direct-unanswered` | Our server takes requests and never answers, while the connection service works: how often the phone asks in 5 minutes |
+| `direct-reception-home` | Home again while LiveKit still tries to reconnect by itself: direct sound, and no warning |
+| `direct-reception-background` | The same for 10 s and 1 minute with another app open: the notification comes after about 30 s and goes once the sound is back |
 | `direct-two-rooms`, `direct-background` | One of two loses its direct stream or its iPad; both in the background, away from home and back |
 | `direct-page` | The real page with two rooms, both pictures direct too: background, reopening, and on to LiveKit. Needs `WEB` |
 | `frames` | A frame with another site is refused, a link to one opens in Safari, and the page for invitations opens. Needs `WEB` |
@@ -591,6 +611,9 @@ the `held-` checks read what iOS then shows. The ring counts as heard only while
 the app runs, the player's position moves and it is loud. With
 `SHOTS` (a folder), it keeps its screenshots and `alarm-<check>-events.jsonl`
 there: every notification, call to the service and start or stop of the sound.
+
+`LIVEKIT_IMAGE=livekit/livekit-server:v1.14.1` runs LiveKit in containers instead of
+from Homebrew, for every check but `hiccups`, which freezes the server's process.
 
 `DTX=1` makes the nursery send like a build from before 2026-12-22. Run
 several at once with a different `PORT` and `SIMULATOR` (name) for each. Run

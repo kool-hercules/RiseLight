@@ -34,6 +34,17 @@ vi.mock('../utils/roomSource', () => ({
   }
 }))
 
+const home = vi.hoisted(() => ({ detailWanted: (): boolean => false }))
+vi.mock('../utils/direct/homeRoom', async original => ({
+  ...await original<typeof import('../utils/direct/homeRoom')>(),
+  openHomeRoom: ({ detailWanted }: { detailWanted: () => boolean }, events: RoomSourceEvents) => {
+    home.detailWanted = detailWanted
+    const source = { events, join: vi.fn(async () => undefined), leave: vi.fn(), setPictureWanted: vi.fn(), startAudio: async () => undefined, soundBytes: async () => null }
+    rooms.opened.push(source)
+    return source
+  }
+}))
+
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useNurseries, useNurseriesRefresh } from '../composables/useNurseries'
 import { isPictureSeen, onPageSeen, openPictureWindow } from '../utils/pictureWindow'
@@ -86,6 +97,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   native.hasAudio = true
+  // A room that streamed directly is remembered.
+  localStorage.clear()
   opened.length = 0
   inWindow = null
   exit.mockClear()
@@ -157,6 +170,19 @@ it('asks for the smaller copy while the picture is in the window, and for the fu
   expect(asked.at(-1)).toBe(false)
   expect(isPictureSeen(video)).toBe(true)
   expect(room.leave).not.toHaveBeenCalled()
+})
+
+it('asks for no more detail while the picture is in the window or the app is away, though the page shows it large', async () => {
+  api.getMediaToken.mockImplementation(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'viewer', purpose: 'video', directInApp: true, nursery: { id: 'maya', displayName: 'Maya' } }))
+  const { video } = await watching()
+  video.getBoundingClientRect = () => ({ width: 2_000, height: 1_125 }) as DOMRect
+  expect(home.detailWanted()).toBe(false)
+  await say('away')
+  expect(home.detailWanted()).toBe(false)
+  await document.exitPictureInPicture()
+  expect(home.detailWanted()).toBe(false)
+  await say('front')
+  expect(home.detailWanted()).toBe(true)
 })
 
 describe('once nobody can see the picture', () => {

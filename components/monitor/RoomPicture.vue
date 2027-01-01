@@ -83,6 +83,7 @@ defineExpose({ save })
           class="room-picture__video"
           :class="{ 'room-picture__video--stuck': stuck, 'room-picture__video--glides': zoom.glides.value }"
           :style="[zoom.style.value, { filter }]"
+          :data-unseen="dimmed || undefined"
           autoplay
           playsinline
           muted

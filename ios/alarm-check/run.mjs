@@ -4,8 +4,10 @@
 // Needs `brew install livekit`. See "Checking the alarm" in CAPACITOR.md.
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { connect, createServer as createRelay } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'
@@ -39,18 +41,70 @@ const cleanup = []
 const host = process.env.HOST ?? Object.entries(networkInterfaces()).filter(([name]) => name.startsWith('en'))
   .flatMap(([, list]) => list).find(({ family, internal }) => family === 'IPv4' && !internal)?.address ?? '127.0.0.1'
 const secret = randomBytes(32).toString('hex')
-// One for each room, so that the phone can lose one of them.
+// One for each room, so that the phone can lose one of them. With LIVEKIT_IMAGE each runs in a container.
 const serve = port => {
-  const server = spawn('livekit-server', ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
+  const options = ['--bind', '0.0.0.0', '--node-ip', host, '--config-body', JSON.stringify({
     port, keys: { check: secret }, rtc: { tcp_port: 0, udp_port: port + 1, use_external_ip: false }, logging: { level: 'error' }
-  })], { stdio: ['ignore', 'ignore', 'inherit'] })
-  cleanup.push(() => { server.kill('SIGCONT'); server.kill('SIGKILL') })
+  })]
+  const image = process.env.LIVEKIT_IMAGE
+  const name = `alarm-check-${port}`
+  const [program, ...args] = image
+    ? ['docker', 'run', '--rm', '--name', name, '-p', `${port}:${port}`, '-p', `${port + 1}:${port + 1}/udp`, image, ...options]
+    : ['livekit-server', ...options]
+  const server = spawn(program, args, { stdio: ['ignore', 'ignore', 'inherit'] })
+  cleanup.push(() => {
+    if (image) try { execFileSync('docker', ['kill', name], { stdio: 'ignore' }) } catch {}
+    server.kill('SIGCONT')
+    server.kill('SIGKILL')
+  })
   return server
 }
 const portOf = { [ROOMS.first]: PORT + 1, [ROOMS.second]: PORT + 3 }
 const liveKit = serve(portOf[ROOMS.first])
 serve(portOf[ROOMS.second])
 const urlOf = room => `ws://${host}:${portOf[room]}`
+
+// The phone's way to anything over TCP, for the checks about reception: what goes over
+// UDP is lost in the shim. iOS isn't told, as when a phone shows a network that carries nothing.
+const WEAK = ['quick-reconnect', 'direct-reception', 'direct-reception-background', 'direct-reception-home', 'direct-unanswered'].includes(check)
+const wires = new Set()
+/** Since when the phone has had no reception; null while it has. */
+let goneSince = null
+/** LiveKit's signalling can't be reached: a connection to it fails at once. */
+let isLiveKitRefused = false
+/** Our server takes requests for a token and never answers. */
+let isServerHanging = false
+const wayTo = async (target, isLiveKit = false) => {
+  const relay = createRelay(phone => {
+    phone.on('error', () => {})
+    if (isLiveKit && isLiveKitRefused) return phone.destroy()
+    // Begun without reception: never answered, not even once there is some again.
+    if (goneSince !== null) return
+    const far = connect(target, '127.0.0.1').on('error', () => phone.destroy())
+    phone.pipe(far).pipe(phone)
+    const wire = { phone, far, isLiveKit }
+    wires.add(wire)
+    phone.on('close', () => { wires.delete(wire); far.destroy() })
+    far.on('close', () => phone.destroy())
+  }).listen(0)
+  await once(relay, 'listening')
+  cleanup.push(() => relay.close())
+  return relay.address().port
+}
+const reception = there => {
+  const lasted = goneSince === null ? 0 : Date.now() - goneSince
+  for (const { phone, far } of wires) {
+    if (!there) { phone.unpipe(far); far.unpipe(phone); phone.pause(); far.pause() }
+    // Nobody keeps a connection that long without a word.
+    else if (lasted > 30_000) phone.destroy()
+    else phone.pipe(far).pipe(phone)
+  }
+  goneSince = there ? null : Date.now()
+  cutNetwork(!there)
+}
+/** Ends the phone's connections to LiveKit's signalling and nothing else, which it answers with a quick reconnect. */
+const hangUp = () => { for (const { phone, isLiveKit } of wires) if (isLiveKit) phone.destroy() }
+const phoneUrlOf = WEAK ? Object.fromEntries(await Promise.all(Object.entries(portOf).map(async ([room, port]) => [room, `ws://${host}:${await wayTo(port, true)}`]))) : null
 const tokenFor = (room, identity, role) => {
   const token = new AccessToken('check', secret, { identity, metadata: JSON.stringify({ role }) })
   token.addGrant({ roomJoin: true, room, canPublish: role === 'monitor', canSubscribe: role !== 'monitor' })
@@ -72,6 +126,7 @@ let removed = null
 /** Streaming over the home Wi-Fi, for the checks about it. */
 const direct = check.startsWith('direct') ? await import('./direct.mjs').then(({ openDirect }) => openDirect({ app: check !== 'direct-off' })) : null
 if (direct) cleanup.push(direct.close)
+const servicePort = direct && WEAK ? await wayTo(direct.port) : null
 /** What the phone asked our server for, by path and purpose. */
 const calls = []
 const asked = (path, from = 0) => calls.filter(call => call.at >= from && call.path === path).length
@@ -93,7 +148,11 @@ const server = createServer(async (request, response) => {
     return response.end('outside')
   }
   const asking = direct?.answer(request.url, request.headers, body ? JSON.parse(body) : {})
-  if (request.headers.authorization?.startsWith('Device phone.')) calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined })
+  if (request.headers.authorization?.startsWith('Device phone.')) {
+    calls.push({ at: Date.now(), path: request.url, purpose: body ? JSON.parse(body).purpose : undefined, lost: goneSince !== null })
+    if (goneSince !== null || (isServerHanging && request.url === '/media-token')) return
+    if (asking?.url && servicePort) asking.url = asking.url.replace(`:${direct.port}/`, `:${servicePort}/`)
+  }
   if (asking) return json(asking)
   switch (request.url) {
     case '/direct-nursery.mjs': response.writeHead(200, { 'content-type': 'text/javascript' }); return response.end(direct.script)
@@ -115,7 +174,7 @@ const server = createServer(async (request, response) => {
       if (purpose === 'audio') { joins++; joinsOf[id]++ }
       if (process.env.VERBOSE) log('token', NAMES[id], purpose)
       const name = NAMES[id]
-      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2, ...(direct && { direct: true }), ...(direct?.state.app && { directInApp: true }) })
+      return json({ token: await tokenFor(id, `phone:${purpose}`, 'owner'), wsUrl: phoneUrlOf?.[id] ?? urlOf(id), nursery: { id, displayName: name }, nurseryCount: 2, ...(direct && { direct: true }), ...(direct?.state.app && { directInApp: true }) })
     }
     default: response.writeHead(404); response.end()
   }
@@ -182,7 +241,7 @@ const leaveHome = away => away ? writeFileSync(`${dropFlag}-home`, '') : rmSync(
 /** Tells the app that a phone call began or ended. */
 const phoneCall = on => on ? writeFileSync(`${dropFlag}-call`, '') : rmSync(`${dropFlag}-call`, { force: true })
 let pid = 0
-const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...SILENT, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
+const launch = (extra = {}) => { pid = Number(execFileSync('xcrun', ['simctl', 'launch', device, BUNDLE], { env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: shim, SIMCTL_CHILD_ALARM_CHECK_DROP: dropFlag, ...SILENT, SIMCTL_CHILD_ALARM_CHECK_LIVEKIT: `,${Object.values(portOf).map(port => port + 1).join()},`, ...(['held-notifications', 'held-stop'].includes(check) && { SIMCTL_CHILD_ALARM_CHECK_DELIVER: '1' }), ...(check === 'no-notifications' && { SIMCTL_CHILD_ALARM_CHECK_ASK: '1' }), ...(WEAK && { SIMCTL_CHILD_ALARM_CHECK_COUNT: '1' }), ...extra }, encoding: 'utf8' }).split(':').at(-1)) }
 // iOS's question stays up after the check that really asked it, and then the next one's app never counts as open.
 if (['no-notifications', 'ring-page'].includes(check)) cleanup.push(() => { try { simctl('shutdown', device) } catch {} })
 cleanup.push(() => { try { simctl('terminate', device, BUNDLE) } catch {} })
@@ -1786,6 +1845,195 @@ const CHECKS = {
       await wait(8000)
       expect(`${pause} s without network: no alarm, heard again`, back !== null && latest().nurseryPresent && !statuses.slice(from).some(status => status.alerting))
       await wait(40_000)
+    }
+  },
+  // LiveKit's signalling ends and is resumed, as when reception is weak. The phone asked
+  // only for the sound, and must not be sent the picture afterwards.
+  async 'quick-reconnect'() {
+    const nursery = await openNursery(FIRST)
+    await nursery.call('showPicture', 'A picture', true)
+    start(FIRST, 'First room')
+    await hearing()
+    await wait(5000)
+    /** What arrives on this phone, over ten seconds. */
+    const rate = async () => {
+      const from = Date.now()
+      await wait(10_000)
+      const counts = events().filter(event => event.received !== undefined && event.at >= from)
+      const [first, last] = [counts[0], counts.at(-1)]
+      return (last.received - first.received) * 8 / (last.at - first.at) / 1000
+    }
+    const sound = await rate()
+    log(`sound alone: ${sound.toFixed(3)} Mbit/s`)
+    const soundOnly = async what => {
+      const now = await rate()
+      expect(`${what}: the sound alone`, latest().nurseryPresent && now > sound / 2 && now < sound * 1.5, `${now.toFixed(3)} Mbit/s, was ${sound.toFixed(3)}`)
+    }
+    const reconnect = async () => {
+      const joined = joins
+      hangUp()
+      await wait(5000)
+      expect('resumed without asking our server', joins === joined && latest().state === 'connected', JSON.stringify(latest()))
+    }
+    await reconnect()
+    await soundOnly('after a quick reconnect')
+    await nursery.call('showPicture', 'Another picture', true)
+    await wait(3000)
+    await reconnect()
+    await soundOnly('after a new picture and another one')
+    // Published while the phone can't be told.
+    reception(false)
+    await nursery.call('showPicture', 'A third picture', true)
+    await wait(3000)
+    reception(true)
+    hangUp()
+    await wait(8000)
+    await soundOnly('with a picture from meanwhile')
+    // The first try to resume fails, so LiveKit joins afresh by itself.
+    goneSince = Date.now()
+    hangUp()
+    await wait(12_000)
+    goneSince = null
+    await until(status => status.state === 'connected' && status.nurseryPresent, 40_000)
+    await wait(5000)
+    await reconnect()
+    await soundOnly('after joining afresh and a quick reconnect')
+  },
+  // Away from home, with reception that goes and comes back while iOS says nothing of it.
+  async 'direct-reception'() {
+    const nursery = await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(20_000)
+    const tokens = from => calls.filter(({ at, path, lost }) => at >= from && path === '/media-token' && !lost).length
+    const heardWithin = async (what, limit) => {
+      const back = Date.now()
+      const at = await until(status => status.nurseryPresent && !status.alerting, 120_000)
+      expect(`${what}: heard within ${limit} s`, at !== null && at - back <= limit * 1000, at === null ? JSON.stringify(latest()) : `after ${seconds(at - back)}, ${tokens(back)} tokens`)
+    }
+    for (const [gone, limit] of [[10, 12], [60, 22], [600, 12]]) {
+      const from = Date.now()
+      reception(false)
+      log(`no reception for ${gone} s`)
+      if (gone > 30) {
+        await alarms(`${gone} s`, from, 28, 38)
+        await wait(1000)
+        expect(`${gone} s: one notification`, notifications()['riselight-monitor-drop']?.level === 1, JSON.stringify(notifications()['riselight-monitor-drop']))
+      }
+      await wait(from + gone * 1000 - Date.now())
+      const tries = calls.filter(({ at, path }) => at >= from && path === '/media-token').map(({ at }) => at)
+      log('asked for a token after', JSON.stringify(tries.map(at => Math.round((at - from) / 1000))))
+      // The worst moment for it to return: a try has just failed.
+      if (gone === 600) for (let last = 0; Date.now() - last < 15_500 || Date.now() - last > 16_500; last = calls.findLast(({ path }) => path === '/media-token').at) await wait(100)
+      reception(true)
+      await heardWithin(`${gone} s`, limit)
+      await wait(2000)
+      expect(`${gone} s: no notification left, no ring`, !notifications()['riselight-monitor-drop'] && !alarmSounds())
+      await wait(20_000)
+    }
+    log('reception comes and goes')
+    let from = Date.now()
+    for (let time = 0; time < 6; time++) {
+      reception(false)
+      await wait(20_000)
+      reception(true)
+      await wait(20_000)
+    }
+    expect('comes and goes: no more than a token each time', tokens(from) <= 7, `${tokens(from)}`)
+    await heardWithin('and then stays', 22)
+    await wait(20_000)
+
+    log('back at home while it still tries')
+    reception(false)
+    await wait(90_000)
+    leaveHome(false)
+    reception(true)
+    from = Date.now()
+    await onDirect('back at home')
+    log(`after ${seconds(Date.now() - from)}`)
+    await quiet('back at home', 30_000)
+  },
+  // Home again while LiveKit still tries to get its connection back by itself, in vain.
+  async 'direct-reception-home'() {
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(3000)
+    isLiveKitRefused = true
+    cutRoom(FIRST, true)
+    hangUp()
+    expect('LiveKit reconnects by itself', await until(status => status.state === 'reconnecting', 15_000) !== null, JSON.stringify(latest()))
+    const joined = joins
+    leaveHome(false)
+    const at = await until(status => status.direct === true, 40_000)
+    expect('back at home: direct, while LiveKit still tries', at !== null && joins === joined, `${joins - joined} new tokens`)
+    await wait(2000)
+    expect('and the app says that it plays', latest().state === 'connected' && latest().nurseryPresent, JSON.stringify(latest()))
+    await quiet('back at home', 40_000)
+  },
+  // Our server hangs, but the line to the connection service shows that the network works.
+  async 'direct-unanswered'() {
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(3000)
+    isServerHanging = true
+    isLiveKitRefused = true
+    cutRoom(FIRST, true)
+    hangUp()
+    const from = Date.now()
+    while (!asked('/media-token', from) && Date.now() - from < 150_000) await wait(500)
+    const first = Date.now()
+    await wait(300_000)
+    const tries = calls.filter(({ at, path }) => at >= from && path === '/media-token').map(({ at }) => Math.round((at - first) / 1000))
+    expect('asks less and less often', tries.length >= 5 && tries.length <= 14, JSON.stringify(tries))
+    isServerHanging = false
+    isLiveKitRefused = false
+    cutRoom(FIRST, false)
+    const back = Date.now()
+    // A try that gets no answer takes 15 s, and the longest wait after it is 10 s.
+    const at = await until(status => !status.alerting && status.nurseryPresent, 30_000)
+    expect('server back: heard within 30 s', at !== null, at === null ? '' : `after ${seconds(at - back)}`)
+  },
+  // The nearest thing to a locked phone here: another app is open. Its page is frozen, so
+  // only the notifications tell.
+  async 'direct-reception-background'() {
+    command('setBackgroundAudio', { enabled: true })
+    await openNursery(FIRST)
+    start(FIRST, 'First room')
+    await onDirect('at home', undefined, 60_000)
+    leaveHome(true)
+    await onLiveKit('away from home')
+    await wait(20_000)
+    simctl('launch', device, 'com.apple.Preferences')
+    await wait(10_000)
+    for (const [gone, limit] of [[10, 0], [60, 25]]) {
+      const from = Date.now()
+      const before = events().length
+      const drops = key => events().slice(before).find(event => event[key] === 'riselight-monitor-drop')
+      reception(false)
+      log(`no reception for ${gone} s, in the background`)
+      await wait(gone * 1000)
+      reception(true)
+      const back = Date.now()
+      if (!limit) {
+        await wait(25_000)
+        expect(`${gone} s: no notification`, !drops('posted'))
+        continue
+      }
+      const told = drops('posted')
+      const took = told && (told.at - from) / 1000
+      expect(`${gone} s: a notification after 28 to 38 s, and no ring`, took >= 28 && took <= 38 && !alarmSounds(), told ? `after ${took.toFixed(1)} s: ${told.title} | ${told.body}` : 'none')
+      while (!drops('removed') && Date.now() - back < 120_000) await wait(100)
+      const gave = drops('removed')
+      expect(`${gone} s: which goes within ${limit} s of reception`, gave && gave.at >= back && gave.at - back <= limit * 1000, gave ? `after ${seconds(gave.at - back)}` : 'stays')
+      await wait(20_000)
     }
   },
   // The network goes away and comes back. WebRTC then often reports a healthy
