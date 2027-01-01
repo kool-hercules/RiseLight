@@ -78,9 +78,11 @@ const isKeptOnLight = (): boolean => {
 /** Where a page load goes instead, or null to stay. */
 const onLoad = async (to: RouteLocationNormalized): Promise<string | null> => {
   const page = where(to.path)
-  if (!['/', '/start', '/link', '/monitor', '/join'].includes(page)) return null
+  if (!['/', '/start', '/link', '/monitor', '/join', '/sign-in'].includes(page)) return null
   const start = await inTime()
   const role = linkedAs()
+  // Back from Google or Apple. A nursery never signs in.
+  if (page === '/sign-in') return role === 'nursery' ? '/' : null
   if (page === '/monitor' || page === '/join') {
     if (role === 'nursery') {
       const invite = page === '/join' ? joinInviteFromHash(to.hash) : null

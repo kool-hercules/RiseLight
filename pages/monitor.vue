@@ -6,7 +6,9 @@ import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
 import { AlreadyInFamilyError } from '../utils/alreadyInFamily'
 import { randomSecret, parsePairingPayload } from '../utils/monitorSecurity'
 import { inLimit } from '../utils/inLimit'
-import { getPairingStatus, MonitorApiError, redeemPairingInvite } from '../utils/monitorApi'
+import { getPairingStatus, MonitorApiError, redeemPairingInvite, signOutDevice } from '../utils/monitorApi'
+import { canSignInHere } from '../composables/useAccountSignIn'
+import { PROVIDER_LABEL } from '../utils/signIn'
 import { createPairingPoll, type PairingPoll } from '../utils/pairingPoll'
 import { useLostSoundRing } from '../composables/useLostSoundRing'
 import { useLoudAlerts } from '../composables/useLoudAlerts'
@@ -25,6 +27,8 @@ import { scannerProblem } from '../utils/capturePermission'
 import { readCode } from '../utils/riseLightCode'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
+import AccountCard from '../components/family/AccountCard.vue'
+import NewConnectionNotice from '../components/family/NewConnectionNotice.vue'
 import NotLinked from '../components/family/NotLinked.vue'
 import SignedOut from '../components/family/SignedOut.vue'
 import { useStartPage } from '../composables/useStartPage'
@@ -205,7 +209,9 @@ const savable = ({ id, name }: { id: symbol; name: string }) => {
   const room = snapshots.get(id)
   return room?.fresh && room.name === name ? room : null
 }
-const showFamily = ref<'rooms' | 'people' | null>(null)
+/** This person's account, once the list has said so. */
+const signsInWith = computed(() => nurseries.list.value?.signsInWith ?? null)
+const showFamily = ref<'rooms' | 'people' | 'account' | null>(null)
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 // Which nursery that invitation says it is from. Null from an older nursery.
@@ -744,12 +750,17 @@ const leaveFromSheet = async (next: string): Promise<void> => {
     confirmingLeave.value = true
   }
 }
+/** Of a person with an account: their next phone comes from that, so this one isn't kept. Without an answer it stays in their list. */
+const endAccess = (credential: DeviceCredential): Promise<unknown> => signOutDevice(credential).catch(() => undefined)
 const leaveFamily = async (next = '/link/'): Promise<void> => {
   stopScan()
   cancelPairing()
   leaveError.value = null
+  // Its own secret is needed to end its access; it is given up below either way.
+  const leaving = signsInWith.value ? { ...viewer.credential.value } as DeviceCredential : null
   try {
     await viewer.leave()
+    if (leaving) void endAccess(leaving)
   } catch (cause) {
     if (cause instanceof AlreadyInFamilyError) {
       // Another tab had moved this phone: that family is shown now, and kept.
@@ -789,10 +800,10 @@ const leaveFamily = async (next = '/link/'): Promise<void> => {
   if (!linkInvite.value) await navigateTo(next)
 }
 
-const openFamily = async (part: 'rooms' | 'people'): Promise<void> => {
+const openFamily = async (part: 'rooms' | 'people' | 'account'): Promise<void> => {
   showMore.value = false
   showFamily.value = part
-  await family.refresh()
+  if (part !== 'account') await family.refresh()
 }
 
 let roomsOpened = false
@@ -1033,6 +1044,7 @@ onBeforeUnmount(() => {
             <span v-if="familyInvites.waitingCount.value" class="monitor-badge" role="status" :aria-label="`${familyInvites.waitingCount.value} waiting for approval`">{{ familyInvites.waitingCount.value }}</span>
           </button>
         </header>
+        <NewConnectionNotice :credential="viewer.credential.value" />
         <TwoRooms
           v-if="twoRooms.rooms.value"
           ref="twoRoomsView"
@@ -1116,22 +1128,23 @@ onBeforeUnmount(() => {
           <button class="more__row" @click="openFamily('rooms')"><span>Rooms</span> <span>›</span></button>
         </template>
         <button class="more__row" @click="openFamily('people')"><span>People and invitations</span> <span>{{ familyInvites.waitingCount.value ? `${familyInvites.waitingCount.value} waiting` : '' }} ›</span></button>
+        <button v-if="nurseries.list.value?.accounts" class="more__row" @click="openFamily('account')"><span>Account</span> <span>{{ signsInWith ? PROVIDER_LABEL[signsInWith] : '' }} ›</span></button>
         <h3 class="more__heading">This phone</h3>
         <NuxtLink to="/" class="more__row"><span>Use as a night light</span> <span>›</span></NuxtLink>
-        <button class="more__row more__row--leave" @click="askToLeave">Leave this family</button>
+        <button class="more__row more__row--leave" @click="askToLeave">{{ signsInWith ? 'Sign out this phone' : 'Leave this family' }}</button>
       </WatchSheet>
 
       <Transition name="dim" @after-leave="afterDark">
         <DimScreen v-if="dimmed" :status="night.status" :well="night.well" :held="screenHeld" :may-sleep="screenMaySleep" :locked="locked" @back="brighten" />
       </Transition>
 
-      <div v-if="confirmingLeave" class="monitor-leave" role="group" aria-label="Leave this family">
+      <div v-if="confirmingLeave" class="monitor-leave" role="group" :aria-label="signsInWith ? 'Sign out this phone' : 'Leave this family'">
         <div class="monitor-leave__text" tabindex="0">
-          <p class="font-medium">Leave this family?</p>
-          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. To watch again, it has to be invited again.</p>
+          <p class="font-medium">{{ signsInWith ? 'Sign out this phone?' : 'Leave this family?' }}</p>
+          <p class="text-sm mt-1 break-words" role="status">This phone will {{ familyRooms.lost.value }}. {{ signsInWith ? `Your other phones stay as they are. To watch here again, ${canSignInHere() ? `sign in with ${PROVIDER_LABEL[signsInWith]}` : 'link it with a code from one of them'}.` : 'To watch again, it has to be invited again.' }}</p>
         </div>
         <div class="flex gap-2 mt-3">
-          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily()">Leave</button>
+          <button class="monitor-round-button monitor-round-button--primary flex-1" @click="leaveFamily()">{{ signsInWith ? 'Sign out' : 'Leave' }}</button>
           <button class="monitor-round-button flex-1" @click="confirmingLeave = false; leaveError = null">Cancel</button>
         </div>
         <p v-if="leaveError" class="text-red-300 text-sm mt-3" role="alert">{{ leaveError }}</p>
@@ -1159,10 +1172,11 @@ onBeforeUnmount(() => {
 
       <aside v-if="showFamily" class="family-sheet">
         <div class="flex justify-between items-center mb-4">
-          <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : 'People and invitations' }}</h2>
+          <h2 class="text-lg font-semibold">{{ showFamily === 'rooms' ? 'Rooms' : showFamily === 'account' ? 'Account' : 'People and invitations' }}</h2>
           <button class="min-h-[44px] px-2" @click="showFamily = null">Done</button>
         </div>
         <NurseryManager v-if="showFamily === 'rooms'" :credential="viewer.credential.value" @see="seeRoom" @leave="leaveFromSheet" @allowed="letIn" />
+        <AccountCard v-else-if="showFamily === 'account'" :credential="viewer.credential.value" />
         <template v-else>
           <FamilyInvites @changed="family.refresh" />
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>

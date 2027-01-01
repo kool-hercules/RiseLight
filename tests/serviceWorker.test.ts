@@ -9,7 +9,7 @@ const apiPaths = (): string[] => {
   const routes = [...readFileSync('netlify.toml', 'utf8').matchAll(/from = "([^"]+)"/g)]
     .map(match => match[1])
     .filter(from => from !== '/*')
-    .map(from => from.replace(':id', '0f8a2c1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b'))
+    .map(from => from.replace(':id', '0f8a2c1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b').replace(':provider', 'google'))
   return [...routes, '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
 }
 
@@ -50,7 +50,7 @@ describe('service worker', () => {
       const paths = apiPaths()
       expect(paths.length).toBeGreaterThanOrEqual(8)
       for (const path of paths) expect(isMonitorApiPath(new URL(path, 'https://x.test').pathname), path).toBe(true)
-      for (const path of ['/', '/monitor/', '/_nuxt/entry.js', '/icons/icon-192.png', '/pairing-requestsX', '/family-devicesfoo']) {
+      for (const path of ['/', '/monitor/', '/_nuxt/entry.js', '/icons/icon-192.png', '/pairing-requestsX', '/family-devicesfoo', '/sign-in/', '/accounts']) {
         expect(isMonitorApiPath(path), path).toBe(false)
       }
     })

@@ -13,6 +13,7 @@ export interface DeviceCredential {
 }
 
 export interface FamilyDevice {
+  /** The person's ID for `noDevice`; removing that ends their way back in. */
   id: string
   displayName: string
   role: MonitorDeviceRole
@@ -22,6 +23,10 @@ export interface FamilyDevice {
   revokedAt: string | null
   /** Whether this device may revoke it. Absent from servers before family access. */
   canRevoke?: boolean
+  /** Not a device: somebody who has none now, but can sign in with their account. */
+  noDevice?: true
+  /** How this device's person can sign in, if they connected an account. */
+  signsInWith?: SignInProvider
   // Whose device it is. Absent from servers before remote invites.
   memberId?: string
   memberName?: string
@@ -175,7 +180,111 @@ export interface NurseryList {
   canManage: boolean
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
+  /** This person's account, if they connected one and signing in is offered. */
+  signsInWith?: SignInProvider
+  /** There is something to show about accounts. Absent where signing in isn't set up. */
+  accounts?: true
+  /** Accounts connected lately, to this person or to someone they manage. Absent when there are none. */
+  newConnections?: NewConnection[]
   nurseries: Nursery[]
+}
+
+export type SignInProvider = 'google' | 'apple'
+/** Why the browser came back without having signed in. */
+export type SignInProblem = 'cancelled' | 'expired' | 'failed'
+
+/** "A Google account was connected to Sam." */
+export interface NewConnection {
+  id: number
+  provider: SignInProvider
+  at: string
+  memberName: string
+  /** It is the person this device belongs to. */
+  you: boolean
+  /** It was done on this device. */
+  here: boolean
+  /** False once it is disconnected, while somebody it let in still has access. */
+  connected: boolean
+  /** Whose devices came in through it, directly or let in by one that did, and still have access. */
+  letIn: readonly LetIn[]
+  /** Nursery devices that came in that way. Undoing leaves those that aren't chosen. */
+  nurseries: readonly LetInNursery[]
+  /** People of the family who got their role that way. Undoing leaves it. */
+  roles: readonly RaisedRole[]
+  /** What else was done that way. Undoing doesn't bring it back. */
+  changes: readonly ConnectionChange[]
+}
+export interface LetInNursery {
+  /** The device's, not the room's. */
+  id: string
+  name: string
+  /** The room came with it. Otherwise it took the place of the device in a room the family had. */
+  added: boolean
+  removable: boolean
+}
+export interface RaisedRole { name: string; role: MemberRole }
+export interface ConnectionChange {
+  kind: 'member_removed' | 'device_revoked' | 'account_disconnected' | 'nursery_removed' | 'nursery_replaced' | 'nursery_renamed' | 'invite_cancelled' | 'join_rejected'
+  name: string | null
+  /** A room's new name. */
+  to: string | null
+}
+/** POST /account { action: 'undo' }: what is left of it. */
+export interface UndoneConnection {
+  disconnected: boolean
+  stillLinked: readonly LetIn[]
+  nurseries: readonly LetInNursery[]
+  roles: readonly RaisedRole[]
+  /** The next phone approved on a nursery device becomes the owner. */
+  noOwner: boolean
+}
+export interface LetIn {
+  name: string
+  devices: readonly string[]
+  /** Undoing ends all their access, not only these devices'. */
+  wholly: boolean
+  /** By this device. */
+  removable: boolean
+}
+
+/** POST /account-sign-in */
+export type SignInStart =
+  | { status: 'started'; url: string }
+  /** If one of these people is the same person, their device has to be connected first. */
+  | {
+      status: 'start_elsewhere'
+      people: {
+        name: string
+        accessRole: MemberRole
+        /** Only for those who may see the family's devices. */
+        deviceNames?: string[]
+      }[]
+    }
+
+/** POST /account-sign-in/finish, on a device that is in no family. */
+export type SignedIn =
+  | { status: 'signed_in'; credential: DeviceCredential; memberName: string }
+  | { status: 'choose_family'; families: { householdId: string; familyName: string; memberName: string; nurseryNames: string[] }[] }
+  | { status: 'no_family' }
+
+interface FamilyEntry { memberId: string; name: string; accessRole: MemberRole }
+/** The same, on a linked device. */
+export type AccountConnected =
+  | { status: 'connected' }
+  /** The account is another entry's: ask, naming both, and send `into` back to confirm. */
+  | { status: 'confirm_merge'; from: FamilyEntry; into: FamilyEntry }
+  /** This device is theirs now, with this role. */
+  | ({ status: 'merged'; role: MonitorDeviceRole } & FamilyEntry)
+/** With the 409 whose reason is 'connected_with_less'. */
+export interface ConnectedWithLess extends FamilyEntry { canDisconnect: boolean }
+
+/** GET /account */
+export interface AccountState {
+  /** What this person may connect. */
+  providers: SignInProvider[]
+  connected: { provider: SignInProvider; since: string } | null
+  /** This person's own. */
+  devices: { id: string; displayName: string; lastSeenAt: string | null; current: boolean }[]
 }
 
 export interface MonitorBootstrapResponse {
