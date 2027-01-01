@@ -25,7 +25,7 @@ const track = (id: string) => ({ kind: 'audio', id }) as unknown as MediaStreamT
 vi.stubGlobal('MediaStream', class { })
 
 const room = (liveKitNow = false, pictureOnly = false) => {
-  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn(), controlSays: vi.fn() }
+  const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn(), controlSays: vi.fn(), moved: vi.fn() }
   const liveKit = { joined: 0, left: 0, sound: true, bytes: 0, fails: null as unknown, token: async (): Promise<unknown> => null, events: null as unknown as RoomSourceEvents }
   const playing = vi.fn()
   const closed = vi.fn()
@@ -86,6 +86,24 @@ it('asks the iPad on the path that plays, and hears it on either', async () => {
   expect(asked).toEqual(['livekit', 'direct'])
   links.at(-1)!.options.controlSays!('one')
   expect(home.events.controlSays).toHaveBeenLastCalledWith('one')
+  home.source.leave()
+})
+it('says so when it goes another way without a break, and only then', async () => {
+  vi.useFakeTimers()
+  const home = room(true)
+  const ways: boolean[] = []
+  home.events.moved.mockImplementation(() => ways.push(home.source.direct!()))
+  await pass(500)
+  expect(ways).toEqual([])
+  const link = directSound()
+  await pass(8_000)
+  expect(ways).toEqual([true])
+  // With a break, `switching` and `reconnected` say it.
+  link.sound = false
+  await pass(8_000)
+  expect(home.playing).toHaveBeenLastCalledWith('livekit')
+  expect(home.events.reconnected).toHaveBeenCalled()
+  expect(ways).toEqual([true])
   home.source.leave()
 })
 /** An iPad whose direct stream is there for `on` and gone for `off`, over and over. */
@@ -532,6 +550,7 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
     sleep(60_000)
     await pass(200)
     expect(links).toHaveLength(2)
+    expect(home.events.moved).toHaveBeenCalledOnce()
     directSound()
     await pass(5_000)
     expect(home.liveKit.joined).toBe(0)
@@ -544,6 +563,7 @@ describe("the iPhone app's picture, which sleeps whenever the app isn't open", (
     link.options.ended('ended')
     await pass(200)
     expect(links).toHaveLength(2)
+    expect(home.events.moved).toHaveBeenCalledOnce()
     expect(home.liveKit.joined).toBe(0)
   })
 

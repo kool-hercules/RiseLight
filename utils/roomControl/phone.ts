@@ -30,6 +30,7 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   let connected = false
   let heardAt = -Infinity
   let askedAt = -Infinity
+  let unsent = false
   let unanswered = 0
 
   const drop = (why: Problem | null): void => {
@@ -40,7 +41,8 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
   const ask = (): void => {
     askedAt = now()
     // Not there yet, for example still on its way: that says nothing about its page.
-    if (options.say({ type: 'control', ask: 'state' })) unanswered++
+    unsent = !options.say({ type: 'control', ask: 'state' })
+    if (!unsent) unanswered++
   }
 
   const sendNext = (): void => {
@@ -97,7 +99,7 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
       state.value = 'waiting'
       drop('lost')
     }
-    if (now() - askedAt >= (state.value === 'waiting' ? ASK_AGAIN_MS : ASK_EVERY_MS)) {
+    if (now() - askedAt >= (state.value === 'waiting' || unsent ? ASK_AGAIN_MS : ASK_EVERY_MS)) {
       if (state.value === 'waiting' && unanswered >= ASKS_UNANSWERED) state.value = 'old'
       ask()
     }
@@ -126,6 +128,8 @@ export const createRoomRemote = (options: { say: (message: PhoneSays) => boolean
       state.value = 'waiting'
       if (connected) ask()
     },
+    /** The iPad tells its news the way it was last asked, and that way is gone. */
+    moved: (): void => { if (allowed && connected) ask() },
     /** Another room, of which nothing is known. */
     forget: (): void => {
       room.value = null

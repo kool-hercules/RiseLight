@@ -40,6 +40,8 @@ export interface RoomSourceEvents {
   renamed(name: string): void
   /** The iPad's word about the room's light (utils/roomControl). */
   controlSays?(message: unknown): void
+  /** Without a break, it goes another way now: the iPad knows this phone only by the way before. */
+  moved?(): void
 }
 
 export interface RoomSource {

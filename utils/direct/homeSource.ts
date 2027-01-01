@@ -151,6 +151,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (moving) {
       moving = false
       events.reconnected()
+    } else if (from && from !== path) {
+      events.moved?.()
     }
   }
 
@@ -210,6 +212,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       controlSays: message => events.controlSays?.(message),
       ended: linkEnded
     })
+    // In place of one that plays, or did while nobody looked.
+    if (playing === 'direct' && !moving) events.moved?.()
   }
   const directStopped = (): void => {
     if (moving) return

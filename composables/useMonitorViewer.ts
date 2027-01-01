@@ -781,6 +781,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
 
   /** What the iPad says about its light (useRoomRemote.ts). */
   let controlSays = (_message: unknown): void => undefined
+  let roomMoved = (): void => undefined
 
   const pictureWanted = (): boolean => document.visibilityState === 'visible'
   const detailWanted = (): boolean => showsDetail(videoElement)
@@ -848,6 +849,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         // here says it again within seconds.
         someoneLeft: () => heardCapture(null),
         controlSays: (message: unknown) => controlSays(message),
+        moved: () => roomMoved(),
         renamed: (name: string) => {
           if (!live.value || name === live.value.displayName) return
           live.value = { ...live.value, displayName: name }
@@ -1090,7 +1092,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     /** Asks the iPad something about its light, on the connection that brings the picture. False if it can't be asked now. */
     tellRoom: (message: PhoneSays): boolean => state.value === 'connected' && (source?.tell?.(message) ?? false),
     /** Its answers go to this one listener. */
-    listenToRoom: (heard: typeof controlSays): void => { controlSays = heard },
+    listenToRoom: (heard: typeof controlSays, moved: typeof roomMoved = () => undefined): void => { controlSays = heard; roomMoved = moved },
     /** The room playing now, or being connected to. */
     nurseryId,
     nurseryName,
