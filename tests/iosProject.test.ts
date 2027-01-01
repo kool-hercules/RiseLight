@@ -145,6 +145,32 @@ describe('iOS time-sensitive notifications', () => {
   })
 })
 
+describe('hold to talk', () => {
+  const controller = read('ios/App/App/NurseryAudioController.swift')
+  const body = (start: string): string => {
+    const from = controller.indexOf(start)
+    expect(from, start).toBeGreaterThan(-1)
+    return controller.slice(from, controller.indexOf('\n    }\n', from))
+  }
+
+  it('turns the page’s microphone off wherever the page may no longer do it', () => {
+    for (const start of ['    func start(_ account', '    func startAlongside(_ account', '    private func teardown(']) expect(body(start), start).toMatch(/\bcutTalk\(\)/)
+    // Before the sound is given up: after that nothing here runs any more.
+    expect(body('    private func observeSystem()')).toMatch(/didEnterBackgroundNotification[\s\S]{0,250}self\.cutTalk\(\)\s+self\.perform\(self\.policy\.didEnterBackground\(\)\)/)
+    expect(body('    private func cutTalk()')).toContain('perform(talk.cut(')
+    expect(body('    private func perform(_ actions: [TalkTurn.Action])')).toContain('case .microphoneOff: onTalkCut?()')
+    expect(read('ios/App/App/MonitorAudioPlugin.swift')).toMatch(/onTalkCut = .*setMicrophoneCaptureState\(\.none\)/)
+  })
+
+  it('takes the sound of every room back by itself, whatever iOS says', () => {
+    expect(body('    private func onTick()')).toContain('perform(talk.look(')
+    const interrupted = body('    private func interruptionBegan()')
+    expect(interrupted).toContain('if talk.isAround(now: now) { interruption.foundHeld(now: now) }')
+    expect(interrupted).toContain('perform(talk.soundTaken(')
+    expect(body('    private func takeSoundBack()')).toContain('activatePlaybackSession()')
+  })
+})
+
 describe('a loud room', () => {
   const controller = read('ios/App/App/NurseryAudioController.swift')
   const body = (name: string): string => controller.match(new RegExp(`func ${name}\\([\\s\\S]*?\\n {4}\\}\\n`))?.[0] ?? ''
@@ -172,7 +198,7 @@ describe('a loud room', () => {
 
   it('knows of a lost room, a call and the open app (what follows from them: LoudWatchTests)', () => {
     const look = read('ios/App/App/RoomMonitor.swift').match(/ {4}private func lookForLoud\(\) \{[\s\S]*?\n {4}\}\n/)?.[0] ?? ''
-    expect(look).toContain('LoudWatch.Room(isPresent: status.nurseryPresent, isLost: status.alerting, isInCall: host.isInterrupted, isShown: host.isShown)')
+    expect(look).toContain('LoudWatch.Room(isPresent: status.nurseryPresent, isLost: status.alerting, isInCall: host.isInterrupted, isShown: host.isShown, isCovered: cover.isCovered)')
     expect(look).toContain('loud?.look(meter.takeMoments(), in: room,')
   })
 

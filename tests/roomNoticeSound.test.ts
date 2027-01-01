@@ -82,6 +82,22 @@ describe('a loud room', () => {
     expect(loudAfter(1800, () => sound.steady(-30))).toBeNull()
   })
 
+  it('takes a volume that a phone turns up slowly for noise, unless it gets to know the room again once that is done', () => {
+    for (const again of [false, true]) {
+      const hearing = createHearing()
+      let at = 0
+      const second = (level: number): LoudSound | null => {
+        hearing.hear(sound.steady(level), at += 1_000)
+        return hearing.look(at).sound
+      }
+      const heard = Array.from({ length: 20 }, (_, done) => second(-65 + done * 2))
+      if (again) hearing.relearn()
+      for (let after = 0; after < 120; after++) heard.push(second(-25))
+      expect(heard.includes('noise')).toBe(!again)
+      expect(heard).not.toContain('crying')
+    }
+  })
+
   it('tells of a heater that comes and goes only the first time, and never of a fan that was already on', () => {
     expect(starts(5400, second => sound.steady(second % 1200 >= 900 ? -30 : -65))).toHaveLength(1)
     rule = createLoudRule()

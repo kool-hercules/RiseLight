@@ -44,6 +44,8 @@ export interface NoticeState {
 export interface RoomNoticeOptions {
   /** A phone is watching or listening. */
   watched: () => boolean
+  /** A parent's voice sounds in the room, or did until a moment ago. */
+  ownVoice: () => boolean
   /** Whether our server took it. */
   tell: (notice: Notice) => Promise<boolean>
   /** At first, and whenever it changes. */
@@ -65,7 +67,7 @@ export interface RoomNotice {
   stop: () => void
 }
 
-export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions): RoomNotice => {
+export const createRoomNotice = ({ watched, ownVoice, tell, onState }: RoomNoticeOptions): RoomNotice => {
   const hearing = createHearing()
   const motion = createMotionRule()
   const limits = createNoticeLimits()
@@ -112,7 +114,7 @@ export const createRoomNotice = ({ watched, tell, onState }: RoomNoticeOptions):
       hearing.hear(Array.from({ length: fresh }, (_, at) => {
         const [from, to] = [KEPT_SAMPLES - (fresh - at) * length, KEPT_SAMPLES - (fresh - at - 1) * length]
         return soundMoment(level.samples.subarray(from, to), pitch.samples.subarray(from, to), context.sampleRate)
-      }), now())
+      }), now(), ownVoice())
     }, MOMENT_MS)
     return () => {
       clearInterval(timer)

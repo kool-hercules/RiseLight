@@ -36,14 +36,31 @@ export const createSilentLoss = (begin: number) => {
   /** Once it rings, this is the same loss until it is over. */
   let ringsSince: number | null = null
 
+  let looked = begin
+  /** At the last look it was lost here. */
+  let wasActive = false
+
   const end = (): void => {
     open = false
     pausedAt = ringsSince = null
   }
 
   return {
+    isActive: (): boolean => wasActive,
+    /** Nothing could be known since the last look, and no loss was open: as if that time hadn't passed. */
+    hold: (now: number): void => {
+      const passed = now - looked
+      looked = now
+      count.hold(now)
+      missed.look('fine', now, false)
+      missedSinceSteady.look('fine', now, false)
+      lastPlayed += passed
+      if (playsSince !== null) playsSince += passed
+      if (pausedAt !== null) pausedAt += passed
+    },
     /** One look. `real`: real sound arrives. `slept`: the page was stopped before it. */
     look: (real: boolean, speaker: SoundReceived['speaker'], slept: boolean, now: number) => {
+      looked = now
       const plays = real && (speaker?.plays ?? true)
       const quiet = real && speaker?.quiet === true
       const loud = speaker?.loud === true
@@ -53,7 +70,7 @@ export const createSilentLoss = (begin: number) => {
       missed.look(found, now, plays)
       missedSinceSteady.look(found, now, steady)
 
-      const wasActive = open && pausedAt === null
+      const activeBefore = open && pausedAt === null
       // Not known to be silent any more: sound came, or the room was connected to anew.
       if (plays || (wasSilent && !silent)) {
         mended = true
@@ -76,14 +93,14 @@ export const createSilentLoss = (begin: number) => {
       // Zeros without a word from the iPad: useRoomWatch takes those for a dead microphone.
       else if (open && !plays && !loud && (quiet || speaker?.zeros)) pausedAt ??= now
 
-      const active = open && pausedAt === null
+      const active = wasActive = open && pausedAt === null
       if (!active) wasDue = false
       else {
         const from = now - lastPlayed <= ARRIVAL_WINDOW_MS ? null
           : ringsSince ?? count.since(now) ?? (now - lastPlayed >= RING_AFTER_MS ? lastPlayed : null)
         const rings = from !== null && now - from >= RING_AFTER_MS
         // After a call or a sleep the last sound is long ago, but the repairs have only just begun.
-        if ((silent && !wasActive && now - lastActive >= SAME_LOSS_MS && ringsSince === null) || (slept && !wasDue)) repairsFrom = now
+        if ((silent && !activeBefore && now - lastActive >= SAME_LOSS_MS && ringsSince === null) || (slept && !wasDue)) repairsFrom = now
         lastActive = now
         wasDue = rings || now - lastPlayed >= WARN_AFTER_MS
         if (now - repairsFrom >= REPAIR_MS) {

@@ -22,9 +22,11 @@ let say: (line: PhoneLine, message: unknown) => void = () => undefined
 const failed = ref(false)
 const noticeSwitch = ref<'on' | 'off' | 'unread' | null>(null)
 const turnNotices = vi.fn()
+const ownSoundChanged = vi.fn()
+const ownLightChanged = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
   state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), camera: ref({ facing: 'user', can: true }), turnCamera: async () => null, lookForCameras: async () => undefined, publishing: no, direct, directSound: no, capture,
-  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined,
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged, ownLightChanged,
   listenToPhones: (heard: typeof say) => { say = heard }
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
@@ -40,6 +42,11 @@ vi.mock('../utils/monitorApi', async original => ({ ...await original<object>(),
 const chimed = vi.hoisted(() => vi.fn(async () => true))
 vi.mock('../composables/useChime', () => ({ useChime: () => ({ prime: async () => true, play: chimed }) }))
 let staysOn = ref(false) as Readonly<Ref<boolean>>
+const isGliding = ref(false)
+vi.mock('../composables/useAmbient', async original => {
+  const { useAmbient } = await original<typeof import('../composables/useAmbient')>()
+  return { useAmbient: () => ({ ...useAmbient(), isGliding }) }
+})
 vi.mock('../composables/useWakeLock', () => ({ useWakeLock: (active: typeof staysOn) => { staysOn = active; return { supported: ref(true), held: ref(true) } } }))
 
 import { useSettings } from '../composables/useSettings'
@@ -218,4 +225,32 @@ it('forgets who may change the room once the iPad is another family’s', async 
   credential.value = { ...before, householdId: 'other' }
   await vi.advanceTimersByTimeAsync(10)
   expect(await room.from({ ask: 'state' })).toEqual({ type: 'control', refused: 'access' })
+})
+
+it('what listens and looks here is told of light and sound that a phone changes, until they are there', async () => {
+  const { from } = await nightWithPhone(new Date(2026, 9, 16, 22))
+  const change = async (part: 'light' | 'sound', set: object) => {
+    const { now } = await from({ ask: 'state' }) as { now: RoomNow }
+    return from({ id: part, epoch: now.epoch, rev: now[part]!.rev, part, set })
+  }
+  await vi.advanceTimersByTimeAsync(30_000)
+  ownLightChanged.mockClear()
+  await change('light', { level: 30 })
+  await vi.advanceTimersByTimeAsync(1_000)
+  const steps = ownLightChanged.mock.calls.length
+  expect(steps).toBeGreaterThanOrEqual(5)
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(ownLightChanged.mock.calls.length).toBeGreaterThan(steps)
+  ownLightChanged.mockClear()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(ownLightChanged).not.toHaveBeenCalled()
+  ownSoundChanged.mockClear()
+  await change('sound', { volume: 60 })
+  expect(ownSoundChanged).toHaveBeenCalled()
+  isGliding.value = true
+  await vi.advanceTimersByTimeAsync(100)
+  ownSoundChanged.mockClear()
+  isGliding.value = false
+  await vi.advanceTimersByTimeAsync(100)
+  expect(ownSoundChanged).toHaveBeenCalledOnce()
 })

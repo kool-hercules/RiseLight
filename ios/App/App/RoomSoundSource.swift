@@ -22,6 +22,8 @@ struct SoundReading {
     /// Asking for the sound afresh could help: it is on and subscribed, and
     /// nobody says that the nursery itself is cut off.
     var canArrive = false
+    /// A parent talks to the room, and its iPad sends something else instead of its sound.
+    var talk = NurseryTalk.nobody
     /// Bytes of encoded sound so far, by stream.
     var received: [String: UInt64] = [:]
 }
@@ -78,6 +80,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
     private let meter: BoostMeter
     private lazy var room = Room(delegate: self)
     private var hasLeft = false
+    private var talkBeat = TalkBeat()
 
     init(url: String, token: String, meter: BoostMeter) {
         self.url = url
@@ -129,6 +132,7 @@ final class LiveKitSoundSource: NSObject, RoomSoundSource {
             // either, which rejoining from here can't change. It doesn't always
             // know (a republished microphone looks fine).
             canArrive: nursery.audioTracks.contains { $0.track != nil && !$0.isMuted } && nursery.connectionQuality != .lost,
+            talk: talkBeat.look(nursery.attributes, now: ProcessInfo.processInfo.systemUptime),
             received: received
         )
     }
@@ -237,6 +241,11 @@ extension LiveKitSoundSource: RoomDelegate {
     }
 
     nonisolated func room(_: Room, participant _: Participant, didUpdateMetadata _: String?) {
+        Task { @MainActor in self.report(.changed) }
+    }
+
+    /// Somebody talks to the room, or stopped.
+    nonisolated func room(_: Room, participant _: Participant, didUpdateAttributes _: [String: String]) {
         Task { @MainActor in self.report(.changed) }
     }
 

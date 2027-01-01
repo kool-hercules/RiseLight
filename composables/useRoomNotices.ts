@@ -44,6 +44,8 @@ export const useRoomNotices = (options: {
   mayOpen: (kind: CaptureKind) => Promise<boolean>
   borrow: (kind: CaptureKind, gone: (renewed: boolean) => void) => Promise<Copy>
   watched: () => boolean
+  /** A parent talks to the room through this iPad. */
+  ownVoice: () => boolean
   tell: (notice: Notice) => Promise<boolean>
 }) => {
   /** What phones want, and whether somebody here turned it off for all of them. Not known yet keeps it off too. */
@@ -136,7 +138,7 @@ export const useRoomNotices = (options: {
       own = null
       return
     }
-    own ??= createRoomNotice({ watched: options.watched, tell: options.tell, onState: heard })
+    own ??= createRoomNotice({ watched: options.watched, ownVoice: options.ownVoice, tell: options.tell, onState: heard })
     timer ??= setInterval(look, LOOK_EVERY_MS)
     look()
   }

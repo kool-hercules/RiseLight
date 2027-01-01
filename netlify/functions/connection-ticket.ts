@@ -2,6 +2,7 @@ import { endpoint, HttpError, json, only, clientIp, readJson } from './_lib/http
 import { authenticate, enforceRateLimit, isUuid } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
 import { connectionService, directServiceFor, isPhoneApp, nurseryTicket, phonesAllowed, phoneTicket, streamGrant } from './_lib/connection'
+import { talkIsOn } from './_lib/talk'
 import { isFingerprint } from './_lib/direct'
 import { noticesOn } from './_lib/notices'
 import { isMediaPurpose } from '../../utils/monitorIdentity'
@@ -13,7 +14,7 @@ import { isMediaPurpose } from '../../utils/monitorIdentity'
 //
 // Where direct streaming is on, the same request saves two more. With the
 // fingerprint of its certificate, a device also gets what /direct-grant would
-// give it, and an iPad always gets the list /direct-access would.
+// give it, and an iPad always gets what /direct-access would say.
 export default endpoint(async (request, context) => {
   only(request, ['POST'])
   const at = Date.now()
@@ -36,7 +37,7 @@ export default endpoint(async (request, context) => {
     direct && fingerprint ? streamGrant(direct, { ...asking, kind: device.kind, fingerprint }) : null,
     direct && device.kind === 'nursery' ? phonesAllowed(device.household_id, nursery.id) : null
   ])
-  return json({ enabled: true, ...ticket, ...grant, ...(devices && { devices }),
+  return json({ enabled: true, ...ticket, ...grant, ...(devices && { devices, ...(talkIsOn(auth) && { talk: true }) }),
     // As in media-token, which a phone at home may never ask.
     ...(device.kind === 'member' && isPhoneApp(request) && noticesOn(device.household_id) && { alerts: true }) })
 })

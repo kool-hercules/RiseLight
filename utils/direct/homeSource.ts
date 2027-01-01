@@ -510,6 +510,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     tell: message => (playing === 'direct' ? link?.tell(message) : liveKit?.tell?.(message)) ?? false,
     microphoneLevel: () => playing === 'direct' ? link?.microphoneLevel() ?? null : null,
     direct: () => playing === 'direct',
+    talk: () => (playing === 'direct' ? link?.talk() : liveKitJoined ? liveKit?.talk?.() : null) ?? null,
     soundEnergy: async () => playing === 'direct' ? await link?.soundEnergy() ?? null : null,
     leaveDirect: () => {
       if (left || pictureOnly || playing !== 'direct') return false

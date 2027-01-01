@@ -136,7 +136,7 @@ export interface MediaTokenResponse {
   wsUrl: string
   roomName: string
   role: MonitorDeviceRole
-  purpose: 'audio' | 'video'
+  purpose: 'audio' | 'video' | 'talk'
   /** The room this token opens. Absent from servers before multiple nurseries. */
   nursery?: { id: string; displayName: string }
   /** How many nurseries this device can watch. */
@@ -156,6 +156,8 @@ export interface MediaTokenResponse {
   /** And how soon the iPad must ask again (utils/roomNotice/askChoices.ts). */
   noticesAskInMs?: number
   noticesUnknown?: true
+  /** Parents of this family may talk to the room from their phones. Absent when that is off. */
+  talk?: true
 }
 
 export interface Nursery {

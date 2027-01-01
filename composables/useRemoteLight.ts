@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, readonly, shallowRef, watch, type Ref } from 'vue'
 import type { LightState, Settings } from '../types'
 import type { NightLightRuntime } from './useNightLight'
 import { LIGHT_STATES, parseOverride } from '../utils/override'
@@ -229,6 +229,8 @@ export const useRemoteLight = (
     scene: computed(() => fading.value && !runtime.previewMode.value ? fading.value.scene : null),
     /** Of 100, for the slider at the iPad. Null while the light is off. */
     level: computed(() => isLit(runtime.currentState.value) ? chosen.value?.level ?? settings.value.brightness[runtime.currentState.value as Exclude<LightState, 'inactive'>] : null),
+    /** Another one with each step on the way; null once it is there. */
+    fading: readonly(fading),
     keepsAwake: computed(() => kept.value !== null),
     soundState,
     soundOverride,

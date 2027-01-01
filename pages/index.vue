@@ -365,8 +365,10 @@ const chime = useChime(computed(() => settings.value.chimeEnabled))
 const ambient = useAmbient()
 const activeSoundId = ambient.activeSoundId
 const isSoundPlaying = ambient.isPlaying
-// Its own sound would otherwise count as sound in the room.
-watch([isSoundPlaying, activeSoundId, ambient.volume], () => monitorPublisher.ownSoundChanged())
+// Its own sound would otherwise count as sound in the room, and the light a phone changed as movement.
+// A phone's volume takes up to 20 seconds: the room is learned again once it is there.
+watch([isSoundPlaying, activeSoundId, ambient.volume, ambient.isGliding], () => monitorPublisher.ownSoundChanged())
+watch(light.fading, () => monitorPublisher.ownLightChanged())
 const playingSoundIcon = computed(() =>
   AMBIENT_SOUNDS.find(sound => sound.id === activeSoundId.value)?.icon ?? null
 )
