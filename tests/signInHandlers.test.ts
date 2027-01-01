@@ -33,6 +33,7 @@ import start from '../netlify/functions/sign-in-start'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import type { SignInProvider } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
+import { nextAddition, nextConnection, noteConnectionSeen, noteSeen } from '../utils/newConnections'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `sign_in_${randomUUID().replace(/-/g, '')}`
@@ -130,6 +131,10 @@ const connect = async (device: Device, who: string, extra: Record<string, unknow
 const signIn = async (who: string, extra: Record<string, unknown> = {}, name: SignInProvider = 'google') => {
   const { deviceSecret, completion } = await prove(who, null, name)
   return call(finish, '/account-sign-in/finish', null, { deviceSecret, completion, deviceName: 'New phone', ...extra })
+}
+const memory = () => {
+  const kept = new Map<string, string>()
+  return { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value) }, removeItem: (key: string) => { kept.delete(key) } }
 }
 const watches = async (device: Device) => (await call(nurseries, '/nurseries', device)).status === 200
 
@@ -616,6 +621,38 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect((await remove(plain)).status).toBe(200)
       await connect(nana, 'nanas-account')
       expect((await remove(hers)).status).toBe(409)
+    })
+
+    it('an owner with one phone, who connected there and answered, is still told who comes in later', async () => {
+      const family = await newFamily()
+      await age(family.nursery, 400)
+      const owner = await addPerson(family, 'owner', 'Sam')
+      await age(owner, 300)
+      await connect(owner, 'one-phone')
+      const list = async () => (await call(nurseries, '/nurseries', owner)).body
+      const { body: { credential: first } } = await signIn('one-phone')
+      const before = await list()
+      const [notice] = before.newConnections
+      expect(before.newAdditions).toMatchObject([{ kind: 'device_signed_in', remove: { phone: first.deviceId }, listedIn: [notice.id] }])
+      expect((await call(account, '/account', owner, { action: 'confirm', connectionId: notice.id })).status).toBe(200)
+      const { body: { credential: second } } = await signIn('one-phone')
+      const after = await list()
+      expect(after.newConnections).toMatchObject([{ id: notice.id, here: true }])
+
+      // What the phone makes of it: only the later one is news.
+      vi.stubGlobal('window', { localStorage: memory() })
+      vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => undefined, removeEventListener: () => undefined })
+      try {
+        expect(nextAddition(before.newAdditions)).toBeNull()
+        noteConnectionSeen(notice.id, before.newAdditions)
+        expect(nextConnection(after.newConnections)).toBeNull()
+        expect(nextAddition(after.newAdditions)).toMatchObject({ remove: { phone: second.deviceId } })
+        noteSeen(nextAddition(after.newAdditions)!.id)
+        expect(nextAddition(after.newAdditions)).toBeNull()
+      } finally {
+        vi.unstubAllGlobals()
+        vi.stubGlobal('fetch', provider)
+      }
     })
 
     it('“That was me” there counts for that phone only', async () => {

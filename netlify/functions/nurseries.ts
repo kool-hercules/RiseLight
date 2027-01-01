@@ -173,7 +173,14 @@ export default endpoint(async (request, context) => {
   const nurseries = await accessibleNurseries(auth)
   const [presence, [connections, additions], account, waits] = await Promise.all([
     nurseryPresence(auth.device.household_id, nurseries),
-    newConnections(auth).then(async connections => [connections, await newAdditions(auth, connections.map(({ id }) => id))] as const),
+    newAdditions(auth).then(async additions => {
+      const connections = await newConnections(auth)
+      const sent = connections.map(({ id }) => id)
+      return [connections, additions.map(({ listedIn, ...addition }) => {
+        const named = listedIn?.filter(id => sent.includes(id))
+        return named?.length ? { ...addition, listedIn: named } : addition
+      })] as const
+    }),
     accountOf(auth, providersFor(request)),
     removableFrom(auth)
   ])

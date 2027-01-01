@@ -10,7 +10,7 @@ import { getBrowserStorage, safeGetItem, safeSetItem } from './safeStorage'
 // the same row of numbers.
 
 const SEEN_KEY = 'riselight-connections-seen-v1'
-const KEEP = 100
+const KEEP = 200
 
 const readSeen = (): number[] => {
   try {
@@ -20,8 +20,8 @@ const readSeen = (): number[] => {
     return []
   }
 }
-export const noteSeen = (id: number): void => {
-  safeSetItem(getBrowserStorage(), SEEN_KEY, JSON.stringify([...readSeen(), id].slice(-KEEP)))
+export const noteSeen = (...ids: number[]): void => {
+  safeSetItem(getBrowserStorage(), SEEN_KEY, JSON.stringify([...new Set([...readSeen(), ...ids])].slice(-KEEP)))
 }
 
 /** Until this page is hidden or loaded anew: an app on the Home Screen can stay loaded for weeks. */
@@ -61,8 +61,13 @@ export const forgetAdditionsForTests = (): void => {
   justAddedHere.value = []
 }
 
-/** The next phone or nursery device to tell about here, or null. */
+/** An account's notice was answered: with it, whoever it named. Who comes in later is told. */
+export const noteConnectionSeen = (id: number, additions: readonly NewAddition[] = []): void =>
+  noteSeen(id, ...additions.filter(({ listedIn }) => listedIn?.includes(id)).map(addition => addition.id))
+
+/** The next phone or nursery device to tell about here, or null. Not while an account's notice that names it is unanswered here. */
 export const nextAddition = (additions: readonly NewAddition[] | undefined): NewAddition | null => {
   const seen = readSeen()
-  return additions?.find(({ id }) => !seen.includes(id) && !justAddedHere.value.includes(id)) ?? null
+  return additions?.find(({ id, listedIn }) =>
+    !seen.includes(id) && !justAddedHere.value.includes(id) && !listedIn?.some(connection => !seen.includes(connection))) ?? null
 }

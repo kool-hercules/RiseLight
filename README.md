@@ -479,7 +479,8 @@ wait, nor does a device linked before this rule. If all older devices are gone
 but still linked, such as a phone and an iPad stolen together, a new phone does
 wait, up to 7 days. The way out is another phone that has been there longer, or a
 new family: first **•••**, **Leave this family** (**Sign out this phone**, with
-an account connected), then set up the iPad. Scanning its code without leaving
+an account connected), then set up an iPad that isn't linked to the old family as
+a new one; a linked iPad gives no code for it. Scanning a code without leaving
 first would add it to the old family, where the stolen phone can watch.
 
 The rule trusts whichever device joined first. If a phone nobody knows is

@@ -423,6 +423,29 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       expect((await told(boss)).map(({ name }) => name)).toEqual(['Uncle\'s phone'])
     })
 
+    it('by an answer for everybody only from a phone that was there before it came', async () => {
+      const { home, owner, admin } = await oldFamily()
+      const uncle = await join(home, owner, 'Uncle')
+      await sql("update family_events set at = now() - interval '20 days' where id = $1", [uncle.eventId])
+      const later = await addDevice(home, admin.memberId, 10)
+      await note(later, uncle.eventId)
+      expect(await told(admin)).toHaveLength(1)
+      await sql("update devices set created_at = now() - interval '30 days' where id = $1", [later.deviceId])
+      await note(later, uncle.eventId)
+      expect(await told(admin)).toEqual([])
+    })
+
+    it('the newest, if there are too many to send at once', async () => {
+      const { home, owner } = await oldFamily()
+      const uncle = await join(home, owner, 'Uncle')
+      await sql(`insert into family_events (household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id)
+                 select household_id, actor_member_id, actor_device_id, kind, subject_member_id, subject_device_id from family_events, generate_series(1, 60) where id = $1`, [uncle.eventId])
+      const last = await join(home, owner, 'Aunt')
+      const all = await told(owner)
+      expect(all).toHaveLength(50)
+      expect(all.at(-1).id).toBe(last.eventId)
+    })
+
     it('not what was there before the rule', async () => {
       const { home, owner, admin } = await oldFamily()
       await join(home, owner, 'Uncle')
@@ -430,7 +453,7 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       expect(await told(admin)).toEqual([])
     })
 
-    it('an admin also of the owner’s account, and the owner once, by the notice that can undo it', async () => {
+    it('an admin also of the owner’s account, and the owner of who came in with it, with the notice that names them', async () => {
       const { home, owner, admin, caregiver } = await oldFamily()
       const second = await addDevice(home, owner.memberId, 100)
       const [{ id: accountId }] = await sql('insert into accounts default values returning id')
@@ -449,10 +472,13 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       ])
       expect(await told(caregiver)).toEqual([])
       expect((await list(second)).newConnections).toMatchObject([{ id: connected }])
-      expect(await told(second)).toEqual([])
+      expect(await told(second)).toMatchObject([{ id: signedIn, listedIn: [connected] }])
+      expect((await told(admin)).some(item => 'listedIn' in item)).toBe(false)
       // Once the account is known, what signs in with it is told by itself.
       await call(account, '/account', second, { action: 'confirm', connectionId: connected })
-      expect(await told(second)).toMatchObject([{ id: signedIn, remove: { phone: phone.deviceId } }])
+      const [alone] = await told(second)
+      expect(alone).toMatchObject({ id: signedIn, remove: { phone: phone.deviceId } })
+      expect(alone).not.toHaveProperty('listedIn')
     })
 
     it('not again what somebody has just undone', async () => {

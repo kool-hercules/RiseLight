@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { ConnectionChange, DeviceCredential, LetIn, LetInNursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
 import { confirmConnection, MonitorApiError, undoConnection } from '../../utils/monitorApi'
-import { nextConnection, noteSeen } from '../../utils/newConnections'
+import { nextConnection, noteConnectionSeen } from '../../utils/newConnections'
 import { PROVIDER_LABEL } from '../../utils/signIn'
 
 // Said to a person, and to who manages them, when an account was connected: it
@@ -80,7 +80,7 @@ const show = async (): Promise<void> => {
 }
 const fine = (): void => {
   if (notice.value) {
-    noteSeen(notice.value.id)
+    noteConnectionSeen(notice.value.id, nurseries.list.value?.newAdditions)
     // For their other devices. If it fails, they are told there too, as before.
     confirmConnection(notice.value.id, props.credential as DeviceCredential).catch(() => undefined)
   }

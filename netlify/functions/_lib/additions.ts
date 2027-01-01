@@ -10,23 +10,26 @@ import type { MemberRole, NewAddition, SignInProvider } from '../../../types/mon
 // joining two entries. Admins also hear that the owner connected an
 // account, which only the owner can undo.
 
-const TOLD_AT_ONCE = 20
+/** The newest: a phone that answered only for itself is sent the same ones again. */
+const TOLD_AT_ONCE = 50
 
 /**
  * What this person hasn't answered yet, oldest first. Not what came before
- * them, nor this device itself, nor what came in through an account whose
- * notice (`shown`) lists it already. Comes with the list of nurseries, which
- * must never fail for it.
+ * them, nor this device itself. What came in through an account says which of
+ * those accounts' notices can name it: only the device knows which of them it
+ * has answered. To be read before the notices themselves, so that none is said
+ * to name a device that came in after it was read. Comes with the list of
+ * nurseries, which must never fail for it.
  */
-export const newAdditions = async ({ device, member, actor }: AuthContext, shown: number[]): Promise<NewAddition[]> => {
+export const newAdditions = async ({ device, member, actor }: AuthContext): Promise<NewAddition[]> => {
   if (!member || !can(actor, 'family.view_devices')) return []
   try {
     const rows = await query<{
       id: string; kind: NewAddition['kind']; at: string; device_name: string | null; room: string | null; person: string | null
       role: MemberRole | null; was: string | null; provider: SignInProvider | null; by: string | null; here: boolean; gone: boolean
-      account: SignInProvider | null; phone_id: string | null; nursery_id: string | null; may: boolean
+      account: SignInProvider | null; phone_id: string | null; nursery_id: string | null; may: boolean; listed_in: number[] | null
     }>(
-      `${CAME_IN('and c.id = any($2::bigint[])')}
+      `${CAME_IN('')}
        select e.id, e.kind, e.at, d.display_name as device_name, coalesce(r.display_name, e.detail->>'name') as room, m.display_name as person,
               m.access_role::text as role, e.detail->>'fromName' as was, e.detail->>'provider' as provider,
               case when e.kind in ('device_signed_in', 'entries_merged', 'account_connected') then null else coalesce(ar.display_name, a.display_name) end as by,
@@ -34,10 +37,13 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
               e.kind <> 'account_connected' and (d.id is null or d.revoked_at is not null) as gone,
               (select i.provider from account_identities i where i.account_id = m.account_id) as account,
               case when d.kind = 'member' then d.id end as phone_id, case when d.kind = 'nursery' then r.id end as nursery_id,
-              coalesce(d.kind = 'nursery' or m.id = me.member_id or family_role_manages(me.access_role, m.access_role), false) as may
+              coalesce(d.kind = 'nursery' or m.id = me.member_id or family_role_manages(me.access_role, m.access_role), false) as may,
+              (select jsonb_agg(distinct s.root) from came_in s where s.event_id = e.id and not s.is_account
+                  and (exists (select 1 from let_in l where l.root = s.root and l.device_id = d.id)
+                       or exists (select 1 from let_in_nursery l where l.root = s.root and l.device_id = d.id))) as listed_in
          from me
          join members mine on mine.id = me.member_id
-         join family_events e on e.household_id = me.household_id and e.at > greatest(mine.created_at, $3::timestamptz)
+         join family_events e on e.household_id = me.household_id and e.at > greatest(mine.created_at, $2::timestamptz)
          left join devices d on d.id = e.subject_device_id
          left join members m on m.id = coalesce(case when e.kind <> 'account_connected' then d.member_id end, e.subject_member_id)
          left join monitors r on r.id::text = e.detail->>'nurseryId'
@@ -46,14 +52,14 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
         where (e.kind in ('member_joined', 'device_added', 'device_signed_in', 'entries_merged', 'nursery_added', 'nursery_replaced')
                or e.kind = 'account_connected' and me.access_role = 'admin' and m.access_role = 'owner' and m.account_id is not null)
           and e.subject_device_id is distinct from me.id
-          and not exists (select 1 from came_in s where s.event_id = e.id)
           and not exists (select 1 from family_events f where f.household_id = me.household_id and f.kind = 'addition_confirmed'
                              and f.subject_member_id = me.member_id and f.detail->>'additionId' = e.id::text)
-        order by e.id limit ${TOLD_AT_ONCE}`,
-      [device.id, shown, ruleStart()]
+        order by e.id desc limit ${TOLD_AT_ONCE}`,
+      [device.id, ruleStart()]
     )
-    return rows.map(row => ({
+    return rows.reverse().map(row => ({
       id: Number(row.id), kind: row.kind, at: row.at, person: row.person, role: row.role, provider: row.provider, by: row.by, here: row.here, gone: row.gone, ...(row.was && { was: row.was }),
+      ...(row.listed_in && { listedIn: row.listed_in }),
       name: row.kind === 'nursery_added' || row.kind === 'nursery_replaced' ? row.room : row.device_name,
       remove: row.gone || !row.may || row.kind === 'account_connected' ? null
         : row.phone_id ? { phone: row.phone_id, ...(row.account && { disconnects: row.account }) }

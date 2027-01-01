@@ -14,7 +14,7 @@ import { shallowRef } from 'vue'
 import AccountCard from '../components/family/AccountCard.vue'
 import NewConnectionNotice from '../components/family/NewConnectionNotice.vue'
 import { MonitorApiError } from '../utils/monitorApi'
-import { noteConnectedHere } from '../utils/newConnections'
+import { nextAddition, noteConnectedHere } from '../utils/newConnections'
 
 const list = shallowRef<unknown>(null)
 
@@ -130,6 +130,16 @@ describe('an account was connected', () => {
     expect(wrapper.text()).toBe('')
     expect(api.confirmConnection).toHaveBeenCalledWith(7, credential)
     expect((await show(NewConnectionNotice)).wrapper.text()).toBe('')
+  })
+
+  it('is answered with whoever it names, and not for who comes in later', async () => {
+    const named = { id: 8, listedIn: [7] }
+    list.value = { newConnections: [{ ...connection, letIn: [stranger] }], newAdditions: [named, { id: 9 }] }
+    const { tap } = await open()
+    expect(nextAddition([named, { id: 9 }] as never)).toMatchObject({ id: 9 })
+    await tap('That was me')
+    expect(nextAddition([named] as never)).toBeNull()
+    expect(nextAddition([named, { id: 10, listedIn: [7] }] as never)).toMatchObject({ id: 10 })
   })
 
   it('looks again when it is opened, and names whom undoing removes', async () => {
