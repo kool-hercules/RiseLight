@@ -11,8 +11,8 @@ import type { TalkRefusal } from './talkMessages'
 export interface TalkCallOptions {
   line: TalkLine
   microphone: Promise<MediaStreamTrack>
-  /** LiveKit only: publishes it, and says what the iPad will call it. */
-  publish: (track: MediaStreamTrack) => Promise<string>
+  /** LiveKit only: publishes it, and says what the iPad will call it, again whenever a reconnect gives it another name. */
+  publish: (track: MediaStreamTrack, named: (id: string) => void) => Promise<unknown>
   /** The iPad's word, about once a second. */
   heard: (heard: boolean) => void
   /** It can't go on. At most once, and not after end(). */
@@ -24,7 +24,7 @@ export const startTalkCall = ({ line, microphone, publish, heard, failed }: Talk
   let peer: RTCPeerConnection | null = null
   let over = false
   /** In LiveKit the iPad may answer before this phone has learnt what its microphone is called there. */
-  const early: Parameters<Parameters<TalkLine['listen']>[0]>[0][] = []
+  let early: Parameters<Parameters<TalkLine['listen']>[0]>[0][] = []
 
   const end = (): void => {
     if (over) return
@@ -41,8 +41,10 @@ export const startTalkCall = ({ line, microphone, publish, heard, failed }: Talk
 
   const take = (message: Parameters<Parameters<TalkLine['listen']>[0]>[0]): void => {
     if (over || !('id' in message)) return
-    if (id === null) { early.push(message); return }
-    if (message.id !== id) return
+    if (message.id !== id) {
+      if (line.path === 'livekit') early = [...early.slice(-9), message]
+      return
+    }
     if (message.type === 'talk-heard') heard(message.heard)
     if (message.type === 'talk-refused') fail(message.why)
     if (message.type === 'talk-answer') void peer?.setRemoteDescription({ type: 'answer', sdp: onlyHomeAddresses(message.sdp) }).catch(() => fail('failed'))
@@ -69,12 +71,13 @@ export const startTalkCall = ({ line, microphone, publish, heard, failed }: Talk
   const throughLiveKit = async (): Promise<void> => {
     const track = await microphone
     if (over) return
-    const name = await publish(track)
-    if (over) return
-    id = name
-    for (const message of early.splice(0)) take(message)
+    await publish(track, name => {
+      if (over || id === name) return
+      id = name
+      for (const message of early.splice(0)) take(message)
+    })
   }
-  void (id ? direct(id) : throughLiveKit()).catch(() => fail('failed'))
+  void (id !== null ? direct(id) : throughLiveKit()).catch(() => fail('failed'))
 
   return { end }
 }

@@ -357,26 +357,41 @@ final class NurseryAudioController: NSObject {
     /// in WebKit's own audio session: the one here stays as it is, so the other
     /// rooms play on.
     func setTalking(_ talking: Bool, to nurseryId: String?) {
-        endTalk()
-        guard talking, let nurseryId, isRunning, !interruption.isInterrupted else { return }
-        talk.begin(nurseryId, now: ProcessInfo.processInfo.systemUptime)
-        rooms.forEach { $0.isHushed = $0.isRoom(nurseryId) }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard talking, let nurseryId else { return perform(talk.end(now: now)) }
+        perform(talk.begin(nurseryId, canTalk: isRunning && !interruption.isInterrupted, now: now))
     }
 
-    private func endTalk() {
-        guard talk.end() else { return }
-        rooms.forEach { $0.isHushed = false }
-        guard isRunning, !interruption.isInterrupted else { return }
-        // In case the recording stopped a player here, or WebRTC's engine.
+    private func perform(_ actions: [TalkTurn.Action]) {
+        for action in actions {
+            switch action {
+            case let .hush(nurseryId): rooms.forEach { $0.isHushed = $0.isRoom(nurseryId) }
+            case .unhush: rooms.forEach { $0.isHushed = false }
+            case .microphoneOff: onTalkCut?()
+            case .takeSoundBack: takeSoundBack()
+            case .warn:
+                // No room counts as heard from here on, and it is tried every five seconds.
+                guard isRunning, interruption.foundHeld(now: ProcessInfo.processInfo.systemUptime) else { continue }
+                warnInterrupted()
+            }
+        }
+    }
+
+    /// The page's microphone may have taken the sound of every room, said or not.
+    private func takeSoundBack() {
+        guard isRunning else { return }
+        if interruption.isInterrupted { return resumeAfterInterruption() }
+        guard activatePlaybackSession() else { return }
         startSilence()
+        // In case the recording stopped WebRTC's engine.
+        playoutRestarts.allowRestartAfterRouteChange()
+        directRestarts.allowRestartAfterRouteChange()
         expectDecoding(after: 3)
     }
 
     /// The app is left, a call comes, or the page has forgotten it.
     private func cutTalk() {
-        guard talk.nurseryId != nil else { return }
-        endTalk()
-        onTalkCut?()
+        perform(talk.cut(now: ProcessInfo.processInfo.systemUptime))
     }
 
     /// How loud a room is just now (`RoomMonitor.level`). Nil ID: the only room.
@@ -605,7 +620,7 @@ final class NurseryAudioController: NSObject {
     // MARK: - Once a second
 
     private func onTick() {
-        if talk.isOverdue(now: ProcessInfo.processInfo.systemUptime) { cutTalk() }
+        perform(talk.look(isSoundBack: !interruption.isInterrupted && silencePlayer?.isPlaying == true, now: ProcessInfo.processInfo.systemUptime))
         rooms.forEach { $0.look() }
         ensureAudioRunning()
         rearmWatchdog()
@@ -969,8 +984,11 @@ final class NurseryAudioController: NSObject {
     /// run until the app is opened.
     private func interruptionBegan() {
         guard isRunning else { return }
-        interruption.announced(now: ProcessInfo.processInfo.systemUptime)
-        cutTalk()
+        let now = ProcessInfo.processInfo.systemUptime
+        // iOS may take the page's microphone for a call that took the sound, and
+        // never say that it is over. Then it is tried for soon, not in five minutes.
+        if talk.isAround(now: now) { interruption.foundHeld(now: now) } else { interruption.announced(now: now) }
+        perform(talk.soundTaken(now: now))
         warnInterrupted()
     }
 

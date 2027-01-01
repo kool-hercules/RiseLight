@@ -10,8 +10,8 @@ const KEEP_MS = 30_000
 const JOIN_LIMIT_MS = 10_000
 
 interface Joined {
-  /** Returns what the iPad will call it. */
-  send(track: MediaStreamTrack): Promise<string>
+  /** `named`: what the iPad will call it. After a full reconnect LiveKit sends it again under another name. */
+  send(track: MediaStreamTrack, named: (id: string) => void): Promise<void>
   /** Takes it back. The iPad hears of that at once, where a microphone that just stops says nothing. */
   hush(): void
   leave(): void
@@ -33,18 +33,26 @@ const join = async (credential: DeviceCredential, nurseryId: string, iPad: strin
   } finally {
     clearTimeout(limit)
   }
-  let wanted: MediaStreamTrack | null = null
+  let wanted: { track: MediaStreamTrack; named: (id: string) => void } | null = null
+  let publishing = 0
   const takeBack = (track: MediaStreamTrack): void => { void room.localParticipant.unpublishTrack(track).catch(() => undefined) }
+  room.on(RoomEvent.LocalTrackPublished, publication => {
+    const sent = publication.track?.mediaStreamTrack
+    if (wanted && sent === wanted.track) wanted.named(publication.trackSid)
+    // The parent let go while it was being sent again.
+    else if (sent && !publishing) takeBack(sent)
+  })
   return {
-    send: async track => {
-      wanted = track
-      const { trackSid } = await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone })
+    send: async (track, named) => {
+      const mine = wanted = { track, named }
+      publishing++
+      const { trackSid } = await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone }).finally(() => { publishing-- })
       // The parent let go while it was being published.
-      if (wanted !== track) takeBack(track)
-      return trackSid
+      if (wanted !== mine) takeBack(track)
+      else named(trackSid)
     },
     hush: () => {
-      if (wanted) takeBack(wanted)
+      if (wanted) takeBack(wanted.track)
       wanted = null
     },
     leave: () => { void room.disconnect() }

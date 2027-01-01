@@ -35,6 +35,7 @@ export const createDirectTalk = (speaker: TalkSpeaker) => {
         peer?.close()
       }
     })
+    if (!began && current?.id === id) current = null
     if (!began || over) return
     const failed = (): void => {
       if (over) return

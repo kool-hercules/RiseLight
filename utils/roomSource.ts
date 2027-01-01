@@ -9,7 +9,7 @@ import {
   Track
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
-import { talkingDevice } from './monitorIdentity'
+import { isNurseryMetadata, talkingDevice } from './monitorIdentity'
 import { createTalkEars, type TalkLine } from './talk/talkLine'
 import { decodeTalk, TALK_ATTRIBUTE, TALK_TOPIC } from './talk/talkMessages'
 import { parseNurseryNews } from './nurseryNews'
@@ -96,12 +96,12 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       Array.from(participant.trackPublications.values()) as RemoteTrackPublication[])
 
   const ears = createTalkEars()
-  const nursery = () => Array.from(room.remoteParticipants.values()).find(({ attributes }) => attributes?.[TALK_ATTRIBUTE])
+  const nursery = () => Array.from(room.remoteParticipants.values()).find(({ attributes, metadata }) => attributes?.[TALK_ATTRIBUTE] && isNurseryMetadata(metadata))
   const talkLine: TalkLine = {
     path: 'livekit',
     iPad: () => {
       const says = nursery()?.attributes[TALK_ATTRIBUTE]
-      return says === 'ready' || says === 'busy' ? says : null
+      return says === 'ready' || says === 'busy' || says === 'pause' ? says : null
     },
     listen: ears.listen,
     nursery: () => nursery()?.identity ?? null
@@ -141,10 +141,10 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
   room.on(RoomEvent.Disconnected, own(reason => {
     if (reason !== DisconnectReason.CLIENT_INITIATED) events.lost()
   }))
-  // Only a nursery device may send data (media-token.ts).
-  room.on(RoomEvent.DataReceived, own((payload, _participant, _kind, topic) => {
+  room.on(RoomEvent.DataReceived, own((payload, participant, _kind, topic) => {
     if (topic === CAPTURE_TOPIC) events.nurserySays(decodeCapture(payload))
-    const talk = topic === TALK_TOPIC ? decodeTalk(payload) : null
+    // Only the iPad's own word counts, should anybody else ever be allowed to send data (media-token.ts).
+    const talk = topic === TALK_TOPIC && isNurseryMetadata(participant?.metadata) ? decodeTalk(payload) : null
     if (talk) ears.tell(talk)
   }))
   room.on(RoomEvent.ParticipantDisconnected, own(() => events.someoneLeft()))

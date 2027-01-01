@@ -123,6 +123,7 @@ final class HomeSoundSource: RoomSoundSource {
                 nurseryPresent: true, microphonePublished: true, microphoneSubscribed: true,
                 // Moving to the other path is what helps, which this does by itself.
                 canArrive: false,
+                isTalkedTo: link?.isTalkedTo ?? false,
                 received: link.flatMap { link in counts.map { ["direct-\(link.session)": $0.bytes] } } ?? [:]
             )
         case nil: return SoundReading()
@@ -217,6 +218,10 @@ final class HomeSoundSource: RoomSoundSource {
         self.link = link
         link.onReady = { [weak self] in self?.apply() }
         link.onAddress = hooks.foundNursery
+        link.onTalk = { [weak self, weak link] in
+            guard let self, link != nil, self.link === link, self.isDirect else { return }
+            self.onEvent?(.changed)
+        }
         link.onEnd = { [weak self, weak link] why in
             guard let self, link != nil, self.link === link else { return }
             self.link = nil

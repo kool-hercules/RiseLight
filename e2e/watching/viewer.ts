@@ -5,6 +5,7 @@ import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { createTalkEars, type TalkLine } from '../../utils/talk/talkLine'
+import type { RoomTalkState } from '../../utils/talk/talkMessages'
 
 // Stands in for composables/useMonitorViewer.ts in e2e/watching.spec.ts, so a
 // browser can show the real watching page in every state without a camera, a
@@ -27,7 +28,7 @@ export interface Facts {
   capture: string | null
   gone: boolean
   /** What its iPad says of being talked to; null: nothing. */
-  talk: 'ready' | 'busy' | null
+  talk: RoomTalkState | null
   /** The iPad plays the voice that a phone sends it. */
   hearsTalk: boolean
 }
@@ -79,6 +80,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   if (facts.value.blocked) holdListenContext({}, () => undefined)
   let bytes = 0
   const ears = createTalkEars()
+  const hushed = ref(false)
   let heardBy: ReturnType<typeof setInterval> | undefined
   // The real button and microphone code, with an iPad that answers as told.
   const talkLine: TalkLine = {
@@ -114,7 +116,8 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     leave: async () => { on.value = false },
     switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
     setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
-    talkLine: () => state.value === 'connected' ? talkLine : null, hush: () => undefined,
+    talkLine: () => state.value === 'connected' ? talkLine : null, hush: (on: boolean) => { hushed.value = on },
+    talks: computed(() => state.value !== 'connected' ? null : hushed.value ? 'you' : facts.value.talk === 'busy' ? 'someone' : null),
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
       if (!element || element.srcObject) return
@@ -126,7 +129,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     enableAudio: async () => { facts.value.blocked = false },
     // As loud as somebody talking, now more, now less; exact zeros while nothing arrives.
     soundLevel: async () => muted.value || facts.value.blocked ? null : facts.value.arriving ? .004 + .02 * Math.abs(Math.sin(Date.now() / 300)) : 0,
-    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere } })
+    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere }, ...((hushed.value || facts.value.talk === 'busy') && { covered: true }) })
   }
   return viewer as unknown as ReturnType<typeof RealViewer>
 }

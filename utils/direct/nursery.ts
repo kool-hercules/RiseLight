@@ -85,7 +85,9 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   /** Nobody has tapped Allow for the microphone yet. */
   let microphoneAsks = false
   /** Sent in the microphone's place while a parent talks here (talkSpeaker.ts). */
-  let hiss: MediaStreamTrack | null = null
+  let standIn: MediaStreamTrack | null = null
+  /** How often that has changed. */
+  let standIns = 0
 
   const report = (): void => {
     const streamed = [...sessions.values()].filter(({ media }) => media.audio || media.video)
@@ -130,7 +132,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   const sendTracks = async (session: Session): Promise<void> => {
     await Promise.all([
-      ...senders(session, 'audio').map(sender => sender.replaceTrack(session.media.audio ? hiss ?? session.media.audio.track : null)),
+      ...senders(session, 'audio').map(sender => sender.replaceTrack(session.media.audio ? standIn ?? session.media.audio.track : null)),
       ...senders(session, 'video').map(sender => sender.replaceTrack(session.picture ? session.media.video?.track ?? null : null))
     ])
   }
@@ -380,10 +382,19 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       if (session.link?.readyState === 'open') session.link.send(JSON.stringify({ type: 'picture', sent: Boolean(session.media.video) && session.picture } satisfies LinkMessage))
       return
     }
+    // What is sent now isn't the microphone.
+    if (standIn) return
+    const from = standIns
     const said = microphoneLevel(await session.peer.getStats(), session.energy)
+    if (from !== standIns) return
     session.energy = said.energy
     if (said.level === null || !session.media.audio || session.link?.readyState !== 'open') return
     session.link.send(JSON.stringify({ type: 'microphone', level: said.level } satisfies LinkMessage))
+  }
+
+  const sayTalk = (session: Session): void => {
+    const state = options.talk?.state() ?? null
+    if (state !== null) sayTo(session, { type: 'talk-ready', busy: state === 'busy', ...(state === 'pause' && { pause: true }) })
   }
 
   const watchTimer = setInterval(() => {
@@ -392,8 +403,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       if (session.connected && now - session.heardAt > GONE_AFTER_MS) drop(session)
       else if (session.connected) {
         void sayLevel(session).catch(() => undefined)
-        const busy = options.talk?.busy() ?? null
-        if (busy !== null) sayTo(session, { type: 'talk-ready', busy })
+        sayTalk(session)
         if (now - session.heardAt > TALK_GONE_MS) options.talk?.gone(session.id)
       }
     }
@@ -409,13 +419,22 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     },
     /** While a parent talks here, every phone is sent this instead of the microphone. Null: the microphone again. */
     muffle: async (instead: MediaStreamTrack | null): Promise<void> => {
-      hiss = instead
+      standIn = instead
+      standIns++
+      // Nothing measured so far is about what is sent from here on.
+      for (const session of sessions.values()) session.energy = null
       await Promise.all([...sessions.values()].map(session => sendTracks(session).catch(cause => {
-        // A phone must never be left with the hiss: it connects anew.
+        // A phone must never be left with it: it connects anew.
         if (!instead) return drop(session)
         throw cause
       })))
     },
+    microphoneSender: (): RTCRtpSender | null => {
+      const session = [...sessions.values()].find(({ connected, media }) => connected && media.audio)
+      return session ? senders(session, 'audio')[0] ?? null : null
+    },
+    /** At once: phones must know before what they hear changes, and not wait for the next second after. */
+    sayTalk: (): void => { for (const session of sessions.values()) if (session.connected) sayTalk(session) },
     recheck: (): void => { void recheck() },
     /** Our server named the phones that may watch now, without being asked. */
     allow: (devices: string[]): void => { void allow(devices) },

@@ -31,6 +31,7 @@ public struct SoundEvidence: Equatable {
     public private(set) var lastLiveSound: TimeInterval?
     /// Since when everything that arrived was decoded, and was digital silence.
     private var silentSince: TimeInterval?
+    private var looked: TimeInterval = 0
 
     public init() {}
 
@@ -42,10 +43,8 @@ public struct SoundEvidence: Equatable {
     ///   - level: RMS of what was decoded since the last look, before any
     ///     volume or mute on this phone; nil if nothing was decoded.
     public mutating func record(received: [String: UInt64], level: Double?, now: TimeInterval) {
-        for (stream, bytes) in received {
-            if bytes > self.received[stream, default: 0] { lastArrival = now }
-            self.received[stream] = bytes
-        }
+        looked = now
+        count(received, now: now)
         // Without arriving audio the level is only what the decoder made up.
         // And without decoding (a call stops it) nothing is known of the microphone.
         guard let level, isArriving(now: now) else {
@@ -57,6 +56,24 @@ public struct SoundEvidence: Equatable {
             silentSince = nil
         } else if silentSince == nil {
             silentSince = now
+        }
+    }
+
+    /// One look while a parent talks to the room (`TalkCover`). That something
+    /// arrives counts. What it sounds like doesn't: for the microphone it is as if
+    /// that time hadn't passed.
+    public mutating func recordCovered(received: [String: UInt64], now: TimeInterval) {
+        let passed = now - looked
+        looked = now
+        count(received, now: now)
+        lastLiveSound = lastLiveSound.map { $0 + passed }
+        silentSince = silentSince.map { $0 + passed }
+    }
+
+    private mutating func count(_ received: [String: UInt64], now: TimeInterval) {
+        for (stream, bytes) in received {
+            if bytes > self.received[stream, default: 0] { lastArrival = now }
+            self.received[stream] = bytes
         }
     }
 

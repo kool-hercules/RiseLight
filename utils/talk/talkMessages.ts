@@ -10,18 +10,26 @@ export type TalkRequest =
   | { type: 'talk-offer'; id: string; sdp: string }
   | { type: 'talk-end'; id: string }
 
-/** 'busy': somebody else talks. 'tap': the browser plays nothing before somebody touches the iPad. */
-export type TalkRefusal = 'busy' | 'tap' | 'failed'
+/** 'busy': somebody else talks. 'pause': see RoomTalkState. 'tap': the browser plays nothing before somebody touches the iPad. */
+export type TalkRefusal = 'busy' | 'pause' | 'tap' | 'failed'
+
+/**
+ * 'busy': somebody talks, and phones hear nothing of the room: what arrives says
+ * nothing about it. From before the microphone is taken away until it is back.
+ * 'pause': somebody has talked for as long as one may. The room is heard again, and
+ * nobody can talk for a moment.
+ */
+export type RoomTalkState = 'ready' | 'busy' | 'pause'
 
 export type TalkAnswer =
-  /** Repeated: this iPad can play a parent's voice, and whether it plays somebody's now. */
-  | { type: 'talk-ready'; busy: boolean }
+  /** This iPad can play a parent's voice, and its RoomTalkState. Repeated, and said at once when it changes. */
+  | { type: 'talk-ready'; busy: boolean; pause?: true }
   | { type: 'talk-answer'; id: string; sdp: string }
   | { type: 'talk-refused'; id: string; why: TalkRefusal }
   /** Every second while it lasts: whether the voice really comes out of the iPad. */
   | { type: 'talk-heard'; id: string; heard: boolean }
 
-/** In LiveKit: the topic of the iPad's words, and its attribute, 'ready' or 'busy'. `id` is the track's there. */
+/** In LiveKit: the topic of the iPad's words, and its attribute, a RoomTalkState. `id` is the track's there. */
 export const TALK_TOPIC = 'talk'
 export const TALK_ATTRIBUTE = 'talk'
 export const encodeTalk = (message: TalkAnswer): Uint8Array<ArrayBuffer> => new TextEncoder().encode(JSON.stringify(message)) as Uint8Array<ArrayBuffer>
@@ -29,3 +37,5 @@ export const decodeTalk = (data: Uint8Array): TalkAnswer | null => parseMessage<
 
 /** The iPad ends a talk after this long: a button that is stuck must not leave a room open, or unheard, for long. */
 export const TALK_LIMIT_MS = 60_000
+/** And then lets the room be heard for this long before anybody talks again. */
+export const TALK_PAUSE_MS = 10_000

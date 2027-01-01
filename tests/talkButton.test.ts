@@ -2,7 +2,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import type { TalkAnswer, TalkRequest } from '../utils/talk/talkMessages'
+import type { RoomTalkState, TalkAnswer, TalkRequest } from '../utils/talk/talkMessages'
 import { createTalkEars, type TalkLine } from '../utils/talk/talkLine'
 
 const liveKit = vi.hoisted(() => ({ enter: vi.fn(), rest: vi.fn(), leave: vi.fn(), send: vi.fn() }))
@@ -39,7 +39,8 @@ const getUserMedia = vi.fn()
 const session = { value: 'playback', get type() { return this.value }, set type(value: string) { order.push(value); this.value = value } }
 const mounted: { unmount(): void }[] = []
 
-const room = (path: TalkLine['path'] = 'direct', says: 'ready' | 'busy' | null = 'ready') => {
+let at = 0
+const room = (path: TalkLine['path'] = 'direct', says: RoomTalkState | null = 'ready') => {
   const ears = createTalkEars()
   const sent: TalkRequest[] = []
   const now = { says }
@@ -52,15 +53,21 @@ const room = (path: TalkLine['path'] = 'direct', says: 'ready' | 'busy' | null =
   const wrapper = mount(TalkButton, { props: { viewer: viewer as never, name: 'Maya' }, attachTo: document.body })
   mounted.push(wrapper)
   const button = () => wrapper.find('button')
-  const point = (type: string, pointerId = 1, on: EventTarget = window) => on.dispatchEvent(new PointerEvent(type, { pointerId, button: 0, bubbles: true }))
+  const timed = <E extends Event>(event: E, after: number): E => Object.defineProperty(event, 'timeStamp', { value: at += after })
+  const point = (type: string, pointerId = 1, on: EventTarget = window, after = 0) => on.dispatchEvent(timed(new PointerEvent(type, { pointerId, button: 0, bubbles: true }), after))
+  const click = (after: number) => button().element.dispatchEvent(timed(new MouseEvent('click', { bubbles: true }), after))
   return {
     wrapper, viewer, sent, now, lines, tell: ears.tell, words: () => button().text(),
-    press: () => point('pointerdown', 1, button().element), release: (pointerId = 1) => point('pointerup', pointerId),
+    /** A finger: it takes its time. */
+    press: () => { point('pointerdown', 1, button().element, 0) }, release: (pointerId = 1) => point('pointerup', pointerId, window, 500),
+    /** VoiceOver's double tap: all at once. */
+    doubleTap: () => { at += 2_000; point('pointerdown', 1, button().element, 0); point('pointerup', 1, window, 1); click(1) },
+    click: (after = 2_000) => click(after),
     offer: () => sent.find(message => message.type === 'talk-offer') as Extract<TalkRequest, { type: 'talk-offer' }>,
     say: (message: TalkAnswer) => ears.tell(message)
   }
 }
-const shown = async (path?: TalkLine['path'], says?: 'ready' | 'busy') => {
+const shown = async (path?: TalkLine['path'], says?: RoomTalkState) => {
   const made = room(path, says)
   await vi.advanceTimersByTimeAsync(1_000)
   return made
@@ -73,7 +80,7 @@ beforeEach(() => {
   track = new FakeTrack()
   FakePeer.last = null
   getUserMedia.mockReset().mockImplementation(async () => { order.push('microphone'); return { getAudioTracks: () => [track] } })
-  liveKit.send.mockReset().mockResolvedValue('TR_1')
+  liveKit.send.mockReset().mockImplementation(async (_track, named) => { named('TR_1') })
   liveKit.enter.mockReset().mockResolvedValue({ send: liveKit.send })
   liveKit.rest.mockReset()
   liveKit.leave.mockReset()
@@ -176,8 +183,119 @@ describe('hold to talk', () => {
     await settle()
     for (let second = 0; second < 59; second++) { say({ type: 'talk-heard', id: offer().id, heard: true }); await vi.advanceTimersByTimeAsync(1_000) }
     expect(track.stop).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1_500)
+    await vi.advanceTimersByTimeAsync(4_500)
     expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('says to wait once the iPad has ended the longest talk, and opens no microphone until it may', async () => {
+    const { press, release, offer, say, now, words } = await shown()
+    press()
+    await settle()
+    say({ type: 'talk-refused', id: offer().id, why: 'pause' })
+    now.says = 'pause'
+    expect(track.stop).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(words()).toBe('Wait a moment to talk again')
+    release()
+    press()
+    await settle()
+    expect(getUserMedia).toHaveBeenCalledOnce()
+    release()
+    now.says = 'ready'
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(words()).toBe('Hold to talk')
+  })
+
+  it('lets the same parent go on at once, though the iPad still calls itself busy', async () => {
+    const { press, release, now, words } = await shown()
+    press()
+    await settle()
+    now.says = 'busy'
+    release()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(words()).toBe('Hold to talk')
+    press()
+    await settle()
+    expect(getUserMedia).toHaveBeenCalledTimes(2)
+    release()
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(words()).toBe('Someone else is talking')
+  })
+
+  it('leaves the phone’s sound to the press that came after one whose microphone was still opening', async () => {
+    const waiting: ((stream: unknown) => void)[] = []
+    getUserMedia.mockImplementation(() => new Promise(done => { waiting.push(done) }))
+    const { press, release, offer } = await shown()
+    press()
+    await settle()
+    release()
+    press()
+    await settle()
+    const first = new FakeTrack()
+    order.length = 0
+    waiting[0]!({ getAudioTracks: () => [first] })
+    await settle()
+    expect(first.stop).toHaveBeenCalled()
+    expect(order).toEqual([])
+    expect(session.value).toBe('play-and-record')
+    waiting[1]!({ getAudioTracks: () => [track] })
+    await settle()
+    expect(offer()).toBeTruthy()
+    release()
+    expect(session.value).not.toBe('play-and-record')
+  })
+
+  it('starts with one double tap of VoiceOver and stops with the next', async () => {
+    const { doubleTap, offer, say, words } = await shown()
+    doubleTap()
+    await settle()
+    expect(track.stop).not.toHaveBeenCalled()
+    say({ type: 'talk-heard', id: offer().id, heard: true })
+    await settle()
+    expect(words()).toBe('Talking. Tap to stop')
+    doubleTap()
+    expect(track.stop).toHaveBeenCalled()
+    await settle()
+    expect(words()).toBe('Hold to talk')
+    expect(getUserMedia).toHaveBeenCalledOnce()
+    doubleTap()
+    await settle()
+    expect(getUserMedia).toHaveBeenCalledTimes(2)
+  })
+
+  it('does the same for a click without a press, within the same limits', async () => {
+    const { click, offer, say } = await shown()
+    click()
+    await settle()
+    expect(track.stop).not.toHaveBeenCalled()
+    click()
+    expect(track.stop).toHaveBeenCalled()
+    track = new FakeTrack()
+    click()
+    await settle()
+    for (let second = 0; second < 59; second++) { say({ type: 'talk-heard', id: offer().id, heard: true }); await vi.advanceTimersByTimeAsync(1_000) }
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('never keeps the microphone on after a finger’s quick tap', async () => {
+    const { press, release, click } = await shown()
+    press()
+    await settle()
+    release()
+    click(1)
+    await settle()
+    expect(track.stop).toHaveBeenCalled()
+    expect(getUserMedia).toHaveBeenCalledOnce()
+  })
+
+  it('goes silent here when the room is left, with nothing left running', async () => {
+    const { doubleTap, wrapper, viewer } = await shown()
+    doubleTap()
+    await settle()
+    wrapper.unmount()
+    expect(track.stop).toHaveBeenCalled()
+    expect(viewer.hush).toHaveBeenLastCalledWith(false)
   })
 
   it('never leaves on a microphone that opens after the parent let go, and asks the iPad for nothing', async () => {
@@ -231,20 +349,38 @@ describe('hold to talk', () => {
 
   it('goes through LiveKit for that iPad alone, and believes an answer that was faster than its own', async () => {
     let published!: (sid: string) => void
-    liveKit.send.mockReturnValue(new Promise(done => { published = done }))
+    liveKit.send.mockImplementation((_track, named) => { published = named; return new Promise(() => undefined) })
     const { press, release, say, words } = await shown('livekit')
     press()
     await settle()
     expect(liveKit.enter).toHaveBeenCalledWith({ deviceId: 'phone' }, 'maya', 'ipad:nursery')
-    expect(liveKit.send).toHaveBeenCalledWith(track)
+    expect(liveKit.send).toHaveBeenCalledWith(track, expect.any(Function))
     say({ type: 'talk-heard', id: 'TR_1', heard: true })
     published('TR_1')
     await settle()
     expect(words()).toBe('Talking. Let go to stop')
     expect(FakePeer.last).toBeNull()
+    // A full reconnect: the iPad plays it under its new name, and may say so first.
+    say({ type: 'talk-heard', id: 'TR_1', heard: false })
+    await settle()
+    expect(words()).toBe('They can’t hear you')
+    say({ type: 'talk-heard', id: 'TR_2', heard: true })
+    published('TR_2')
+    await settle()
+    expect(words()).toBe('Talking. Let go to stop')
     release()
     expect(track.stop).toHaveBeenCalled()
     expect(liveKit.rest).toHaveBeenCalled()
+  })
+
+  it('leaves the connection it talks on when the page is hidden or the room changes', async () => {
+    const { viewer } = await shown('livekit')
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(liveKit.leave).toHaveBeenCalledOnce()
+    viewer.nurseryId.value = 'leo'
+    await settle()
+    expect(liveKit.leave).toHaveBeenCalledTimes(2)
   })
 
   it('works with the keyboard, once per press', async () => {

@@ -207,6 +207,12 @@ native apps are an additional target that reuses 100% of it.
   and its alarm goes on. The app may play in the background, so WebKit would let the
   page record there too: `NurseryAudioController` ends the page's microphone when the
   app is left or a call comes, and after 65 seconds (`TalkTurn`), should the page no longer say anything.
+  iOS may take WebKit's microphone for an interruption and never say that it is over. So after
+  every talk the app activates its session again at once and after 1 and 3 seconds, and every second while
+  nothing plays. After 10 seconds without success it warns, and goes on trying every 5.
+  While anybody talks, the iPad sends a hiss instead of its microphone and says so. What arrives then
+  (and 1.5 seconds after) says nothing about the room (`TalkCover`): a room that was heard is held, one that
+  was lost stays lost with its clock going on, and the rule for loud rooms learns nothing.
 - **Straight from the iPad on the home Wi-Fi** (off until a family is switched on
   for it, see `services/connection/HOSTING.md`). The app does what the browser
   does (`utils/direct`), with two connections to the iPad: native for the sound

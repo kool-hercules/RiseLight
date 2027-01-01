@@ -45,6 +45,9 @@ struct RoomStatus: Equatable {
     var nurseryName: String?
     /// Only for a room started next to another.
     var sound: Sound?
+    enum Talker: String { case you, someone }
+    /// A parent talks to the room, on this phone or another: nobody hears it meanwhile.
+    var talks: Talker?
     /// The sound comes straight from the iPad, over the home Wi-Fi.
     var isDirect = false
     /// iOS keeps the app from the home network, so it can't. LiveKit plays instead.
@@ -59,6 +62,7 @@ struct RoomStatus: Equatable {
         if loud { values["loud"] = true }
         values["refusedDeviceId"] = refusedDeviceId
         if isDirect { values["direct"] = true }
+        values["talks"] = talks?.rawValue
         if localNetworkBlocked { values["localNetworkBlocked"] = true }
         values["nurseryId"] = nurseryId
         values["nurseryName"] = nurseryName
@@ -183,6 +187,8 @@ final class RoomMonitor {
     /// Rejoins because a subscribed microphone delivers nothing. With
     /// `SoundEvidence.arrivalWindow`, the first is 10s after sound stopped.
     private var arrivalRestarts = PlayoutRestartPolicy(grace: 7, interval: 20, maximumInterval: 120)
+    /// Whether what arrives is the room's sound, or a parent talks to it.
+    private var cover = TalkCover()
     /// Listening boost: watches the nursery's level and picks a gain that
     /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
     private let meter = BoostMeter()
@@ -230,8 +236,15 @@ final class RoomMonitor {
     /// While the parent talks to this room. Not `muted`, which is the parent's
     /// choice and which the page keeps. Checked like any other room meanwhile.
     var isHushed = false {
-        didSet { if isHushed != oldValue { applyVolume() } }
+        didSet {
+            guard isHushed != oldValue else { return }
+            lastHush = ProcessInfo.processInfo.systemUptime
+            applyVolume()
+        }
     }
+    private var lastHush = -TimeInterval.infinity
+    /// The iPad says that somebody talks a moment longer than this parent did.
+    private static let ownTalkEnds: TimeInterval = 3
 
     /// Only what is heard: the meter looks at the sound before it. `ceiling`: see `BoostGuard`.
     func setBoost(_ gain: Double, ceiling: Double) {
@@ -299,6 +312,7 @@ final class RoomMonitor {
         source = nil
         status.isDirect = false
         status.loud = false
+        status.talks = nil
         return old
     }
 
@@ -511,6 +525,11 @@ final class RoomMonitor {
         source?.play(gain: gain, muted: status.muted || isHushed)
     }
 
+    private func lookAtTalk(now: TimeInterval) {
+        cover.look(isBusy: status.state == .connected && source?.reading.isTalkedTo == true, now: now)
+        status.talks = !cover.isTalkedTo ? nil : isHushed || now - lastHush < Self.ownTalkEnds ? .you : .someone
+    }
+
     /// Looks at what has arrived since the last tick, whether or not the parent
     /// chose to hear this room.
     private func recordSound() {
@@ -518,7 +537,13 @@ final class RoomMonitor {
         guard status.state == .connected, let source else { return }
         let reading = source.reading
         guard reading.nurseryPresent else { return }
-        evidence.record(received: reading.received, level: level, now: ProcessInfo.processInfo.systemUptime)
+        let now = ProcessInfo.processInfo.systemUptime
+        lookAtTalk(now: now)
+        if cover.isCovered {
+            evidence.recordCovered(received: reading.received, now: now)
+        } else {
+            evidence.record(received: reading.received, level: level, now: now)
+        }
         // The level comes only through the meter, so a track that somehow lost it
         // must not read as a dead microphone. Adding it twice does nothing.
         if level == nil { source.reattachMeter() }
@@ -530,6 +555,7 @@ final class RoomMonitor {
     private func evaluate() {
         guard let host else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        lookAtTalk(now: now)
         var snapshot: ListeningSnapshot?
         if status.state == .connected, let reading = source?.reading, reading.nurseryPresent {
             snapshot = ListeningSnapshot(
@@ -544,7 +570,13 @@ final class RoomMonitor {
             )
         }
         missingSince = status.state == .connected && snapshot?.microphonePublished != true ? missingSince ?? now : nil
-        let present = snapshot?.isHearingNursery ?? false
+        // While a parent talks to the room, what arrives neither ends nor starts a loss.
+        let finding = cover.judge(
+            isHearing: snapshot?.isHearingNursery ?? false,
+            isArriving: snapshot != nil && evidence.isArriving(now: now) && !evidence.isMicrophoneSilent(now: now),
+            isLost: drop.isAlerting
+        )
+        let present = finding != .lost && snapshot?.isHearingNursery ?? false
         status.nurseryPresent = present
         // During a call nothing is heard, so it doesn't count as having been.
         let heard = present && !host.isInterrupted
@@ -563,12 +595,13 @@ final class RoomMonitor {
         guard host.isRunning else { return }
         if !drop.isArmed {
             loss.begin(now: now)
-        } else if host.isInterrupted {
+        } else if host.isInterrupted || finding == .held {
             loss.hold(now: now)
         } else {
             loss.look(sound: heard ? evidence.lastLiveSound : nil, now: now)
         }
         if snapshot?.expectsSound == true { drop.arm() }
+        if finding == .held { return drop.hold(now: now) }
         // A call doesn't end a loss, so the ring goes on right after it.
         if host.isInterrupted, drop.isAlerting, snapshot?.provesSound != true { return }
         switch drop.update(healthy: present, now: now) {
@@ -630,7 +663,7 @@ final class RoomMonitor {
     /// Only of a room that is heard, muted here or not, and not counted as lost.
     private func lookForLoud() {
         guard loud != nil, let host else { return }
-        let room = LoudWatch.Room(isPresent: status.nurseryPresent, isLost: status.alerting, isInCall: host.isInterrupted, isShown: host.isShown)
+        let room = LoudWatch.Room(isPresent: status.nurseryPresent, isLost: status.alerting, isInCall: host.isInterrupted, isShown: host.isShown, isCovered: cover.isCovered)
         let alert = loud?.look(meter.takeMoments(), in: room, now: ProcessInfo.processInfo.systemUptime)
         status.loud = loud?.isLoud == true
         if let alert { host.isLoud(self, alert) }

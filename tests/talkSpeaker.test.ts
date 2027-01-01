@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeContext } from './helpers/fakeSound'
 import { createTalkSpeaker, GONE_MS, TAIL_MS } from '../utils/talk/talkSpeaker'
-import { TALK_LIMIT_MS, type TalkAnswer } from '../utils/talk/talkMessages'
+import { TALK_LIMIT_MS, TALK_PAUSE_MS, type TalkAnswer } from '../utils/talk/talkMessages'
 
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
@@ -12,7 +12,8 @@ describe('a parent’s voice on the iPad', () => {
   let muffleFails = false
   let speaker: ReturnType<typeof createTalkSpeaker>
   const ownSound = vi.fn()
-  const busy = vi.fn()
+  const changed = vi.fn()
+  let alive: boolean | Error
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
     vi.stubGlobal('AudioContext', FakeContext)
@@ -23,10 +24,15 @@ describe('a parent’s voice on the iPad', () => {
     FakeContext.allowed = true
     sent = ['microphone']
     muffleFails = false
+    alive = true
     vi.clearAllMocks()
     speaker = createTalkSpeaker({
-      muffle: async hiss => { if (hiss && muffleFails) throw new Error('no'); sent.push(hiss ? 'hiss' : 'microphone') },
-      ownSound, busy
+      muffle: async instead => {
+        if (instead && muffleFails) throw new Error('no')
+        sent.push(!instead ? 'microphone' : (instead as unknown as { hiss: boolean }).hiss ? 'hiss' : 'silence')
+      },
+      alive: async () => { if (alive instanceof Error) throw alive; return alive },
+      ownSound, changed: state => { changed(state, sent.at(-1)) }
     })
   })
   afterEach(() => { speaker.close(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -127,7 +133,65 @@ describe('a parent’s voice on the iPad', () => {
     expect(mine.over).toHaveBeenCalledOnce()
     expect(playing()).toBe(0)
     expect(sent.at(-1)).toBe('microphone')
-    expect(busy).toHaveBeenLastCalledWith(false)
+    if (speaker.isBusy()) throw new Error('still busy')
+  })
+
+  it.each([['dead', false], ['not to be told', new Error('no')]] as const)('sends silence, never the hiss, in place of a microphone that is %s', async (_how, is) => {
+    alive = is
+    await speaking()
+    await pass(1_000)
+    speaker.end('a')
+    // Nor for the next one, before phones are sent the microphone again.
+    alive = true
+    await speaking('b')
+    speaker.end('b')
+    await pass(TAIL_MS)
+    expect(sent).toEqual(['microphone', 'silence', 'silence', 'microphone'])
+    await speaking('c')
+    expect(sent.at(-1)).toBe('hiss')
+  })
+
+  it('says that the room can’t be heard from before the microphone is taken away until it is back', async () => {
+    await speaking()
+    speaker.end('a')
+    expect(speaker.state()).toBe('busy')
+    await pass(TAIL_MS)
+    expect(changed.mock.calls).toEqual([['busy', 'microphone'], ['ready', 'microphone']])
+    expect(sent).toEqual(['microphone', 'hiss', 'microphone'])
+  })
+
+  it('lets the room be heard for a while after somebody talked for as long as one may', async () => {
+    const first = await speaking()
+    await pass(TALK_LIMIT_MS + 1_000)
+    expect(first.said).toContainEqual({ type: 'talk-refused', id: 'a', why: 'pause' })
+    expect(changed.mock.calls.map(([state]) => state)).toEqual(['busy', 'pause'])
+    expect(sent.at(-1)).toBe('microphone')
+    const early = turn('b')
+    expect(await speaker.begin(early)).toBe(false)
+    expect(early.said).toEqual([{ type: 'talk-refused', id: 'b', why: 'pause' }])
+    await pass(TALK_PAUSE_MS)
+    expect(speaker.state()).toBe('ready')
+    await speaking('c')
+  })
+
+  it('doesn’t start the limit over when the button is let go for a moment', async () => {
+    await speaking()
+    await pass(40_000)
+    speaker.end('a')
+    await pass(1_000)
+    await speaking('b')
+    await pass(21_000)
+    expect(speaker.state()).toBe('pause')
+  })
+
+  it('starts the limit over once the room was heard', async () => {
+    await speaking()
+    await pass(40_000)
+    speaker.end('a')
+    await pass(3_000)
+    await speaking('b')
+    await pass(21_000)
+    expect(speaker.state()).toBe('busy')
   })
 
   it('stays silent if it was ended while the browser still started its sound', async () => {

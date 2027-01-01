@@ -308,8 +308,8 @@ final class LoudWatchTests: XCTestCase {
         now = 0
     }
 
-    private static func room(present: Bool = true, lost: Bool = false, call: Bool = false, shown: Bool = false) -> LoudWatch.Room {
-        LoudWatch.Room(isPresent: present, isLost: lost, isInCall: call, isShown: shown)
+    private static func room(present: Bool = true, lost: Bool = false, call: Bool = false, shown: Bool = false, covered: Bool = false) -> LoudWatch.Room {
+        LoudWatch.Room(isPresent: present, isLost: lost, isInCall: call, isShown: shown, isCovered: covered)
     }
 
     /// The next `seconds`, and after how many of them it told what.
@@ -320,6 +320,36 @@ final class LoudWatchTests: XCTestCase {
             now += 1
         }
         return told
+    }
+
+    private let hiss = [SoundMoment](repeating: SoundMoment(level: -72, isCryLike: false), count: 10)
+    /// A hum with the pitch of a cry, without pauses.
+    private let hum = [SoundMoment](repeating: SoundMoment(level: -40, isCryLike: true), count: 10)
+
+    /// The hiss that an iPad sends while a parent talks is no news of the room.
+    func testCryingThatBeginsDuringATalkIsToldSecondsAfterIt() {
+        for talk in [7, 15, 30, 60] {
+            setUp()
+            XCTAssertEqual(look(calm, 60), [:])
+            XCTAssertEqual(look(hiss, talk, Self.room(covered: true)), [:])
+            XCTAssertEqual(look(cry, 20), [5: .loud], "after \(talk) s")
+        }
+    }
+
+    func testASteadyHumIsNotToldAsCryingAfterATalk() {
+        for talk in [7, 15, 30, 60] {
+            setUp()
+            XCTAssertEqual(look(hum, 90), [:])
+            XCTAssertEqual(look(hiss, talk, Self.room(covered: true)), [:])
+            XCTAssertEqual(look(hum, 120), [:], "after \(talk) s")
+        }
+    }
+
+    func testNothingIsToldDuringATalk() {
+        XCTAssertEqual(look(calm, 20), [:])
+        XCTAssertEqual(look(cry, 20).count, 1)
+        XCTAssertEqual(look(cry, 60, Self.room(covered: true)), [:])
+        XCTAssertFalse(watch.isLoud)
     }
 
     /// What WebRTC makes up when nothing arrives can sound like anything.
