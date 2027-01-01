@@ -161,7 +161,7 @@ const ask = async (credential: DeviceCredential, current: number, brief: boolean
 
 /** `confirms`: the second look after a refusal, which is not a failure of its own. `brief`: how the iPads are will do. */
 const check = async (
-  credential: DeviceCredential, start: <T>(call: () => Promise<T>) => Promise<T>, { confirms = false, brief = false }: { confirms?: boolean; brief?: boolean | (() => boolean) } = {}
+  credential: DeviceCredential, start: <T>(call: () => Promise<T>) => Promise<T>, { confirms = false, brief = false }: { confirms?: boolean; brief?: boolean } = {}
 ): Promise<void> => {
   const family = generation
   let current = 0
@@ -171,7 +171,7 @@ const check = async (
       current = ++latestRefresh
       lookedAt = Date.now()
       schedule()
-      await ask(credential, current, typeof brief === 'function' ? brief() : brief)
+      await ask(credential, current, brief)
     })
     // Let in after all: the next refusal is a first one again.
     if (family === generation && current === latestRefresh) dropConfirm()
@@ -212,21 +212,19 @@ const confirmRefusal = (credential: DeviceCredential): void => {
 }
 
 // Everyone who asks while no look may start shares the next one, so each gets
-// an answer from after they asked, and the whole list if any of them wants it.
-let queued: { credential: DeviceCredential; brief: boolean; done: Promise<void> } | null = null
+// an answer from after they asked. It is always for the whole list: a look on
+// the timer starts only when it need not wait.
+let queued: { credential: DeviceCredential; done: Promise<void> } | null = null
 const askSoon = (credential: DeviceCredential | null, brief: boolean): Promise<void> => {
   if (!credential) return Promise.resolve()
   if (queued) {
-    if (queued.credential.deviceId === credential.deviceId) {
-      queued.brief &&= brief
-      return queued.done
-    }
+    if (queued.credential.deviceId === credential.deviceId) return queued.done
   } else if (!gate.wait('event')) return check(credential, gate.run, { brief })
-  const mine = { credential, brief, done: Promise.resolve() }
+  const mine = { credential, done: Promise.resolve() }
   mine.done = check(credential, call => gate.enter(() => {
     if (queued === mine) queued = null
     return call()
-  }), { brief: () => mine.brief })
+  }))
   queued = mine
   return mine.done
 }

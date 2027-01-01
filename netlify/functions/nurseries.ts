@@ -181,6 +181,6 @@ export default endpoint(async (request, context) => {
       displayName: nursery.display_name,
       ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null, capture: null })
     })),
-    pass: nurseriesPass(auth, rooms, Object.fromEntries(presence), at)
+    pass: nurseriesPass(request, auth, rooms, Object.fromEntries(presence), at)
   } satisfies NurseryList)
 })

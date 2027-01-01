@@ -26,7 +26,6 @@ export const PASS_LIFETIME_MS = 15 * 60_000
 const AFTER_THE_JOB_MS = 20_000
 
 interface Pass {
-  device: string
   household: string
   exp: number
   /** When a babysitter's access ends. */
@@ -37,23 +36,24 @@ interface Pass {
 export const passEnd = (now: number, accessEnds: number | null): number =>
   Math.min((Math.floor((now - AFTER_THE_JOB_MS) / PASS_LIFETIME_MS) + 1) * PASS_LIFETIME_MS + AFTER_THE_JOB_MS, accessEnds ?? Infinity)
 
-const signatureOf = (payload: string): Buffer => {
+/** `authorization`: the phone's own header, its secret included. A pass is worth nothing without the one it was made for. */
+const signatureOf = (payload: string, authorization: string): Buffer => {
   const pepper = process.env.CREDENTIAL_PEPPER
   if (!pepper) throw new Error('Missing CREDENTIAL_PEPPER')
   // A key of its own, so that nothing else signed with the pepper can pass for one.
   const key = createHmac('sha256', pepper).update('riselight nurseries pass v1').digest()
-  return createHmac('sha256', key).update(payload).digest()
+  return createHmac('sha256', key).update(`${payload}\n${authorization}`).digest()
 }
 
-const sign = (pass: Pass): string => {
+const sign = (pass: Pass, authorization: string): string => {
   const payload = Buffer.from(JSON.stringify(pass)).toString('base64url')
-  return `${payload}.${signatureOf(payload).toString('base64url')}`
+  return `${payload}.${signatureOf(payload, authorization).toString('base64url')}`
 }
 
-const read = (text: string, now: number): Pass | null => {
+const read = (text: string, authorization: string, now: number): Pass | null => {
   const [payload, signature, ...rest] = text.split('.')
   if (!payload || !signature || rest.length) return null
-  const [given, expected] = [Buffer.from(signature, 'base64url'), signatureOf(payload)]
+  const [given, expected] = [Buffer.from(signature, 'base64url'), signatureOf(payload, authorization)]
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null
   const pass = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Pass
   return pass.exp > now ? pass : null
@@ -64,12 +64,12 @@ const withPresence = (rooms: readonly SeenNursery[], presence: Presence): Pass['
   id, room_name, camera: camera && { id: camera.id, seen: presence[id]?.lastSeenAt ?? camera.seen }, on: plainlyOn(presence[id])
 }))
 
-/** For a phone the database has just let in, with what it was just told. `at`: before that was asked. */
+/** For a phone the database has just let in with this request, and what it was just told. `at`: before that was asked. */
 export const nurseriesPass = (
-  { device, member }: AuthContext, rooms: readonly SeenNursery[], presence: Presence, at: number
+  request: Request, { device, member }: AuthContext, rooms: readonly SeenNursery[], presence: Presence, at: number
 ): string => {
   const ends = member?.access_expires_at ? new Date(member.access_expires_at).getTime() : null
-  return sign({ device: device.id, household: device.household_id, exp: passEnd(at, ends), ends, rooms: withPresence(rooms, presence) })
+  return sign({ household: device.household_id, exp: passEnd(at, ends), ends, rooms: withPresence(rooms, presence) }, request.headers.get('authorization') ?? '')
 }
 
 /** When each iPad was last seen, by its device ID: the database isn't told while passes are used. */
@@ -81,9 +81,9 @@ export type LastSeen = ReadonlyMap<string, string>
  */
 export const answerFromPass = async (request: Request, now = Date.now()): Promise<{ answer: PresenceUpdate } | { seen: LastSeen }> => {
   const text = request.headers.get(PASS_HEADER)
-  const pass = text ? read(text, now) : null
-  // Whose it is, by the same header that is checked in full without a pass.
-  if (!pass || !request.headers.get('authorization')?.startsWith(`Device ${pass.device}.`)) return { seen: new Map() }
+  const authorization = request.headers.get('authorization')
+  const pass = text && authorization ? read(text, authorization, now) : null
+  if (!pass) return { seen: new Map() }
   const presence = Object.fromEntries(await presenceOf(pass.household, pass.rooms))
   const same = pass.rooms.every(({ id, on }) => presence[id].online !== null && (!on || plainlyOn(presence[id])))
   if (!same || (pass.ends !== null && pass.ends <= Date.now())) {
@@ -94,7 +94,7 @@ export const answerFromPass = async (request: Request, now = Date.now()): Promis
       presence,
       accessEndsInSeconds: pass.ends === null ? null : Math.max(1, Math.ceil((pass.ends - Date.now()) / 1000)),
       // No longer than the first: only the database can let it in again.
-      pass: sign({ ...pass, rooms: withPresence(pass.rooms, presence) })
+      pass: sign({ ...pass, rooms: withPresence(pass.rooms, presence) }, authorization!)
     }
   }
 }

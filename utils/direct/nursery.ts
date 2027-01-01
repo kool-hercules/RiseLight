@@ -4,6 +4,7 @@ import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
 import type { PhoneLine } from '../roomControl/nursery'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
 import type { CaptureKind, Copy } from '../nurseryCapture'
+import { heardServerTime, untilSharedMoment } from '../sharedMinute'
 import { createSharperPicture } from './sharperPicture'
 import { kindsIn, LINK_CHANNEL, parseMessage, sayApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
 
@@ -28,12 +29,6 @@ const RECENT_GRANT_MS = 60_000
  * Not more often: each time counts towards the site's monthly calls.
  */
 export const RECHECK_MS = 60 * 60_000
-/**
- * Every iPad asks this long after the full hour by our server's clock. Its hourly
- * job (expire-sitters.ts) has then just woken the database, which each iPad
- * would otherwise wake, and keep awake, once more at a time of its own.
- */
-export const RECHECK_AFTER_HOUR_MS = 30_000
 /** A picture asked for alone may wait this long for the camera, or its answer goes without. */
 const CAMERA_FIRST_MS = 3_000
 const FIRST_RETRY_MS = 1_000
@@ -354,17 +349,15 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
   let recheckedAt = -Infinity
   /** Whom our server last named, and its time by then. */
   let latest: { devices: Set<string>; at: number } | null = null
-  /** By how much our server's clock is ahead of this iPad's. Until it is known, only the moment below is another. */
-  let clockBehind = 0
   let recheckTimer: ReturnType<typeof setTimeout> | undefined
+  /** Every iPad at the same moment (sharedMinute.ts). */
   const recheckOnTheHour = (): void => {
     clearTimeout(recheckTimer)
     if (closed) return
-    const passed = (Date.now() + clockBehind - RECHECK_AFTER_HOUR_MS) % RECHECK_MS
     recheckTimer = setTimeout(() => {
       recheckOnTheHour()
       void recheck()
-    }, RECHECK_MS - passed)
+    }, untilSharedMoment(RECHECK_MS))
   }
   const allow = async (devices: string[], asked = [...sessions.values()]): Promise<void> => {
     clearTimeout(retryTimer)
@@ -374,7 +367,7 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
     const own = await options.identity().catch(() => null)
     if (!own) return
     latest = { devices: allowed, at: own.now() - (performance.now() - recheckedAt) }
-    clockBehind = own.now() - Date.now()
+    heardServerTime(own.now())
     recheckOnTheHour()
   }
   /** Someone may have lost access: keep only the phones our server still names. */

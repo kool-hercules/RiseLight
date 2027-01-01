@@ -7,6 +7,7 @@ import { CONNECT_LIMIT_MS, createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
 import type { PhoneLine } from '../utils/roomControl/nursery'
 import type { CaptureKind } from '../utils/nurseryCapture'
+import { heardServerTime } from '../utils/sharedMinute'
 
 // The iPad's rules for who is streamed to, with connections that always work.
 
@@ -75,6 +76,7 @@ describe('who a nursery streams to directly', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] })
     // Just after an iPad's hourly question.
     vi.setSystemTime(new Date('2027-01-01T20:00:30Z'))
+    heardServerTime(Date.now())
     vi.stubGlobal('RTCPeerConnection', FakePeer)
     FakePeer.all = []
     maya = nursery()
@@ -341,6 +343,16 @@ describe('who a nursery streams to directly', () => {
     asked.length = 0
     await vi.advanceTimersByTimeAsync(2 * RECHECK_MS)
     expect(asked).toEqual(['23:00:30', '23:50:30'])
+  }, 30_000)
+
+  it('asks at the next hour too when nobody was watching at the last', async () => {
+    await vi.advanceTimersByTimeAsync(61 * 60_000)
+    expect(maya.options.allowed).not.toHaveBeenCalled()
+    stay(await maya.join('one'))
+    maya.options.allowed.mockResolvedValue([])
+    await vi.advanceTimersByTimeAsync(RECHECK_MS)
+    expect(maya.options.allowed).toHaveBeenCalledTimes(1)
+    expect(maya.phones()).toEqual([])
   }, 30_000)
 
   const opens = (kind: CaptureKind) => maya.options.openMedia.mock.calls.filter(([opened]) => opened === kind).length

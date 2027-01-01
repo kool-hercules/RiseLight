@@ -63,7 +63,9 @@ const addPerson = async (family: Family, role: MemberRole, name: string = role, 
   return { memberId: id, ...await addDevice(family, id, deviceName) }
 }
 
-const context = { ip: '10.0.0.1' } as never
+/** What a function goes on with after its response. */
+const afterwards: Promise<unknown>[] = []
+const context = { ip: '10.0.0.1', waitUntil: (work: Promise<unknown>) => { afterwards.push(work) } } as never
 const call = async (handler: (request: Request, context: never) => Promise<Response>, path: string, device?: Device | null, body?: unknown) => {
   const response = await handler(new Request(`${SITE}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
@@ -649,6 +651,30 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect(await watches(tablet)).toBe(true)
       expect(liveKit.deleteRoom).toHaveBeenCalledWith(family.room)
       expect((await signIn('intruder')).body).toEqual({ status: 'no_family' })
+    })
+
+    it('goes on closing the room after the response when that fails at first', async () => {
+      const family = await newFamily()
+      const owner = await addPerson(family, 'owner')
+      const tablet = await addDevice(family, owner.memberId)
+      await connect(owner, 'stays-open')
+      await signIn('stays-open')
+      const [{ id }] = await noticesOn(tablet)
+      afterwards.length = 0
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual({ ...undone, disconnected: false })
+        expect(afterwards).toHaveLength(1)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await vi.advanceTimersByTimeAsync(5_000)
+        await afterwards[0]
+        expect(liveKit.deleteRoom.mock.calls).toEqual([[family.room]])
+      } finally {
+        vi.useRealTimers()
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+      }
     })
 
     it('is undone by nobody who may not', async () => {

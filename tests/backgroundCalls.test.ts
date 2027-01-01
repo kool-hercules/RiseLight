@@ -168,6 +168,29 @@ describe('the list from a server that gives passes', () => {
     expect(api.getNurseryPresence).toHaveBeenLastCalledWith(phone, 'new')
   })
 
+  it('keeps nothing an iPad was before, like asleep, once the server no longer says so', async () => {
+    api.getNurseries.mockImplementation(async () => ({
+      ...list({ pass: 'asleep' }), nurseries: [{ id: 'maya', displayName: 'Maya', ...room, asleep: true }, { id: 'leo', displayName: 'Leo', ...room, returning: true }]
+    }))
+    await refreshNow(phone)
+    expect(known.value!.nurseries[0].asleep).toBe(true)
+    await pass(MINUTE)
+    expect(api.getNurseryPresence).toHaveBeenLastCalledWith(phone, 'asleep')
+    expect(known.value!.nurseries).toEqual([{ id: 'maya', displayName: 'Maya', ...room }, { id: 'leo', displayName: 'Leo', ...room }])
+  })
+
+  it('gives whoever asks while a look on the timer is under way the whole list, from after they asked', async () => {
+    let answer!: () => void
+    api.getNurseryPresence.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ presence: {}, accessEndsInSeconds: null, pass: 'late' }) }))
+    await pass(MINUTE)
+    expect(await during(async () => {
+      const asked = Promise.all([refresh(phone), refresh(phone)])
+      answer()
+      await pass(10_000)
+      await asked
+    })).toEqual([1, 0])
+  })
+
   it('asks for the whole list on a tap, on coming back, and when a room changes', async () => {
     expect(await during(() => refreshNow(phone))).toEqual([1, 0])
     await pass(10_000)
@@ -356,9 +379,22 @@ describe('family invites', () => {
     expect(await callsIn(api.getFamilyInvites, 8 * HOUR)).toBe(0)
     answer('active')
     await show(true)
-    expect(await callsIn(api.getFamilyInvites, HOUR)).toBe(6)
+    expect(await callsIn(api.getFamilyInvites, HOUR)).toBe(4)
     await show(false)
     expect(await callsIn(api.getFamilyInvites, HOUR)).toBe(0)
+  })
+
+  it('are asked for behind the video at the same moments on every phone, just after the quarters of an hour', async () => {
+    vi.setSystemTime(new Date('2027-01-01T20:07:12Z'))
+    answer('active')
+    await using(() => { useFamilyInvitesPolling({ open: false }) })
+    const asked: string[] = []
+    api.getFamilyInvites.mockImplementation(async () => {
+      asked.push(new Date().toISOString().slice(11, 19))
+      return { role: 'owner', accessExpiresAt: null, invitableRoles: [], canAddOwnDevice: true, nurseries: [], pending: [], invites: [{ id: 'i1', status: 'active' }] }
+    })
+    await pass(HOUR)
+    expect(asked).toEqual(['20:15:30', '20:30:30', '20:45:30', '21:00:30'])
   })
 
   it('are quick on the open screen, then slow if it is left open, and quick again for a new invite', async () => {

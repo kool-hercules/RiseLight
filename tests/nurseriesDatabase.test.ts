@@ -427,7 +427,8 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
         expect([status, asked > 0, body.nurseries?.length]).toEqual([200, true, 2])
       }
       expect((await ask(owner, pass)).body.nurseries).toHaveLength(2)
-      // And it is no credential.
+      // And it is no credential: not alone, nor with a secret that is made up.
+      expect((await ask({ ...phone, secret: randomSecret() }, pass)).status).toBe(401)
       expect((await nurseries(new Request('https://riselight.test/nurseries', { headers: { 'x-riselight-pass': pass } }), context)).status).toBe(401)
     })
   })

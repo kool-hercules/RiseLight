@@ -765,6 +765,51 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       }
     })
 
+    it.each<[string, (nursery: Device, owner: Device) => Promise<unknown>]>([
+      ['an iPad joined another family', async (nursery, owner) => claim(await newNursery(), owner, { replaceNurseryId: nursery.nursery })],
+      ['a room was removed', async (nursery, owner) => {
+        await secondRoom(nursery)
+        return (await remove(`/nurseries/${nursery.nursery}`, owner)).body
+      }]
+    ])('goes on closing the LiveKit room after the response when %s', async (_, change) => {
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      const { rows: [{ room_name: old }] } = await pool.query('select room_name from monitors where id = $1', [nursery.nursery])
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect(await change(nursery, owner)).toMatchObject({ disconnected: false })
+        expect(afterwards).toHaveLength(1)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await finish(afterwards[0])
+        expect(liveKit.deleteRoom).toHaveBeenCalledWith(old)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('doesn’t close a room again that is closed, while it goes on with another', async () => {
+      const nursery = await newNursery()
+      await secondRoom(nursery)
+      const owner = await newPhone(nursery)
+      const phone = await newPhone(nursery, 'caregiver')
+      const { rows } = await pool.query('select room_name from monitors where household_id = $1', [nursery.household])
+      const [closes, stays] = rows.map(row => row.room_name as string)
+      liveKit.deleteRoom.mockImplementation(async room => { if (room === stays) throw new Error('timeout') })
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect((await remove(`/family-devices/${phone.id}`, owner)).body.disconnected).toBe(false)
+        expect(liveKit.deleteRoom).toHaveBeenCalledWith(closes)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await finish(afterwards[0])
+        expect(liveKit.deleteRoom.mock.calls).toEqual([[stays]])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('changes nothing where the service is off: no call, no more queries', async () => {
       mayGoOn = true
       const nursery = await newNursery()
