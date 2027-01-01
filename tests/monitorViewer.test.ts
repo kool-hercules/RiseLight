@@ -1101,6 +1101,33 @@ describe('parent viewer on the web: listening boost', () => {
       expect(await sample()).toMatchObject({ talks: null })
     })
 
+    it('stops trusting that its microphone works once it has not said so for 15 seconds', async () => {
+      const device = iPad('ready')
+      const { viewer } = await there(device)
+      let now = performance.now()
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      onTestFinished(() => clock.mockRestore())
+      const says = (attributes: object) => Object.assign(device.attributes, attributes)
+      const at = (seconds: number) => { now += seconds * 1_000; return viewer.talkLine()!.iPad() }
+      says({ talk: 'busy-alive', talkBeat: '1' })
+      expect(at(0)).toBe('busy-alive')
+      expect(at(14)).toBe('busy-alive')
+      says({ talkBeat: '2' })
+      expect(at(14)).toBe('busy-alive')
+      expect(at(14)).toBe('busy-alive')
+      expect(at(2)).toBe('busy')
+      expect(await viewer.soundReceived()).toMatchObject({ covered: 'unknown' })
+      // Heard from again.
+      says({ talkBeat: '3' })
+      expect(at(1)).toBe('busy-alive')
+      // The rest holds for as long as it stands there.
+      says({ talk: 'ready' })
+      expect(at(60)).toBe('ready')
+      says({ talk: 'busy-alive', talkBeat: '3' })
+      expect(at(1)).toBe('busy-alive')
+      expect(at(15)).toBe('busy')
+    })
+
     it('believes nobody but the iPad', async () => {
       const { viewer, live } = await there(iPad('busy', 'viewer'))
       expect(viewer.talkLine()!.iPad()).toBeNull()

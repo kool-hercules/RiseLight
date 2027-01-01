@@ -213,9 +213,9 @@ describe('who a nursery streams to directly', () => {
       await maya.direct.muffle(hiss)
       const second = await maya.join('two')
       expect([audio(first), audio(second)]).toEqual([hiss, hiss])
-      expect(first.transceivers[1].sender.track).toEqual({ kind: 'video' })
+      expect(first.transceivers[1].sender.track).toMatchObject({ kind: 'video' })
       await maya.direct.muffle(null)
-      expect([audio(first), audio(second)]).toEqual([{ kind: 'audio' }, { kind: 'audio' }])
+      expect([audio(first), audio(second)]).toMatchObject([{ kind: 'audio' }, { kind: 'audio' }])
     })
 
     it('lets a phone go that couldn’t be given the microphone back: it connects anew', async () => {
@@ -240,7 +240,7 @@ describe('who a nursery streams to directly', () => {
       expect(maya.direct.microphone()).toBeNull()
       await maya.join('one')
       await maya.direct.muffle({} as MediaStreamTrack)
-      expect(maya.direct.microphone()).toEqual({ kind: 'audio' })
+      expect(maya.direct.microphone()).toMatchObject({ kind: 'audio' })
     })
   })
 

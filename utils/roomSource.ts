@@ -11,6 +11,7 @@ import {
 } from 'livekit-client'
 import { inLimit, ROOM_LIMIT_MS } from './inLimit'
 import { talkingDevice } from './monitorIdentity'
+import { createTalkBeat } from './talk/talkCover'
 import { createTalkEars, type TalkLine } from './talk/talkLine'
 import { decodeTalk, TALK_ATTRIBUTE, TALK_TOPIC } from './talk/talkMessages'
 import { parseNurseryNews } from './nurseryNews'
@@ -106,13 +107,11 @@ export const createLiveKitSource = (options: LiveKitOptions, events: RoomSourceE
       Array.from(participant.trackPublications.values()) as RemoteTrackPublication[])
 
   const ears = createTalkEars()
+  const says = createTalkBeat()
   const nursery = () => Array.from(room.remoteParticipants.values()).find(participant => participant.attributes?.[TALK_ATTRIBUTE] && roleOf(participant) === 'monitor')
   const talkLine: TalkLine = {
     path: 'livekit',
-    iPad: () => {
-      const says = nursery()?.attributes[TALK_ATTRIBUTE]
-      return says === 'ready' || says === 'busy' || says === 'busy-alive' || says === 'pause' ? says : null
-    },
+    iPad: () => says(nursery()?.attributes, performance.now()),
     listen: ears.listen,
     nursery: () => nursery()?.identity ?? null
   }

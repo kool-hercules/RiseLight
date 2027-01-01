@@ -90,6 +90,11 @@ describe('a parent’s voice through LiveKit, on the iPad', () => {
     expect(setAttributes).toHaveBeenLastCalledWith({ talk: 'ready' })
     void talk.tell('busy')
     expect(setAttributes).toHaveBeenLastCalledWith({ talk: 'busy' })
+    void talk.tell('busy-alive')
+    void talk.tell('busy-alive')
+    const [[first], [second]] = setAttributes.mock.calls.slice(-2) as unknown as [[{ talk: string; talkBeat: string }], [{ talk: string; talkBeat: string }]]
+    expect([first.talk, second.talk]).toEqual(['busy-alive', 'busy-alive'])
+    expect(first.talkBeat).not.toBe(second.talkBeat)
     void talk.tell(null)
     expect(setAttributes).toHaveBeenLastCalledWith({ talk: '' })
   })

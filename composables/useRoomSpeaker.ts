@@ -2,7 +2,7 @@ import type { Room, RoomEvent } from 'livekit-client'
 import { createDirectTalk, type DirectTalk, type TalkingPhone } from '../utils/talk/directTalk'
 import { followRoomTalk, type RoomTalk } from '../utils/talk/roomTalk'
 import { createTalkSpeaker, type TalkSpeaker } from '../utils/talk/talkSpeaker'
-import type { RoomTalkState, TalkRequest } from '../utils/talk/talkMessages'
+import { TALK_BEAT_MS, type RoomTalkState, type TalkRequest } from '../utils/talk/talkMessages'
 
 /** How often our server is asked whether parents may still talk, as for who may watch (utils/direct/nursery.ts). */
 const ASK_EVERY_MS = 60 * 60_000
@@ -39,10 +39,14 @@ export const useRoomSpeaker = (options: {
     const telling = inRoom
     if (telling?.room.state !== 'connected') return
     const state = speaker?.state() ?? null
-    // Phones would go on taking the room for one they can't hear.
-    telling.talk.tell(state).catch(() => {
-      if (inRoom === telling && (speaker?.state() ?? null) === state) tellTimer = setTimeout(tellRoom, TELL_AGAIN_MS)
-    })
+    const again = (ms: number): void => {
+      if (inRoom !== telling || (speaker?.state() ?? null) !== state) return
+      clearTimeout(tellTimer)
+      tellTimer = setTimeout(tellRoom, ms)
+    }
+    // That its microphone works is believed only while it is said. Of anything else
+    // that wasn't told, phones would go on taking the room for one they can't hear.
+    telling.talk.tell(state).then(() => { if (state === 'busy-alive') again(TALK_BEAT_MS) }, () => again(TELL_AGAIN_MS))
   }
   const allow = (): void => speaker?.allow()
 

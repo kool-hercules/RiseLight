@@ -333,7 +333,7 @@ A family can have several nurseries, each with its own device:
   meanwhile, others play on. Only one parent can talk to a room at a time. The iPad has no echo
   cancellation, which would take away quiet sounds, so all phones get a faint hiss from that room until the
   parent lets go (`utils/talk/talkSpeaker.ts`). The iPad goes on listening to its own microphone and tells phones
-  whether it works. While it does, no phone calls the room lost for the talk. Otherwise a dead microphone is told as soon as ever. Talking has a connection of its own, on the home Wi-Fi or through LiveKit, like the
+  whether it works, again and again: a word older than 5 seconds on the home Wi-Fi, or 15 through LiveKit, no longer counts. While it does, no phone calls the room lost for the talk. Otherwise a dead microphone is told as soon as ever. Talking has a connection of its own, on the home Wi-Fi or through LiveKit, like the
   picture: if it fails, watching goes on. Through LiveKit it is kept for half a minute after the last word, which counts as connection time there.
 - **When a browser gives only silence** for a room whose iPad says that it hears something, on the home
   Wi-Fi, the page says that the sound stopped, never **Live**, and tries by itself: a new Web Audio
