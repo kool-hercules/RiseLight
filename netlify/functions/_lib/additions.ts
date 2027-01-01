@@ -6,7 +6,8 @@ import { can } from './permissions'
 import type { MemberRole, NewAddition, SignInProvider } from '../../../types/monitor'
 
 // The owner and every admin hear of each phone and nursery device that joins,
-// until each of them has answered. Admins also hear that the owner connected an
+// until each of them has answered, and of each that became another person's by
+// joining two entries. Admins also hear that the owner connected an
 // account, which only the owner can undo.
 
 const TOLD_AT_ONCE = 20
@@ -22,13 +23,13 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
   try {
     const rows = await query<{
       id: string; kind: NewAddition['kind']; at: string; device_name: string | null; room: string | null; person: string | null
-      role: MemberRole | null; provider: SignInProvider | null; by: string | null; here: boolean; gone: boolean
+      role: MemberRole | null; was: string | null; provider: SignInProvider | null; by: string | null; here: boolean; gone: boolean
       account: SignInProvider | null; phone_id: string | null; nursery_id: string | null; may: boolean
     }>(
       `${CAME_IN('and c.id = any($2::bigint[])')}
        select e.id, e.kind, e.at, d.display_name as device_name, coalesce(r.display_name, e.detail->>'name') as room, m.display_name as person,
-              m.access_role::text as role, e.detail->>'provider' as provider,
-              case when e.kind in ('device_signed_in', 'account_connected') then null else coalesce(ar.display_name, a.display_name) end as by,
+              m.access_role::text as role, e.detail->>'fromName' as was, e.detail->>'provider' as provider,
+              case when e.kind in ('device_signed_in', 'entries_merged', 'account_connected') then null else coalesce(ar.display_name, a.display_name) end as by,
               coalesce(e.actor_device_id = me.id, false) as here,
               e.kind <> 'account_connected' and (d.id is null or d.revoked_at is not null) as gone,
               (select i.provider from account_identities i where i.account_id = m.account_id) as account,
@@ -42,7 +43,7 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
          left join monitors r on r.id::text = e.detail->>'nurseryId'
          left join devices a on a.id = e.actor_device_id
          left join monitors ar on a.kind = 'nursery' and ar.id = a.monitor_id
-        where (e.kind in ('member_joined', 'device_added', 'device_signed_in', 'nursery_added', 'nursery_replaced')
+        where (e.kind in ('member_joined', 'device_added', 'device_signed_in', 'entries_merged', 'nursery_added', 'nursery_replaced')
                or e.kind = 'account_connected' and me.access_role = 'admin' and m.access_role = 'owner' and m.account_id is not null)
           and e.subject_device_id is distinct from me.id
           and not exists (select 1 from came_in s where s.event_id = e.id)
@@ -52,7 +53,7 @@ export const newAdditions = async ({ device, member, actor }: AuthContext, shown
       [device.id, shown, ruleStart()]
     )
     return rows.map(row => ({
-      id: Number(row.id), kind: row.kind, at: row.at, person: row.person, role: row.role, provider: row.provider, by: row.by, here: row.here, gone: row.gone,
+      id: Number(row.id), kind: row.kind, at: row.at, person: row.person, role: row.role, provider: row.provider, by: row.by, here: row.here, gone: row.gone, ...(row.was && { was: row.was }),
       name: row.kind === 'nursery_added' || row.kind === 'nursery_replaced' ? row.room : row.device_name,
       remove: row.gone || !row.may || row.kind === 'account_connected' ? null
         : row.phone_id ? { phone: row.phone_id, ...(row.account && { disconnects: row.account }) }

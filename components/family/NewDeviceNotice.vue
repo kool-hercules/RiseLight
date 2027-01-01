@@ -30,6 +30,7 @@ const title = computed(() => {
   const { kind, name, person } = notice.value
   if (kind === 'account_connected') return `${provider.value} was connected to ${person ?? 'the owner'}`
   if (kind === 'nursery_replaced') return `“${name ?? 'A room'}” has another iPad`
+  if (kind === 'entries_merged') return `“${name ?? 'A phone'}” is now ${person ? `${person}’s` : 'another person’s'} phone`
   return kind === 'nursery_added' ? `“${name ?? 'A room'}” was added` : `“${name ?? 'A phone'}” was linked`
 })
 const text = computed(() => {
@@ -44,6 +45,7 @@ const text = computed(() => {
     case 'nursery_added': return `A nursery iPad for “${name}” joined your family (${when}).${where}${now}`
     case 'nursery_replaced': return `Another iPad took the place of the one in “${name}” (${when}).${where}${now}`
     case 'device_signed_in': return `“${name}” was linked as ${whose} phone by signing in with ${provider.value} (${when}).${now}`
+    case 'entries_merged': return `“${name}” ${notice.value.was ? `was ${notice.value.was}’s phone and ` : ''}became ${whose} phone${role ? ` (${ROLE_LABEL[role].toLowerCase()})` : ''} by signing in with ${provider.value} (${when}). It can do what ${person ?? 'that person'} can.${now}`
     default: return `“${name}” was linked as ${whose} phone${role ? ` (${ROLE_LABEL[role].toLowerCase()})` : ''} (${when}).${where}${now}`
   }
 })
@@ -51,8 +53,12 @@ const advice = computed(() => {
   if (!notice.value || notice.value.gone || notice.value.remove || notice.value.kind === 'account_connected') return ''
   return isRoom.value
     ? `If you don’t know this iPad, put your own back: on that one, tap Set up baby monitor, then here •••, Scan an iPad’s code, and choose “${notice.value.name}”.`
-    : 'This phone can’t remove it. If you don’t know it, ask the owner.'
+    : 'This phone can’t remove it. If you don’t know it, ask the owner to remove it before anybody changes phones or iPads. The nursery iPad can remove it too.'
 })
+
+/** Whoever changes devices first would leave the one they don't know as the oldest. */
+const first = computed(() => notice.value?.remove && !isRoom.value
+  ? 'Don’t know it? Remove it before you change phones or iPads, on a phone you’ve had longer or on the nursery iPad.' : '')
 
 const disconnects = computed(() => {
   const target = notice.value?.remove
@@ -91,6 +97,7 @@ const remove = async (): Promise<void> => {
     <button v-if="open !== notice.id" class="new-device__line" aria-expanded="false" @click="open = notice.id; error = null"><span>{{ title }}</span> <span aria-hidden="true">›</span></button>
     <template v-else>
       <p class="pt-2">{{ text }}</p>
+      <p v-if="first" class="mt-2">{{ first }}</p>
       <p v-if="disconnects" class="mt-2">{{ disconnects }}</p>
       <p v-if="advice" class="mt-2">{{ advice }}</p>
       <div class="flex gap-2">

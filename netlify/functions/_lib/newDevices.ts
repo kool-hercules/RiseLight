@@ -29,8 +29,11 @@ const movedAt = (d: string): string => `(select max(j.at) from family_events j
 /** SQL: from when the wait of device `d` counts. What it may not remove yet goes by joinedAt. */
 const countsFrom = (d: string): string => `greatest(${joinedAt(d)}, ${movedAt(d)})`
 
+/** SQL: device `d` is past its own 7 days, or was there before the rule. */
+export const pastWait = (d: string): string => `${countsFrom(d)} < greatest(now() - interval '${WAIT_DAYS} days', '${since}'::timestamptz)`
+
 /** SQL: device `d` doesn't wait, or not any more. A family's first phone and first nursery device never do, unless moved. */
-const settled = (d: string): string => `(${countsFrom(d)} < greatest(now() - interval '${WAIT_DAYS} days', '${since}'::timestamptz)
+const settled = (d: string): string => `(${pastWait(d)}
   or ${movedAt(d)} is null
      and not exists (select 1 from devices f where f.household_id = ${d}.household_id and f.kind = ${d}.kind and ${joinedAt('f')} < ${joinedAt(d)}))`
 

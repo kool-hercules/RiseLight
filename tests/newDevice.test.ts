@@ -100,6 +100,16 @@ describe('the notice of a new phone or nursery device', () => {
     expect(wrapper.text()).toContain('“Remove it” also disconnects Nana’s Google account.')
   })
 
+  it('says that a phone became another person’s, and to remove an unknown one before changing devices', async () => {
+    tell({ ...phone, kind: 'entries_merged', was: 'Nana', person: 'Sam', role: 'owner', provider: 'google', by: null })
+    const { wrapper, tap } = await show()
+    expect(wrapper.text()).toBe('“Nana’s iPhone” is now Sam’s phone ›')
+    await tap('“Nana’s')
+    expect(wrapper.text()).toContain('“Nana’s iPhone” was Nana’s phone and became Sam’s phone (owner) by signing in with Google')
+    expect(wrapper.text()).toContain('Remove it before you change phones or iPads')
+    expect(wrapper.text()).toContain('I know it')
+  })
+
   it('waits behind the notice of an account', async () => {
     list.value = { newAdditions: [phone], newConnections: [{ id: 1, here: false }] }
     expect((await show()).wrapper.text()).toBe('')

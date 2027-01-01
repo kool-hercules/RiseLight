@@ -191,6 +191,25 @@ describe('connecting a linked phone', () => {
     expect(back.step.value).toBe('connected')
   })
 
+  it('says from when a new phone can, instead of that nobody answers', async () => {
+    store.set(PENDING, waiting('d1'))
+    const { back, refusal } = await open(linked)
+    const late = () => Object.assign(refusal(409, 'too_new'), { until: '2027-01-08T20:40:00Z' })
+    api.connectAccount.mockRejectedValueOnce(refusal(409, 'connected_with_less', { ...entry('b', 'Tablet', 'caregiver'), canDisconnect: true }))
+    await back.start('#c=once')
+    api.disconnectAccount.mockRejectedValueOnce(late())
+    await back.moveHere()
+    expect([back.step.value, back.problem.value, back.waitsUntil.value]).toEqual(['problem', 'too_new', '2027-01-08T20:40:00Z'])
+    expect(back.busy.value).toBe(false)
+    expect(store.has(PENDING)).toBe(false)
+
+    store.set(PENDING, waiting('d1'))
+    const again = await open(linked)
+    api.connectAccount.mockRejectedValueOnce(Object.assign(again.refusal(409, 'too_new'), { until: '2027-01-08T20:40:00Z' }))
+    await again.back.start('#c=once')
+    expect(again.back.problem.value).toBe('too_new')
+  })
+
   it('knows it worked when only the answer was lost', async () => {
     store.set(PENDING, waiting('d1'))
     const { back, refusal } = await open(linked)

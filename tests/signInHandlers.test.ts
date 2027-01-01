@@ -564,6 +564,46 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       if (older === 'iPad') expect((await undo([])).status).toBe(200)
     })
 
+    it('undoing waits while somebody who came in that way long ago could remove the same devices', async () => {
+      const { family, owner, admin } = await home()
+      await connect(owner, 'long-ago')
+      const { body: { credential } } = await signIn('long-ago')
+      const [{ id }] = await sql(`update family_events set at = now() - interval '200 days' where household_id = $1 and kind = 'account_connected' returning id`, [family.householdId])
+      for (const { deviceId } of [owner, admin]) await sql('update devices set revoked_at = now() where id = $1', [deviceId])
+      // The iPad came by way of that phone too.
+      await sql(`insert into family_events (household_id, at, actor_member_id, actor_device_id, kind, subject_device_id, detail) values ($1, now() - interval '50 days', $2, $3, 'nursery_replaced', $4, $5)`,
+        [family.householdId, owner.memberId, credential.deviceId, family.nursery.deviceId, { nurseryId: family.monitorId }])
+      const fresh = await addDevice(family, owner.memberId)
+      const undo = () => call(account, '/account', fresh, { action: 'undo', connectionId: Number(id) })
+      await age(credential, 200)
+      expect(await undo()).toMatchObject(tooNew)
+      expect(await watches(credential)).toBe(true)
+      // One that came in that way this week doesn't keep anybody from undoing it.
+      await age(credential, 3)
+      await age(fresh, 1)
+      await sql('update devices set revoked_at = now() where id = $1', [family.nursery.deviceId])
+      expect((await undo()).status).toBe(200)
+      expect(await watches(credential)).toBe(false)
+    })
+
+    it('tells the owner and admins of a phone that became another person’s', async () => {
+      const { family, owner, admin } = await home()
+      const second = await addDevice(family, owner.memberId)
+      await age(second, 100)
+      await connect(owner, 'joined-entry')
+      const [{ id }] = await sql("select id from family_events where household_id = $1 and kind = 'account_connected'", [family.householdId])
+      await call(account, '/account', second, { action: 'confirm', connectionId: Number(id) })
+      const nana = await addPerson(family, 'caregiver', 'Nana')
+      await age(nana, 150)
+      expect((await connect(nana, 'joined-entry', { confirmMemberId: owner.memberId })).body).toMatchObject({ status: 'merged' })
+      const told = async (device: Device) => ((await call(nurseries, '/nurseries', device)).body.newAdditions ?? []).filter((item: any) => item.kind === 'entries_merged')
+      for (const device of [owner, second]) {
+        expect(await told(device)).toMatchObject([{ name: 'Nana\'s phone', was: 'Nana', person: 'Sam', role: 'owner', provider: 'google', by: null, gone: false, remove: { phone: nana.deviceId, disconnects: 'google' } }])
+      }
+      expect(await told(admin)).toMatchObject([{ person: 'Sam', remove: null }])
+      expect(await told(nana)).toEqual([])
+    })
+
     it('removing a newer phone waits if that disconnects an account that isn’t', async () => {
       const { family, owner } = await home()
       const nana = await addPerson(family, 'caregiver', 'Nana')

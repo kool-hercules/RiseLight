@@ -243,6 +243,26 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       }
     })
 
+    it('an iPad too, by how things are once it approves', async () => {
+      const { home, owner, admin, ipad } = await oldFamily()
+      const request = await asks(home, owner, 'member', { role: 'admin' })
+      const attic = await addIpad(await addRoom(home.householdId, 'Attic'), owner, 3)
+      for (const { deviceId } of [owner, admin]) await sql('update devices set created_at = now() where id = $1', [deviceId])
+      await sql('update devices set revoked_at = now() where id = $1', [ipad.deviceId])
+      const other = await pool.connect()
+      try {
+        await other.query('begin')
+        await other.query('select lock_family_actor($1)', [owner.deviceId])
+        const approval = approve(attic, request)
+        await vi.waitFor(async () => expect(await sql("select 1 from pg_stat_activity where wait_event_type = 'Lock' and (query like '%lock_family_actor%' or query like '%decide_join_request%')")).toHaveLength(1), 5000)
+        await other.query('update devices set revoked_at = null where id = $1', [ipad.deviceId])
+        await other.query('commit')
+        expect(await approval).toEqual(waits(attic))
+      } finally {
+        other.release()
+      }
+    })
+
     it('and says when in every list, without hiding what it will be able to do', async () => {
       const { home, owner, admin } = await oldFamily()
       await addIpad(await addRoom(home.householdId, 'Attic'), owner, 30)

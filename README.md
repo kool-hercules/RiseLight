@@ -458,15 +458,23 @@ A device only waits while another linked one, past its own 7 days or there befor
 it, could do it instead. A family's first phone and first nursery device never
 wait, nor does a device linked before this rule. If all older devices are gone
 but still linked, such as a phone and an iPad stolen together, a new phone does
-wait, up to 7 days. The way out is another phone that has been there longer, or
-setting up the iPad as a new family.
+wait, up to 7 days. The way out is another phone that has been there longer, or a
+new family: first **•••**, **Leave this family** (**Sign out this phone**, with
+an account connected), then set up the iPad. Scanning its code without leaving
+first would add it to the old family, where the stolen phone can watch.
+
+The rule trusts whichever device joined first. If a phone nobody knows is
+already linked and a parent changes phones that week, the new phone can't remove
+the unknown one, but the nursery iPad can. So remove an unknown phone before
+changing devices, on a phone you have had longer or on the iPad. The notice says
+so too.
 
 The owner and every admin are told of each phone and nursery device that joins,
-on the watching page, until they answer. An answer on the phone that let it in,
-on one that joined later, or on one that is still waiting, counts for that
-phone only. Admins are also told
-when the owner connects an account (`_lib/additions.ts`). It comes with the list
-of nurseries, so nothing more is asked of the server.
+and of each phone that becomes another person's by joining two entries, on the
+watching page, until they answer. An answer on the phone that let it in, on one
+that joined later, or on one that is still waiting, counts for that phone only.
+Admins are also told when the owner connects an account (`_lib/additions.ts`).
+It comes with the list of nurseries, so nothing more is asked of the server.
 
 An invitation works once and gives nothing until someone approves it. The
 server stores only hashes of the link's token and the code, so they can't be

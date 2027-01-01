@@ -16,7 +16,7 @@ import { isPhoneHere } from './useStartPage'
 export type ReturnStep =
   | 'loading' | 'joined' | 'family' | 'noFamily' | 'connected' | 'merge' | 'merged' | 'less' | 'offline' | 'problem'
 /** 'elsewhere': this device began nothing. 'changed': its link is another one by now. */
-export type ReturnProblem = SignInProblem | 'elsewhere' | 'changed' | 'another_account' | 'refused'
+export type ReturnProblem = SignInProblem | 'elsewhere' | 'changed' | 'another_account' | 'refused' | 'too_new'
 
 export const useSignInReturn = () => {
   const signIn = useAccountSignIn()
@@ -29,6 +29,8 @@ export const useSignInReturn = () => {
   const merge = shallowRef<Extract<AccountConnected, { status: 'confirm_merge' }> | null>(null)
   const less = shallowRef<ConnectedWithLess | null>(null)
   const memberName = ref('')
+  /** With 'too_new': from when this phone can. */
+  const waitsUntil = ref<string | null>(null)
   let choice: { householdId?: string; confirmMemberId?: string } = {}
 
   const linkedNow = (): DeviceCredential | null => credentials.credential.value as DeviceCredential | null
@@ -36,6 +38,13 @@ export const useSignInReturn = () => {
     problem.value = reason
     step.value = 'problem'
     await signIn.clear()
+  }
+
+  const tooNew = async (cause: unknown): Promise<boolean> => {
+    if (!(cause instanceof MonitorApiError) || cause.reason !== 'too_new') return false
+    waitsUntil.value = cause.until ?? null
+    await fail('too_new')
+    return true
   }
 
   const link = async (proof: { deviceSecret: string; completion: string }): Promise<void> => {
@@ -84,6 +93,7 @@ export const useSignInReturn = () => {
       else await link(proof)
     } catch (cause) {
       if (cause instanceof AlreadyInFamilyError) await fail('changed')
+      else if (await tooNew(cause)) return
       else if (!(cause instanceof MonitorApiError) || cause.status === 429 || cause.status >= 500 || cause.status === 0) step.value = 'offline'
       else if (cause.entry) {
         less.value = cause.entry
@@ -141,6 +151,7 @@ export const useSignInReturn = () => {
     try {
       await disconnectAccount(linked, less.value.memberId)
     } catch (cause) {
+      if (await tooNew(cause)) return
       // Disconnected already, perhaps by the try before this one.
       if (!(cause instanceof MonitorApiError && cause.reason === 'not_connected')) {
         step.value = 'offline'
@@ -153,7 +164,7 @@ export const useSignInReturn = () => {
   }
 
   return {
-    step: readonly(step), problem: readonly(problem), busy: readonly(busy), pending, families, merge, less, memberName: readonly(memberName),
+    step: readonly(step), problem: readonly(problem), busy: readonly(busy), waitsUntil: readonly(waitsUntil), pending, families, merge, less, memberName: readonly(memberName),
     start, finish, chooseFamily, confirmMerge, moveHere, giveUp: signIn.clear
   }
 }

@@ -1,7 +1,7 @@
 import { query, transaction } from './db'
 import { can } from './permissions'
 import { forgettingSignInsOf } from './signIn'
-import { another, asTooNew, joinedAt, ME, STOP } from './newDevices'
+import { another, asTooNew, joinedAt, ME, pastWait, STOP } from './newDevices'
 import type { AuthContext } from './server'
 import type { ConnectionChange, LetIn, LetInNursery, NewConnection, RaisedRole, SignInProvider } from '../../../types/monitor'
 
@@ -267,14 +267,15 @@ export const undoConnection = async ({ device, member }: AuthContext, eventId: n
      where b.is_account and b.ended is null and (m.id = me.member_id or family_role_manages(me.access_role, m.access_role))`
   const chosen = [...given, nurseryIds]
   const leavingNurseries = `${cameIn} select device_id, monitor_id, added from let_in_nursery where allowed and device_id = any($3::uuid[])`
-  // Another one could: who may answer the notice, or a nursery device, and didn't come in that way.
+  // Another one could: who may answer the notice, or a nursery device. One that came in
+  // that way can't undo it, but can remove the same devices: it counts once past its own 7 days.
   const older = `${cameIn}, ${ME('acting')}
     select ${STOP} from (select acting.until from acting cross join me
       where acting.until is not null
         and (exists (select 1 from let_in l join devices d on d.id = l.device_id where l.allowed and ${joinedAt('d')} < acting.joined)
              or exists (select 1 from let_in_nursery l join devices d on d.id = l.device_id where l.allowed and l.device_id = any($3::uuid[]) and ${joinedAt('d')} < acting.joined)
              or exists (select 1 from (${connected}) c join family_events e on e.id = c.event_id where e.at < acting.joined))
-        and ${another(`not exists (select 1 from came_in c where not c.is_account and c.device_id = o.id)
+        and ${another(`(${pastWait('o')} or not exists (select 1 from came_in c where not c.is_account and c.device_id = o.id))
              and (o.kind = 'nursery' or exists (select 1 from came_in b join members t on t.id = b.member_id
                     where b.event_id = b.root and (t.id = p.id or family_role_manages(p.access_role, t.access_role))))`, 'acting')}) s`
   const steps = await transaction([
