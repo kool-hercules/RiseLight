@@ -45,3 +45,18 @@ export const migrate = async (client, { through } = {}) => {
   }
   return done
 }
+
+/** Takes the newest applied migration back with its file in db/rollback, in one transaction. */
+export const rollBack = async (client, file) => {
+  await client.query('begin')
+  try {
+    const { rows } = await client.query('select name from schema_migrations order by name desc limit 1')
+    if (rows[0]?.name !== file) throw new Error(`${file} is not the newest applied migration`)
+    await client.query(readFileSync(join(MIGRATIONS_DIRECTORY, '..', 'rollback', file), 'utf8'))
+    await client.query('delete from schema_migrations where name = $1', [file])
+    await client.query('commit')
+  } catch (error) {
+    await client.query('rollback')
+    throw error
+  }
+}

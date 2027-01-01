@@ -107,7 +107,9 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    `DATABASE_URL` in Netlify (functions scope).
 2. Apply the schema: `DATABASE_URL=... npm run db:migrate` (safe to re-run;
    it applies each file in `db/migrations` once). Deploy previews share this
-   database.
+   database. The newest migration can be taken back if it has a file in
+   `db/rollback`: `npm run db:migrate -- --back <file>`. Do either at a quiet
+   time: it may hold a lock for up to 3 s.
 3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
    `LIVEKIT_API_SECRET` in Netlify. `LIVEKIT_URL` needs the Builds scope as
    well as Functions: the build writes its origin into the CSP (and fails
