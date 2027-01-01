@@ -12,7 +12,7 @@ import { holdNursery } from '../utils/nurseryHere'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
-import { isMicrophoneAlive } from '../utils/talk/microphoneAlive'
+import { TALK_BACK_MS } from '../utils/talk/talkMessages'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, lookAtCheck, willAsk } from '../utils/capturePermission'
@@ -153,19 +153,17 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       standIn = instead
       // What was sent meanwhile says nothing of the microphone (checkSent).
       lastSent = null
-      await Promise.all([streams.muffle(instead), muffleLiveKit().catch(cause => {
+      await Promise.all([streams.muffle(instead), (instead ? muffleLiveKit() : inLimit(muffleLiveKit(), TALK_BACK_MS, () => undefined)).catch(cause => {
         if (instead) throw cause
-        // Phones must never be left with it: the microphone is sent afresh.
-        void serial(async () => {
+        // Phones must never be left with it: the microphone is sent afresh, and
+        // until it is, they are told that they don't hear the room.
+        return serial(async () => {
           await stopPublishingNow(false, 'audio')
           await syncPublishingNow()
         }).catch(() => undefined)
       })])
     },
-    alive: async () => {
-      const sender = audioTrack?.sender ?? streams.microphoneSender()
-      return sender ? isMicrophoneAlive(sender) : false
-    },
+    microphone: () => audioTrack?.mediaStreamTrack ?? streams.microphone(),
     ownSound: () => notices.relearn(),
     changed: () => streams.sayTalk(),
     ask: async () => {
@@ -533,12 +531,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (soundless.value && heardDirectly() && await owner.gives('audio') && heardDirectly()) soundless.value = false
       return
     }
-    if (room?.state !== 'connected' || standIn) return
+    if (room?.state !== 'connected') return
     const before = lastSent?.track === track ? lastSent : null
     const looks = (before?.looks ?? 0) + 1
     const bytes = (await (track as { getSenderStats?: LocalAudioTrack['getSenderStats'] }).getSenderStats?.().catch(() => undefined))?.bytesSent
     // Digital silence is sent like any sound. `owner` looks for it in a shared one.
     const zeros = !shared && (soundless.value || looks % ZEROS_EVERY === 0) ? await isSilent(track.mediaStreamTrack) : false
+    // While a parent talks it isn't the microphone that is sent.
     if (track !== audioTrack || watching.value === 0 || standIn) return
     const checks = before && bytes !== undefined && before.bytes === bytes ? before.checks + 1 : 0
     lastSent = { track, bytes: bytes ?? -1, checks, looks }

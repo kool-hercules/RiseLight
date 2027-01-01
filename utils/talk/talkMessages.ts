@@ -18,12 +18,18 @@ export type TalkRefusal = 'busy' | 'pause' | 'tap' | 'failed'
  * nothing about it. From before the microphone is taken away until it is back.
  * 'pause': somebody has talked for as long as one may. The room is heard again, and
  * nobody can talk for a moment.
+ * 'busy-alive': busy, and the iPad hears that its microphone works. Only then may
+ * phones wait for the talk to end before they call the room lost. Plain 'busy' is
+ * also said where that can't be told.
  */
-export type RoomTalkState = 'ready' | 'busy' | 'pause'
+export type RoomTalkState = 'ready' | 'busy' | 'busy-alive' | 'pause'
+export const isBusy = (state: RoomTalkState | null): boolean => state === 'busy' || state === 'busy-alive'
 
 export type TalkAnswer =
   /** This iPad can play a parent's voice, and its RoomTalkState. Repeated, and said at once when it changes. */
-  | { type: 'talk-ready'; busy: boolean; pause?: true }
+  | { type: 'talk-ready'; busy: boolean; alive?: true; pause?: true }
+  /** It can no longer, and sends its microphone. */
+  | { type: 'talk-off' }
   | { type: 'talk-answer'; id: string; sdp: string }
   | { type: 'talk-refused'; id: string; why: TalkRefusal }
   /** Every second while it lasts: whether the voice really comes out of the iPad. */
@@ -35,6 +41,8 @@ export const TALK_ATTRIBUTE = 'talk'
 export const encodeTalk = (message: TalkAnswer): Uint8Array<ArrayBuffer> => new TextEncoder().encode(JSON.stringify(message)) as Uint8Array<ArrayBuffer>
 export const decodeTalk = (data: Uint8Array): TalkAnswer | null => parseMessage<TalkAnswer>(new TextDecoder().decode(data))
 
+/** Giving the microphone back takes moments. One that takes longer is opened and sent afresh. */
+export const TALK_BACK_MS = 2_000
 /** The iPad ends a talk after this long: a button that is stuck must not leave a room open, or unheard, for long. */
 export const TALK_LIMIT_MS = 60_000
 /** And then lets the room be heard for this long before anybody talks again. */

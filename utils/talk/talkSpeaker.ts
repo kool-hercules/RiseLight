@@ -1,5 +1,6 @@
 import { createBoostChain } from '../listenBoost'
 import type { Arrived } from '../direct/soundPath'
+import { createMicrophoneEar, type MicrophoneEar } from './microphoneEar'
 import { TALK_LIMIT_MS, TALK_PAUSE_MS, type RoomTalkState, type TalkAnswer, type TalkRefusal } from './talkMessages'
 
 // Plays a parent's voice on the nursery iPad, one parent at a time.
@@ -7,9 +8,9 @@ import { TALK_LIMIT_MS, TALK_PAUSE_MS, type RoomTalkState, type TalkAnswer, type
 // The iPad's microphone has no echo cancellation (it would take away the quiet
 // sounds a monitor is for), so it would send the voice straight back, to that
 // phone and to every other. While somebody talks, phones are sent a faint hiss in
-// its place. Not silence: phones take that for a broken microphone, and warn. So
-// the hiss is only ever sent in place of a microphone that was just found to work;
-// otherwise it is silence, or it would tell phones that a dead one is alive.
+// its place. Not silence: phones take that for a broken microphone, and warn. So it
+// hisses only while the iPad's own microphone is heard to work (microphoneEar.ts),
+// and is silence otherwise. Phones are told the same in words ('busy-alive').
 
 /** The voice still sounds in the room for a moment after it stops. */
 export const TAIL_MS = 400
@@ -23,8 +24,8 @@ const STALE_MS = 1_000
 export const GONE_MS = 6_000
 /** The microphone back for less than this hasn't let anybody hear the room: letting go for a moment doesn't start the limit over. */
 const HEARD_MS = 2_000
-/** Giving it back takes moments. If it never ends, phones are told that it did. */
-const BACK_MS = 2_000
+/** To hear that the microphone works takes a moment. One that doesn't by then counts as dead until it does. */
+const LISTEN_MS = 500
 /** About -70 dBFS: more than a dead microphone, far less than a room somebody is in. */
 const HISS = 4e-4
 
@@ -48,10 +49,9 @@ export interface TalkSpeaker {
 }
 
 export const createTalkSpeaker = (options: {
-  /** Phones are sent this in place of the microphone; null: the microphone again. */
+  /** Phones are sent this in place of the microphone; null: the microphone again, and it ends only once that is so. */
   muffle: (instead: MediaStreamTrack | null) => Promise<void>
-  /** Whether the microphone that phones are sent gives anything now. False if that can't be told. */
-  alive: () => Promise<boolean>
+  microphone: () => MediaStreamTrack | null
   changed: (state: RoomTalkState) => void
   /** The iPad's own sound starts or stops, which is no news about the room. */
   ownSound: () => void
@@ -59,9 +59,10 @@ export const createTalkSpeaker = (options: {
 }): TalkSpeaker => {
   const openContext = options.openContext ?? ((): AudioContext | null => typeof AudioContext === 'undefined' ? null : new AudioContext())
   let context: AudioContext | null = null
-  const standIns: { hiss?: MediaStreamTrack; silence?: MediaStreamTrack } = {}
-  /** Which of them was sent last. */
-  let standIn: 'hiss' | 'silence' = 'silence'
+  let standIn: { track: MediaStreamTrack; level: GainNode } | null = null
+  let ear: MicrophoneEar | null = null
+  /** The microphone was heard to work at the last look. */
+  let alive = false
   let now: { turn: Turn; lastArrival: number; packets: number; heard: boolean; saidAt: number; arrived: (() => Promise<Arrived | null>) | null; stop: () => void } | null = null
   let timer: ReturnType<typeof setInterval> | null = null
   let tail: ReturnType<typeof setTimeout> | null = null
@@ -75,7 +76,7 @@ export const createTalkSpeaker = (options: {
   let pauseUntil = -Infinity
   let pauseTimer: ReturnType<typeof setTimeout> | undefined
 
-  const state = (): RoomTalkState => now || muffled || returning ? 'busy' : performance.now() < pauseUntil ? 'pause' : 'ready'
+  const state = (): RoomTalkState => now || muffled || returning ? (alive ? 'busy-alive' : 'busy') : performance.now() < pauseUntil ? 'pause' : 'ready'
   let told: RoomTalkState = 'ready'
   const tell = (): void => {
     if (closed || told === state()) return
@@ -96,31 +97,51 @@ export const createTalkSpeaker = (options: {
       return false
     }
   }
+  const listen = (): void => {
+    ear ??= createMicrophoneEar(context!, options.microphone)
+    alive = ear.isAlive()
+    if (standIn) standIn.level.gain.value = alive ? 1 : 0
+    tell()
+  }
+  /** Until it is heard, or for as long as that may take. */
+  const listenFirst = async (wanted: () => boolean): Promise<void> => {
+    const until = performance.now() + LISTEN_MS
+    for (listen(); !alive && wanted() && performance.now() < until; listen()) await new Promise(resolve => setTimeout(resolve, 50))
+  }
   const rest = (): void => { if (!now && !tail) void context?.suspend().catch(() => undefined) }
 
-  const makeStandIn = (own: AudioContext, level: number): MediaStreamTrack => {
+  const makeStandIn = (own: AudioContext): { track: MediaStreamTrack; level: GainNode } => {
     const samples = own.createBuffer(1, own.sampleRate, own.sampleRate)
     const data = samples.getChannelData(0)
-    for (let index = 0; index < data.length; index++) data[index] = (Math.random() * 2 - 1) * level
+    for (let index = 0; index < data.length; index++) data[index] = (Math.random() * 2 - 1) * HISS
     const source = own.createBufferSource()
     source.buffer = samples
     source.loop = true
     const out = own.createMediaStreamDestination()
-    source.connect(out)
+    const level = own.createGain()
+    level.gain.value = alive ? 1 : 0
+    source.connect(level)
+    level.connect(out)
     source.start()
-    return out.stream.getAudioTracks()[0]!
+    return { track: out.stream.getAudioTracks()[0]!, level }
   }
 
   const unmuffle = (): void => {
     if (tail) clearTimeout(tail)
     tail = null
+    ear?.close()
     if (muffled) {
       muffled = false
       options.ownSound()
       returning++
-      let limit: ReturnType<typeof setTimeout> | undefined
-      void Promise.race([options.muffle(null).catch(() => undefined), new Promise<void>(resolve => { limit = setTimeout(resolve, BACK_MS) })]).then(() => {
-        clearTimeout(limit)
+      // Nobody listens to the microphone any more: this is good for a moment only.
+      const stale = setTimeout(() => {
+        if (now || muffled || !returning) return
+        alive = false
+        tell()
+      }, STALE_MS)
+      void options.muffle(null).catch(() => undefined).then(() => {
+        clearTimeout(stale)
         returning--
         backAt = performance.now()
         if (pauseUntil === Infinity) {
@@ -156,6 +177,7 @@ export const createTalkSpeaker = (options: {
   const look = async (): Promise<void> => {
     const looked = now
     if (!looked) return
+    listen()
     // A browser may take long to say, or never do. The clock must not wait for it.
     const got = await Promise.race([
       looked.arrived?.().catch(() => null) ?? null,
@@ -194,6 +216,7 @@ export const createTalkSpeaker = (options: {
       if (tail) clearTimeout(tail)
       tail = null
       // First of all: from here on phones learn nothing about the room from what arrives.
+      if (!muffled) alive = false
       tell()
       const refuse = (why: 'tap' | 'failed'): false => {
         if (now === mine) {
@@ -202,24 +225,22 @@ export const createTalkSpeaker = (options: {
         }
         return false
       }
-      const [started, alive] = await Promise.all([
-        // Not asked while phones aren't sent the microphone yet: then the last answer counts.
-        start(), muffled || returning ? standIn === 'hiss' : options.alive().catch(() => false)
-      ])
-      if (!started) return refuse('tap')
+      if (!await start()) return refuse('tap')
       if (now !== mine) return false
+      await listenFirst(() => now === mine)
+      if (now !== mine) return false
+      // The clock doesn't wait for the browser to take the microphone away.
+      timer = setInterval(() => { void look() }, LOOK_MS)
       try {
         // Before the first word can be heard here.
-        standIn = alive ? 'hiss' : 'silence'
+        standIn ??= makeStandIn(context!)
         if (!muffled) options.ownSound()
         muffled = true
-        await options.muffle(standIns[standIn] ??= makeStandIn(context!, alive ? HISS : 0))
+        await options.muffle(standIn.track)
       } catch {
         return refuse('failed')
       }
-      if (now !== mine) return false
-      timer = setInterval(() => { void look() }, LOOK_MS)
-      return true
+      return now === mine
     },
     play: (id, track, arrived) => {
       if (now?.turn.id !== id || !context) return
@@ -255,7 +276,7 @@ export const createTalkSpeaker = (options: {
       finish()
       unmuffle()
       clearTimeout(pauseTimer)
-      for (const standIn of Object.values(standIns)) standIn.stop()
+      standIn?.track.stop()
       void context?.close().catch(() => undefined)
       context = null
     }
