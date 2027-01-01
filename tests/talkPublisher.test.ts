@@ -28,13 +28,13 @@ const liveKit = vi.hoisted(() => {
   const replaceTrack = vi.fn(async (_track: unknown) => undefined)
   /** What has been sent so far, and how much more at each look. */
   const sent = { bytes: 0, more: 40 }
-  const track = (kind: string) => ({ kind, stop: vi.fn(), mediaStreamTrack: { kind, muted: false }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), sender: { replaceTrack }, getSenderStats: async () => ({ bytesSent: sent.bytes += sent.more }) })
+  const track = (kind: string, facing?: string) => ({ kind, stop: vi.fn(), mediaStreamTrack: { kind, muted: false, getSettings: () => ({ facingMode: facing }) }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), sender: { replaceTrack }, getSenderStats: async () => ({ bytesSent: sent.bytes += sent.more }) })
   return {
     FakeRoom, replaceTrack, sent,
     module: {
       Room: FakeRoom, RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected', TrackPublished: 'published', TrackUnpublished: 'unpublished', TrackSubscribed: 'subscribed', TrackUnsubscribed: 'unsubscribed' },
       DisconnectReason: { CLIENT_INITIATED: 1 }, Track: { Source: {} }, TrackEvent: {}, VideoPresets: { h720: { resolution: {} } },
-      createLocalVideoTrack: vi.fn(async () => track('video')), createLocalAudioTrack: vi.fn(async () => track('audio'))
+      createLocalVideoTrack: vi.fn(async (options?: { facingMode?: string }) => track('video', options?.facingMode)), createLocalAudioTrack: vi.fn(async () => track('audio'))
     }
   }
 })
@@ -45,14 +45,14 @@ vi.mock('../composables/useMonitorCredential', () => ({
   useMonitorCredential: () => ({ credential: ref({ deviceId: 'nursery', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h' }), load: async () => undefined })
 }))
 vi.mock('../composables/useMonitorDevices', () => ({
-  useMonitorDevices: () => ({ cameraId: ref(null), microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
+  useMonitorDevices: () => ({ cameras: ref([]), cameraId: ref(null), chosenCamera: ref(null), countCameras: async () => 2, microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
 }))
 const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getDirectAccess: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
 const notices = vi.hoisted(() => ({ relearn: vi.fn() }))
 vi.mock('../composables/useRoomNotices', () => ({
-  useRoomNotices: () => ({ choice: ref('off'), here: ref({}), choose: () => undefined, look: () => undefined, again: () => undefined, relearn: notices.relearn })
+  useRoomNotices: () => ({ choice: ref('off'), here: ref({}), choose: () => undefined, look: () => undefined, again: () => undefined, relearn: notices.relearn, lookAfresh: () => undefined })
 }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
@@ -310,6 +310,23 @@ describe('when talking is switched off', () => {
     await pass(60_000)
     expect(FakeContext.all.at(-1)!.state).toBe('closed')
   })
+})
+
+it('goes on sending the hiss while a phone turns the camera, and leaves the microphone alone', async () => {
+  const publisher = await watched(true)
+  const publication = await talks()
+  room().emit('subscribed', { mediaStreamTrack: {}, getReceiverStats: async () => ({ bytesReceived: performance.now() }) }, publication)
+  const opened = liveKit.module.createLocalAudioTrack.mock.calls.length
+  const done = publisher.turnCamera('environment')
+  await pass(2_000)
+  expect(await done).toBeNull()
+  expect(publisher.camera.value.facing).toBe('environment')
+  expect(liveKit.replaceTrack.mock.calls).toEqual([[hiss]])
+  expect(liveKit.module.createLocalAudioTrack).toHaveBeenCalledTimes(opened)
+  expect(said().at(-1)).toBe('busy-alive')
+  room().emit('unpublished', publication)
+  await pass(1_000)
+  expect(liveKit.replaceTrack.mock.calls).toEqual([[hiss], [microphone]])
 })
 
 it('says again and again that its microphone works, each time anew, and nothing else', async () => {
