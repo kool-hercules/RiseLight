@@ -19,8 +19,8 @@ const TELL_AGAIN_MS = 1_000
  */
 export const useRoomSpeaker = (options: {
   muffle: (instead: MediaStreamTrack | null) => Promise<void>
-  /** The microphone that phones are sent gives something now. */
-  alive: () => Promise<boolean>
+  /** The iPad's own, whatever phones are sent just now. */
+  microphone: () => MediaStreamTrack | null
   ownSound: () => void
   /** Phones on the home Wi-Fi are to be told that `direct.state()` is another one. */
   changed: () => void
@@ -84,7 +84,7 @@ export const useRoomSpeaker = (options: {
     if (!on) return off()
     if (!speaker) {
       speaker = createTalkSpeaker({
-        muffle: options.muffle, alive: options.alive, ownSound: options.ownSound, changed: () => { tellRoom(); options.changed() }
+        muffle: options.muffle, microphone: options.microphone, ownSound: options.ownSound, changed: () => { tellRoom(); options.changed() }
       })
       direct = createDirectTalk(speaker)
       // Any touch, for the light say, lets the browser play a voice later on.

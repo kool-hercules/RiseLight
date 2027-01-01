@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
-import { TALK_LIMIT_MS, type TalkRefusal } from '../utils/talk/talkMessages'
+import { isBusy, TALK_LIMIT_MS, type TalkRefusal } from '../utils/talk/talkMessages'
 import { startTalkCall } from '../utils/talk/talkCall'
 import type { TalkLine } from '../utils/talk/talkLine'
 import { microphoneTrouble, openPhoneMicrophone } from '../utils/talk/phoneMicrophone'
@@ -57,7 +57,7 @@ export const useTalk = (viewer: Pick<ReturnType<typeof useMonitorViewer>, 'crede
   const look = (): void => {
     const iPad = viewer.talkLine()?.iPad() ?? null
     offered.value ||= iPad !== null
-    not.value = phase.value !== 'off' ? null : iPad === 'pause' ? PAUSE : iPad === 'busy' && performance.now() - spokeAt > OWN_TALK_ENDS_MS ? BUSY : null
+    not.value = phase.value !== 'off' ? null : iPad === 'pause' ? PAUSE : isBusy(iPad) && performance.now() - spokeAt > OWN_TALK_ENDS_MS ? BUSY : null
   }
 
   const press = (): void => {

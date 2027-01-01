@@ -126,7 +126,7 @@ const inPage = ({ credential, tone, ring, fast }) => {
   const own = window.lab = { elements: [], audible, taps: [], loudest: 0, rings: [], away: false, peers: [], samples: 0 }
   const wire = AudioNode.prototype.connect
   AudioNode.prototype.connect = function (to, ...rest) {
-    if (to instanceof MediaStreamAudioDestinationNode) this.labSent = true
+    this.labTo = to
     if (to instanceof AudioDestinationNode) { const tap = this.context.createAnalyser(); tap.fftSize = 8192; tap.smoothingTimeConstant = 0; wire.call(this, tap); own.taps.push(tap) }
     return wire.call(this, to, ...rest)
   }
@@ -147,7 +147,8 @@ const inPage = ({ credential, tone, ring, fast }) => {
   }, 250)
   // Only the ring loops a buffer, but for the hiss that phones are sent while a parent talks.
   const [start, stop] = [AudioBufferSourceNode.prototype.start, AudioBufferSourceNode.prototype.stop]
-  AudioBufferSourceNode.prototype.start = function (...args) { if (this.loop && !this.labSent) own.rings.push(this.labRing = { from: Date.now(), to: null }); return start.apply(this, args) }
+  const sent = node => node instanceof MediaStreamAudioDestinationNode || Boolean(node.labTo && sent(node.labTo))
+  AudioBufferSourceNode.prototype.start = function (...args) { if (this.loop && !sent(this)) own.rings.push(this.labRing = { from: Date.now(), to: null }); return start.apply(this, args) }
   AudioBufferSourceNode.prototype.stop = function (...args) { if (this.labRing) this.labRing.to = Date.now(); return stop.apply(this, args) }
 
   // Only direct streams bring a certificate of their own. Away from home their packets are lost.
@@ -465,36 +466,47 @@ await step('a phone is reloaded: both rooms, and the ring still on', async () =>
   if (await ringSwitch(one, ring => ring.getAttribute('aria-checked')) !== 'true') throw new Error('the ring is off')
   return `after ${s(took)}`
 })
-await step('a microphone dies: talking to that room doesn’t make it pass for a live one', async () => {
-  await pads.leo.page.evaluate(() => window.lab.die())
-  const died = Date.now()
-  await until('Mom is warned about Leo', 50, async () => /since/.test(await warning(one, leo)))
-  const warned = Date.now() - died
+await step('a microphone dies while somebody talks: that is told as soon as ever, and stays', async () => {
   if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
-  const before = await warning(one, leo)
   const from = Date.now()
+  let died = null
+  let warned = null
+  let before = ''
   let talked = 0
   let presses = 0
   try {
     // A phone at home that gets only silence soon tries its other path to the iPad,
     // which ends a talk. The parent presses again then.
     while (talked < 8_000) {
-      if (Date.now() - from > 60_000) throw new Error(`talked for only ${s(talked)} in a minute`)
+      if (Date.now() - from > 150_000) throw new Error(`talked for only ${s(talked)}, warned after ${s(warned)}`)
       await two.page.mouse.up()
       const button = await talk(two, leo)
       presses++
       let last = Date.now()
       do {
         await sleep(250)
-        if (await warning(one, leo) !== before) throw new Error(`the warning went after ${s(Date.now() - from)}: ${await warning(one, leo)}`)
-        if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
-        if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
         const at = Date.now()
-        if (/Talking/.test(await button.innerText())) talked += at - last
-        last = at
+        const talks = /Talking/.test(await button.innerText())
+        if (talks && !died) {
+          await sleep(3_000)
+          if (await warning(one, leo)) throw new Error('warned about a microphone that works')
+          await pads.leo.page.evaluate(() => window.lab.die())
+          died = Date.now()
+        } else if (died && !warned) {
+          const now = await warning(one, leo)
+          if (/since/.test(now)) [before, warned] = [now, at - died]
+          // As long as it takes without anybody talking.
+          else if (at - died > 50_000) throw new Error(`not warned ${s(at - died)} after it died`)
+        } else if (warned) {
+          if (await warning(one, leo) !== before) throw new Error(`the warning changed: ${await warning(one, leo)}`)
+          if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
+          if (talks) talked += at - last
+        }
+        if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
+        last = Date.now()
       } while (talked < 8_000 && /Talking|Wait…/.test(await button.innerText()))
     }
-    return `warned after ${s(warned)}, and still all through ${s(talked)} of talking (${presses} presses)`
+    return `warned ${s(warned)} after it died, and still all through ${s(talked)} more of talking (${presses} presses)`
   } finally {
     await two.page.mouse.up()
     // The voice was meant to be heard.

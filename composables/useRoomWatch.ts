@@ -86,12 +86,13 @@ export const useRoomWatch = (room: {
     lastLook = now
     evidence.record(room.state.value === 'connected' ? sample : null, now)
     microphone.value = evidence.microphone(now)
-    // A parent talks to the room. One that was heard until then, or never yet, is
-    // neither lost nor proven meanwhile. One that was lost stays lost, and its clock goes on.
-    const covered = room.state.value === 'connected' && sample?.covered === true
-    const held = covered && evidence.isArriving(now) && microphone.value !== 'dead' &&
-      (!everReal.value || before - lastReceived <= ARRIVAL_WINDOW_MS)
-    arriving.value = evidence.isArriving(now) && microphone.value !== 'dead' && (!covered || held)
+    // A parent talks to the room. While its sound would arrive, by the iPad's word, the
+    // clocks wait: nothing is lost or proven. Otherwise they go on as ever, so that a
+    // dead microphone is told no later for it. One that is told as lost stays so.
+    const covered = room.state.value === 'connected' && sample?.covered !== undefined
+    const held = sample?.covered === 'alive' && covered && evidence.isArriving(now)
+    arriving.value = evidence.isArriving(now) && microphone.value !== 'dead' &&
+      (!covered || (held && (!everReal.value || lostSince.value === null)))
     if (held) {
       lastReceived += now - before
       loss.hold(now)

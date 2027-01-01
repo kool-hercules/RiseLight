@@ -1140,7 +1140,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (talked.covered) {
         // Nor does it say anything about what this device plays.
         energyBefore = null
-        return { bytes, peak: null, covered: true }
+        return { bytes, peak: null, covered: talked.alive ? 'alive' : 'unknown' }
       }
       // Measured in our own graph: WebRTC's figures read zero in Chrome while
       // the element is muted, which it always is next to the graph.

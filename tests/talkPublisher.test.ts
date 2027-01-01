@@ -26,16 +26,11 @@ const liveKit = vi.hoisted(() => {
     emit(event: string, ...args: unknown[]) { for (const handler of this.handlers.get(event) ?? []) handler(...args) }
   }
   const replaceTrack = vi.fn(async (_track: unknown) => undefined)
-  /** What the microphone has given so far. */
-  const given = { energy: 0, seconds: 0, each: 1e-9 }
-  const getStats = async () => {
-    given.energy += given.each
-    given.seconds += 0.25
-    return new Map([['m', { type: 'media-source', kind: 'audio', totalAudioEnergy: given.energy, totalSamplesDuration: given.seconds }]])
-  }
-  const track = (kind: string) => ({ kind, stop: vi.fn(), mediaStreamTrack: { kind, muted: false }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), sender: { replaceTrack, getStats } })
+  /** What has been sent so far, and how much more at each look. */
+  const sent = { bytes: 0, more: 40 }
+  const track = (kind: string) => ({ kind, stop: vi.fn(), mediaStreamTrack: { kind, muted: false }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), sender: { replaceTrack }, getSenderStats: async () => ({ bytesSent: sent.bytes += sent.more }) })
   return {
-    FakeRoom, replaceTrack, given,
+    FakeRoom, replaceTrack, sent,
     module: {
       Room: FakeRoom, RoomEvent: { ParticipantConnected: 'join', ParticipantDisconnected: 'leave', Reconnecting: 'reconnecting', Reconnected: 'reconnected', Disconnected: 'disconnected', TrackPublished: 'published', TrackUnpublished: 'unpublished', TrackSubscribed: 'subscribed', TrackUnsubscribed: 'unsubscribed' },
       DisconnectReason: { CLIENT_INITIATED: 1 }, Track: { Source: {} }, TrackEvent: {}, VideoPresets: { h720: { resolution: {} } },
@@ -80,7 +75,8 @@ beforeEach(() => {
   settings.value = { monitorEnabled: true }
   forgetCaptureMemoryForTests()
   liveKit.replaceTrack.mockClear()
-  liveKit.given.each = 1e-9
+  liveKit.sent.more = 40
+  FakeContext.microphone = 1e-4
   notices.relearn.mockClear()
   api.getDirectAccess.mockReset().mockResolvedValue({ devices: [], talk: true })
 })
@@ -92,10 +88,12 @@ const joins = async (identity: string, publications: [string, object][] = []) =>
 }
 const watched = async (talk?: true) => {
   api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' }, ...(talk && { talk }) })
-  mount(defineComponent({ setup() { useMonitorPublisher(settings as never); return () => null } }))
+  let publisher!: ReturnType<typeof useMonitorPublisher>
+  mount(defineComponent({ setup() { publisher = useMonitorPublisher(settings as never); return () => null } }))
   await pass(1_000)
   await joins('mom:video')
   await pass(1_000)
+  return publisher
 }
 let sent = 0
 const talks = async () => {
@@ -123,7 +121,7 @@ it('sends phones a hiss while a parent talks and the same microphone afterwards,
   const publication = await talks()
   expect(liveKit.replaceTrack.mock.calls).toEqual([[hiss]])
   expect(publication.setSubscribed).toHaveBeenCalledWith(true)
-  expect(room().localParticipant.setAttributes).toHaveBeenLastCalledWith({ talk: 'busy' })
+  expect(room().localParticipant.setAttributes).toHaveBeenLastCalledWith({ talk: 'busy-alive' })
   room().emit('unpublished', publication)
   await pass(1_000)
   expect(liveKit.replaceTrack.mock.calls).toEqual([[hiss], [microphone]])
@@ -141,6 +139,36 @@ it('opens the microphone afresh rather than leave phones with the hiss', async (
   expect(liveKit.module.createLocalAudioTrack).toHaveBeenCalledTimes(opened + 1)
 })
 
+it('opens the microphone afresh when giving it back hangs, and isn’t ready before that', async () => {
+  await watched(true)
+  const publication = await talks()
+  const opened = liveKit.module.createLocalAudioTrack.mock.calls.length
+  liveKit.replaceTrack.mockImplementationOnce(() => new Promise(() => undefined))
+  const order: string[] = []
+  room().localParticipant.setAttributes.mockImplementation(async attributes => { order.push((attributes as { talk: string }).talk); return undefined })
+  room().localParticipant.publishTrack.mockImplementationOnce(async () => { order.push('afresh') })
+  room().emit('unpublished', publication)
+  await pass(2_300)
+  expect(liveKit.module.createLocalAudioTrack).toHaveBeenCalledTimes(opened)
+  await pass(500)
+  expect(liveKit.module.createLocalAudioTrack).toHaveBeenCalledTimes(opened + 1)
+  // Meanwhile it doesn't say that the microphone works either.
+  expect(order).toEqual(['busy', 'afresh', 'ready'])
+})
+
+it('doesn’t take what is sent while a parent talks for its microphone, which had stopped', async () => {
+  const publisher = await watched(true)
+  liveKit.sent.more = 0
+  await pass(30_000)
+  expect(publisher.failed.value).toBe(true)
+  liveKit.sent.more = 40
+  const publication = await talks()
+  room().emit('subscribed', { mediaStreamTrack: {}, getReceiverStats: async () => ({ bytesReceived: performance.now() }) }, publication)
+  await pass(30_000)
+  expect(said().at(-1)).toMatch(/^busy/)
+  expect(publisher.failed.value).toBe(true)
+})
+
 it('ends with monitoring', async () => {
   await watched(true)
   await talks()
@@ -152,8 +180,9 @@ it('ends with monitoring', async () => {
 
 it('sends silence, not the hiss, while a parent talks to an iPad whose microphone gives nothing', async () => {
   await watched(true)
-  liveKit.given.each = 0
+  FakeContext.microphone = 0
   const publication = await talks()
+  await pass(500)
   expect(publication.setSubscribed).toHaveBeenCalledWith(true)
   expect(liveKit.replaceTrack.mock.calls).toEqual([[silence]])
 })
@@ -165,7 +194,7 @@ it('says that somebody talks before it takes the microphone away, and that nobod
   liveKit.replaceTrack.mockImplementation(async track => { order.push((track as { hiss?: boolean }).hiss ? 'hiss' : 'microphone'); return undefined })
   room().emit('unpublished', await talks())
   await pass(1_000)
-  expect(order).toEqual(['busy', 'hiss', 'microphone', 'ready'])
+  expect(order).toEqual(['busy', 'busy-alive', 'hiss', 'microphone', 'ready'])
   liveKit.replaceTrack.mockImplementation(async () => undefined)
 })
 
@@ -174,7 +203,7 @@ it('lets the room be heard after the longest talk', async () => {
   const publication = await talks()
   room().emit('subscribed', { mediaStreamTrack: {}, getReceiverStats: async () => ({ bytesReceived: performance.now() }) }, publication)
   await pass(TALK_LIMIT_MS + 1_000)
-  expect(said().slice(-2)).toEqual(['busy', 'pause'])
+  expect(said().slice(-2)).toEqual(['busy-alive', 'pause'])
   expect(liveKit.replaceTrack.mock.calls.at(-1)).toEqual([microphone])
   await pass(TALK_PAUSE_MS)
   expect(said().at(-1)).toBe('ready')
@@ -195,7 +224,7 @@ it('sends a phone that joins while a parent talks the same as everybody', async 
   await pass(10)
   room().remoteParticipants.set('mom:video', watching).set('mom:talk', talking)
   room().emit('join')
-  await pass(10)
+  await pass(100)
   expect(liveKit.module.createLocalAudioTrack.mock.calls.length).toBe(before + 1)
   expect(liveKit.replaceTrack.mock.calls.at(-1)).toEqual([hiss])
 })

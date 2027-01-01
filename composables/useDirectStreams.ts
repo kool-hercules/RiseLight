@@ -147,7 +147,7 @@ export const useDirectStreams = (options: {
     /** Sent to every phone in the microphone's place while a parent talks here; null: the microphone again. */
     muffle: async (instead: MediaStreamTrack | null): Promise<void> => { await running?.nursery?.muffle(instead) },
     /** What sends the microphone to a phone, if one is sent it. */
-    microphoneSender: (): RTCRtpSender | null => running?.nursery?.microphoneSender() ?? null,
+    microphone: (): MediaStreamTrack | null => running?.nursery?.microphone() ?? null,
     /** `talk.state()` is another one. */
     sayTalk: (): void => { running?.nursery?.sayTalk() },
     /** The microphone opened, or didn't, for whoever asked. Without the camera a phone still gets the sound. */
