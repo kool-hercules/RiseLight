@@ -1046,6 +1046,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     hushed = on
     hushedAt = performance.now()
     if (!nativeAudio) applyQuiet()
+    // Letting go ends it for any room.
+    else void MonitorAudio.setTalking({ talking: on, nurseryId: nurseryId.value ?? '' }).catch(() => undefined)
   }
 
   /** Plays the picture again if the browser paused it; call it from a tap. */
@@ -1179,9 +1181,14 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     setMuted,
     hush,
     /** Who talks to the room now: nobody hears it meanwhile. */
-    talks: computed(() => state.value === 'connected' ? talks.value : null),
-    /** How the parent can talk to this room now (useTalk.ts). Not in the iPhone app yet: its sound is native, and can't be hushed from here. */
-    talkLine: () => !nativeAudio && state.value === 'connected' ? source?.talk?.() ?? null : null,
+    talks: computed((): RoomTalks | null => {
+      if (state.value !== 'connected') return null
+      if (!nativeAudio) return talks.value
+      const native = nativeStatus.value
+      return !native?.nurseryId || native.nurseryId === nurseryId.value ? native?.talks ?? null : null
+    }),
+    /** How the parent can talk to this room now (useTalk.ts). */
+    talkLine: () => state.value === 'connected' ? source?.talk?.() ?? null : null,
     backgroundSound: readonly(backgroundSound),
     setBackgroundSound,
     enableAudio,

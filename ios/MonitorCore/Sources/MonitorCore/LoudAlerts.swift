@@ -78,9 +78,11 @@ public struct LoudWatch: Equatable {
         var isInCall: Bool
         /// The parent has the app in front of them, which shows that the room is loud.
         var isShown: Bool
+        /// A parent talks to it, so this isn't its sound (`TalkCover`).
+        var isCovered: Bool
 
-        public init(isPresent: Bool, isLost: Bool, isInCall: Bool, isShown: Bool) {
-            (self.isPresent, self.isLost, self.isInCall, self.isShown) = (isPresent, isLost, isInCall, isShown)
+        public init(isPresent: Bool, isLost: Bool, isInCall: Bool, isShown: Bool, isCovered: Bool = false) {
+            (self.isPresent, self.isLost, self.isInCall, self.isShown, self.isCovered) = (isPresent, isLost, isInCall, isShown, isCovered)
         }
     }
 
@@ -108,6 +110,11 @@ public struct LoudWatch: Equatable {
             return nil
         }
         lastHeard = now
+        // What was learned of the room holds, and what comes after the talk goes on from there.
+        guard !room.isCovered else {
+            isLoud = false
+            return nil
+        }
         rule.hear(moments)
         isLoud = rule.isLoud
         return room.isShown ? nil : alerts.look(rule.sound, now: now)

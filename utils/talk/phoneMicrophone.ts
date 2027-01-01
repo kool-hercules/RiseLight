@@ -1,8 +1,10 @@
 import { hasListenContext, resumeListenContext } from '../listenContext'
 import { setPlaybackAudioSession } from '../listenBoost'
+import { usesNativeMonitorAudio } from '../nativeMonitorAudio'
 
 // The parent's microphone, on only while the button is held. Rooms on this phone
 // play as 'playback' (listenBoost.ts), with which Safari opens no microphone.
+// In the iPhone app they play natively, and WebKit chooses by itself.
 
 export type MicrophoneTrouble = 'refused' | 'none' | 'failed'
 
@@ -23,11 +25,12 @@ export const openPhoneMicrophone = (): { track: Promise<MediaStreamTrack>; close
   const own = latest = {}
   let closed = false
   let opened: MediaStreamTrack | null = null
-  setSession('play-and-record')
+  const inApp = usesNativeMonitorAudio()
+  if (!inApp) setSession('play-and-record')
   const giveBack = (): void => {
     // The other way round, the browser would end the microphone, or keep the phone's sound as in a call.
     opened?.stop()
-    if (latest !== own) return
+    if (latest !== own || inApp) return
     setPlaybackAudioSession(hasListenContext())
     // Other rooms go on. If the phone took their sound for a moment, this is still the parent's touch.
     if (hasListenContext()) void resumeListenContext()

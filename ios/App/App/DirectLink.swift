@@ -25,6 +25,10 @@ final class DirectLink: NSObject {
     var onEnd: ((End) -> Void)?
     /// It can be told whether to play.
     var onReady: (() -> Void)?
+    /// A parent talks to the room, or stopped: what arrives meanwhile isn't its sound.
+    var onTalk: (() -> Void)?
+    var talk: NurseryTalk { talkSaid.talk.said(ProcessInfo.processInfo.systemUptime - talkSaid.at) }
+    private var talkSaid: (talk: NurseryTalk, at: TimeInterval) = (.nobody, 0)
     /// The iPad's address, before anything is sent to it.
     var onAddress: ((_ host: String, _ port: UInt16) -> Void)?
 
@@ -136,6 +140,13 @@ final class DirectLink: NSObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { answer(counts) } }
             }
         }
+    }
+
+    private func talking(_ talk: NurseryTalk) {
+        guard !isOver else { return }
+        let isNews = talk != talkSaid.talk
+        talkSaid = (talk, ProcessInfo.processInfo.systemUptime)
+        if isNews { onTalk?() }
     }
 
     // MARK: - Setting up
@@ -287,8 +298,12 @@ extension DirectLink: LKRTCDataChannelDelegate {
     }
 
     nonisolated func dataChannel(_: LKRTCDataChannel, didReceiveMessageWith buffer: LKRTCDataBuffer) {
-        guard isGoodbye(buffer.data) else { return }
-        Task { @MainActor in self.end(.failed) }
+        if isGoodbye(buffer.data) {
+            Task { @MainActor in self.end(.failed) }
+        } else if let talk = NurseryTalk(buffer.data) {
+            // In the order they came, so that the last one holds.
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.talking(talk) } }
+        }
     }
 }
 

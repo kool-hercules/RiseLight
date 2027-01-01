@@ -12,6 +12,7 @@ const plugin = vi.hoisted(() => {
     recheck: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
     setNurseryName: vi.fn(async () => undefined),
+    setTalking: vi.fn(async () => undefined),
     setBackgroundAudio: vi.fn(async () => undefined),
     setBoost: vi.fn(async () => undefined),
     setAudioMode: vi.fn(async () => undefined),
@@ -191,6 +192,35 @@ describe('parent viewer on native iOS', () => {
     viewer.setVideoElement(next)
     expect(track.detach.mock.calls).toEqual([[element]])
     expect(track.attach).toHaveBeenLastCalledWith(next)
+  })
+
+  it('has the app hush the room while the parent talks, which is not their choice to mute it', async () => {
+    const { viewer } = mountViewer({ nursery: { id: 'maya', displayName: 'Maya' } })
+    plugin.setMuted.mockClear()
+    viewer.hush(true)
+    expect(plugin.setTalking).toHaveBeenLastCalledWith({ talking: true, nurseryId: 'maya' })
+    expect(await viewer.soundLevel()).toBeNull()
+    viewer.hush(false)
+    expect(plugin.setTalking).toHaveBeenLastCalledWith({ talking: false, nurseryId: 'maya' })
+    expect(plugin.setMuted).not.toHaveBeenCalled()
+    expect(viewer.muted.value).toBe(false)
+  })
+
+  it('says who talks to the room as the app does, and never of another room', async () => {
+    api.getMediaToken.mockResolvedValueOnce({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video', nursery: { id: 'maya', displayName: 'Maya' } } as never)
+    const { viewer } = mountViewer({ nursery: { id: 'maya', displayName: 'Maya' } })
+    plugin.start.mockClear()
+    await viewer.connect()
+    await vi.waitFor(() => expect(plugin.start).toHaveBeenCalled())
+    const report = (values: Record<string, unknown>): void => plugin.emit({ state: 'connected', muted: false, nurseryPresent: true, alerting: false, accessRemoved: false, nurseryId: 'maya', alongside: true, ...values })
+    report({ talks: 'someone' })
+    expect(viewer.talks.value).toBe('someone')
+    report({ talks: 'you' })
+    expect(viewer.talks.value).toBe('you')
+    report({ talks: 'someone', nurseryId: 'leo' })
+    expect(viewer.talks.value).toBe('you')
+    report({})
+    expect(viewer.talks.value).toBeNull()
   })
 
   describe('a picture that arrives but is not shown', () => {

@@ -161,6 +161,7 @@ describe('hold to talk', () => {
     ['the path to the room changes', ({ lines }) => { lines.current = { ...lines.current! } }],
     ['another room is opened', ({ viewer }) => { viewer.nurseryId.value = 'leo' }],
     ['a call takes the microphone', () => { track.dispatchEvent(new Event('ended')) }],
+    ['the phone silences the microphone', () => { track.dispatchEvent(new Event('mute')) }],
     ['the iPad refuses', ({ say, offer }) => say({ type: 'talk-refused', id: offer().id, why: 'busy' })],
     ['the room leaves the screen', ({ wrapper }) => wrapper.unmount()]
   ])('turns the microphone off when %s, though the finger stays', async (_, happens) => {

@@ -36,6 +36,7 @@ public final class DropAlertTimer {
     private var isBroken = false
     /// `gaps` includes one the parent was alarmed about.
     private var hadAlarm = false
+    private var looked: TimeInterval?
 
     public init(threshold: TimeInterval = 30, allowance: TimeInterval = 45, window: TimeInterval = 90, steady: TimeInterval = 10) {
         self.threshold = threshold
@@ -48,6 +49,7 @@ public final class DropAlertTimer {
     /// Returns an event only when the alarm turns on or off.
     @discardableResult
     public func update(healthy: Bool, now: TimeInterval) -> Event? {
+        looked = now
         if healthy {
             isArmed = true
             if let start = unhealthySince { gaps.append((start, now)) }
@@ -76,6 +78,16 @@ public final class DropAlertTimer {
         hadAlarm = true
         isBroken = !isDrop
         return .alarmStarted
+    }
+
+    /// Nothing can be known (a parent talks to the room): as if the time since the
+    /// last look hadn't passed.
+    public func hold(now: TimeInterval) {
+        let passed = now - (looked ?? now)
+        looked = now
+        unhealthySince = unhealthySince.map { $0 + passed }
+        healthySince = healthySince.map { $0 + passed }
+        gaps = gaps.map { ($0.start + passed, $0.end + passed) }
     }
 
     /// Seconds without health in the last `window`.

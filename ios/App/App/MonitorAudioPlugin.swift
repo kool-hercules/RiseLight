@@ -14,6 +14,7 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "recheck", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setNurseryName", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMuted", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setTalking", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBackgroundAudio", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBoost", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLostSoundRing", returnType: CAPPluginReturnPromise),
@@ -57,6 +58,8 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         created.onStatus = { [weak self] status in
             self?.notifyListeners("statusChange", data: self?.controller?.dictionary(for: status) ?? status.dictionary)
         }
+        // WebKit would let the page go on recording in the background, because this app may play there.
+        created.onTalkCut = { [weak self] in self?.bridge?.webView?.setMicrophoneCaptureState(.none) }
         controller = created
         return created
     }
@@ -124,6 +127,18 @@ public class MonitorAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         let nurseryId = call.getString("nurseryId")
         onMain { [self] in
             sharedController().setMuted(muted, for: nurseryId)
+            call.resolve()
+        }
+    }
+
+    /// The parent holds the talk button for this room, or let go.
+    @objc func setTalking(_ call: CAPPluginCall) {
+        guard let talking = call.getBool("talking"), let nurseryId = call.getString("nurseryId") else {
+            call.reject("talking and nurseryId are required")
+            return
+        }
+        onMain { [self] in
+            sharedController().setTalking(talking, to: nurseryId)
             call.resolve()
         }
     }
