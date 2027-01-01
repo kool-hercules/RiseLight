@@ -20,9 +20,12 @@ const capture = ref('ready')
 const phones = ref<object[]>([])
 let say: (line: PhoneLine, message: unknown) => void = () => undefined
 const failed = ref(false)
+const noticeSwitch = ref<'on' | 'off' | 'unread' | null>(null)
+const turnNotices = vi.fn()
 vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () => ({
   state, viewerCount, noticesHere, error: ref(null), cameraFacing: ref('user'), publishing: no, direct, directSound: no, capture,
-  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, ownSoundChanged: () => undefined, listenToPhones: (heard: typeof say) => { say = heard }
+  captureCheck: ref(null), asking: no, failed, cameraOnly: no, cameraRefused: no, noticeSwitch, noticeSwitchForgotten: no, turnNotices, ownSoundChanged: () => undefined,
+  listenToPhones: (heard: typeof say) => { say = heard }
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
@@ -41,9 +44,11 @@ vi.mock('../composables/useWakeLock', () => ({ useWakeLock: (active: typeof stay
 
 import { useSettings } from '../composables/useSettings'
 import NightLight from '../components/NightLight.vue'
+import ParentControls from '../components/ParentControls.vue'
 import Page from '../pages/index.vue'
 
 let page: VueWrapper
+const open = (): VueWrapper => mount(Page, { global: { components: { NightLight, ParentControls }, stubs: { SettingsPanel: true, HelpPopover: true } } })
 const plate = async (): Promise<string> => {
   await flushPromises()
   return page.get('[data-testid="nameplate"]').text()
@@ -58,7 +63,7 @@ beforeEach(() => {
   capture.value = 'ready'
   localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: true, sceneEnabled: false } }))
   useSettings().loadSettings()
-  page = mount(Page, { global: { components: { NightLight }, stubs: { ParentControls: true, SettingsPanel: true, HelpPopover: true } } })
+  page = open()
 })
 afterEach(() => {
   page.unmount()
@@ -82,6 +87,28 @@ it('the sign in the room knows whether somebody is watching, whether our server 
   const silent = await plate()
   expect(silent).toMatch(/Can’t hear the room.*No sound alerts right now\./s)
   expect(silent).not.toContain('Ready')
+})
+
+it('the controls turn alerts off and on here, and say nothing of them while no phone wants any', async () => {
+  noticesHere.value = works
+  await page.getComponent(NightLight).vm.$emit('reveal')
+  await flushPromises()
+  const alerts = () => page.find('[data-testid="alerts-here"]')
+  expect(page.find('[data-testid="monitor-line"]').text()).toContain('Ready')
+  expect(alerts().exists()).toBe(false)
+  noticeSwitch.value = 'on'
+  await flushPromises()
+  await alerts().get('button').trigger('click')
+  noticeSwitch.value = 'off'
+  noticesHere.value = { ...works, choice: 'off', offHere: true, microphone: false }
+  expect(await plate()).toMatch(/Camera and microphone are off\..*Alerts are turned off here\./s)
+  await alerts().get('button').trigger('click')
+  noticeSwitch.value = 'unread'
+  noticesHere.value = { ...noticesHere.value, offHere: 'unread' }
+  expect(await plate()).toMatch(/Camera and microphone are off\..*Alerts are off\. What was saved here can’t be read\./s)
+  expect(alerts().text()).toContain('Alerts are off for every phone, because what was saved here can’t be read.')
+  await alerts().get('button').trigger('click')
+  expect(turnNotices.mock.calls).toEqual([[false], [true], [true]])
 })
 
 it.each<[string, () => void]>([

@@ -107,7 +107,9 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    `DATABASE_URL` in Netlify (functions scope).
 2. Apply the schema: `DATABASE_URL=... npm run db:migrate` (safe to re-run;
    it applies each file in `db/migrations` once). Deploy previews share this
-   database.
+   database. The newest migration can be taken back if it has a file in
+   `db/rollback`: `npm run db:migrate -- --back <file>`. Do either at a quiet
+   time: it may hold a lock for up to 3 s.
 3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
    `LIVEKIT_API_SECRET` in Netlify. `LIVEKIT_URL` needs the Builds scope as
    well as Functions: the build writes its origin into the CSP (and fails
@@ -304,6 +306,13 @@ A family can have several nurseries, each with its own device:
   times. It stays in its own frame, never zooms the page, and ends when another room
   is opened. A small sign says how far it is zoomed. In **Both** a zoomed picture asks LiveKit for
   as sharp a stream as one room does, but not while the screen is dimmed (`composables/usePictureZoom.ts`).
+- **How sharp it is.** An iPad's camera is opened at 1280 × 720 and 15 pictures a second. On the home Wi-Fi
+  a family in `SHARPER_HOUSEHOLDS` gets 1920 × 1080 while one phone shows the picture so large that it
+  would show (on its side, enlarged or zoomed), and in the dark 5 pictures a second, each with up to three times the light. On a
+  poor connection, when the sound of any phone suffers, a locked one's too, or on an iPad that can't keep up,
+  it goes back to what it was, and remembers that for the phone (`utils/direct/sharperPicture.ts`). LiveKit is
+  never sent more than the first. An iPad knows only its own phones: two on one Wi-Fi notice each other only by
+  what it does to their connections. `lab/picture.mjs` measures it.
 - **Save a picture.** The camera button above a picture saves it to this phone, with
   night view if that is on, and never uploads or records anything. It is always the whole picture: Photos
   can cut it later, but what a zoom left out could not be had back. On an iPhone's browser

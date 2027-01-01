@@ -12,6 +12,8 @@ public enum MediaTokenResult: Equatable {
     /// device is still in it. Stop without an alarm, and never open another
     /// room instead. `name` is what it was called.
     case nurseryRemoved(name: String?)
+    /// No answer at all, so most likely no reception: ask again soon.
+    case unreachable
     /// Anything else (5xx, 429, garbage, a nursery that is no longer available,
     /// or a token for another room than the one asked for): retry with backoff.
     /// The drop alarm tells the parent if it doesn't recover.

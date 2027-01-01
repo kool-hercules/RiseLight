@@ -31,8 +31,8 @@ export interface Signal<Out, In> {
 
 /** On the direct connection itself, once a second and whenever something changes. */
 export type LinkMessage =
-  /** The phone is still there, and whether it shows the picture. */
-  | { type: 'here'; picture: boolean }
+  /** The phone is still there, whether it shows the picture, and whether so large that more detail would show. */
+  | { type: 'here'; picture: boolean; detail?: boolean }
   /** A fresh grant, well before the last one ends. */
   | { type: 'grant'; grant: string }
   /** Once a second from the iPad: how loud its microphone is, before encoding. 0 is a dead one, not a quiet room. */

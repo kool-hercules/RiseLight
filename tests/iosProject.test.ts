@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import capacitorConfig from '../capacitor.config'
 
 // Static checks on the iOS project for what App Store review and TestFlight
 // processing reject, which no simulator build catches.
@@ -89,6 +90,23 @@ describe('the web view', () => {
   it('starts our own page without the check for fraudulent websites', () => {
     expect(read('ios/App/App/MainViewController.swift')).toContain('preferences.isFraudulentWebsiteWarningEnabled = false')
     expect(read('ios/App/App/Base.lproj/Main.storyboard')).toContain('customClass="MainViewController"')
+  })
+})
+
+describe('push notifications', () => {
+  it('get Apple’s answer passed on to the plugin, which waits for it', () => {
+    const delegate = read('ios/App/App/AppDelegate.swift')
+    expect(delegate).toMatch(/didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data\) \{\s*NotificationCenter\.default\.post\(name: \.capacitorDidRegisterForRemoteNotifications, object: deviceToken\)/)
+    expect(delegate).toMatch(/didFailToRegisterForRemoteNotificationsWithError error: Error\) \{\s*NotificationCenter\.default\.post\(name: \.capacitorDidFailToRegisterForRemoteNotifications, object: error\)/)
+  })
+
+  it('are in the iPhone app only: Android gets every other plugin', () => {
+    const { android } = capacitorConfig
+    const plugins = Object.keys(JSON.parse(read('package.json')).dependencies)
+      .filter(name => existsSync(join(root, 'node_modules', name, 'android/build.gradle')))
+    expect(plugins).toContain('@capacitor/push-notifications')
+    expect([...android!.includePlugins!].sort()).toEqual(plugins.filter(name => name !== '@capacitor/push-notifications').sort())
+    expect(read('ios/App/Podfile')).toContain("pod 'CapacitorPushNotifications'")
   })
 })
 
@@ -243,6 +261,19 @@ describe('sound straight from the iPad over the home Wi-Fi', () => {
   it('knows an iPad that can do it by the same line as the web', async () => {
     const { sayApart } = await import('../utils/direct/messages')
     expect(read('ios/MonitorCore/Sources/MonitorCore/DirectMessages.swift')).toContain(`"${sayApart('').trim()}"`)
+  })
+})
+
+// Only the real app against a LiveKit server shows that it works (ios/alarm-check
+// quick-reconnect), which CI doesn't run.
+describe('the app\'s sound connection to LiveKit', () => {
+  const source = read('ios/App/App/RoomSoundSource.swift').replace(/^\s*\/\/.*$/gm, '')
+  const body = (name: string): string => source.match(new RegExp(`\\n    (?:private )?func ${name}\\([^\\n]*\\{\\n[\\s\\S]*?\\n    \\}\\n`))?.[0] ?? ''
+
+  it('refuses the picture once it has joined, and again whenever something changes', () => {
+    expect(body('refusePictures')).toMatch(/where publication\.kind != \.audio \{\s*Task \{ try\? await publication\.set\(subscribed: false\) \}/)
+    expect(body('join')).toMatch(/await room\.connect\([\s\S]*autoSubscribe: false[\s\S]*\)\s+refusePictures\(\)\s+\}\n$/)
+    expect(body('report')).toMatch(/\n        refusePictures\(\)\s+onEvent\?\(event\)\s+\}\n$/)
   })
 })
 

@@ -122,15 +122,13 @@ describe.skipIf(!url)('family functions on Postgres', () => {
         .rejects.toThrow(/devices_one_nursery_device_idx/)
     })
 
-    it('stores sign-in identities per provider and subject, for Google and Apple', async () => {
-      const account = await one('insert into accounts default values returning id')
-      await pool.query(`insert into account_identities (account_id, provider, subject, email, email_is_private_relay)
-                        values ($1, 'google', 'g-1', 'a@example.com', false), ($1, 'apple', 'a-1', 'x@privaterelay.appleid.com', true)`, [account.id])
-      await expect(pool.query(`insert into account_identities (account_id, provider, subject) values ($1, 'facebook', 'f-1')`, [account.id]))
+    it('stores one sign-in identity per account, from Google or Apple', async () => {
+      const [account, other, third] = await Promise.all([1, 2, 3].map(() => one('insert into accounts default values returning id')))
+      await pool.query(`insert into account_identities (account_id, provider, subject) values ($1, 'google', 'g-1'), ($2, 'apple', 'a-1')`, [account.id, other.id])
+      await expect(pool.query(`insert into account_identities (account_id, provider, subject) values ($1, 'facebook', 'f-1')`, [third.id]))
         .rejects.toThrow(/check/)
-      const other = await one('insert into accounts default values returning id')
-      await expect(pool.query(`insert into account_identities (account_id, provider, subject) values ($1, 'apple', 'a-1')`, [other.id]))
-        .rejects.toThrow(/unique/)
+      await expect(pool.query(`insert into account_identities (account_id, provider, subject) values ($1, 'apple', 'a-1')`, [third.id]))
+        .rejects.toThrow(/account_identities_provider_subject_key/)
       // One account is at most one active member of a family.
       const family = await newFamily()
       const first = await addMember(family, 'owner')

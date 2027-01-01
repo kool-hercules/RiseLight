@@ -61,14 +61,12 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
       return lock
     } } })
     // Playwright's own commands count as a touch, and now and then WebKit starts the sound with one. Only a real one may:
-    // until then the sound is stopped as soon as it is made, and asking for it waits.
+    // until then the sound is stopped as soon as it is made, and asking for it waits. As in a real browser, the touch
+    // itself starts nothing: the page has to ask again. Sound that started between a touch and its click took the
+    // button away from under it, and the click opened the other room.
     let touched = false
     const waiting: (() => void)[] = []
-    const touch = (event: Event): void => {
-      if (!event.isTrusted) return
-      touched = true
-      for (const go of waiting.splice(0)) go()
-    }
+    const touch = (event: Event): void => { touched ||= event.isTrusted }
     for (const type of ['mousedown', 'pointerup', 'touchend', 'click', 'keydown']) window.addEventListener(type, touch, true)
     window.AudioContext = class extends AudioContext {
       constructor(options?: AudioContextOptions) {
@@ -77,7 +75,9 @@ export const openWatching = async (page: Page, scene: Scene = {}): Promise<void>
       }
 
       override resume(): Promise<void> {
-        return touched ? super.resume() : new Promise((done, fail) => { waiting.push(() => { super.resume().then(done, fail) }) })
+        if (!touched) return new Promise((done, fail) => { waiting.push(() => { super.resume().then(done, fail) }) })
+        for (const go of waiting.splice(0)) go()
+        return super.resume()
       }
     }
     if (sessionStorage.getItem('seeded')) return
