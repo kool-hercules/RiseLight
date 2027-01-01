@@ -138,7 +138,11 @@ it('counts a room that the iPad says nothing of as one that gives nothing, hiss 
 it('isn’t taken for dead because the iPad needed a moment to hear its microphone', async () => {
   const { room, talk } = watched()
   await pass(20)
-  await talk(2, 0, 'unknown')
+  for (let second = 0; second < 2; second++) {
+    await talk(1, 0, 'unknown')
+    // Nor is that moment told: the button would move under the finger.
+    expect([room.arriving.value, room.quietFor.value, room.microphone.value]).toEqual([true, null, 'live'])
+  }
   await talk(50)
   expect([room.lostSince.value, room.microphone.value, room.arriving.value]).toEqual([null, 'live', true])
 })

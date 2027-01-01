@@ -92,7 +92,7 @@ export const useRoomWatch = (room: {
     const covered = room.state.value === 'connected' && sample?.covered !== undefined
     const held = sample?.covered === 'alive' && covered && evidence.isArriving(now)
     arriving.value = evidence.isArriving(now) && microphone.value !== 'dead' &&
-      (!covered || (held && (!everReal.value || lostSince.value === null)))
+      (!covered || !everReal.value || lostSince.value === null)
     if (held) {
       lastReceived += now - before
       loss.hold(now)
