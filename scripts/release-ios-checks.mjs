@@ -44,13 +44,16 @@ export const marketingVersion = (pkg) => {
 /** Entitlements every shipped build must be signed with. */
 export const REQUIRED_ENTITLEMENTS = [
   'com.apple.developer.usernotifications.time-sensitive',
-  'com.apple.developer.associated-domains'
+  'com.apple.developer.associated-domains',
+  'aps-environment'
 ]
 
 // What each key must hold: `true`, or for the domains the site whose
-// invitation links open the app.
+// invitation links open the app, and for push which of Apple's two services it
+// is for: an archive may still say development, the upload is signed anew.
 const ENTITLEMENT_VALUE = {
-  'com.apple.developer.associated-domains': '<array>[\\s\\S]*?<string>applinks:riselight\\.netlify\\.app</string>[\\s\\S]*?</array>'
+  'com.apple.developer.associated-domains': '<array>[\\s\\S]*?<string>applinks:riselight\\.netlify\\.app</string>[\\s\\S]*?</array>',
+  'aps-environment': '<string>(?:development|production)</string>'
 }
 
 /**
@@ -58,7 +61,8 @@ const ENTITLEMENT_VALUE = {
  * as `codesign -d --entitlements - --xml` prints them. Without Time Sensitive
  * the monitor's overnight warnings are held back by Focus, and the app can't
  * tell the parent (iOS reports the setting as not supported). Without the
- * associated domain invitation links open Safari instead of the app.
+ * associated domain invitation links open Safari instead of the app. Without
+ * aps-environment no phone can be told of sound or motion.
  * @param {string} entitlementsXml
  * @returns {string[]}
  */

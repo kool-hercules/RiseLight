@@ -377,6 +377,18 @@ Moving to another domain means changing the entitlement, the check in
 To check on a real iPhone: tap a link in Messages with the app closed, then
 with it open; both land on the join screen, once.
 
+## The phone's side of sound and motion notifications
+
+- `utils/pushAddress.ts` asks for permission and gets this phone's push address from
+  Apple. **Nothing calls it yet**, so no phone is asked anything.
+- `plugins/roomNoticeTap.client.ts` opens the room a tapped notification is about.
+- `App.entitlements` has `aps-environment`, and `release:ios` refuses an archive signed
+  without it. **Before the next TestFlight build**, the owner switches on Push
+  Notifications for `com.riselight.app` in Apple's developer account.
+- The simulator shows how a tap works, without Apple (`room.apns` is a file with
+  `{"aps":{"alert":{"title":"Blue room","body":"Sound in the room."}},"nurseryId":"ID"}`):
+  `xcrun simctl push booted com.riselight.app room.apns`
+
 ## TestFlight
 
 ```
