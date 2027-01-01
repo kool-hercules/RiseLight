@@ -7,7 +7,7 @@ const LOOK_EVERY_MS = 1_000
 const LOOK_WAITING_MS = 250
 
 /** Checks that one viewer's picture keeps moving, for as long as it has a track. */
-export const usePictureWatch = (element: () => HTMLVideoElement | null) => {
+export const usePictureWatch = (element: () => HTMLVideoElement | null, seen = (): boolean => document.visibilityState === 'visible') => {
   /** 'none': there is no picture to watch. */
   const picture = ref<PictureState | 'none'>('none')
   let evidence: PictureEvidence | null = null
@@ -24,8 +24,8 @@ export const usePictureWatch = (element: () => HTMLVideoElement | null) => {
     if (!evidence) return
     const video = element()
     count.follow(video)
-    // A hidden page is sent no picture (roomSource.ts).
-    if (document.visibilityState !== 'visible' || !video) {
+    // Where nobody sees it, no picture is sent (roomSource.ts).
+    if (!seen() || !video) {
       evidence.returned()
       picture.value = 'waiting'
     } else {

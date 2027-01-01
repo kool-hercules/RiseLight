@@ -8,6 +8,7 @@ class MainViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(MonitorAudioPlugin())
         bridge?.registerPluginInstance(PictureSaverPlugin())
+        bridge?.registerPluginInstance(PictureWindowPlugin())
     }
 
     /// Without Safari's check for fraudulent websites. The page is our own, from

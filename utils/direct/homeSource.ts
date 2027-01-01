@@ -3,6 +3,7 @@ import { isDirectOff, type Identity } from './grant'
 import type { NurseryMessage, PhoneMessage, Presence, Signal } from './messages'
 import type { RoomSource, RoomSourceEvents, RoomTrack } from '../roomSource'
 import { createArrival, type Trust } from './soundPath'
+import { isPageSeen, onPageSeen } from '../pictureWindow'
 
 // One room's picture and sound, from the iPad directly while that works and
 // through LiveKit while it doesn't. LiveKit is joined only when direct fails,
@@ -255,9 +256,10 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (iPadReady && (!before || playing === 'livekit')) online()
     else if (!iPadReady && !playing) needLiveKit()
   })
+  let stopSeen: (() => void) | null = null
   // While the page was away nothing was looked at: look first, then judge.
   const visible = (): void => {
-    if (document.visibilityState !== 'visible') return
+    if (!isPageSeen()) return
     // It may also have gone on in the background, and lost direct there.
     if (!wokeUp() && pictureOnly && playing === 'direct' && !moving && !arrival.fresh(now())) startAfresh()
     setTimeout(online, LOOK_MS * 5)
@@ -283,7 +285,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     openLink()
   }
   /** A picture that nobody sees isn't worth moving to LiveKit. */
-  const unseen = (): boolean => pictureOnly && document.visibilityState === 'hidden'
+  const unseen = (): boolean => pictureOnly && !options.pictureWanted()
 
   // --- LiveKit
   const needLiveKit = (): void => {
@@ -480,7 +482,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (left) return
     left = true
     window.removeEventListener('online', online)
-    document.removeEventListener('visibilitychange', visible)
+    stopSeen?.()
     if (timer) clearTimeout(timer)
     stopListening()
     settle?.resolve()
@@ -495,7 +497,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       settle = { resolve, reject }
       startedAt = now()
       window.addEventListener('online', online)
-      document.addEventListener('visibilitychange', visible)
+      stopSeen = onPageSeen(visible)
       openLink()
       if (options.liveKitNow) needLiveKit()
       void run()

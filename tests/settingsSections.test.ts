@@ -54,6 +54,8 @@ describe('settings sections', () => {
     expect(sectionSummaries({ ...phone, devices: [], pendingCount: 1 }).people).toBe('1 phone waiting for approval')
     expect(sectionSummaries({ ...phone, devices: [device({ id: 'a' })], pendingCount: 0 }).people).toBe('1 parent phone')
     expect(sectionSummaries({ ...phone, devices: [], pendingCount: 0 }).people).toBe('Your family')
+    expect(sectionSummaries({ ...phone, devices: [], pendingCount: 0 }).account).toBe('Help and reset')
+    expect(sectionSummaries({ ...phone, devices: [], pendingCount: 0, accounts: true }).account).toBe('Sign-in, help and reset')
     expect(sectionSummaries({ settings: { ...settings, autoSchedule: false, ambientSound: null }, now, monitorState: 'connected', devices: [], pendingCount: 0 }))
       .toMatchObject({ light: 'Runs when you tap Start now', sound: 'Off' })
   })
