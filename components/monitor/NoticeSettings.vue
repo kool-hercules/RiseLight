@@ -13,7 +13,7 @@ import RoomNotices from './RoomNotices.vue'
 
 const props = defineProps<{ credential: DeviceCredential | null }>()
 const credential = (): DeviceCredential | null => props.credential
-const { settings, failed, phone, saves, choices, isStarting, load, choose, allow } = useNoticeSettings(credential)
+const { settings, failed, phone, saves, choices, isStarting, load, choose, sendAgain, allow } = useNoticeSettings(credential)
 const nurseries = useNurseries()
 const looking = ref(0)
 const lookFailed = ref(false)
@@ -36,13 +36,16 @@ const lookSoon = (times = LOOK_AFTER_MS.length): void => {
 // The iPads start only now that alerts can get here.
 watch(phone, (now, before) => { if (now === 'ready' && before !== 'checking') lookSoon() })
 
-const again = (): void => {
-  void lookAtIPads()
-  void load()
+const loadBoth = async (): Promise<void> => { await Promise.all([lookAtIPads(), load()]) }
+/** By hand. An iPad that is on and still shows no alerts may have missed the choice, which is sent once more. */
+const again = async (): Promise<void> => {
+  await loadBoth()
+  if (nurseries.stale.value || failed.value) return
+  await sendAgain(rooms.value.filter(isSilent).map(({ id }) => id))
 }
-const onVisible = (): void => { if (document.visibilityState === 'visible') again() }
+const onVisible = (): void => { if (document.visibilityState === 'visible') void loadBoth() }
 onMounted(() => {
-  again()
+  void loadBoth()
   // Back from the Settings app, perhaps with notifications allowed.
   document.addEventListener('visibilitychange', onVisible)
 })
@@ -59,6 +62,9 @@ const rooms = computed<RoomToTellOf[]>(() => (nurseries.list.value?.nurseries ??
   const choice = choices.value.get(room.id)
   return choice ? [{ ...room, choice, save: saves.get(room.id) ?? null, starting: isStarting(room.id) }] : []
 }))
+/** Neither on nor in trouble: the iPad doesn't know that this phone wants alerts, or has given up asking. */
+const isSilent = ({ choice, online, notices }: RoomToTellOf): boolean => choice !== 'off' && online === true &&
+  (!notices || notices === 'stopped' || (typeof notices === 'object' && (notices.hears === null || (choice === 'sound and movement' && notices.sees === null))))
 </script>
 
 <template>

@@ -32,6 +32,7 @@ import { useLostSoundRing } from './useLostSoundRing'
 import { useLoudAlerts } from './useLoudAlerts'
 import { useMonitorCredential } from './useMonitorCredential'
 import { leaveNotices, noteNoticesOffered, stayInNotices } from './useNoticeSettings'
+import { clearDeliveredAlerts } from '../utils/pushAddress'
 import { usePictureWatch } from './usePictureWatch'
 import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
@@ -763,9 +764,11 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     let moved: AlreadyInFamilyError | null = null
     // While our server still knows this phone. Whatever comes of it, the phone leaves.
     const leaving = credentials.credential.value
-    if (leaving) await leaveNotices(leaving)
+    const mayShowAlerts = leaving !== null && await leaveNotices(leaving)
     try {
       await credentials.clear()
+      // They carry the names of its rooms. Not before: this takes away every notification, also one of lost sound.
+      if (mayShowAlerts) void clearDeliveredAlerts()
     } catch (cause) {
       if (cause instanceof AlreadyInFamilyError) moved = cause
       leavingFamily.value = false

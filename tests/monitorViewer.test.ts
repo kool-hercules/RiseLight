@@ -94,7 +94,8 @@ vi.mock('../composables/useMonitorCredential', () => ({
   })
 }))
 
-const notices = vi.hoisted(() => ({ forget: vi.fn(async (): Promise<void> => undefined), unregister: vi.fn(async () => undefined), save: vi.fn(async () => true) }))
+const notices = vi.hoisted(() => ({ forget: vi.fn(async (): Promise<void> => undefined), unregister: vi.fn(async () => undefined), clear: vi.fn(async () => undefined), save: vi.fn(async () => true) }))
+vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: { removeAllDeliveredNotifications: notices.clear } }))
 vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: { unregister: notices.unregister } }))
 const api = vi.hoisted(() => ({
   getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' })),
@@ -582,6 +583,21 @@ describe('parent viewer on native iOS', () => {
       expect(viewer.credential.value).toBeNull()
     }
     expect(notices.unregister).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes its notifications off the lock screen once it has left, and not if that fails', async () => {
+    onTestFinished(() => localStorage.clear())
+    localStorage.setItem(USED_STORAGE_KEY, original.deviceId)
+    notices.clear.mockClear()
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    storage.clear.mockImplementationOnce(() => { throw new Error('storage locked') })
+    await expect(viewer.leave()).rejects.toThrow('storage locked')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    // One of lost sound may still be true.
+    expect(notices.clear).not.toHaveBeenCalled()
+    await viewer.leave()
+    await vi.waitFor(() => expect(notices.clear).toHaveBeenCalledTimes(1))
   })
 
   it('starts native audio again for a new family after leaving', async () => {

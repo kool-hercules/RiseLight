@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getNoticeSettings: vi.fn(), saveNoticeSetting: vi.fn(), forgetNoticeSettings: vi.fn(), getNurseries: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
-const push = vi.hoisted(() => ({ canHavePush: vi.fn(() => true), mayAskForPush: vi.fn(), pushAddress: vi.fn(), stopPush: vi.fn(), showsAlerts: vi.fn(), clearDeliveredAlerts: vi.fn(async () => undefined) }))
+const push = vi.hoisted(() => ({ canHavePush: vi.fn(() => true), mayAskForPush: vi.fn(), pushAddress: vi.fn(), stopPush: vi.fn(), showsAlerts: vi.fn() }))
 vi.mock('../utils/pushAddress', () => push)
 const plugin = vi.hoisted(() => ({ allowNotifications: vi.fn(async () => undefined) }))
 vi.mock('../utils/nativeMonitorAudio', () => ({ MonitorAudio: plugin }))
@@ -226,6 +226,65 @@ describe('the alerts sheet, when things cross', () => {
   })
 })
 
+describe('"Check again"', () => {
+  const silent = { notices: { hears: null, sees: null } }
+  const check = async (sheet: Awaited<ReturnType<typeof open>>) => {
+    await settle(FRESH_FOR_MS + 1_000)
+    await sheet.findAll('button').find(button => button.text() === 'Check again')!.trigger('click')
+    await settle(1_000)
+  }
+  beforeEach(() => api.getNoticeSettings.mockResolvedValue(settings('sound', true)))
+
+  it.each<[string, object, number]>([
+    ['doesn’t know of it', silent, 1],
+    ['has given up', { notices: 'stopped' }, 1],
+    ['says nothing of alerts', {}, 1],
+    ['has alerts on', { notices: { hears: true, sees: null } }, 0],
+    ['can’t hear the room', { notices: { hears: false, sees: null } }, 0],
+    ['had them turned off', { notices: 'off' }, 0],
+    ['is off', { ...silent, online: false }, 0]
+  ])('sends the choice once more to an iPad that %s: %#', async (_what, room, times) => {
+    api.getNurseries.mockResolvedValue(list(room))
+    const sheet = await open()
+    await settle(1_000)
+    api.saveNoticeSetting.mockClear()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle(10_000)
+    expect(sent()).toEqual([])
+    await check(sheet)
+    expect(sent()).toEqual(Array.from({ length: times }, () => ({ nurseryId: 'a', choice: 'sound' })))
+    await settle(3_600_000)
+    expect(sent()).toHaveLength(times)
+  })
+
+  it('sends one each time, in turn, and none that is off', async () => {
+    api.getNoticeSettings.mockResolvedValue({ offered: true, reachable: true, rooms: [{ id: 'a', choice: 'sound' }, { id: 'b', choice: 'off' }, { id: 'c', choice: 'sound and movement' }] })
+    const one = list(silent).nurseries[0]
+    api.getNurseries.mockResolvedValue({ ...list(), nurseries: [one, { ...one, id: 'b' }, { ...one, id: 'c', notices: { hears: true, sees: null } }] })
+    const sheet = await open()
+    api.saveNoticeSetting.mockClear()
+    for (let times = 0; times < 3; times++) await check(sheet)
+    expect(sent().map(what => what.nurseryId)).toEqual(['a', 'c', 'a'])
+  })
+
+  it('says nothing of one that didn’t get there, as our server has the choice already', async () => {
+    api.getNurseries.mockResolvedValue(list(silent))
+    const sheet = await open()
+    api.saveNoticeSetting.mockRejectedValue(new Error('offline'))
+    await check(sheet)
+    expect(line(sheet)).toBe('Alerts are starting up on the iPad…')
+  })
+
+  it('sends nothing without an answer about the iPad', async () => {
+    api.getNurseries.mockResolvedValue(list(silent))
+    const sheet = await open()
+    api.saveNoticeSetting.mockClear()
+    api.getNurseries.mockRejectedValue(new Error('offline'))
+    await check(sheet)
+    expect(sent()).toEqual([])
+  })
+})
+
 describe('whether alerts are offered', () => {
   it('is remembered for this link, until our server says otherwise', async () => {
     noteNoticesOffered(phone, true)
@@ -282,10 +341,31 @@ describe('leaving the family', () => {
 
   it('asks nothing where this phone never saved anything', async () => {
     localStorage.removeItem(USED_STORAGE_KEY)
-    noteNoticesOffered(phone, true)
-    await leaveNotices(phone)
+    noteNoticesOffered(phone, false)
+    expect(await leaveNotices(phone)).toBe(false)
     expect(api.forgetNoticeSettings).not.toHaveBeenCalled()
     expect(push.stopPush).not.toHaveBeenCalled()
+  })
+
+  it('has our server forget this phone also where the page has lost what it stored, if alerts are offered', async () => {
+    localStorage.removeItem(USED_STORAGE_KEY)
+    noteNoticesOffered(phone, true)
+    localStorage.clear()
+    expect(await leaveNotices(phone)).toBe(true)
+    expect(api.forgetNoticeSettings).toHaveBeenCalledTimes(1)
+    // Leaving didn't work after all: the next try does the same.
+    stayInNotices(phone)
+    expect(await leaveNotices(phone)).toBe(true)
+    expect(api.forgetNoticeSettings).toHaveBeenCalledTimes(2)
+  })
+
+  it('has our server forget this phone also where only the offer is stored', async () => {
+    localStorage.clear()
+    noteNoticesOffered(phone, true)
+    vi.resetModules()
+    const afresh = await import('../composables/useNoticeSettings')
+    expect(await afresh.leaveNotices(phone)).toBe(true)
+    expect(api.forgetNoticeSettings).toHaveBeenCalledTimes(1)
   })
 
   it('waits for what is being saved, and then saves nothing more', async () => {
@@ -338,9 +418,15 @@ describe('leaving the family', () => {
     expect(sent()).toEqual([ADDRESS, { nurseryId: 'a', choice: 'sound' }])
   })
 
-  it('takes the alerts off the lock screen', async () => {
+  it('has iOS take no old alerts when it gives no address, as it may have begun to all the same', async () => {
+    api.forgetNoticeSettings.mockRejectedValue(new Error('offline'))
     await leaveNotices(phone)
-    expect(push.clearDeliveredAlerts).toHaveBeenCalledTimes(1)
+    expect(push.stopPush).toHaveBeenCalledTimes(1)
+    push.pushAddress.mockResolvedValue(null)
+    const sheet = mount(NoticeSettings, { props: { credential: { ...phone, deviceId: 'next' } } })
+    await settle()
+    await tap(sheet, 1)
+    expect(push.stopPush).toHaveBeenCalledTimes(2)
   })
 
   it('brings no old alerts back in another family, when neither our server nor iOS answered', async () => {

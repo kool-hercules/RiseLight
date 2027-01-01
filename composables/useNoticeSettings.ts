@@ -3,7 +3,7 @@ import type { DeviceCredential } from '../types/monitor'
 import { inLimit, TOKEN_LIMIT_MS } from '../utils/inLimit'
 import { forgetNoticeSettings, getNoticeSettings, saveNoticeSetting, type NoticeSettings } from '../utils/monitorApi'
 import { MonitorAudio } from '../utils/nativeMonitorAudio'
-import { canHavePush, clearDeliveredAlerts, mayAskForPush, pushAddress, showsAlerts, stopPush } from '../utils/pushAddress'
+import { canHavePush, mayAskForPush, pushAddress, showsAlerts, stopPush } from '../utils/pushAddress'
 import type { PhoneToTell, RoomToTellOf } from '../utils/roomNotice/noticeSetting'
 import type { NoticeChoice } from '../utils/roomNotice/noticeSign'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
@@ -84,7 +84,11 @@ const keepAddress = async (credential: DeviceCredential, mayAsk: boolean, known:
   }
   if (found === 'refused') return 'blocked'
   const sent = lastSent(credential)
-  if (!found) return known && sent ? 'ready' : 'unknown'
+  if (!found) {
+    // iOS may take alerts again all the same.
+    await stopLeftoverAlerts()
+    return known && sent ? 'ready' : 'unknown'
+  }
   const age = Date.now() - (sent?.at ?? 0)
   if (known && sent?.address === found.address && age >= 0 && age < SEND_AGAIN_MS) return 'ready'
   if (!await save(credential, found).catch(() => false)) {
@@ -108,26 +112,31 @@ export const refreshAddress = async (credential: DeviceCredential): Promise<void
   if (offeredTo.value === credential.deviceId && lastSent(credential)) await keepAddress(credential, false, true)
 }
 
-/** This phone is leaving its family. Never throws: if our server can't forget it now, the phone itself stops taking alerts. */
-export const leaveNotices = async (credential: DeviceCredential): Promise<void> => {
-  if (!canHavePush() || credential.role === 'monitor') return
+/**
+ * This phone is leaving its family. Never throws: if our server can't forget it now, the phone itself stops taking alerts.
+ * True if it may still show some, for clearDeliveredAlerts() once it has left.
+ */
+export const leaveNotices = async (credential: DeviceCredential): Promise<boolean> => {
+  if (!canHavePush() || credential.role === 'monitor') return false
   const { deviceId } = credential
   left.add(deviceId)
+  // This phone's link is in the Keychain, and can outlive what the page has stored.
+  const mayHaveSaved = [stored(USED_STORAGE_KEY), stored(OFFERED_STORAGE_KEY), offeredTo.value].includes(deviceId)
   noteNoticesOffered(credential, false)
   drop(PUSH_ADDRESS_STORAGE_KEY)
-  if (stored(USED_STORAGE_KEY) !== deviceId) return
+  if (!mayHaveSaved) return false
+  // For another try, if leaving doesn't work.
+  store(USED_STORAGE_KEY, deviceId)
   const last = [...saving].filter(one => one.deviceId === deviceId)
   const stop = (): void => last.forEach(one => one.stop())
   // One that had to be stopped may still get there, after everything was forgotten.
   const settled = await inLimit(Promise.all(last.map(one => one.done)), SAVES_LIMIT_MS, stop).then(() => true, () => false)
   const forgotten = await asked(signal => forgetNoticeSettings(credential, signal), LEAVE_LIMIT_MS).then(() => settled, () => false)
-  if (forgotten) drop(USED_STORAGE_KEY)
-  else {
+  if (!forgotten) {
     store(LEFTOVER_STORAGE_KEY, '1')
     await stopLeftoverAlerts()
   }
-  // They carry the names of the family's rooms.
-  void clearDeliveredAlerts()
+  return true
 }
 
 /** Leaving didn't work, so this phone is still in the family, and may choose again. */
@@ -219,6 +228,17 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
     }
   }
 
+  let sentAgain = ''
+  /** For the iPads that show nothing on: one may have missed the news of a choice. Sends one a tap, and another one the next time. */
+  const sendAgain = async (ids: readonly string[]): Promise<void> => {
+    const id = ids[(ids.indexOf(sentAgain) + 1) % ids.length]
+    const choice = id && choices.value.get(id)
+    if (!choice || choice === 'off' || phone.value !== 'ready' || saves.has(id)) return
+    sentAgain = id
+    // Our server has this choice already: one that doesn't get there changes nothing.
+    if (!await choose(id, choice)) saves.delete(id)
+  }
+
   /** iOS's own question, or, once that was answered, this app's page in Settings. */
   const allow = async (): Promise<void> => {
     const from = credential()
@@ -227,5 +247,5 @@ export const useNoticeSettings = (credential: () => DeviceCredential | null) => 
     await reach(from, true)
   }
 
-  return { settings: readonly(settings), failed: readonly(failed), phone: readonly(phone), saves: readonly(saves), choices, isStarting, load, choose, allow }
+  return { settings: readonly(settings), failed: readonly(failed), phone: readonly(phone), saves: readonly(saves), choices, isStarting, load, choose, sendAgain, allow }
 }
