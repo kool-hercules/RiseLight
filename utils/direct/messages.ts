@@ -1,5 +1,6 @@
 import type { CaptureKind } from '../nurseryCapture'
 import type { CaptureReport } from '../nurseryStatus'
+import type { TalkAnswer, TalkRequest } from '../talk/talkMessages'
 import type { PhoneSays, RoomSays } from '../roomControl/messages'
 import type { NurseryMessage as ToService, PhoneServiceMessage } from '../connectionProtocol'
 
@@ -46,6 +47,8 @@ export type LinkMessage =
   | RoomSays
   /** The iPad ends the stream: don't wait to miss the sound. */
   | { type: 'bye' }
+  /** A parent talks to the room (utils/talk). */
+  | TalkRequest | TalkAnswer
 
 export const LINK_CHANNEL = 'link'
 

@@ -102,6 +102,75 @@ describe('monitor media token endpoint', () => {
     expect(await response.json()).not.toHaveProperty('token')
   })
 
+  describe('talking to the room', () => {
+    const household_id = '3d0c1c6e-6f0e-4d53-8a0f-0b1c5a4d2e11'
+    const phone = { ...auth({ ...parentDevice, household_id }), actor: { kind: 'member', memberId: 'm', role: 'sitter' } }
+    const iPad = auth({ ...parentDevice, household_id, kind: 'nursery', role: 'monitor' })
+    const answer = async (who: unknown, purpose?: string) => {
+      server.authenticate.mockResolvedValue(who)
+      const response = await requestToken(JSON.stringify({ purpose }))
+      return { status: response.status, body: await response.json() as { token: string; talk?: boolean } }
+    }
+    afterEach(() => vi.unstubAllEnvs())
+
+    it.each([undefined, '', '7b0c1c6e-6f0e-4d53-8a0f-0b1c5a4d2e11'])('is off for a family that is not listed (%j): every token is as before', async listed => {
+      vi.stubEnv('TALK_HOUSEHOLDS', listed)
+      const refused = await answer(phone, 'talk')
+      expect(refused.status).toBe(409)
+      expect(refused.body).not.toHaveProperty('token')
+      for (const [who, canSubscribe] of [[phone, true], [iPad, false]] as const) {
+        const { body } = await answer(who)
+        expect(body).not.toHaveProperty('talk')
+        expect(claims(body.token).video).toMatchObject({ canSubscribe })
+      }
+    })
+
+    it('gives a phone a connection that may only send its microphone', async () => {
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id.toUpperCase())
+      const { status, body } = await answer(phone, 'talk')
+      expect(status).toBe(200)
+      expect(claims(body.token).sub).toBe(`${parentDevice.id}:talk`)
+      expect(claims(body.token).video).toEqual({
+        roomJoin: true, room: 'private-room', canPublish: true, canPublishSources: ['microphone'],
+        canPublishData: false, canUpdateOwnMetadata: false, canSubscribe: false
+      })
+    })
+
+    it('leaves the connection a phone watches on unable to send, and lets the iPad receive', async () => {
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id)
+      const watching = await answer(phone)
+      expect(watching.body.talk).toBe(true)
+      expect(claims(watching.body.token).video).toMatchObject({ canPublish: false, canSubscribe: true })
+      const nursery = await answer(iPad)
+      expect(nursery.body.talk).toBe(true)
+      expect(claims(nursery.body.token).video).toMatchObject({ canPublish: true, canSubscribe: true })
+      expect((await answer(iPad, 'talk')).status).toBe(409)
+    })
+
+    it('limits talking and watching apart, so that much talking never costs the watching', async () => {
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id)
+      const { HttpError } = await import('../netlify/functions/_lib/http')
+      server.enforceRateLimit.mockImplementation((async (key: string) => { if (key.startsWith('talk:')) throw new HttpError(429, 'Too many') }) as never)
+      try {
+        expect((await answer(phone, 'talk')).status).toBe(429)
+        expect((await answer(phone)).status).toBe(200)
+        expect(server.enforceRateLimit.mock.calls.map(([key]: unknown[]) => key)).toEqual(
+          ['talk', 'media'].map(kind => `${kind}:${parentDevice.id}:127.0.0.1`))
+      } finally {
+        server.enforceRateLimit.mockImplementation(async () => undefined)
+      }
+    })
+
+    it('tells an iPad that asks again whether it is still on, without direct streaming too', async () => {
+      const { default: directAccess } = await import('../netlify/functions/direct-access')
+      server.authenticate.mockResolvedValue(iPad)
+      const ask = async () => (await directAccess(new Request('https://riselight.test/direct-access'), context)).json()
+      expect(await ask()).toEqual({ devices: [] })
+      vi.stubEnv('TALK_HOUSEHOLDS', household_id)
+      expect(await ask()).toEqual({ devices: [], talk: true })
+    })
+  })
+
   it.each([['{}', false], ['{"reportsTrouble":"yes"}', false], ['{"reportsTrouble":true}', true], [undefined, false]])('believes only a page that says it can report trouble (%j)', async (body, can) => {
     server.authenticate.mockResolvedValue(parent)
     expect((await requestToken(body)).status).toBe(200)
@@ -139,6 +208,13 @@ describe('monitor media token endpoint', () => {
         expect(await token({ kind: 'member', role }, 'audio')).toMatchObject({ canPublishData: false })
       }
       expect(await token({ kind: 'member', role: 'sitter' })).toMatchObject({ canPublishData: false })
+    })
+
+    it('is not for the connection somebody talks on, whatever they may control', async () => {
+      vi.stubEnv('CONTROL_HOUSEHOLDS', household)
+      vi.stubEnv('TALK_HOUSEHOLDS', household)
+      expect(await token({ kind: 'member', role: 'owner' })).toMatchObject({ canPublishData: true, canPublish: false, canSubscribe: true })
+      expect(await token({ kind: 'member', role: 'owner' }, 'talk')).toMatchObject({ canPublishData: false, canPublish: true, canPublishSources: ['microphone'], canSubscribe: false })
     })
   })
 

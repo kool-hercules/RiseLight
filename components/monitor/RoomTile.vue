@@ -20,6 +20,7 @@ import RoomControl from './RoomControl.vue'
 import RoomPicture from './RoomPicture.vue'
 import RoomStrip from './RoomStrip.vue'
 import SnapshotButton from './SnapshotButton.vue'
+import TalkButton from './TalkButton.vue'
 
 // One of two rooms on screen together. It owns everything about its room: the
 // connection, the check that sound arrives and the warning, so nothing that
@@ -89,7 +90,8 @@ const status = computed(() => roomStatus({
   sound: arriving.value,
   microphone: roomWatch.microphone.value,
   speaker: !props.chosen ? 'muted' : viewer.audioBlocked.value ? viewer.soundHold.value ? 'interrupted' : 'blocked' : 'playing',
-  heardBefore: roomWatch.everReceived.value
+  heardBefore: roomWatch.everReceived.value,
+  talks: viewer.talks.value
 }))
 // Over the home Wi-Fi at once, on LiveKit once its sound is or was here and may play,
 // also when the tap comes during a loss: the alarm watches too, heard or not, through
@@ -203,6 +205,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
           <button v-if="noPicture.reconnect && canAdd" class="room-tile__button" :aria-label="`Reconnect the iPad of ${name}`" @click="reconnectIPad(noPicture.reconnect)">Reconnect its iPad</button>
         </template>
       </div>
+      <TalkButton :viewer="viewer" :name="name" />
       <RoomControl :viewer="viewer" :name="name" />
     </template>
   </section>

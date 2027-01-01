@@ -343,12 +343,23 @@ describe('direct streaming over that line', () => {
     open = openNurserySignal(credential, request => request('AA'), { allowed, welcome: vi.fn(), refused: vi.fn(), inLiveKit: () => true })
     await pass(0)
     expect(api.ticket).toHaveBeenCalledWith(credential, undefined, 'AA')
-    expect(allowed).toHaveBeenLastCalledWith(['one'])
+    expect(allowed).toHaveBeenLastCalledWith(['one'], false)
     FakeSocket.last.welcome()
     api.ticket.mockResolvedValue({ enabled: false })
     FakeSocket.last.end(CLOSE.accessChanged)
     await pass(500)
-    expect(allowed).toHaveBeenLastCalledWith([])
+    expect(allowed).toHaveBeenLastCalledWith([], undefined)
     expect(allowed).toHaveBeenCalledTimes(2)
+  })
+
+  it('passes on whether parents may still talk, and nothing where our server didn’t say who may watch', async () => {
+    const allowed = vi.fn()
+    for (const [ticket, said] of [[{ ...good, devices: [], talk: true }, [[], true]], [good, [undefined, undefined]]] as const) {
+      api.ticket.mockResolvedValue(ticket as Ticket)
+      open?.close()
+      open = openNurserySignal(credential, request => request('AA'), { allowed, welcome: vi.fn(), refused: vi.fn(), inLiveKit: () => true })
+      await pass(0)
+      expect(allowed).toHaveBeenLastCalledWith(...said)
+    }
   })
 })

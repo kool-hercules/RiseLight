@@ -17,9 +17,10 @@ export interface NurserySignalEvents {
   /**
    * The phones that may watch now, which came with a ticket: on every
    * connection, so also after someone's access changed. None where direct is
-   * switched off. Undefined if our server didn't say.
+   * switched off. Undefined if our server didn't say. `talk`: whether parents may
+   * still talk to the room, where it says so too.
    */
-  allowed(devices: string[] | undefined): void
+  allowed(devices: string[] | undefined, talk?: boolean): void
   /** Connected to the service, the first time or again. */
   welcome(): void
   /** Our server turned this iPad away. */
@@ -73,7 +74,7 @@ export const openNurserySignal = (
   const connection = createConnection({
     ticket: async () => {
       const ticket = await withGrant(fingerprint => getConnectionTicket(credential, undefined, fingerprint))
-      events.allowed(ticket.enabled ? ticket.devices : [])
+      events.allowed(ticket.enabled ? ticket.devices : [], ticket.enabled && ticket.devices ? ticket.talk === true : undefined)
       events.pass?.(ticket.enabled && ticket.pass || null)
       return ticket
     },

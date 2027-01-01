@@ -40,7 +40,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
   useMonitorViewer: ({ nursery }: { nursery: { id: string; displayName: string } }) => {
     const viewer = {
       id: nursery.id,
-      state: ref('connected'), error: ref(null), audioBlocked: ref(false), soundHold: ref(null), soundLevel: async () => .01, videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
+      state: ref('connected'), error: ref(null), audioBlocked: ref(false), talkLine: () => null, hush: () => undefined, talks: ref(null), soundHold: ref(null), soundLevel: async () => .01, videoAvailable: ref(!off.has(nursery.id)), soundAvailable: ref(!off.has(nursery.id)),
       nurseryUnavailable: ref(false), nurseryId: ref(nursery.id), nurseryName: ref(nursery.displayName), nurseryCapture: ref(null), accessRemovedMessage: 'refused',
       picture: ref(off.has(nursery.id) ? 'none' : 'moving'), resumePicture: vi.fn(), retryPicture: vi.fn(),
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,

@@ -25,7 +25,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>RiseLight uses the camera to securely stream the nursery and scan family invitations.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>RiseLight uses the microphone so authorized family members can hear the nursery.</string>
+	<string>RiseLight uses the microphone so your family can hear the nursery, and so your child can hear you while you hold to talk.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>RiseLight adds the nursery pictures you choose to save to your Photos. It can’t see the photos you have.</string>
 	<key>NSLocalNetworkUsageDescription</key>
