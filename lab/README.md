@@ -36,6 +36,7 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | Idle | Both iPads leave LiveKit and still say Ready. Opening one room wakes only that iPad, showing both wakes the other |
 | Ring | Off until it is turned on, which plays the beeps once |
 | Second phone | Takes nothing away from the first when it comes or goes |
+| Changes from a phone | Light, volume and camera of one iPad: both phones show the same, get the other camera's picture, and hear the room meanwhile |
 | A parent talks | Only that room's iPad plays the voice. No phone hears it come back or loses the other room, and none is warned. The room is heard again after letting go, also when the phone vanishes in mid-sentence. After a minute it ends by itself, and the room is heard before the next one |
 | A microphone dies while somebody talks to that room | The warning comes as soon as without that, and stays while somebody talks |
 | Reload of an iPad | Both phones hear it again untouched. A watching tab from before it was a nursery is open on it from here on |
