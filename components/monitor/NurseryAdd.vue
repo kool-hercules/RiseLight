@@ -6,7 +6,7 @@ import { CONFIRM_REFUSAL_MS, useNurseries, useNurseriesRefresh, type NurseryChoi
 import { decideNurseryClaim, getNurseryClaimStatus, getUnfinishedNurseryClaim, MonitorApiError, redeemNurseryClaim } from '../../utils/monitorApi'
 import { scannerProblem } from '../../utils/capturePermission'
 import { isMadeUpName } from '../../utils/nurseryNames'
-import { waitText } from '../../utils/newDevice'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { presenceLabel } from '../../utils/nurseryStatus'
 import { readCode } from '../../utils/riseLightCode'
 import { isTakenBack, takeBack, wantAgain } from '../../utils/takeBack'
@@ -224,7 +224,7 @@ const scan = async (): Promise<void> => {
 }
 
 const chooseRoom = (picked: Nursery): void => {
-  if (picked.removableFrom) {
+  if (stillWaits(picked.removableFrom)) {
     error.value = waitText(picked.removableFrom)
     return
   }

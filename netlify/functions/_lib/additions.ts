@@ -23,9 +23,9 @@ const TOLD_AT_ONCE = 50
  * those accounts' notices can name it: only the device knows which of them it
  * has answered. To be read before the notices themselves, so that none is said
  * to name a device that came in after it was read. Comes with the list of
- * nurseries, which must never fail for it.
+ * nurseries, which must never fail for it: null if they can't be read.
  */
-export const newAdditions = async ({ device, member, actor }: AuthContext): Promise<NewAddition[]> => {
+export const newAdditions = async ({ device, member, actor }: AuthContext): Promise<NewAddition[] | null> => {
   if (!member || !can(actor, 'family.view_devices')) return []
   try {
     const rows = await query<{
@@ -72,7 +72,7 @@ export const newAdditions = async ({ device, member, actor }: AuthContext): Prom
     }))
   } catch (error) {
     console.error('Reading new devices failed', error instanceof Error ? error.message : 'Unknown error')
-    return []
+    return null
   }
 }
 

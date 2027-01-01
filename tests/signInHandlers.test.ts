@@ -17,7 +17,8 @@ vi.mock('livekit-server-sdk', async original => ({
   RoomServiceClient: class { constructor() { Object.assign(this, liveKit) } }
 }))
 
-import { useQueryForTests } from '../netlify/functions/_lib/db'
+import { useMarksForTests } from '../netlify/functions/_lib/familyMark'
+import { useQueryForTests, type Transaction } from '../netlify/functions/_lib/db'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import type { MemberRole } from '../netlify/functions/_lib/permissions'
 import { useStartForTests } from '../netlify/functions/_lib/newDevices'
@@ -26,6 +27,7 @@ import familyDevices from '../netlify/functions/family-devices'
 import { runScheduled } from '../netlify/functions/expire-sitters'
 import familyInvites from '../netlify/functions/family-invites'
 import nurseries from '../netlify/functions/nurseries'
+import pairingRequests from '../netlify/functions/pairing-requests'
 import pairingInvites from '../netlify/functions/pairing-invites'
 import callback from '../netlify/functions/sign-in-callback'
 import finish from '../netlify/functions/sign-in-finish'
@@ -34,6 +36,7 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import type { SignInProvider } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
 import { nextAddition, nextConnection, noteConnectionSeen, noteSeen } from '../utils/newConnections'
+import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `sign_in_${randomUUID().replace(/-/g, '')}`
@@ -65,7 +68,9 @@ const addPerson = async (family: Family, role: MemberRole, name: string = role, 
   return { memberId: id, ...await addDevice(family, id, deviceName) }
 }
 
-const context = { ip: '10.0.0.1' } as never
+/** What a function goes on with after its response. */
+const afterwards: Promise<unknown>[] = []
+const context = { ip: '10.0.0.1', waitUntil: (work: Promise<unknown>) => { afterwards.push(work) } } as never
 const call = async (handler: (request: Request, context: never) => Promise<Response>, path: string, device?: Device | null, body?: unknown) => {
   const response = await handler(new Request(`${SITE}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
@@ -138,6 +143,23 @@ const memory = () => {
 }
 const watches = async (device: Device) => (await call(nurseries, '/nurseries', device)).status === 200
 
+const inTransaction: Transaction = async statements => {
+  await beforeTransaction()
+  const client = await pool.connect()
+  try {
+    await client.query('begin')
+    const results = []
+    for (const [text, params] of statements) results.push((await client.query(text, params)).rows)
+    await client.query('commit')
+    return results
+  } catch (error) {
+    await client.query('rollback')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 describe.skipIf(!url)('signing in, through the handlers', () => {
   beforeAll(async () => {
     const rsa = await generateKeyPair('RS256', { extractable: true })
@@ -165,22 +187,7 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, async statements => {
-      await beforeTransaction()
-      const client = await pool.connect()
-      try {
-        await client.query('begin')
-        const results = []
-        for (const [text, params] of statements) results.push((await client.query(text, params)).rows)
-        await client.query('commit')
-        return results
-      } catch (error) {
-        await client.query('rollback')
-        throw error
-      } finally {
-        client.release()
-      }
-    })
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, inTransaction)
   })
   afterAll(async () => {
     vi.unstubAllEnvs()
@@ -847,6 +854,158 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect(await watches(tablet)).toBe(true)
       expect(liveKit.deleteRoom).toHaveBeenCalledWith(family.room)
       expect((await signIn('intruder')).body).toEqual({ status: 'no_family' })
+    })
+
+    it('is seen at the next look on every phone, as is whatever else an account or an invitation changes', async () => {
+      const marks = fakeMarks()
+      useMarksForTests(marks)
+      try {
+        const family = await newFamily()
+        const owner = await addPerson(family, 'owner')
+        const tablet = await addDevice(family, owner.memberId)
+        /** That the family was marked anew, so that no pass from before counts. */
+        const marked = async (what: string, work: () => Promise<{ status: number }>) => {
+          const before = [...marks.kept.values()]
+          expect([what, (await work()).status]).toEqual([what, 200])
+          expect([what, marks.kept.size]).toEqual([what, 1])
+          expect(before).not.toContain([...marks.kept.values()][0])
+        }
+        const noticed = async () => (await noticesOn(tablet))[0].id as number
+        await marked('connect', () => connect(owner, 'marks'))
+        await marked('sign in', () => signIn('marks'))
+        const id = await noticed()
+        await marked('confirm', () => call(account, '/account', owner, { action: 'confirm', connectionId: id }))
+        await marked('disconnect', () => call(account, '/account', owner, { action: 'disconnect' }))
+        await marked('connect again', () => connect(owner, 'marks-again'))
+        const again = await noticed()
+        await marked('undo', () => call(account, '/account', tablet, { action: 'undo', connectionId: again }))
+
+        const [{ id: inviteId }] = await sql(
+          `insert into pairing_invites (household_id, created_by_device_id, created_by_member_id, invite_hash, purpose, grant_role, expires_at, consumed_at)
+           values ($1, $2, $3, $4, 'member', 'caregiver', now() + interval '1 day', now()) returning id`, [family.householdId, owner.deviceId, owner.memberId, randomSecret()])
+        const [{ id: requestId }] = await sql(
+          `insert into pairing_requests (invite_id, household_id, display_name, requested_credential_hash, fingerprint, purpose, monitor_id)
+           values ($1, $2, 'Nana', $3, '123456', 'member', $4) returning id`, [inviteId, family.householdId, credentialHash(randomSecret()), family.monitorId])
+        await marked('approve', () => call(pairingRequests, `/pairing-requests/${requestId}`, owner, { action: 'approve', code: '123456' }))
+        const made = await call(familyInvites, '/family-invites', owner, { kind: 'device' })
+        await marked('cancel', async () => familyInvites(new Request(`${SITE}/family-invites/${made.body.id}`, {
+          method: 'DELETE', headers: { authorization: `Device ${owner.deviceId}.${owner.secret}` }
+        }), context))
+        await marked('sign out', () => call(account, '/account', owner, { action: 'sign_out' }))
+      } finally {
+        useMarksForTests(null)
+      }
+    })
+
+    it('is marked before it is saved, whatever is answered or undone', async () => {
+      const marks = fakeMarks()
+      const order: string[] = []
+      useMarksForTests({ ...marks, write: async (...given) => {
+        await new Promise(resolve => setTimeout(resolve, 20))
+        await marks.write(...given)
+        order.push('marked')
+      } })
+      const saves = /connect_account\(|'connection_confirmed', me|'addition_confirmed', d\.member_id|disconnect_account\(|revoke_device\(/
+      beforeTransaction = async () => { order.push('saving') }
+      useQueryForTests(async (text, params) => {
+        if (saves.test(text)) order.push('saving')
+        return (await pool.query(text, params)).rows
+      }, inTransaction)
+      try {
+        const family = await newFamily()
+        const owner = await addPerson(family, 'owner')
+        const tablet = await addDevice(family, owner.memberId)
+        useStartForTests('2020-01-01T00:00:00Z')
+        for (const [device, days] of [[owner, 300], [tablet, 200]] as const) await sql('update devices set created_at = now() - make_interval(days => $2) where id = $1', [device.deviceId, days])
+        const first = async (work: () => Promise<{ status: number }>) => {
+          order.length = 0
+          expect((await work()).status).toBe(200)
+          expect(order.slice(0, 2)).toEqual(['marked', 'saving'])
+        }
+        const { deviceSecret, completion } = await prove('order', owner)
+        await first(() => call(finish, '/account-sign-in/finish', owner, { deviceSecret, completion }))
+        await signIn('order')
+        const { newConnections: [{ id: connectionId }], newAdditions: [{ id: additionId }] } = (await call(nurseries, '/nurseries', tablet)).body
+        await first(() => call(account, '/account', tablet, { action: 'noted', additionId }))
+        await first(() => call(account, '/account', tablet, { action: 'confirm', connectionId }))
+        await first(() => call(account, '/account', tablet, { action: 'undo', connectionId }))
+      } finally {
+        beforeTransaction = async () => undefined
+        useMarksForTests(null)
+        useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, inTransaction)
+      }
+    })
+
+    it('reaches a page left open at its next look: who came in, and that somebody knows it', async () => {
+      useMarksForTests(fakeMarks())
+      const family = await newFamily()
+      const owner = await addPerson(family, 'owner', 'Sam')
+      const tablet = await addDevice(family, owner.memberId)
+      useStartForTests('2020-01-01T00:00:00Z')
+      for (const [device, days] of [[owner, 300], [tablet, 200]] as const) await sql('update devices set created_at = now() - make_interval(days => $2) where id = $1', [device.deviceId, days])
+      let pass = ''
+      const look = async () => {
+        const response = await nurseries(new Request(`${SITE}/nurseries`, { headers: { authorization: `Device ${owner.deviceId}.${owner.secret}`, 'x-riselight-pass': pass } }), context)
+        const body = await response.json() as any
+        pass = body.pass
+        return body
+      }
+      try {
+        await connect(tablet, 'open-page')
+        useMarksForTests(fakeMarks())
+        await look()
+        expect(await look()).not.toHaveProperty('nurseries')
+        const { body: { credential } } = await signIn('open-page')
+        const { newAdditions: [told] } = await look()
+        expect(told).toMatchObject({ kind: 'device_signed_in', remove: { phone: credential.deviceId } })
+        // As if that were a while ago.
+        useMarksForTests(fakeMarks())
+        await look()
+        expect(await look()).not.toHaveProperty('nurseries')
+        await call(account, '/account', tablet, { action: 'noted', additionId: told.id })
+        expect(await look()).not.toHaveProperty('newAdditions')
+
+        // Notices that can't be read are not taken for none.
+        useMarksForTests(fakeMarks())
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        for (const unreadable of [/as listed_in/, /notices as \(/]) {
+          useQueryForTests(async (text, params) => {
+            if (unreadable.test(text)) throw new Error('down')
+            return (await pool.query(text, params)).rows
+          }, inTransaction)
+          pass = ''
+          expect((await look()).nurseries).toHaveLength(1)
+          expect((await look()).nurseries).toHaveLength(1)
+        }
+        expect(errors).toHaveBeenCalled()
+      } finally {
+        useMarksForTests(null)
+        useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, inTransaction)
+      }
+    })
+
+    it('goes on closing the room after the response when that fails at first', async () => {
+      const family = await newFamily()
+      const owner = await addPerson(family, 'owner')
+      const tablet = await addDevice(family, owner.memberId)
+      await connect(owner, 'stays-open')
+      await signIn('stays-open')
+      const [{ id }] = await noticesOn(tablet)
+      afterwards.length = 0
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual({ ...undone, disconnected: false })
+        expect(afterwards).toHaveLength(1)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await vi.advanceTimersByTimeAsync(5_000)
+        await afterwards[0]
+        expect(liveKit.deleteRoom.mock.calls).toEqual([[family.room]])
+      } finally {
+        vi.useRealTimers()
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+      }
     })
 
     it('is undone by nobody who may not', async () => {

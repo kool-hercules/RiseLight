@@ -1,6 +1,7 @@
 import type { Context } from '@netlify/functions'
 import { endpoint, HttpError, json, only, readJson, routeId, clientIp } from './_lib/http'
 import { query, type Statement } from './_lib/db'
+import { familyChanges } from './_lib/familyMark'
 import { accessChanged } from './_lib/connection'
 import { closeRooms } from './_lib/rooms'
 import { checkWait, claimWait, nurseryWait, unlessWaiting } from './_lib/newDevices'
@@ -248,6 +249,9 @@ const decide = async (request: Request, requestId: string, context: Context): Pr
   const auth = await authenticate(request)
   const { action } = await readJson<{ action?: string }>(request)
   if (action !== 'approve' && action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
+  // The family it joins, and the one it leaves, where its own pass is from.
+  const [left] = await query<{ household_id: string }>('select household_id from pairing_requests where id = $1', [requestId])
+  await Promise.all([...new Set([auth.device.household_id, ...(left ? [left.household_id] : [])])].map(id => familyChanges(id, context)))
   let result: { status: 'confirm' | 'approved' | 'rejected'; householdId?: string; monitorId?: string; nurseryName?: string; previousRooms?: string[] }
   const claim: Statement = ['select claim_nursery($1, $2, $3) as result', [requestId, auth.device.id, action]]
   try {
@@ -272,7 +276,7 @@ const decide = async (request: Request, requestId: string, context: Context): Pr
   // closing fails the nursery has still joined, but whoever is in the old room
   // stays there, perhaps watching the replaced device: say so, and
   // expire-sitters.ts keeps trying.
-  const closed = await Promise.all([closeRooms(result.previousRooms ?? []), endConnections(requestId, result.householdId!, context)])
+  const closed = await Promise.all([closeRooms(result.previousRooms ?? [], context), endConnections(requestId, result.householdId!, context)])
   return json({
     status: 'approved',
     nursery: { id: result.monitorId!, displayName: result.nurseryName! },

@@ -3,16 +3,18 @@ import { query, transaction } from './_lib/db'
 import { closeRooms, tellNursery } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type AuthContext } from './_lib/server'
 import { accessChanged, idleService, wakeNursery } from './_lib/connection'
+import { familyChanges, settledMark } from './_lib/familyMark'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
+import { answerFromPass, nurseriesPass } from './_lib/nurseryPass'
+import { lookAtNurseries, nurseryPresence } from './_lib/presence'
 import { controlIsOn } from './_lib/roomControl'
-import { nurseryPresence } from './_lib/presence'
 import { accountOf, newConnections } from './_lib/accountNotices'
 import { providersFor } from './_lib/signIn'
 import { newAdditions } from './_lib/additions'
 import { ME, nurseryFrom, nurseryWait, unlessWaiting } from './_lib/newDevices'
 import { DEFAULT_NURSERY_NAME } from '../../utils/nurseryNames'
-import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type RemovedNursery } from '../../types/monitor'
+import { LAST_NURSERY, NURSERY_NAME_TAKEN, NURSERY_NOT_FOUND, type IdentifiedNursery, type NurseryList, type RemovedNursery } from '../../types/monitor'
 
 /**
  * A nursery device names its own room: whoever stands at it can already pair
@@ -101,7 +103,8 @@ const removableFrom = async ({ device, actor }: AuthContext): Promise<Map<string
   }
 }
 
-// GET    /nurseries      the rooms this device may watch (a nursery device: its own)
+// GET    /nurseries      the rooms this device may watch (a nursery device: its own).
+//                        With the pass from the last answer, only whether their iPads are on
 // POST   /nurseries/:id  { displayName } renames one (owner or admin; a nursery device: its own)
 //                        { displayName, ifUnnamed: true } from a nursery device naming itself
 //                        { identify: true } makes its device show its name (anyone who may watch it)
@@ -120,6 +123,7 @@ export default endpoint(async (request, context) => {
     if (!own && !can(auth.actor, 'nursery.manage')) throw new HttpError(403, 'This device cannot perform that action')
     let displayName = validName(body.displayName)
     await enforceRateLimit(`nursery-rename:${auth.device.id}`, 30, 3600)
+    await familyChanges(auth.device.household_id, context)
     if (own) {
       displayName = await renameOwn(auth, displayName, body.ifUnnamed === true)
     } else {
@@ -147,6 +151,7 @@ export default endpoint(async (request, context) => {
     const nurseryId = routeId(request, 'nurseries')
     if (!isUuid(nurseryId)) throw new HttpError(400, 'Nursery ID required')
     await enforceRateLimit(`nursery-remove:${device.id}`, 30, 3600)
+    await familyChanges(device.household_id, context)
     let result: { nurseryName: string; previousRooms: string[] }
     try {
       [{ result }] = await unlessWaiting<{ result: typeof result }>(nurseryWait(device.id, nurseryId), ['select remove_nursery($1, $2) as result', [device.id, nurseryId]])
@@ -160,7 +165,7 @@ export default endpoint(async (request, context) => {
     // Everyone in the room, its device included, is only put out by closing
     // it. If that fails, say so; expire-sitters.ts keeps trying.
     const closed = await Promise.all([
-      closeRooms(result.previousRooms),
+      closeRooms(result.previousRooms, context),
       accessChanged({ households: [device.household_id], nurseries: [nurseryId] }, context)
     ])
     return json({
@@ -169,15 +174,19 @@ export default endpoint(async (request, context) => {
     } satisfies RemovedNursery)
   }
 
+  const at = Date.now()
+  const known = await answerFromPass(request, context)
+  if ('answer' in known) return json(known.answer)
+
   const auth = await authenticate(request)
-  const nurseries = await accessibleNurseries(auth)
-  const [presence, [connections, additions], account, waits] = await Promise.all([
-    nurseryPresence(auth.device.household_id, nurseries),
+  const [mark, nurseries] = await Promise.all([settledMark(auth.device.household_id, context), accessibleNurseries(auth)])
+  const [{ rooms, presence }, [connections, additions], account, waits] = await Promise.all([
+    lookAtNurseries(auth.device.household_id, nurseries, known.seen),
     newAdditions(auth).then(async additions => {
       const connections = await newConnections(auth)
-      const sent = connections.map(({ id }) => id)
-      return [connections, additions.map(({ listedIn, ...addition }) => {
-        const named = listedIn?.filter(id => sent.includes(id))
+      const sent = connections?.map(({ id }) => id)
+      return [connections, additions?.map(({ listedIn, ...addition }) => {
+        const named = listedIn?.filter(id => sent?.includes(id))
         return named?.length ? { ...addition, listedIn: named } : addition
       })] as const
     }),
@@ -192,8 +201,8 @@ export default endpoint(async (request, context) => {
     canManage: can(auth.actor, 'nursery.manage'),
     ...(controlIsOn(auth.device.household_id) && can(auth.actor, 'room.control') && { canControl: true }),
     ...account,
-    ...(connections.length && { newConnections: connections }),
-    ...(additions.length && { newAdditions: additions }),
+    ...(connections?.length && { newConnections: connections }),
+    ...(additions?.length && { newAdditions: additions }),
     // A duration, because the phone's clock may be wrong. Never 0: it would ask again at once.
     accessEndsInSeconds: auth.member?.access_expires_at
       ? Math.max(1, Math.ceil((Date.parse(auth.member.access_expires_at) - Date.now()) / 1000))
@@ -203,6 +212,8 @@ export default endpoint(async (request, context) => {
       displayName: nursery.display_name,
       ...(waits.has(nursery.id) && { removableFrom: waits.get(nursery.id) }),
       ...(presence.get(nursery.id) ?? { online: null, lastSeenAt: null, capture: null })
-    }))
-  })
+    })),
+    // A notice that couldn't be read is asked for again at the next look.
+    pass: nurseriesPass(request, auth, connections && additions ? mark : null, rooms, Object.fromEntries(presence), at)
+  } satisfies NurseryList)
 })

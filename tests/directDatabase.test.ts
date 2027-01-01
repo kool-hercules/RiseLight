@@ -129,6 +129,19 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     expect((await askGrant(revoked, { nurseryId: maya })).status).toBe(401)
   })
 
+  it('says to the iPad whether parents may still talk, each time it asks for the phones', async () => {
+    const owner = await phone('owner')
+    const asks = async () => [(await call(directAccess, '/direct-access', ipad)).body, (await call(connectionTicket, '/connection-ticket', ipad, {})).body]
+    for (const body of await asks()) expect(body).not.toHaveProperty('talk')
+    // Nor does another family's listing say anything about this one.
+    vi.stubEnv('TALK_HOUSEHOLDS', crypto.randomUUID())
+    for (const body of await asks()) expect(body).not.toHaveProperty('talk')
+    vi.stubEnv('TALK_HOUSEHOLDS', household)
+    for (const body of await asks()) expect(body).toMatchObject({ devices: [expect.any(String)], talk: true })
+    // It is the iPad's to know.
+    expect((await call(connectionTicket, '/connection-ticket', owner, {})).body).not.toHaveProperty('talk')
+  })
+
   it('names to the iPad exactly the phones that may change its light, and offers it to no other', async () => {
     const soon = new Date(Date.now() + 3_600_000)
     const [owner, admin, caregiver] = [await phone('owner'), await phone('admin'), await phone('caregiver')]

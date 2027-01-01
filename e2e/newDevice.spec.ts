@@ -3,7 +3,8 @@ import { expect, test, type Page } from './fixtures'
 // What a phone says that has just joined a family, with the server played by the test.
 const KEY = 'riselight_riselight-monitor-credential-v1'
 const PARENT = { deviceId: 'phone', secret: 's'.repeat(43), role: 'owner', monitorId: 'blue', householdId: 'home', displayName: 'Phone' }
-const UNTIL = '2027-01-08T20:40:00Z'
+const UNTIL = `${new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10)}T17:00:00Z`
+const DAY = new Date(UNTIL).toLocaleString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })
 const person = (id: string, name: string, accessRole: string, more = {}) => ({
   id, displayName: `${name}’s iPhone`, role: accessRole === 'caregiver' ? 'viewer' : 'owner', lastSeenAt: null, online: false, current: false, revokedAt: null, canRevoke: true,
   memberId: name, memberName: name, canRemoveMember: true, accessRole, accessExpiresAt: null, nurseryNames: null, ...more
@@ -36,7 +37,7 @@ test('a new phone says from when it can remove an older person or room, and asks
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('button', { name: /^People and invitations/ }).click()
   await page.getByRole('button', { name: 'Remove person: Alex' }).click()
-  await expect(page.getByTestId('device-waits')).toContainText('January 8')
+  await expect(page.getByTestId('device-waits')).toContainText(DAY)
   await fits(page)
   await page.getByTestId('device-waits').getByRole('button', { name: 'OK' }).click()
   await page.getByRole('button', { name: 'Remove person: Nana' }).click()
@@ -45,7 +46,7 @@ test('a new phone says from when it can remove an older person or room, and asks
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('button', { name: /^Rooms/ }).click()
   await page.getByRole('button', { name: 'Remove Blue room' }).click()
-  await expect(page.getByTestId('device-waits')).toContainText('January 8')
+  await expect(page.getByTestId('device-waits')).toContainText(DAY)
   await fits(page)
   expect(sent).toEqual([])
 })

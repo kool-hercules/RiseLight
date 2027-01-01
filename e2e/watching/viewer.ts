@@ -4,6 +4,8 @@ import type { SoundHold } from '../../utils/soundHold'
 import { mutedRooms, setRoomMuted } from '../../utils/mutedRooms'
 import { holdListenContext } from '../../utils/listenContext'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
+import { createTalkEars, type TalkLine } from '../../utils/talk/talkLine'
+import { isBusy, type RoomTalkState } from '../../utils/talk/talkMessages'
 import { AMBIENT_SOUNDS } from '../../utils/ambient'
 import { createRoomControl } from '../../utils/roomControl/nursery'
 import { colorsFor } from '../../utils/roomControl/lightColors'
@@ -29,6 +31,10 @@ export interface Facts {
   silentHere: boolean
   capture: string | null
   gone: boolean
+  /** What its iPad says of being talked to; null: nothing. */
+  talk: RoomTalkState | null
+  /** The iPad plays the voice that a phone sends it. */
+  hearsTalk: boolean
   /** Of what a phone asks about the light: an iPad that answers, one whose page is from before, one that can't check the phone, one that is slow: until this says otherwise. */
   control: 'answers' | 'old' | 'unsure' | 'slow'
   light: LightNow
@@ -93,7 +99,7 @@ const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, camera: { facing: 'user', can: true }, cameraFails: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, camera: { facing: 'user', can: true }, cameraFails: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -136,6 +142,20 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
   // As the real one does for its first track: until a tap, the browser doesn't let it play.
   if (facts.value.blocked) holdListenContext({}, () => undefined)
   let bytes = 0
+  const ears = createTalkEars()
+  const hushed = ref(false)
+  let heardBy: ReturnType<typeof setInterval> | undefined
+  // The real button and microphone code, with an iPad that answers as told.
+  const talkLine: TalkLine = {
+    path: 'direct',
+    iPad: () => facts.value.talk,
+    listen: ears.listen,
+    say: message => {
+      clearInterval(heardBy)
+      if (message.type === 'talk-offer') heardBy = setInterval(() => ears.tell({ type: 'talk-heard', id: message.id, heard: facts.value.hearsTalk }), 500)
+      return true
+    }
+  }
   let controlSays = (_message: unknown): void => undefined
   const viewer = {
     tellRoom: (message: Parameters<ReturnType<typeof RealViewer>['tellRoom']>[0]) => {
@@ -178,6 +198,8 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     leave: async () => { on.value = false },
     switchNursery: async (next: { id: string }) => { id.value = next.id; muted.value = mutedRooms.has(next.id); on.value = true },
     setMuted: (value: boolean) => { muted.value = value; setRoomMuted(id.value, value) },
+    talkLine: () => state.value === 'connected' ? talkLine : null, hush: (on: boolean) => { hushed.value = on },
+    talks: computed(() => state.value !== 'connected' ? null : hushed.value ? 'you' : isBusy(facts.value.talk) ? 'someone' : null),
     setAudioElement: () => undefined,
     setVideoElement: (element: HTMLVideoElement | null) => {
       if (!element || element.srcObject) return
@@ -189,7 +211,7 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     enableAudio: async () => { facts.value.blocked = false },
     // As loud as somebody talking, now more, now less; exact zeros while nothing arrives.
     soundLevel: async () => muted.value || facts.value.blocked ? null : facts.value.arriving ? .004 + .02 * Math.abs(Math.sin(Date.now() / 300)) : 0,
-    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere } })
+    soundReceived: async () => ({ bytes: facts.value.arriving ? bytes += 100 : bytes, peak: 0.1, speaker: { plays: !facts.value.silentHere, silent: facts.value.silentHere }, ...((hushed.value || isBusy(facts.value.talk)) && { covered: facts.value.talk === 'busy' ? 'unknown' as const : 'alive' as const }) })
   }
   return viewer as unknown as ReturnType<typeof RealViewer>
 }

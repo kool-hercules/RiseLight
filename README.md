@@ -92,10 +92,29 @@ npm run typecheck # type-check
 The light remains fully local and offline. Monitor mode is optional and needs
 three hosted pieces, all free or pay-per-use and idle when you are not
 watching: Netlify Functions for the API, Neon (Postgres that scales to zero
-after 5 idle minutes and wakes on the next request; its free plan never pauses
-the project) for the device registry, and LiveKit Cloud for encrypted realtime
+after 5 idle minutes and wakes on the next request) for the device registry, and LiveKit Cloud for encrypted realtime
 media and TURN. Neon is kept separate from Netlify so database usage can never
 count against Netlify's limits.
+
+**Neon's free plan has 100 hours a month**, and the smallest database uses 0.25 of
+one per hour awake: about 13 hours awake a day. Beyond that it is suspended until the
+next month, and no phone can start watching. So nothing may ask it regularly at a time
+of its own. What happens without anybody doing something:
+
+| What | How often it needs the database |
+|---|---|
+| The watching page, every minute while it is on the screen | At :00, :15, :30 and :45, when an iPad is no longer where it was, and for 2 minutes after anything about the family changed. In between a signed pass answers, good for 15 minutes at most (`netlify/functions/_lib/nurseryPass.ts`) |
+| `expire-sitters`, every 5 minutes | At :00. Also at :15, :30 and :45 while a phone is on LiveKit, and on every run while a phone has been in a room without its iPad for less than 15 minutes |
+| An iPad that streams on the home Wi-Fi, one whose room a phone may change, and one that parents may talk to | Half a minute after :00 |
+| A phone with an open invitation, while it watches | Half a minute after :00, :15, :30 and :45 |
+
+Something new that asks by itself sets its timer with `untilSharedMoment()` (`utils/sharedMinute.ts`), so that it asks in the same minute, or should do without the database.
+
+Each family has a mark in Netlify Blobs, which needs no setup and is part of the plan: a time and a random ID, under a key
+that says nothing about the family (`netlify/functions/_lib/familyMark.ts`). A pass counts only while that mark is the same.
+**Whatever changes a family's rooms, devices, people, roles or accounts must call `familyChanges()` before it saves.** After a
+change made by hand in the database, other phones may show the old state for up to 15 minutes. If the function log
+says `Family mark: … failed`, every look needs the database again, as it did before there were passes.
 
 Netlify's free plan allows 125,000 function calls a month and pauses the whole
 site beyond that, so nothing may ask the server often for long. While a phone
@@ -136,11 +155,18 @@ Optional, and off by default: `services/connection` is a small Cloudflare Worker
 that lets a nursery iPad leave LiveKit while nobody watches, and lets phones
 set up a direct stream with it on the home Wi-Fi. Each has its own switch. It has its own Node version, tests and [hosting steps](services/connection/HOSTING.md).
 
+Also off by default: talking to the room from a phone, for the families listed in
+`TALK_HOUSEHOLDS`. Whoever may watch a room may talk to it, babysitters too, until
+their access ends. A phone talks on a connection of its own, which may send its
+microphone and nothing else; the one it watches on never sends anything. Taking a
+family off the list reaches its iPad within the hour, and no phone gets a new
+LiveKit connection to talk on from that moment.
+
 There is no limit on how many family devices can be paired; invites and
 pairing are rate limited instead. Revoking a device closes the live room, so
 everyone else reconnects within a few seconds and the revoked device cannot
-rejoin. If the room can't be closed at that moment, the app says so and
-`expire-sitters` closes it within 15 minutes.
+rejoin. If the room can't be closed at that moment, the app says so, the server
+goes on trying for half a minute, and `expire-sitters` closes it within 15 minutes.
 
 **Signing in** (optional) only ever links a device; watching never asks Google or
 Apple anything, and nobody is signed out when they can't be reached. An account
@@ -318,6 +344,16 @@ A family can have several nurseries, each with its own device:
   stayed for 15 seconds (`utils/soundHold.ts`), and the room can be muted while it plays. Sound that
   stopped because the page was left doesn't count. The loss and the ring count on meanwhile. The iPhone app and
   the page may both play: neither is meant to silence the other. The app takes the phone's sound only while it plays or listens.
+- **Hold to talk** (`composables/useTalk.ts`, off by default) is a button under each room's picture.
+  It is there only once that room's iPad has said that it can play a voice, and says **Talking**
+  only while the iPad says that the voice really comes out of it, otherwise **They can’t hear you**.
+  The microphone is asked for on the first press and is on only while the button is held: letting go,
+  leaving the page, a lost connection, a call or a minute ends it. That room is silent on this phone
+  meanwhile, others play on. Only one parent can talk to a room at a time. The iPad has no echo
+  cancellation, which would take away quiet sounds, so all phones get a faint hiss from that room until the
+  parent lets go (`utils/talk/talkSpeaker.ts`). The iPad goes on listening to its own microphone and tells phones
+  whether it works, again and again: a word older than 5 seconds on the home Wi-Fi, or 15 through LiveKit, no longer counts. While it does, no phone calls the room lost for the talk. Otherwise a dead microphone is told as soon as ever. Talking has a connection of its own, on the home Wi-Fi or through LiveKit, like the
+  picture: if it fails, watching goes on. Through LiveKit it is kept for half a minute after the last word, which counts as connection time there.
 - **When a browser gives only silence** for a room whose iPad says that it hears something, on the home
   Wi-Fi, the page says that the sound stopped, never **Live**, and tries by itself: a new Web Audio
   graph, then the audio element (without the Volume boost), then LiveKit, where it stays until the page is

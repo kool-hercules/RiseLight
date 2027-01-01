@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
 import { shallowRef } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ noteAddition: vi.fn(), revokeFamilyDevice: vi.fn(), removeNursery: vi.fn(), getAccount: vi.fn() }))
 const refresh = vi.hoisted(() => vi.fn())
@@ -130,6 +130,9 @@ describe('the notice of a new phone or nursery device', () => {
 })
 
 describe('a device that has to wait', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-01-02T12:00:00Z') }) })
+  afterEach(() => { vi.useRealTimers() })
+
   it('says from when it can, in this phone’s time', async () => {
     vi.stubGlobal('fetch', async () => Response.json({ error: 'During its first 7 days', reason: 'too_new', until: UNTIL }, { status: 409 }))
     try {
@@ -147,6 +150,13 @@ describe('a device that has to wait', () => {
     await wrapper.find('[aria-label="Remove Old phone"]').trigger('click')
     expect(wrapper.find('[data-testid="device-waits"]').text()).toContain(DAY)
     expect(wrapper.text()).not.toContain('Yes, remove')
+
+    // The same list, once the time has come.
+    vi.setSystemTime(new Date(UNTIL))
+    await wrapper.find('[data-testid="device-waits"] button').trigger('click')
+    await wrapper.find('[aria-label="Remove Old phone"]').trigger('click')
+    expect(wrapper.find('[data-testid="device-waits"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Yes, remove')
   })
 
   it('can’t approve, and can still turn down', async () => {

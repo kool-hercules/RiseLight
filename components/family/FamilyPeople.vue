@@ -5,7 +5,7 @@ import { useSteady } from '../../composables/useCodeEntry'
 import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { describeMoment, ROLE_LABEL } from '../../utils/inviteChoices'
 import { groupByPerson, type Person } from '../../utils/familyPeople'
-import { waitText } from '../../utils/newDevice'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { PROVIDER_LABEL } from '../../utils/signIn'
 
 // Who can watch, one entry per person with their phones under them, so ending
@@ -39,7 +39,10 @@ const others = (person: Person, device: FamilyDevice): string => {
 }
 
 /** When this device may remove that person, if it still has to wait. */
-const waitFor = (person: Person): string | undefined => person.canRemove ? person.devices[0].memberRemovableFrom : person.devices.length === 1 ? person.devices[0].removableFrom : undefined
+const waitFor = (person: Person): string | undefined => {
+  const until = person.canRemove ? person.devices[0].memberRemovableFrom : person.devices.length === 1 ? person.devices[0].removableFrom : undefined
+  return stillWaits(until) ? until : undefined
+}
 
 const revoke = async (id: string): Promise<void> => {
   confirming.value = null
@@ -112,7 +115,7 @@ const remove = async (id: string): Promise<void> => {
               Revoke
             </button>
           </div>
-          <div v-if="confirming === device.id && device.removableFrom" class="family-person__confirm" role="status" data-testid="device-waits">
+          <div v-if="confirming === device.id && stillWaits(device.removableFrom)" class="family-person__confirm" role="status" data-testid="device-waits">
             <p>{{ waitText(device.removableFrom) }}</p>
             <button class="family-person__no" @click="confirming = null">OK</button>
           </div>

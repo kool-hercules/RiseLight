@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createControlAccess, FRESH_MS } from '../utils/roomControl/access'
 import { colorsFor } from '../utils/roomControl/lightColors'
 import { decodeControl, encodeControl, readCameraChange, readLightChange, type CameraNow, readRoom, readSoundChange, type LightChange, type LightNow, type Refusal, type RoomSays, type SoundNow } from '../utils/roomControl/messages'
@@ -58,7 +58,12 @@ const watching = async (room: ReturnType<typeof iPad>, device: string) => {
   return phone
 }
 
-beforeEach(() => { clock = 100_000 })
+beforeEach(() => {
+  clock = 100_000
+  // Half an hour from when every iPad asks our server.
+  vi.setSystemTime(new Date('2027-01-01T20:30:30Z'))
+})
+afterEach(() => { vi.useRealTimers() })
 
 describe('a phone and an iPad', () => {
   it('show what the iPad says, and a change only once it is made', async () => {
@@ -290,6 +295,20 @@ describe('the iPad', () => {
     clock += FRESH_MS + 1
     const said = await hear(room, 'mom', { type: 'control', id: 'x', epoch: 'e', rev: 1, part: 'light', set: { on: false } })
     expect(said).toEqual([{ type: 'control', refused: 'access', id: 'x' }])
+  })
+
+  it('asks our server who may look at the moment every iPad asks it, and not at a time of its own', async () => {
+    vi.setSystemTime(new Date('2027-01-01T20:10:00Z'))
+    const room = iPad()
+    const later = async (minutes: number) => {
+      clock += minutes * 60_000
+      vi.setSystemTime(Date.now() + minutes * 60_000)
+      await state(room)
+      return room.pad.ask.mock.calls.length
+    }
+    expect(await later(0)).toBe(1)
+    // 20:59, 21:00 and 21:01; then 22:00 and 22:01.
+    expect([await later(49), await later(1), await later(1), await later(59), await later(1)]).toEqual([1, 1, 2, 2, 3])
   })
 
   it('doesn’t ask our server for every message', async () => {

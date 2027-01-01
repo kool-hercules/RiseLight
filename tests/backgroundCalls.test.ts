@@ -6,7 +6,7 @@ import type { DeviceCredential } from '../types/monitor'
 
 // How often a page left open asks the server: the site's monthly calls are limited.
 
-const api = vi.hoisted(() => ({ getNurseries: vi.fn(), getFamilyInvites: vi.fn(), createFamilyInvite: vi.fn(), getFamilyDevices: vi.fn() }))
+const api = vi.hoisted(() => ({ getNurseries: vi.fn(), getNurseryPresence: vi.fn(), getFamilyInvites: vi.fn(), createFamilyInvite: vi.fn(), getFamilyDevices: vi.fn() }))
 const credential = ref<DeviceCredential | null>(null)
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true), load: async () => undefined }) }))
@@ -125,6 +125,156 @@ describe('the list of nurseries', () => {
     await pass(6_500)
     expect(useNurseries().refusal.value).toEqual({ deviceId: 'd' })
     expect(await callsIn(api.getNurseries, 20_000)).toBe(0)
+  })
+})
+
+describe('the list from a server that gives passes', () => {
+  const room = { online: true, lastSeenAt: null, capture: 'ready' as const }
+  const { list: known, stale, refusal, refresh, refreshNow } = useNurseries()
+  const names = () => known.value!.nurseries.map(({ displayName, online }) => [displayName, online])
+  let given = 0
+  const counts = () => [api.getNurseries.mock.calls.length, api.getNurseryPresence.mock.calls.length]
+  const during = async (work: () => unknown) => {
+    api.getNurseries.mockClear()
+    api.getNurseryPresence.mockClear()
+    await work()
+    return counts()
+  }
+  let first: Awaited<ReturnType<typeof using>>
+  beforeEach(async () => {
+    given = 0
+    api.getNurseries.mockImplementation(async () => list({ pass: `pass ${++given}` }))
+    api.getNurseryPresence.mockImplementation(async () => ({ presence: { maya: room, leo: room }, accessEndsInSeconds: null, pass: `pass ${++given}` }))
+    first = await using(() => { useNurseriesRefresh(() => phone) })
+  })
+
+  it('needs the whole list only once while nothing but time passes, and shows each newest answer', async () => {
+    expect(await during(() => pass(HOUR))).toEqual([0, 60])
+    // Each with the pass of the answer before.
+    expect(api.getNurseryPresence.mock.calls.slice(0, 2).map(([, text]) => text)).toEqual(['pass 1', 'pass 2'])
+    expect(stale.value).toBe(false)
+    expect(names()).toEqual([['Maya', true], ['Leo', true]])
+    api.getNurseryPresence.mockResolvedValueOnce({ presence: { maya: { ...room, online: false }, leo: room }, pass: 'next' })
+    await pass(MINUTE)
+    expect(names()).toEqual([['Maya', false], ['Leo', true]])
+    expect(known.value).toMatchObject({ canManage: true, homeNurseryId: 'maya' })
+  })
+
+  it('keeps what a short answer says nothing about: a wait, and who is new', async () => {
+    const news = { newAdditions: [{ id: 5, listedIn: [4] }], newConnections: [{ id: 4 }] }
+    api.getNurseries.mockImplementation(async () => ({
+      ...list({ pass: 'waits' }), ...news, nurseries: [{ id: 'maya', displayName: 'Maya', ...room, removableFrom: '2027-01-08T20:40:00Z' }, { id: 'leo', displayName: 'Leo', ...room }]
+    }))
+    await refreshNow(phone)
+    expect(await during(() => pass(3 * MINUTE))).toEqual([0, 3])
+    expect(known.value).toMatchObject(news)
+    expect(known.value!.nurseries.map(({ removableFrom }) => removableFrom)).toEqual(['2027-01-08T20:40:00Z', undefined])
+  })
+
+  it('takes the whole list instead whenever the server sends that', async () => {
+    api.getNurseryPresence.mockResolvedValueOnce({ ...list({ pass: 'new' }), nurseries: [{ id: 'leo', displayName: 'Leonard', online: true }] })
+    await pass(MINUTE)
+    expect(names()).toEqual([['Leonard', true]])
+    await pass(MINUTE)
+    expect(api.getNurseryPresence).toHaveBeenLastCalledWith(phone, 'new')
+  })
+
+  it('keeps nothing an iPad was before, like asleep, once the server no longer says so', async () => {
+    api.getNurseries.mockImplementation(async () => ({
+      ...list({ pass: 'asleep' }), nurseries: [{ id: 'maya', displayName: 'Maya', ...room, asleep: true }, { id: 'leo', displayName: 'Leo', ...room, returning: true }]
+    }))
+    await refreshNow(phone)
+    expect(known.value!.nurseries[0].asleep).toBe(true)
+    await pass(MINUTE)
+    expect(api.getNurseryPresence).toHaveBeenLastCalledWith(phone, 'asleep')
+    expect(known.value!.nurseries).toEqual([{ id: 'maya', displayName: 'Maya', ...room }, { id: 'leo', displayName: 'Leo', ...room }])
+  })
+
+  it('keeps what a short answer says nothing of, also fields from later', async () => {
+    api.getNurseries.mockImplementation(async () => ({
+      ...list({ pass: 'more', newAdditions: [{ id: 1 }] }), nurseries: [{ id: 'maya', displayName: 'Maya', ...room, removableFrom: '2027-01-08' }, { id: 'new', displayName: 'New', ...room, asleep: true }]
+    }))
+    await refreshNow(phone)
+    await pass(MINUTE)
+    expect(api.getNurseryPresence).toHaveBeenLastCalledWith(phone, 'more')
+    expect(known.value).toMatchObject({ newAdditions: [{ id: 1 }], nurseries: [{ removableFrom: '2027-01-08' }, { asleep: true }] })
+  })
+
+  it('ignores an answer that comes after a newer one', async () => {
+    let late!: () => void
+    api.getNurseryPresence.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve({ presence: { maya: { ...room, online: false } }, accessEndsInSeconds: 5, pass: 'late' }) }))
+    await pass(MINUTE)
+    // It is given up, and asked again.
+    await pass(MINUTE + 30_000)
+    expect(names()).toEqual([['Maya', true], ['Leo', true]])
+    late()
+    await flushPromises()
+    expect(names()).toEqual([['Maya', true], ['Leo', true]])
+    await pass(MINUTE)
+    expect(api.getNurseryPresence.mock.lastCall![1]).not.toBe('late')
+  })
+
+  it('gives whoever asks while a look on the timer is under way the whole list, from after they asked', async () => {
+    let answer!: () => void
+    api.getNurseryPresence.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ presence: {}, accessEndsInSeconds: null, pass: 'late' }) }))
+    await pass(MINUTE)
+    expect(await during(async () => {
+      const asked = Promise.all([refresh(phone), refresh(phone)])
+      answer()
+      await pass(10_000)
+      await asked
+    })).toEqual([1, 0])
+  })
+
+  it('asks for the whole list on a tap, on coming back, and when a room changes', async () => {
+    expect(await during(() => refreshNow(phone))).toEqual([1, 0])
+    await pass(10_000)
+    expect(await during(() => refresh(phone))).toEqual([1, 0])
+    await show(false)
+    await pass(HOUR)
+    expect(await during(() => show(true))).toEqual([1, 0])
+  })
+
+  it('asks for the whole list while somebody is changing something, like adding an iPad', async () => {
+    const quick = await using(() => { useNurseriesRefresh(() => phone, () => 20_000) })
+    await pass(20_000)
+    expect(await during(() => pass(5 * MINUTE))).toEqual([15, 0])
+    quick.unmount()
+    await pass(MINUTE)
+    expect(await during(() => pass(5 * MINUTE))).toEqual([0, 5])
+  })
+
+  it('asks for the whole list after a look that failed', async () => {
+    api.getNurseryPresence.mockRejectedValueOnce(new TypeError('no network'))
+    await pass(MINUTE)
+    expect(stale.value).toBe(true)
+    expect(await during(() => pass(30_000))).toEqual([1, 0])
+    expect(stale.value).toBe(false)
+  })
+
+  it('ends this phone\'s access like any other look, after a second refusal', async () => {
+    api.getNurseryPresence.mockRejectedValue(new MonitorApiError(401, 'no'))
+    api.getNurseries.mockRejectedValue(new MonitorApiError(401, 'no'))
+    await pass(MINUTE)
+    expect(refusal.value).toBeNull()
+    await pass(6_000)
+    expect(refusal.value).toEqual({ deviceId: 'd' })
+  })
+
+  it('asks for the whole list the moment a babysitter\'s time runs out', async () => {
+    api.getNurseryPresence.mockResolvedValue({ presence: { maya: room, leo: room }, accessEndsInSeconds: 10, pass: 'short' })
+    await pass(MINUTE)
+    expect(await during(() => pass(10_000))).toEqual([1, 0])
+  })
+
+  it('never takes a pass to another family, or to a server that gives none', async () => {
+    useNurseries().forget()
+    expect(await during(() => pass(MINUTE))).toEqual([1, 0])
+    api.getNurseries.mockImplementation(async () => list())
+    api.getNurseryPresence.mockImplementation(async () => list())
+    await pass(MINUTE)
+    expect(await during(() => pass(10 * MINUTE))).toEqual([10, 0])
+    first.unmount()
   })
 })
 
@@ -264,9 +414,22 @@ describe('family invites', () => {
     expect(await callsIn(api.getFamilyInvites, 8 * HOUR)).toBe(0)
     answer('active')
     await show(true)
-    expect(await callsIn(api.getFamilyInvites, HOUR)).toBe(6)
+    expect(await callsIn(api.getFamilyInvites, HOUR)).toBe(4)
     await show(false)
     expect(await callsIn(api.getFamilyInvites, HOUR)).toBe(0)
+  })
+
+  it('are asked for behind the video at the same moments on every phone, just after the quarters of an hour', async () => {
+    vi.setSystemTime(new Date('2027-01-01T20:07:12Z'))
+    answer('active')
+    await using(() => { useFamilyInvitesPolling({ open: false }) })
+    const asked: string[] = []
+    api.getFamilyInvites.mockImplementation(async () => {
+      asked.push(new Date().toISOString().slice(11, 19))
+      return { role: 'owner', accessExpiresAt: null, invitableRoles: [], canAddOwnDevice: true, nurseries: [], pending: [], invites: [{ id: 'i1', status: 'active' }] }
+    })
+    await pass(HOUR)
+    expect(asked).toEqual(['20:15:30', '20:30:30', '20:45:30', '21:00:30'])
   })
 
   it('are quick on the open screen, then slow if it is left open, and quick again for a new invite', async () => {

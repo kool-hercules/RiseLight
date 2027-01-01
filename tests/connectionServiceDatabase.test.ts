@@ -10,8 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const liveKit = vi.hoisted(() => ({
   deleteRoom: vi.fn(async (_room: string): Promise<void> => undefined),
-  /** Who is in each room, as [identity, role]. */
-  rooms: new Map<string, [string, string, string?][]>(),
+  /** Who is in each room, as [identity, role, capture, since]. */
+  rooms: new Map<string, [string, string, string?, Date?][]>(),
   updateRoomMetadata: vi.fn(async (_room: string, _metadata: string): Promise<void> => undefined)
 }))
 vi.mock('livekit-server-sdk', async original => ({
@@ -21,10 +21,13 @@ vi.mock('livekit-server-sdk', async original => ({
     updateRoomMetadata = liveKit.updateRoomMetadata
     listRooms = async () => [...liveKit.rooms.keys()].map(name => ({ name }))
     listParticipants = async (room: string) =>
-      (liveKit.rooms.get(room) ?? []).map(([identity, role, capture]) => ({ identity, metadata: JSON.stringify({ role }), ...(capture && { attributes: { capture } }) }))
+      (liveKit.rooms.get(room) ?? []).map(([identity, role, capture, since]) => ({
+        identity, metadata: JSON.stringify({ role }), ...(capture && { attributes: { capture } }), ...(since && { joinedAt: BigInt(since.getTime() / 1000) })
+      }))
   }
 }))
 
+import { useMarksForTests } from '../netlify/functions/_lib/familyMark'
 import { useQueryForTests, type Query } from '../netlify/functions/_lib/db'
 import bootstrap from '../netlify/functions/monitor-bootstrap'
 import mediaToken from '../netlify/functions/media-token'
@@ -41,6 +44,7 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { GRANT_LIFETIME_MS, importPublicKey, readStatement } from '../utils/connectionProtocol'
 import { randomSecret } from '../utils/monitorSecurity'
 import { transactionsOn } from './helpers/transactionsOn'
+import { fakeMarks } from './helpers/fakeMarks'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `connection_test_${randomUUID().replace(/-/g, '')}`
@@ -156,6 +160,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
   })
 
   afterEach(() => {
+    useMarksForTests(null)
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -385,6 +390,70 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect(service).not.toHaveBeenCalled()
     })
 
+    it('cost a look at the database every five minutes at first, and every fifteen once they have waited that long', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      const other = await newPhone(nursery, 'caregiver')
+      const room = await roomOf(nursery.nursery)
+      const start = Date.UTC(2026, 11, 22, 20, 0, 0)
+      liveKit.rooms.set(room, [[`${phone.id}:video`, 'owner', undefined, new Date(start)]])
+      const asked = async (from: number, to: number) => {
+        const minutes: number[] = []
+        for (let minute = from; minute < to; minute += 5) {
+          queries.mockClear()
+          await expireSitters(new Date(start + minute * 60_000 + 10_000))
+          if (queries.mock.calls.length) minutes.push(minute)
+        }
+        return minutes
+      }
+      expect(await asked(5, 60)).toEqual([5, 10, 15, 30, 45])
+      // Somebody else comes to the same room, whose iPad may not have heard the call.
+      liveKit.rooms.get(room)!.push([`${other.id}:video`, 'owner', undefined, new Date(start + 66 * 60_000)])
+      expect(await asked(70, 120)).toEqual([70, 75, 80, 90, 105])
+    })
+
+    it('goes on marking the family when that fails at first, as long as it may run', async () => {
+      const marks = fakeMarks()
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      await pool.query('update devices set revoked_at = now() where id = $1', [phone.id])
+      liveKit.rooms.set(await roomOf(nursery.nursery), [[`${phone.id}:video`, 'owner']])
+      let working = false
+      useMarksForTests({ ...marks, write: async (...given) => { if (!working) throw new Error('unavailable'); await marks.write(...given) } })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const run = expireSitters(at)
+        const ended = vi.fn()
+        void run.then(ended)
+        const turns = async (most: number, until = () => false) => { for (let turn = 0; turn < most && !until(); turn++) await new Promise(resolve => { setImmediate(resolve) }) }
+        await turns(Infinity, () => liveKit.deleteRoom.mock.calls.length > 0)
+        await turns(100)
+        // The room is closed, and everything else done.
+        expect(ended).not.toHaveBeenCalled()
+        working = true
+        await finish(run)
+        expect(await run).toEqual({ expired: 0, closed: 1 })
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(marks.kept.size).toBe(1)
+    })
+
+    it('has the family asked anew when it moves a room', async () => {
+      const marks = fakeMarks()
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      await pool.query('update devices set revoked_at = now() where id = $1', [phone.id])
+      liveKit.rooms.set(await roomOf(nursery.nursery), [[`${phone.id}:video`, 'owner']])
+      useMarksForTests(marks)
+      try {
+        expect(await expireSitters(at)).toEqual({ expired: 0, closed: 1 })
+      } finally {
+        useMarksForTests(null)
+      }
+      expect(marks.kept.size).toBe(1)
+    })
+
     it('are not kept from losing their access by a service that fails', async () => {
       const nursery = await newNursery()
       const phone = await newPhone(nursery)
@@ -584,6 +653,22 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect(told()).toEqual([[newer.nursery, 'access-changed']])
     })
 
+    it('has both families asked anew when an iPad moves from one to the other', async () => {
+      const marks = fakeMarks()
+      const marked: string[] = []
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      useMarksForTests({ ...marks, write: async key => { marked.push(key) } })
+      try {
+        expect(await claim(await newNursery(), owner, { replaceNurseryId: nursery.nursery })).toMatchObject({ status: 'approved' })
+      } finally {
+        useMarksForTests(null)
+      }
+      // The iPad says yes, for its own; then the phone, for both.
+      expect(marked).toHaveLength(3)
+      expect(new Set(marked.slice(1)).size).toBe(2)
+    })
+
     it('says so when the service was not told, and goes on trying with the same date', async () => {
       const nursery = await newNursery()
       const second = await secondRoom(nursery)
@@ -721,6 +806,72 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect((await remove(`/family-devices/${phone.id}`, owner)).body.disconnected).toBe(false)
     })
 
+    it('goes on closing the LiveKit room after the response, until it is closed', async () => {
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      const phone = await newPhone(nursery, 'caregiver')
+      const { rows: [{ room_name: old }] } = await pool.query('select room_name from monitors where id = $1', [nursery.nursery])
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect((await remove(`/family-devices/${phone.id}`, owner)).body.disconnected).toBe(false)
+        expect(afterwards).toHaveLength(1)
+        liveKit.deleteRoom.mockClear()
+        liveKit.deleteRoom.mockRejectedValueOnce(new Error('timeout')).mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(undefined)
+        await finish(afterwards[0])
+        // Twice in vain, then closed, and only ever the room that was replaced.
+        expect(liveKit.deleteRoom.mock.calls).toEqual([[old], [old], [old]])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each<[string, (nursery: Device, owner: Device) => Promise<unknown>]>([
+      ['an iPad joined another family', async (nursery, owner) => claim(await newNursery(), owner, { replaceNurseryId: nursery.nursery })],
+      ['a room was removed', async (nursery, owner) => {
+        await secondRoom(nursery)
+        return (await remove(`/nurseries/${nursery.nursery}`, owner)).body
+      }]
+    ])('goes on closing the LiveKit room after the response when %s', async (_, change) => {
+      const nursery = await newNursery()
+      const owner = await newPhone(nursery)
+      const { rows: [{ room_name: old }] } = await pool.query('select room_name from monitors where id = $1', [nursery.nursery])
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect(await change(nursery, owner)).toMatchObject({ disconnected: false })
+        expect(afterwards).toHaveLength(1)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await finish(afterwards[0])
+        expect(liveKit.deleteRoom).toHaveBeenCalledWith(old)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('doesn’t close a room again that is closed, while it goes on with another', async () => {
+      const nursery = await newNursery()
+      await secondRoom(nursery)
+      const owner = await newPhone(nursery)
+      const phone = await newPhone(nursery, 'caregiver')
+      const { rows } = await pool.query('select room_name from monitors where household_id = $1', [nursery.household])
+      const [closes, stays] = rows.map(row => row.room_name as string)
+      liveKit.deleteRoom.mockImplementation(async room => { if (room === stays) throw new Error('timeout') })
+      mayGoOn = true
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect((await remove(`/family-devices/${phone.id}`, owner)).body.disconnected).toBe(false)
+        expect(liveKit.deleteRoom).toHaveBeenCalledWith(closes)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await finish(afterwards[0])
+        expect(liveKit.deleteRoom.mock.calls).toEqual([[stays]])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('changes nothing where the service is off: no call, no more queries', async () => {
       mayGoOn = true
       const nursery = await newNursery()
@@ -847,6 +998,37 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       }
       service.mockImplementation(async () => new Response(null, { status: 500 }))
       expect(await listed(phone)).toMatchObject({ online: null, capture: null })
+    })
+
+    it('is known to be asleep without the database, which is asked as soon as it is not where it was', async () => {
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      idleOn(nursery.household)
+      useMarksForTests(fakeMarks())
+      const look = async (pass?: string) => {
+        queries.mockClear()
+        const response = await nurseries(new Request('https://riselight.test/nurseries', {
+          headers: { authorization: `Device ${phone.id}.${phone.secret}`, ...(pass && { 'x-riselight-pass': pass }) }
+        }), { ip: '10.1.0.1' } as never)
+        const body = await response.json() as { pass: string; presence?: Record<string, object> }
+        return { ...body, asked: queries.mock.calls.length > 0 }
+      }
+      says({ connectedDevice: nursery.id, asleep: true })
+      const first = await look()
+      const second = await look(first.pass)
+      expect([first.asked, second.asked]).toEqual([true, false])
+      expect(second.presence![nursery.nursery]).toMatchObject({ online: true, capture: 'ready', asleep: true })
+      // Called, or in a room that isn't the one this phone was let into.
+      says({ connectedDevice: nursery.id, asleep: false })
+      const called = await look(second.pass)
+      expect(called.asked).toBe(true)
+      // That is known now.
+      expect((await look(called.pass)).asked).toBe(false)
+      // Another iPad took over, and the service can't be reached.
+      says({ connectedDevice: randomUUID(), asleep: true })
+      expect((await look(second.pass)).asked).toBe(true)
+      service.mockImplementation(async () => new Response(null, { status: 500 }))
+      expect((await look(called.pass)).asked).toBe(true)
     })
 
     it('goes by LiveKit alone where the switch is off, and wherever the iPad is in its room', async () => {

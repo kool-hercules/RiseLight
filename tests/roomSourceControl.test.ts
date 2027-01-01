@@ -18,6 +18,7 @@ vi.mock('livekit-client', () => ({ Room: liveKit.Room, RoomEvent: { DataReceived
 import { CAPTURE_TOPIC, encodeCapture } from '../utils/nurseryStatus'
 import { CONTROL_TOPIC, encodeControl } from '../utils/roomControl/messages'
 import { createLiveKitSource, type RoomSourceEvents } from '../utils/roomSource'
+import { encodeTalk, TALK_TOPIC } from '../utils/talk/talkMessages'
 
 // Since phones may send data in the room, a phone listens to the iPad alone.
 
@@ -39,6 +40,27 @@ it('believes no other phone', () => {
   say(report, pad, 0, CAPTURE_TOPIC)
   expect(events.controlSays).toHaveBeenCalledWith({ type: 'control', refused: 'access' })
   expect(events.nurserySays).toHaveBeenCalledWith('blocked')
+})
+
+it('believes a sender whose role can’t be read only about the camera', () => {
+  const own = source()
+  const say = liveKit.Room.last.handlers.get('data')!
+  liveKit.Room.last.remoteParticipants.set('pad', { ...pad, attributes: { talk: 'ready' } } as typeof pad)
+  const heard = vi.fn()
+  own.talk!()!.listen(heard)
+  const talk = { type: 'talk-heard', id: 'x', heard: true } as const
+  for (const metadata of [undefined, 'null', 'x', '{}']) {
+    const from = { ...pad, metadata }
+    vi.clearAllMocks()
+    say(encodeCapture('blocked'), from, 0, CAPTURE_TOPIC)
+    say(encodeControl({ type: 'control', refused: 'access' }), from, 0, CONTROL_TOPIC)
+    say(encodeTalk(talk), from, 0, TALK_TOPIC)
+    expect(events.nurserySays).toHaveBeenCalledWith('blocked')
+    expect(events.controlSays).not.toHaveBeenCalled()
+    expect(heard).not.toHaveBeenCalled()
+  }
+  say(encodeTalk(talk), pad, 0, TALK_TOPIC)
+  expect(heard).toHaveBeenCalledWith(talk)
 })
 
 it('asks the iPad alone, and nothing where it isn’t there or this phone may not', () => {

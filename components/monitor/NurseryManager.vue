@@ -5,7 +5,7 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useNurseries, useNurseriesRefresh, type NurseryChoice } from '../../composables/useNurseries'
 import { groupByPerson } from '../../utils/familyPeople'
 import { identifyNursery, MonitorApiError } from '../../utils/monitorApi'
-import { waitText } from '../../utils/newDevice'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { isReady, isUnsure, presenceLabel } from '../../utils/nurseryStatus'
 import { pollDelay } from '../../utils/pollPace'
 import NurseryAdd from './NurseryAdd.vue'
@@ -71,7 +71,10 @@ const isLast = ref(false)
 const removing = ref(false)
 const removed = ref<{ name: string; stillOpen: boolean } | null>(null)
 /** When this phone may, if it still has to wait. */
-const waitsUntil = computed(() => rooms.value.find(({ id }) => id === confirming.value?.id)?.removableFrom)
+const waitsUntil = computed(() => {
+  const until = rooms.value.find(({ id }) => id === confirming.value?.id)?.removableFrom
+  return stillWaits(until) ? until : undefined
+})
 /** People who can watch this room and no other. */
 const leftWithout = computed(() => groupByPerson(family.devices.value.filter(device => !device.revokedAt))
   .filter(({ devices: [{ nurseryNames }] }) => nurseryNames?.length === 1 && nurseryNames[0] === confirming.value?.displayName)

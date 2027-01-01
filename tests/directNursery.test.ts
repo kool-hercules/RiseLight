@@ -5,8 +5,10 @@ import { describeAs, FakePeer, print } from './helpers/fakePeer'
 import { signGrant } from './helpers/signGrant'
 import { CONNECT_LIMIT_MS, createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD_AFTER_MS } from '../utils/direct/nursery'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import type { RoomTalkState } from '../utils/talk/talkMessages'
 import type { PhoneLine } from '../utils/roomControl/nursery'
 import type { CaptureKind } from '../utils/nurseryCapture'
+import { heardServerTime } from '../utils/sharedMinute'
 
 // The iPad's rules for who is streamed to, with connections that always work.
 
@@ -22,12 +24,17 @@ const nursery = () => {
   const goneOf = {} as Record<CaptureKind, () => void>
   const options = {
     on: true,
+    clockBehind: 0,
     sharper: false,
     shape: vi.fn(async () => undefined),
     allowed: vi.fn(async (): Promise<string[]> => ['one', 'two', 'three']),
     /** Devices that won't open, and why. */
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
+    /** Null: parents can't talk to this room. */
+    talk: null as RoomTalkState | null,
+    talkHeard: vi.fn(),
+    talkGone: vi.fn(),
     control: vi.fn((_line: PhoneLine, _message: unknown): void => undefined),
     asking: () => {},
     openMedia: vi.fn(async (kind: CaptureKind, gone: () => void) => {
@@ -43,14 +50,15 @@ const nursery = () => {
   const direct = createDirectNursery({
     nurseryId: 'maya',
     signal: { send: message => { sent.push(message); return true }, listen: listener => { heard = listener; return () => undefined } },
-    identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() }),
+    identity: async () => ({ certificate: {} as RTCCertificate, fingerprint: print('AA'), grant: 'own', publicKey: grantFor('x').publicKey, now: () => Date.now() + options.clockBehind }),
     wanted: () => options.on,
     openMedia: options.openMedia,
     control: (line, message) => options.control(line, message),
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
     sharper: () => options.sharper,
-    onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing }
+    onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing },
+    talk: { state: () => options.talk, hear: options.talkHeard, gone: options.talkGone }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
     const before = sent.length
@@ -72,6 +80,9 @@ describe('who a nursery streams to directly', () => {
   const staying: ReturnType<typeof setInterval>[] = []
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] })
+    // Just after an iPad's hourly question.
+    vi.setSystemTime(new Date('2027-01-01T20:00:30Z'))
+    heardServerTime(Date.now())
     vi.stubGlobal('RTCPeerConnection', FakePeer)
     FakePeer.all = []
     maya = nursery()
@@ -113,6 +124,129 @@ describe('who a nursery streams to directly', () => {
     ]) expect(await maya.offer('one', crypto.randomUUID(), grant)).toMatchObject({ type: 'refused', reason: 'grant' })
     expect(maya.options.openMedia).not.toHaveBeenCalled()
     expect(FakePeer.all).toHaveLength(0)
+  })
+
+  describe('when a parent talks', () => {
+    const offer = { type: 'talk-offer', id: 't', sdp: 'x' }
+    it('passes on what a phone that is streamed to asks, and says when that is over', async () => {
+      const peer = await maya.join('one')
+      peer.channel.hear(offer)
+      expect(maya.options.talkHeard).toHaveBeenCalledWith({ session: 'one-1', say: expect.any(Function) }, offer)
+      maya.options.talkHeard.mock.calls[0][0].say({ type: 'talk-heard', id: 't', heard: true })
+      expect(peer.channel.sent).toContainEqual({ type: 'talk-heard', id: 't', heard: true })
+      maya.direct.allow([])
+      await vi.waitFor(() => expect(maya.options.talkGone).toHaveBeenCalledWith('one-1'))
+      maya.options.talkHeard.mockClear()
+      peer.channel.hear(offer)
+      expect(maya.options.talkHeard).not.toHaveBeenCalled()
+    })
+
+    it('ends it for a phone that hasn’t been heard from for 3 seconds, and streams on', async () => {
+      await maya.join('one')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(maya.options.talkGone).toHaveBeenCalledWith('one-1')
+      expect(maya.phones()).toEqual(['one'])
+    })
+
+    it('says that it can be talked to only where it can', async () => {
+      const peer = await maya.join('one')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peer.channel.sent).not.toContainEqual(expect.objectContaining({ type: 'talk-ready' }))
+      maya.options.talk = 'busy'
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peer.channel.sent).toContainEqual({ type: 'talk-ready', busy: true })
+    })
+
+    it('says at once when that changes', async () => {
+      const peer = await maya.join('one')
+      for (const [state, said] of [['busy', { busy: true }], ['busy-alive', { busy: true, alive: true }], ['pause', { busy: false, pause: true }], ['ready', { busy: false }]] as const) {
+        maya.options.talk = state
+        maya.direct.sayTalk()
+        expect(peer.channel.sent.at(-1)).toEqual({ type: 'talk-ready', ...said })
+      }
+    })
+
+    it('says once that it no longer can', async () => {
+      const peer = await maya.join('one')
+      maya.options.talk = 'busy-alive'
+      maya.direct.sayTalk()
+      maya.options.talk = null
+      maya.direct.sayTalk()
+      maya.direct.sayTalk()
+      expect(peer.channel.sent.filter(message => /^talk/.test((message as { type: string }).type))).toEqual([{ type: 'talk-ready', busy: true, alive: true }, { type: 'talk-off' }])
+    })
+
+    it('passes on nothing once monitoring is off', async () => {
+      const peer = await maya.join('one')
+      maya.options.on = false
+      peer.channel.hear(offer)
+      peer.channel.hear({ type: 'talk-end', id: 't' })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(maya.options.talkHeard).not.toHaveBeenCalled()
+    })
+
+    it('never says that what is sent instead is the microphone', async () => {
+      const peer = await maya.join('one')
+      const measured = (energy: number, duration: number) => { peer.stats.set('m', { type: 'media-source', kind: 'audio', totalAudioEnergy: energy, totalSamplesDuration: duration }) }
+      const levels = () => (peer.channel.sent as { type: string; level?: number }[]).filter(({ type }) => type === 'microphone').map(({ level }) => level)
+      const stays = setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 500)
+      staying.push(stays)
+      for (let second = 1; second < 4; second++) {
+        measured(0, second)
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(levels()).toEqual([0, 0])
+      await maya.direct.muffle({} as MediaStreamTrack)
+      for (const second of [4, 5]) {
+        measured(second, second)
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      await maya.direct.muffle(null)
+      // What was measured of the other sound isn't counted towards the microphone either.
+      for (let second = 6; second < 9; second++) {
+        measured(6, second)
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(new Set(levels())).toEqual(new Set([0]))
+      expect(levels().length).toBe(4)
+    })
+
+    it('sends every phone something else instead of the microphone, also one that joins meanwhile, and then the microphone again', async () => {
+      const first = await maya.join('one')
+      const hiss = { hiss: true } as unknown as MediaStreamTrack
+      const audio = (peer: FakePeer) => peer.transceivers[0].sender.track
+      await maya.direct.muffle(hiss)
+      const second = await maya.join('two')
+      expect([audio(first), audio(second)]).toEqual([hiss, hiss])
+      expect(first.transceivers[1].sender.track).toMatchObject({ kind: 'video' })
+      await maya.direct.muffle(null)
+      expect([audio(first), audio(second)]).toMatchObject([{ kind: 'audio' }, { kind: 'audio' }])
+    })
+
+    it('lets a phone go that couldn’t be given the microphone back: it connects anew', async () => {
+      const peer = await maya.join('one')
+      await maya.direct.muffle({} as MediaStreamTrack)
+      peer.transceivers[0].sender.replaceTrack.mockRejectedValueOnce(new Error('no'))
+      await maya.direct.muffle(null)
+      expect(maya.phones()).toEqual([])
+    })
+
+    it('lets it go too when giving it back hangs', async () => {
+      const peer = await maya.join('one')
+      await maya.direct.muffle({} as MediaStreamTrack)
+      peer.transceivers[0].sender.replaceTrack.mockImplementationOnce(() => new Promise(() => undefined))
+      const back = maya.direct.muffle(null)
+      await vi.advanceTimersByTimeAsync(2_100)
+      await back
+      expect(maya.phones()).toEqual([])
+    })
+
+    it('has the microphone itself to listen to, whatever is sent', async () => {
+      expect(maya.direct.microphone()).toBeNull()
+      await maya.join('one')
+      await maya.direct.muffle({} as MediaStreamTrack)
+      expect(maya.direct.microphone()).toMatchObject({ kind: 'audio' })
+    })
   })
 
   it('never answers a session that has ended', async () => {
@@ -325,6 +459,30 @@ describe('who a nursery streams to directly', () => {
     expect(maya.options.allowed).toHaveBeenCalledTimes(2)
     clearInterval(here)
   })
+
+  it('asks at the same moment of the hour as every other iPad, by our server\'s clock, and never waits longer than an hour', async () => {
+    const asked: string[] = []
+    maya.options.allowed.mockImplementation(async () => { asked.push(new Date().toISOString().slice(11, 19)); return ['one'] })
+    await vi.advanceTimersByTimeAsync(31 * 60_000)
+    stay(await maya.join('one'))
+    await vi.advanceTimersByTimeAsync(2 * RECHECK_MS)
+    expect(asked).toEqual(['21:00:30', '22:00:30'])
+    // This iPad's clock turns out to be 10 minutes slow.
+    maya.options.clockBehind = 10 * 60_000
+    asked.length = 0
+    await vi.advanceTimersByTimeAsync(2 * RECHECK_MS)
+    expect(asked).toEqual(['23:00:30', '23:50:30'])
+  }, 30_000)
+
+  it('asks at the next hour too when nobody was watching at the last', async () => {
+    await vi.advanceTimersByTimeAsync(61 * 60_000)
+    expect(maya.options.allowed).not.toHaveBeenCalled()
+    stay(await maya.join('one'))
+    maya.options.allowed.mockResolvedValue([])
+    await vi.advanceTimersByTimeAsync(RECHECK_MS)
+    expect(maya.options.allowed).toHaveBeenCalledTimes(1)
+    expect(maya.phones()).toEqual([])
+  }, 30_000)
 
   const opens = (kind: CaptureKind) => maya.options.openMedia.mock.calls.filter(([opened]) => opened === kind).length
   const sending = (peer: FakePeer) => peer.transceivers.map(({ sender }) => (sender.track as { kind: string } | null)?.kind ?? null)

@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, readonly, ref, watch } from 'vue'
 import type { MonitorConnectionState } from '../types/monitor'
 import { createSilentLoss } from '../utils/silentLoss'
-import { createLossCount, createSoundEvidence, RING_AFTER_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
+import { ARRIVAL_WINDOW_MS, createLossCount, createSoundEvidence, RING_AFTER_MS, STOPPED_AFTER_MS, WARN_AFTER_MS, type Microphone, type SoundReceived } from '../utils/soundEvidence'
 
 /** What is known of a room's sound as it arrives here, played or not. */
 export type Heard = 'live' | 'silent' | 'unknown' | 'none'
@@ -10,6 +10,7 @@ const LOOK_EVERY_MS = 1_000
 /** A loss this long is still told after the sound is back, for whoever wasn't looking. */
 const TOLD_AFTER_MS = 3_000
 const TOLD_FOR_MS = 20_000
+const NOT_SILENT = { active: false, heardAgain: false, missedSince: 0, loss: null }
 
 /**
  * Checks once a second that one room's sound is still arriving, heard or not.
@@ -47,6 +48,8 @@ export const useRoomWatch = (room: {
   const silence = createSilentLoss(Date.now())
   const silentHere = ref(false)
   let lastLook = Date.now()
+  /** What this device last made of it. */
+  let lastSpeaker: SoundReceived['speaker']
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
 
@@ -79,19 +82,31 @@ export const useRoomWatch = (room: {
     const now = Date.now()
     const slept = now - lastLook >= STOPPED_AFTER_MS
     if (slept) gap.value = { kind: 'unchecked', from: lastLook, until: now }
+    const before = lastLook
     lastLook = now
     evidence.record(room.state.value === 'connected' ? sample : null, now)
     microphone.value = evidence.microphone(now)
-    arriving.value = evidence.isArriving(now) && microphone.value !== 'dead'
-    loss.look(evidence.isReal(), now)
+    // A parent talks to the room. While its sound would arrive, by the iPad's word, the
+    // clocks wait: nothing is lost or proven. Otherwise they go on as ever, so that a
+    // dead microphone is told no later for it. One that is told as lost stays so.
+    const covered = room.state.value === 'connected' && sample?.covered !== undefined
+    const held = sample?.covered === 'alive' && covered && evidence.isArriving(now)
+    arriving.value = evidence.isArriving(now) && microphone.value !== 'dead' &&
+      (!covered || !everReal.value || lostSince.value === null)
+    if (held) {
+      lastReceived += now - before
+      loss.hold(now)
+    } else loss.look(evidence.isReal(), now)
     goneSince.value = loss.since(now)
     // Not for the zeros a dead microphone sends for a while after a reconnect.
     if (evidence.isReal()) {
       lastReceived = now
       everReal.value = true
     }
-    const speaker = room.state.value === 'connected' ? sample?.speaker : undefined
-    const here = silence.look(evidence.isReal(), speaker, slept, now)
+    if (!covered) lastSpeaker = room.state.value === 'connected' ? sample?.speaker : undefined
+    // What this device plays is as unknown, unless it is known to play nothing.
+    if (held && !silence.isActive()) silence.hold(now)
+    const here = held && !silence.isActive() ? NOT_SILENT : silence.look(held || evidence.isReal(), covered ? { ...lastSpeaker, plays: false, silent: lastSpeaker?.silent === true } : lastSpeaker, slept, now)
     silentHere.value = here.active
     if (here.loss) goneSince.value = here.loss.goneSince
     const last = here.loss?.lastPlayed ?? lastReceived

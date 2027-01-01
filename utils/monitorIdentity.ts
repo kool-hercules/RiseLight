@@ -9,14 +9,23 @@ export type MediaPurpose = typeof MEDIA_PURPOSES[number]
 export const isMediaPurpose = (value: unknown): value is MediaPurpose =>
   typeof value === 'string' && (MEDIA_PURPOSES as readonly string[]).includes(value)
 
-export const mediaIdentity = (deviceId: string, purpose: MediaPurpose): string => `${deviceId}:${purpose}`
+/** A phone's microphone, on a connection of its own while its parent talks to the room. It watches nothing. */
+export const TALK_PURPOSE = 'talk'
+export type TalkPurpose = typeof TALK_PURPOSE
+
+export const mediaIdentity = (deviceId: string, purpose: MediaPurpose | TalkPurpose): string => `${deviceId}:${purpose}`
 
 /** The device ID behind a LiveKit identity; identities from before purposes existed are bare device IDs. */
 export const deviceIdFromIdentity = (identity: string): string => {
   const separator = identity.lastIndexOf(':')
   if (separator < 0) return identity
-  return isMediaPurpose(identity.slice(separator + 1)) ? identity.slice(0, separator) : identity
+  const purpose = identity.slice(separator + 1)
+  return isMediaPurpose(purpose) || purpose === TALK_PURPOSE ? identity.slice(0, separator) : identity
 }
+
+/** The device whose parent talks on this connection; null for any other connection. */
+export const talkingDevice = (identity: string): string | null =>
+  identity.endsWith(`:${TALK_PURPOSE}`) ? identity.slice(0, -TALK_PURPOSE.length - 1) : null
 
 /** How many distinct devices are behind a set of LiveKit identities. */
 export const uniqueDeviceCount = (identities: Iterable<string>): number =>

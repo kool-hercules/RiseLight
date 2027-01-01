@@ -5,6 +5,7 @@ import { noteAddition } from './_lib/additions'
 import { ME, ownAccountWait, personWait, phoneFrom, unlessWaiting } from './_lib/newDevices'
 import { confirmConnection, undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
+import { familyChanges } from './_lib/familyMark'
 import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, roomService, type AuthContext } from './_lib/server'
@@ -69,7 +70,7 @@ const undo = async (auth: AuthContext, eventId: number, nurseryIds: string[], co
   const { previousRooms, removedNurseryIds, ...left } = undone
   const household = auth.device.household_id
   const closed = await Promise.all([
-    closeRooms(previousRooms),
+    closeRooms(previousRooms, context),
     previousRooms.length ? accessChanged({
       households: [household], nurseries: async () => [...await nurseriesOf(household), ...removedNurseryIds]
     }, context) : true
@@ -93,6 +94,8 @@ export default endpoint(async (request, context) => {
 
   const body = await readJson<{ action?: unknown; memberId?: unknown; connectionId?: unknown; additionId?: unknown; nurseryIds?: unknown }>(request)
   await enforceRateLimit(`account:${auth.device.id}`, 30)
+  // Each of these ends somebody's access, or changes a notice others see.
+  await familyChanges(auth.device.household_id, context)
   try {
     switch (body.action) {
       case 'sign_out':

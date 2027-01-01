@@ -65,6 +65,8 @@ export interface NativeMonitorAudioStatus {
   heardBefore?: boolean
   /** While `alerting`: when it was last heard, or began to be expected (ms since 1970). */
   lostSince?: number
+  /** A parent talks to the room, on this phone or another, so nobody hears it meanwhile. */
+  talks?: 'you' | 'someone'
   /** The sound comes straight from the iPad over the home Wi-Fi. Absent while it is LiveKit's. */
   direct?: boolean
   /** iOS doesn't let RiseLight reach the iPad over the home Wi-Fi, so LiveKit plays. */
@@ -111,6 +113,14 @@ export interface MonitorAudioPlugin {
   recheck(options?: { nurseryId: string }): Promise<void>
   /** Without `nurseryId`: every room. It changes only what is heard, never what is checked. */
   setMuted(options: { muted: boolean; nurseryId?: string }): Promise<void>
+  /**
+   * The parent holds the talk button for this room, or let go. It isn't heard
+   * here meanwhile, which changes neither `muted` nor what is checked. The app
+   * ends it by itself, with the page's microphone, when it goes to the
+   * background, at a call, and after 65 seconds. After each talk it takes the
+   * phone's sound back for every room, and warns if it can't.
+   */
+  setTalking(options: { talking: boolean; nurseryId: string }): Promise<void>
   /**
    * Background sound. On: audio keeps playing when the app is in the background
    * or the phone is locked. Off: it plays only while the app is open (it

@@ -161,9 +161,10 @@ const CONFIRMED = `exists (select 1 from family_events f where f.household_id = 
  * disconnected. Whoever connects one to a phone that isn't theirs could come
  * back with it, so its owner hears of it on every device, the one it was done on
  * included. Not on a device that came in that way: it can't undo it.
- * Comes with the list of nurseries, which must never fail for it.
+ * Comes with the list of nurseries, which must never fail for it: null if they
+ * can't be read.
  */
-export const newConnections = async ({ device, member }: AuthContext): Promise<NewConnection[]> => {
+export const newConnections = async ({ device, member }: AuthContext): Promise<NewConnection[] | null> => {
   if (!member) return []
   try {
     const rows = await query<{
@@ -194,7 +195,7 @@ export const newConnections = async ({ device, member }: AuthContext): Promise<N
       ({ id: Number(id), provider, at, memberName: name, you, here, connected, letIn, nurseries, roles, changes }))
   } catch (error) {
     console.error('Reading new connections failed', error instanceof Error ? error.message : 'Unknown error')
-    return []
+    return null
   }
 }
 

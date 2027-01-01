@@ -1,5 +1,6 @@
 import { clientIp, endpoint, HttpError, json, only, readJson } from './_lib/http'
 import { query } from './_lib/db'
+import { familyChanges } from './_lib/familyMark'
 import { authenticate, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid, validName, type AuthContext } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
 import { completionHash } from './_lib/signIn'
@@ -47,6 +48,7 @@ export default endpoint(async (request, context) => {
 
   if (request.headers.has('authorization')) {
     const auth = await authenticate(request)
+    await familyChanges(auth.device.household_id, context)
     try {
       const [{ result }] = await unlessWaiting<{ result: AccountConnected }>(ownAccountWait(auth.device.id),
         ['select connect_account($1, $2, $3, $4) as result', [auth.device.id, secretHash, proof, body.confirmMemberId ?? null]])
@@ -72,6 +74,8 @@ export default endpoint(async (request, context) => {
     return databaseRule(error, { 'sign-in not found': NOT_FOUND })
   }
   if (result.status !== 'signed_in') return json(result satisfies SignedIn)
+  // Only now is it known which family: others may see this device in a notice.
+  await familyChanges(result.householdId, context)
   const { deviceId, role, monitorId, householdId, displayName, memberName } = result
   return json({
     status: 'signed_in',

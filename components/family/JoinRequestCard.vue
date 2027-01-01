@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import type { PairingRequest } from '../../types/monitor'
 import { useCodeEntry } from '../../composables/useCodeEntry'
 import { isInPersonRequest } from '../../utils/pairingSlot'
-import { waitText } from '../../utils/newDevice'
+import { stillWaits, waitText } from '../../utils/newDevice'
 import { describeMoment, ROLE_LABEL } from '../../utils/inviteChoices'
 
 // Someone asking to join, with everything needed to tell the right person from
@@ -72,7 +72,7 @@ onBeforeUnmount(() => {
     <p class="join-request__detail">{{ grants }}</p>
     <p v-if="origin" class="join-request__detail">{{ origin }}</p>
     <p v-if="!needsCode" class="join-request__code">{{ request.fingerprint }}</p>
-    <template v-if="canDecide && request.approvableFrom">
+    <template v-if="canDecide && stillWaits(request.approvableFrom)">
       <p class="join-request__label" data-testid="device-waits">{{ waitText(request.approvableFrom) }}</p>
       <div class="join-request__actions">
         <button type="button" class="join-request__reject" :disabled="busy || gone" @click="emit('decide', 'reject')">Turn down</button>

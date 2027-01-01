@@ -89,6 +89,7 @@ const [maya, leo] = family.rooms
 const [mom, dad, before] = family.phones
 process.env.CONNECTION_HOUSEHOLDS = family.household
 process.env.IDLE_HOUSEHOLDS = idle ? family.household : ''
+process.env.TALK_HOUSEHOLDS = family.household
 process.env.CONTROL_HOUSEHOLDS = family.household
 process.env.DIRECT_HOUSEHOLDS = path === 'direct' ? family.household : ''
 
@@ -107,7 +108,9 @@ const asleep = async room => (await listed(room)).asleep === true && !await inLi
 // Each room sends a tone of its own, so what a phone plays tells whose it is. WebKit in a
 // container cuts the pretend microphone's sound, which 700 and 1400 Hz come
 // through whole. 500 Hz became two lines, equally loud, and the wrong one looked like a lost room.
-const TONE = { Maya: 1400, Leo: 700 }
+const TONE = { Maya: 1400, Leo: 700, voice: 1000 }
+/** What a parent says into a phone. */
+const VOICE = { name: 'voice' }
 const inPage = ({ credential, tone, ring, fast }) => {
   if (!localStorage.getItem('riselight_riselight-monitor-credential-v1') || credential.role === 'monitor') localStorage.setItem('riselight_riselight-monitor-credential-v1', JSON.stringify(credential))
   localStorage.setItem('riselight-onboarded', '1')
@@ -124,6 +127,7 @@ const inPage = ({ credential, tone, ring, fast }) => {
   const own = window.lab = { elements: [], audible, taps: [], loudest: 0, rings: [], away: false, peers: [], samples: 0 }
   const wire = AudioNode.prototype.connect
   AudioNode.prototype.connect = function (to, ...rest) {
+    this.labTo = to
     if (to instanceof AudioDestinationNode) { const tap = this.context.createAnalyser(); tap.fftSize = 8192; tap.smoothingTimeConstant = 0; wire.call(this, tap); own.taps.push(tap) }
     return wire.call(this, to, ...rest)
   }
@@ -142,9 +146,10 @@ const inPage = ({ credential, tone, ring, fast }) => {
       own.elements.push({ media, track, tap })
     }
   }, 250)
-  // Only the ring loops a buffer.
+  // Only the ring loops a buffer, but for the hiss that phones are sent while a parent talks.
   const [start, stop] = [AudioBufferSourceNode.prototype.start, AudioBufferSourceNode.prototype.stop]
-  AudioBufferSourceNode.prototype.start = function (...args) { if (this.loop) own.rings.push(this.labRing = { from: Date.now(), to: null }); return start.apply(this, args) }
+  const sent = node => node instanceof MediaStreamAudioDestinationNode || Boolean(node.labTo && sent(node.labTo))
+  AudioBufferSourceNode.prototype.start = function (...args) { if (this.loop && !sent(this)) own.rings.push(this.labRing = { from: Date.now(), to: null }); return start.apply(this, args) }
   AudioBufferSourceNode.prototype.stop = function (...args) { if (this.labRing) this.labRing.to = Date.now(); return stop.apply(this, args) }
 
   // Only direct streams bring a certificate of their own. Away from home their packets are lost.
@@ -173,10 +178,13 @@ const inPage = ({ credential, tone, ring, fast }) => {
     if (audio) {
       const context = own.microphone ??= new AudioContext(), note = context.createOscillator(), out = context.createMediaStreamDestination()
       note.frequency.value = tone
-      note.connect(out)
+      // A microphone that is on and gives nothing.
+      if (!own.dead) note.connect(out)
+      own.die = () => { own.dead = true; note.disconnect() }
       note.start()
       void context.resume()
       tracks.push(...out.stream.getTracks())
+      own.captured = out.stream.getTracks()[0]
     }
     return new MediaStream(tracks)
   }
@@ -212,25 +220,26 @@ const closePad = async pad => { for (const page of pad.context.pages()) await no
 const openPhone = async (credential, port = web) => {
   const context = await newContext(390, 844)
   const at = Date.now()
-  return { credential, context, page: await openPage(context, { credential }, '/monitor', port), at }
+  return { credential, context, page: await openPage(context, { credential, tone: TONE.voice }, '/monitor', port), at }
 }
 
-/** For a failure: the strongest tone at each place this page plays from. */
+/** For a failure: how loud each tone is at each place this page plays from. */
 const listen = () => [...window.lab.taps.map(tap => ['context', tap]), ...window.lab.elements.map(({ media, track, tap }) => [window.lab.audible(media) === track ? 'element' : 'element, silent', tap])].map(([from, tap]) => {
   const bins = new Float32Array(tap.frequencyBinCount)
   tap.getFloatFrequencyData(bins)
-  const top = bins.indexOf(Math.max(...bins))
-  return `${from} ${tap.context.state} ${Math.round(top * tap.context.sampleRate / tap.fftSize)} Hz ${Math.round(bins[top])} dB`
+  const near = hertz => Math.round(Math.max(...bins.subarray(...[hertz * 0.9, hertz * 1.03].map(at => Math.round(at * tap.fftSize / tap.context.sampleRate)))))
+  return `${from} ${tap.context.state}: ${[700, 1000, 1400].map(hertz => `${hertz} Hz ${near(hertz)} dB`).join(', ')}`
 })
 /** Whether this room's tone comes out of the phone's speaker right now. */
-const hears = (phone, room) => phone.page.evaluate(tone => [...window.lab.taps, ...window.lab.elements.filter(({ media, track }) => window.lab.audible(media) === track).map(({ tap }) => tap)].some(tap => {
+const hears = (phone, room, above = -50) => phone.page.evaluate(([tone, above]) => [...window.lab.taps, ...window.lab.elements.filter(({ media, track }) => window.lab.audible(media) === track).map(({ tap }) => tap)].some(tap => {
   if (tap.context.state !== 'running') return false
   const bins = new Float32Array(tap.frequencyBinCount)
   tap.getFloatFrequencyData(bins)
-  const top = bins.indexOf(Math.max(...bins)), heard = top * tap.context.sampleRate / tap.fftSize
-  // WebKit in a container plays the pretend microphone a little too low.
-  return bins[top] > -50 && heard > tone * 0.9 && heard < tone * 1.03
-}), TONE[room.name])
+  // Both rooms come out of one mix, so each tone is looked for by itself. WebKit in a container plays the pretend microphone a little too low.
+  const at = hertz => Math.round(hertz * tap.fftSize / tap.context.sampleRate)
+  const loudest = Math.max(...bins.subarray(at(tone * 0.9), at(tone * 1.03)))
+  return loudest > above && loudest > Math.max(...bins) - 30
+}), [TONE[room.name], above])
 const text = phone => phone.page.innerText('body').then(all => all.replace(/\s+/g, ' '))
 const tile = (phone, room) => phone.page.locator(`section[aria-label="${room.name}"]`)
 const status = (phone, room) => tile(phone, room).locator('.room-strip__status').innerText({ timeout: 1000 })
@@ -251,6 +260,16 @@ const ringSwitch = async (phone, look) => {
   const result = await look(phone.page.getByRole('switch', { name: /Ring if the sound stays gone/ }))
   await press(phone, 'Done')
   return result
+}
+/** Holds the button of this room, as a finger does. */
+const talk = async (phone, room) => {
+  const button = tile(phone, room).getByTestId('talk')
+  await button.waitFor({ timeout: 20_000 })
+  await button.scrollIntoViewIfNeeded()
+  const { x, y, width, height } = await button.boundingBox()
+  await phone.page.mouse.move(x + width / 2, y + height / 2)
+  await phone.page.mouse.down()
+  return button
 }
 const rings = phone => phone.page.evaluate(() => window.lab.rings)
 
@@ -353,6 +372,68 @@ await step('two phones change one room: its light, the volume of its sound and i
   await Promise.all([press(one, /^Camera in Maya/), press(two, /^Sound in Maya/)])
   return `the light for both after ${s(lit)}, the other camera's picture after ${s(turned)}, and the room heard on`
 })
+await step('a parent talks to one room: only that iPad plays it, and nobody is warned', async () => {
+  for (const pad of [pads.maya, pads.leo]) { await noteSound(pad.page); if (browserName === 'webkit') await pad.page.mouse.click(5, 5) }
+  const from = Date.now()
+  const button = await talk(one, maya)
+  try {
+    await until('the button says that Maya hears it', 12, async () => /Talking/.test(await button.innerText()))
+    const took = Date.now() - from
+    await until("Maya's iPad plays the voice", 3, () => hears(pads.maya, VOICE))
+    if (await inLiveKit(maya, { deviceId: `${mom.deviceId}:talk` }) !== (path === 'livekit')) throw new Error('talks on the other path')
+    await one.page.screenshot({ path: join(shots, 'talking.png') })
+    await Promise.all([silent(one, maya), silent(two, maya)])
+    await until('Dad is told that somebody talks', 5, async () => /Someone else/.test(await tile(two, maya).getByTestId('talk').innerText()))
+    // By the clock: nobody may talk for longer than a minute.
+    while (Date.now() - from < 25_000) {
+      await sleep(500)
+      if (!/Talking/.test(await button.innerText())) throw new Error(`after ${s(Date.now() - from)} it says ${await button.innerText()}`)
+      if (await hears(pads.leo, VOICE)) throw new Error("Leo's iPad plays it too")
+      for (const phone of [one, two]) {
+        const who = phone.credential.displayName
+        if (!await stillHears(phone, leo)) throw new Error(`${who} lost Leo`)
+        if (await hears(phone, maya)) throw new Error(`${who} hears Maya's microphone meanwhile`)
+        // At full volume it would be at -19 dB. WebKit's cut tones alone give -50 dB there, with nobody talking.
+        if (await hears(phone, VOICE, -40)) throw new Error(`${who} hears the voice come back`)
+        if (await warning(phone, maya) || !(phone === one ? /^you’re talking$/i : /^someone’s talking$/i).test((await status(phone, maya)).trim())) throw new Error(`${who} is warned: ${await status(phone, maya)} ${await warning(phone, maya)}`)
+      }
+    }
+    await one.page.mouse.up()
+    if (await one.page.evaluate(() => window.lab.captured.readyState) !== 'ended') throw new Error('the microphone is still on')
+    const let_go = Date.now()
+    await until('Maya is silent again', 5, async () => !await hears(pads.maya, VOICE))
+    await Promise.all([live(one, maya, 10), live(two, maya, 10)])
+    return `heard after ${s(took)}, for 25 s; both hear Maya again ${s(Date.now() - let_go)} after letting go`
+  } finally {
+    await one.page.mouse.up()
+    await until('Maya is silent again', 10, async () => !await hears(pads.maya, VOICE)).catch(() => undefined)
+    // The voice was meant to be heard: only what comes after it counts again.
+    await sleep(500)
+    await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
+  }
+})
+await step('a talk that is never let go ends after a minute, and the room is heard before the next one', async () => {
+  // Right after the last talk, its seconds would count too.
+  await sleep(4_000)
+  const button = await talk(one, maya)
+  try {
+    await until('the button says that Maya hears it', 12, async () => /Talking/.test(await button.innerText()))
+    const from = Date.now()
+    await until('it ends by itself', 70, async () => /Wait a moment/.test(await button.innerText()))
+    const took = Date.now() - from
+    if (took < 50_000) throw new Error(`ended after ${s(took)}`)
+    if (await one.page.evaluate(() => window.lab.captured.readyState) !== 'ended') throw new Error('the microphone is still on')
+    await one.page.mouse.up()
+    const back = Date.now()
+    await Promise.all([live(one, maya, 6), live(two, maya, 6)])
+    await until('Maya can be talked to again', 15, async () => /Hold to talk/.test(await button.innerText()))
+    return `ended after ${s(took)}, both hear Maya again, and she can be talked to ${s(Date.now() - back)} later`
+  } finally {
+    await one.page.mouse.up()
+    await sleep(500)
+    await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
+  }
+})
 await step('an iPad is reloaded while watched, with a watching tab from before it was a nursery', async () => {
   await closePad(pads.maya)
   await silent(one, maya)
@@ -398,12 +479,16 @@ await step('one iPad vanishes: words at 30 s, a ring at 2 minutes only where it 
   const earlier = { one: (await rings(one)).length, two: (await rings(two)).length }
   await closePad(pads.leo)
   lostAt = Date.now()
+  // Seen on the same mix that Maya goes on playing in: or nothing here would prove that a room is heard.
+  await Promise.all([silent(one, leo), silent(two, leo)])
   const said = {}
   let rang = null
   while (!rang && Date.now() - lostAt < 140_000) {
     for (const [who, phone] of [['Mom', one], ['Dad', two]]) {
       if (!said[who] && /since/.test(await warning(phone, leo))) said[who] = Date.now() - lostAt
       if (!await stillHears(phone, maya)) throw new Error(`${who} lost Maya too`)
+      // A room that plays is at about -18 dB. In WebKit, Maya's tone alone leaves up to -46 at Leo's.
+      if (await hears(phone, leo, -35)) throw new Error(`${who} seems to hear Leo, whose iPad is off`)
     }
     rang = (await rings(one))[earlier.one]?.from
     await sleep(250)
@@ -432,9 +517,70 @@ await step('a phone is reloaded: both rooms, and the ring still on', async () =>
   if (await ringSwitch(one, ring => ring.getAttribute('aria-checked')) !== 'true') throw new Error('the ring is off')
   return `after ${s(took)}`
 })
-await step('the second phone leaves, and the first hears on', async () => {
+await step('a microphone dies while somebody talks: that is told as soon as ever, and stays', async () => {
+  if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
+  const from = Date.now()
+  let died = null
+  let warned = null
+  let before = ''
+  let talked = 0
+  let presses = 0
+  try {
+    // A phone at home that gets only silence soon tries its other path to the iPad,
+    // which ends a talk. The parent presses again then.
+    while (talked < 8_000) {
+      if (Date.now() - from > 150_000) throw new Error(`talked for only ${s(talked)}, warned after ${s(warned)}`)
+      await two.page.mouse.up()
+      const button = await talk(two, leo)
+      presses++
+      let last = Date.now()
+      do {
+        await sleep(250)
+        const at = Date.now()
+        const talks = /Talking/.test(await button.innerText())
+        if (talks && !died) {
+          await sleep(3_000)
+          if (await warning(one, leo)) throw new Error('warned about a microphone that works')
+          await pads.leo.page.evaluate(() => window.lab.die())
+          died = Date.now()
+        } else if (died && !warned) {
+          const now = await warning(one, leo)
+          if (/since/.test(now)) [before, warned] = [now, at - died]
+          // As long as it takes without anybody talking.
+          else if (at - died > 50_000) throw new Error(`not warned ${s(at - died)} after it died`)
+        } else if (warned) {
+          if (await warning(one, leo) !== before) throw new Error(`the warning changed: ${await warning(one, leo)}`)
+          if (/live|talking/i.test(await status(one, leo))) throw new Error(`it says ${await status(one, leo)}`)
+          if (talks) talked += at - last
+        }
+        if (!await stillHears(one, maya)) throw new Error('Mom lost Maya')
+        last = Date.now()
+      } while (talked < 8_000 && /Talking|Wait…/.test(await button.innerText()))
+    }
+    return `warned ${s(warned)} after it died, and still all through ${s(talked)} more of talking (${presses} presses)`
+  } finally {
+    await two.page.mouse.up()
+    // The voice was meant to be heard.
+    await sleep(500)
+    await pads.leo.page.evaluate(() => { window.lab.loudest = 0 })
+    await closePad(pads.leo)
+    pads.leo = await openPad(leo)
+    await Promise.all([live(one, leo, 90), live(two, leo, 90)])
+    // A talk ends when the path to the room changes, and the next step talks.
+    if (path === 'direct') await onPath(two, leo, 120)
+  }
+})
+await step('the second phone vanishes while its parent talks, and the first hears on', async () => {
+  if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
+  await noteSound(pads.leo.page)
+  const button = await talk(two, leo)
+  await until('Leo hears it', 12, async () => /Talking/.test(await button.innerText()) && await hears(pads.leo, VOICE))
   await two.context.close()
   two = null
+  await until('Leo is silent again', 12, async () => !await hears(pads.leo, VOICE))
+  await live(one, leo, 10)
+  await sleep(500)
+  await pads.leo.page.evaluate(() => { window.lab.loudest = 0 })
   for (let i = 0; i < 20; i++) { await sleep(500); if (!await stillHears(one, maya) || !await stillHears(one, leo)) throw new Error('Mom lost a room') }
   return '10 s without a gap'
 })
