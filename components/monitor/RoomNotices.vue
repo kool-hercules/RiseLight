@@ -57,7 +57,7 @@ const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
 </template>
 
 <style scoped>
-.room-notices { @apply flex flex-col gap-3; }
+.room-notices { @apply flex flex-col gap-3; container-type: inline-size; }
 .room-notices__room legend { @apply mb-1 font-semibold; overflow-wrap: anywhere; }
 .room-notices__choices { @apply flex gap-1 rounded-2xl bg-white/10 p-1; }
 .room-notices__choices label { @apply relative flex min-h-[2.75rem] items-center justify-center rounded-xl px-2 text-center leading-tight; flex: 1 1 auto; touch-action: manipulation; }
@@ -65,6 +65,8 @@ const choose = (room: RoomToTellOf, choice: NoticeChoice): void => {
 .room-notices__choices label:focus-within { outline: 2px solid #93c5fd; outline-offset: 1px; }
 /* The whole label is the button; the dot itself isn't shown. */
 .room-notices__choices input { @apply absolute inset-0 m-0 h-full w-full opacity-0; }
+/* Large letters on a small phone: under each other, whichever is chosen, so that none moves under a finger. */
+@container (max-width: 17.5rem) { .room-notices__choices { @apply flex-col; } }
 .room-notices__line { @apply mt-1.5 min-h-[1.25rem] text-white/75; }
 .room-notices__line--on { @apply text-green-200; }
 .room-notices__line--problem { @apply text-amber-300; }
