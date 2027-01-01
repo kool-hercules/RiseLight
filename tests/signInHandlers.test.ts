@@ -17,6 +17,7 @@ vi.mock('livekit-server-sdk', async original => ({
   RoomServiceClient: class { constructor() { Object.assign(this, liveKit) } }
 }))
 
+import { useMarksForTests } from '../netlify/functions/_lib/familyMark'
 import { useQueryForTests } from '../netlify/functions/_lib/db'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import type { MemberRole } from '../netlify/functions/_lib/permissions'
@@ -25,6 +26,7 @@ import familyDevices from '../netlify/functions/family-devices'
 import { runScheduled } from '../netlify/functions/expire-sitters'
 import familyInvites from '../netlify/functions/family-invites'
 import nurseries from '../netlify/functions/nurseries'
+import pairingRequests from '../netlify/functions/pairing-requests'
 import pairingInvites from '../netlify/functions/pairing-invites'
 import callback from '../netlify/functions/sign-in-callback'
 import finish from '../netlify/functions/sign-in-finish'
@@ -32,6 +34,7 @@ import start from '../netlify/functions/sign-in-start'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import type { SignInProvider } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
+import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const schema = `sign_in_${randomUUID().replace(/-/g, '')}`
@@ -63,7 +66,9 @@ const addPerson = async (family: Family, role: MemberRole, name: string = role, 
   return { memberId: id, ...await addDevice(family, id, deviceName) }
 }
 
-const context = { ip: '10.0.0.1' } as never
+/** What a function goes on with after its response. */
+const afterwards: Promise<unknown>[] = []
+const context = { ip: '10.0.0.1', waitUntil: (work: Promise<unknown>) => { afterwards.push(work) } } as never
 const call = async (handler: (request: Request, context: never) => Promise<Response>, path: string, device?: Device | null, body?: unknown) => {
   const response = await handler(new Request(`${SITE}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
@@ -649,6 +654,71 @@ describe.skipIf(!url)('signing in, through the handlers', () => {
       expect(await watches(tablet)).toBe(true)
       expect(liveKit.deleteRoom).toHaveBeenCalledWith(family.room)
       expect((await signIn('intruder')).body).toEqual({ status: 'no_family' })
+    })
+
+    it('is seen at the next look on every phone, as is whatever else an account or an invitation changes', async () => {
+      const marks = fakeMarks()
+      useMarksForTests(marks)
+      try {
+        const family = await newFamily()
+        const owner = await addPerson(family, 'owner')
+        const tablet = await addDevice(family, owner.memberId)
+        /** That the family was marked anew, so that no pass from before counts. */
+        const marked = async (what: string, work: () => Promise<{ status: number }>) => {
+          const before = [...marks.kept.values()]
+          expect([what, (await work()).status]).toEqual([what, 200])
+          expect([what, marks.kept.size]).toEqual([what, 1])
+          expect(before).not.toContain([...marks.kept.values()][0])
+        }
+        const noticed = async () => (await noticesOn(tablet))[0].id as number
+        await marked('connect', () => connect(owner, 'marks'))
+        await marked('sign in', () => signIn('marks'))
+        const id = await noticed()
+        await marked('confirm', () => call(account, '/account', owner, { action: 'confirm', connectionId: id }))
+        await marked('disconnect', () => call(account, '/account', owner, { action: 'disconnect' }))
+        await marked('connect again', () => connect(owner, 'marks-again'))
+        const again = await noticed()
+        await marked('undo', () => call(account, '/account', tablet, { action: 'undo', connectionId: again }))
+
+        const [{ id: inviteId }] = await sql(
+          `insert into pairing_invites (household_id, created_by_device_id, created_by_member_id, invite_hash, purpose, grant_role, expires_at, consumed_at)
+           values ($1, $2, $3, $4, 'member', 'caregiver', now() + interval '1 day', now()) returning id`, [family.householdId, owner.deviceId, owner.memberId, randomSecret()])
+        const [{ id: requestId }] = await sql(
+          `insert into pairing_requests (invite_id, household_id, display_name, requested_credential_hash, fingerprint, purpose, monitor_id)
+           values ($1, $2, 'Nana', $3, '123456', 'member', $4) returning id`, [inviteId, family.householdId, credentialHash(randomSecret()), family.monitorId])
+        await marked('approve', () => call(pairingRequests, `/pairing-requests/${requestId}`, owner, { action: 'approve', code: '123456' }))
+        const made = await call(familyInvites, '/family-invites', owner, { kind: 'device' })
+        await marked('cancel', async () => familyInvites(new Request(`${SITE}/family-invites/${made.body.id}`, {
+          method: 'DELETE', headers: { authorization: `Device ${owner.deviceId}.${owner.secret}` }
+        }), context))
+        await marked('sign out', () => call(account, '/account', owner, { action: 'sign_out' }))
+      } finally {
+        useMarksForTests(null)
+      }
+    })
+
+    it('goes on closing the room after the response when that fails at first', async () => {
+      const family = await newFamily()
+      const owner = await addPerson(family, 'owner')
+      const tablet = await addDevice(family, owner.memberId)
+      await connect(owner, 'stays-open')
+      await signIn('stays-open')
+      const [{ id }] = await noticesOn(tablet)
+      afterwards.length = 0
+      liveKit.deleteRoom.mockRejectedValue(new Error('timeout'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        expect((await call(account, '/account', tablet, { action: 'undo', connectionId: id })).body).toEqual({ ...undone, disconnected: false })
+        expect(afterwards).toHaveLength(1)
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+        await vi.advanceTimersByTimeAsync(5_000)
+        await afterwards[0]
+        expect(liveKit.deleteRoom.mock.calls).toEqual([[family.room]])
+      } finally {
+        vi.useRealTimers()
+        liveKit.deleteRoom.mockReset().mockResolvedValue(undefined)
+      }
     })
 
     it('is undone by nobody who may not', async () => {

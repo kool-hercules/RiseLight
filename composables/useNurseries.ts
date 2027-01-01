@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, readonly, ref, shallowRef, watch } from 'vue'
-import type { DeviceCredential, Nursery, NurseryList, RemovedNursery } from '../types/monitor'
-import { getNurseries, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
+import type { DeviceCredential, Nursery, NurseryList, PresenceField, PresenceUpdate, RemovedNursery } from '../types/monitor'
+import { getNurseries, getNurseryPresence, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
 import type { Staleness } from '../utils/nurseryStatus'
 import { createCallGate } from '../utils/callGate'
 import { getBrowserStorage } from '../utils/safeStorage'
@@ -28,7 +28,11 @@ let generation = 0
 /** Every look at the list goes through this, whoever wants it. */
 const gate = createCallGate(20)
 
-/** How often the list is asked for while somebody can see it. Each look is one of the site's monthly function calls. */
+/**
+ * How often the list is asked for while somebody can see it. Each look is one of the site's monthly function calls.
+ * At this pace the server answers most of them without its database (nurseryPass.ts), which one page left open all
+ * night would otherwise keep awake. A tap, coming back to the page or a room that changes always asks for everything.
+ */
 export const REFRESH_MS = 60_000
 /** An answer older than this is no longer shown as how things are. */
 export const FRESH_FOR_MS = 90_000
@@ -43,6 +47,8 @@ let failedAt = 0
 let warned = false
 let slowLook: ReturnType<typeof setTimeout> | null = null
 let aging: ReturnType<typeof setTimeout> | null = null
+/** From the last answer, for the next look on the timer. Used once: each answer brings a new one. */
+let pass: { text: string; deviceId: string } | null = null
 /** When this person's access runs out (a babysitter's), by this phone's clock. */
 let accessEndsAt: number | null = null
 
@@ -64,7 +70,7 @@ const checkingAgain = (): void => {
   slowLook ??= setTimeout(cannotCheck, SLOW_LOOK_MS)
 }
 
-const heardList = (next: NurseryList): void => {
+const heardList = (next: Pick<NurseryList, 'accessEndsInSeconds'>): void => {
   answeredAt = Date.now()
   failures = 0
   warned = false
@@ -133,16 +139,37 @@ let confirming: { timer: ReturnType<typeof setTimeout>; done: Promise<void>; end
 // Only the server's own refusal: no network, or a server in trouble, says nothing about access.
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
 
-const ask = async (credential: DeviceCredential, current: number): Promise<void> => {
-  const next = await getNurseries(credential)
+/** All of them, or this doesn't compile: one that is missing in a short answer, like `asleep`, is over. */
+const PRESENCE: Record<PresenceField, undefined> = { online: undefined, lastSeenAt: undefined, capture: undefined, asleep: undefined, returning: undefined }
+const isPresence = (field: string): boolean => field in PRESENCE
+/** A short answer replaces only those fields, by name. Everything else, also what is added later, stays as it was. */
+const withPresence = (known: NurseryList, { presence }: PresenceUpdate): NurseryList => ({
+  ...known,
+  nurseries: known.nurseries.map(room => presence[room.id]
+    ? { ...Object.fromEntries(Object.entries(room).filter(([field]) => !isPresence(field))) as Omit<Nursery, PresenceField>, ...presence[room.id] }
+    : room)
+})
+
+const ask = async (credential: DeviceCredential, current: number, brief: boolean): Promise<void> => {
+  const known = brief && list.value && pass?.deviceId === credential.deviceId ? pass.text : null
+  // If this fails, the next look asks for everything.
+  pass = null
+  const next = await (known ? getNurseryPresence(credential, known) : getNurseries(credential))
   if (current !== latestRefresh) return
+  if (next.pass) pass = { text: next.pass, deviceId: credential.deviceId }
   heardList(next)
+  if ('presence' in next) {
+    if (list.value) list.value = withPresence(list.value, next)
+    return
+  }
   // A server from before nurseries answers with something else entirely.
   if (Array.isArray(next.nurseries)) list.value = next
 }
 
-/** `confirms`: the second look after a refusal, which is not a failure of its own. */
-const check = async (credential: DeviceCredential, start: <T>(call: () => Promise<T>) => Promise<T>, confirms = false): Promise<void> => {
+/** `confirms`: the second look after a refusal, which is not a failure of its own. `brief`: how the iPads are will do. */
+const check = async (
+  credential: DeviceCredential, start: <T>(call: () => Promise<T>) => Promise<T>, { confirms = false, brief = false }: { confirms?: boolean; brief?: boolean } = {}
+): Promise<void> => {
   const family = generation
   let current = 0
   try {
@@ -151,7 +178,7 @@ const check = async (credential: DeviceCredential, start: <T>(call: () => Promis
       current = ++latestRefresh
       lookedAt = Date.now()
       schedule()
-      await ask(credential, current)
+      await ask(credential, current, brief)
     })
     // Let in after all: the next refusal is a first one again.
     if (family === generation && current === latestRefresh) dropConfirm()
@@ -184,7 +211,7 @@ const confirmRefusal = (credential: DeviceCredential): void => {
   const done = new Promise<void>(resolve => { end = resolve })
   const timer = setTimeout(() => {
     confirming = null
-    check(credential, call => gate.enter(call), true).catch((cause: unknown) => {
+    check(credential, call => gate.enter(call), { confirms: true }).catch((cause: unknown) => {
       if (isRefusal(cause)) refusal.value = { deviceId: credential.deviceId }
     }).finally(end)
   }, CONFIRM_REFUSAL_MS)
@@ -192,23 +219,23 @@ const confirmRefusal = (credential: DeviceCredential): void => {
 }
 
 // Everyone who asks while no look may start shares the next one, so each gets
-// an answer from after they asked.
+// an answer from after they asked. It is always for the whole list: a look on
+// the timer starts only when it need not wait.
 let queued: { credential: DeviceCredential; done: Promise<void> } | null = null
-const refresh = (credential: DeviceCredential | null): Promise<void> => {
+const askSoon = (credential: DeviceCredential | null, brief: boolean): Promise<void> => {
   if (!credential) return Promise.resolve()
   if (queued) {
     if (queued.credential.deviceId === credential.deviceId) return queued.done
-  } else if (!gate.wait('event')) return check(credential, gate.run)
-  const mine = {
-    credential,
-    done: check(credential, call => gate.enter(() => {
-      if (queued === mine) queued = null
-      return call()
-    }))
-  }
+  } else if (!gate.wait('event')) return check(credential, gate.run, { brief })
+  const mine = { credential, done: Promise.resolve() }
+  mine.done = check(credential, call => gate.enter(() => {
+    if (queued === mine) queued = null
+    return call()
+  }))
   queued = mine
   return mine.done
 }
+const refresh = (credential: DeviceCredential | null): Promise<void> => askSoon(credential, false)
 /** For somebody's own tap: waits only for a look already under way, which may be from before it. */
 const refreshNow = async (credential: DeviceCredential | null): Promise<void> => {
   if (credential) await check(credential, call => gate.enter(call, 'tap'))
@@ -260,6 +287,7 @@ const forget = (moved = false): void => {
   lookingForAccess = null
   gate.reset()
   list.value = null
+  pass = null
   stale.value = false
   refusal.value = null
   accessEndsAt = null
@@ -296,14 +324,15 @@ let lookedAt = 0
 
 const credentialOf = (): DeviceCredential | null => [...watchers].map(watcher => watcher.credential()).find(Boolean) ?? null
 
-const look = (onTimer = false): void => {
+/** `brief`: nothing but time has passed. */
+const look = (onTimer = false, brief = false): void => {
   // Timers stand still while a phone sleeps, so the answer may have aged unnoticed.
   if (list.value && Date.now() - answeredAt >= FRESH_FOR_MS) {
     if (onTimer && lookedAt > answeredAt) cannotCheck()
     else checkingAgain()
   }
   // Best effort: the connection itself says when a room is gone.
-  void refresh(credentialOf()).catch(() => undefined)
+  void askSoon(credentialOf(), brief).catch(() => undefined)
 }
 
 const schedule = (): void => {
@@ -324,7 +353,8 @@ const schedule = (): void => {
   // Whatever the above says, the gate decides how soon that can be.
   timer = setTimeout(() => {
     if (gate.wait(ends ? 'event' : 'timer')) schedule()
-    else look(true)
+    // Somebody who needs it sooner than usual is changing something, like adding an iPad.
+    else look(true, !ends && usual >= REFRESH_MS)
   }, Math.max(due - now, gate.wait(ends ? 'event' : 'timer')))
 }
 

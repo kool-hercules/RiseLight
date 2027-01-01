@@ -1,9 +1,15 @@
+import { sinceSharedMoment } from '../sharedMinute'
+
 // Which phones may control this room, by our server's word. The iPad asks it,
 // so a phone can't talk its way in, whatever its own page shows.
 
 /** A change is made only on a list no older than this. Without internet, nobody makes one. */
 export const FRESH_MS = 5 * 60_000
-/** Only telling how the light is needs less: whoever asks sees the room anyway. */
+/**
+ * Only telling how the light is needs less: whoever asks sees the room anyway. A
+ * phone that watches asks all the time, so the list is renewed at the moment every
+ * iPad asks our server (sharedMinute.ts), which is within the hour.
+ */
 const FRESH_TO_LOOK_MS = 60 * 60_000
 /** Someone who isn't on the list may have just been let in. */
 const LOOK_AGAIN_MS = 30_000
@@ -34,7 +40,7 @@ export const createControlAccess = (ask: () => Promise<string[]>, now: () => num
     may: async (device: string, toChange: boolean): Promise<boolean | null> => {
       const old = (): number => known ? now() - known.at : Infinity
       const most = toChange ? FRESH_MS : FRESH_TO_LOOK_MS
-      const stale = old() > most
+      const stale = old() > (toChange ? most : Math.min(most, sinceSharedMoment()))
       const due = stale || !known?.devices.has(device)
       if (due && now() - askedAt >= (stale ? RETRY_MS : LOOK_AGAIN_MS)) await refresh()
       else if (due && asking) await asking

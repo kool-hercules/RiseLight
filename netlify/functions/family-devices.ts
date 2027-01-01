@@ -1,6 +1,7 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query, transaction } from './_lib/db'
 import { accessChanged, nurseriesOf } from './_lib/connection'
+import { familyChanges } from './_lib/familyMark'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
 import { can, type MemberRole } from './_lib/permissions'
@@ -44,6 +45,7 @@ export default endpoint(async (request, context) => {
     const targetId = memberId ?? routeId(request, 'family-devices')
     if (!isUuid(targetId)) throw new HttpError(400, 'Device ID required')
 
+    await familyChanges(current.household_id, context)
     let previousRooms: string[]
     try {
       const [row] = await query<{ result: { previousRooms: string[] } }>(
@@ -77,7 +79,7 @@ export default endpoint(async (request, context) => {
     // The connection service is told about every nursery of the family, which
     // costs the ones not concerned only a reconnection.
     const closed = await Promise.all([
-      closeRooms(previousRooms),
+      closeRooms(previousRooms, context),
       accessChanged({ households: [current.household_id], nurseries: () => nurseriesOf(current.household_id) }, context)
     ])
     return json({ revoked: true, disconnected: closed.every(Boolean) })

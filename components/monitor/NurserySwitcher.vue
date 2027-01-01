@@ -44,7 +44,7 @@ watch([() => props.currentId, visible], () => {
 }, { flush: 'post' })
 
 // Only with a choice of rooms to keep current (or no list yet). A phone left
-// open on a family's only nursery all night must not keep the database awake:
+// open on a family's only nursery all night has nothing to ask:
 // it finds a second one on coming back to the page or the room reconnecting.
 // Also while on a room the list no longer has: it was removed, and the viewer
 // has to notice even if one check fails.

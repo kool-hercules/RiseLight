@@ -57,6 +57,7 @@ vi.mock('../composables/useRoomNotices', () => ({
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { MonitorApiError } from '../utils/monitorApi'
+import { heardServerTime } from '../utils/sharedMinute'
 import { TALK_LIMIT_MS, TALK_PAUSE_MS } from '../utils/talk/talkMessages'
 import { forgetCaptureMemoryForTests } from '../utils/capturePermission'
 
@@ -67,6 +68,9 @@ const settings = ref({ monitorEnabled: true })
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // Just after the hourly question.
+  vi.setSystemTime(new Date('2027-01-01T20:00:35Z'))
+  heardServerTime(Date.now())
   vi.stubGlobal('AudioContext', FakeContext)
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('AppleWebKit/605.1.15 Chrome/143.0.0.0 Safari/604.1')

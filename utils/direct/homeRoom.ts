@@ -83,10 +83,12 @@ export const openHomeRoom = (options: {
   /** Join LiveKit right away rather than wait for direct: its token is here already, or direct didn't work last time. */
   liveKitNow: boolean
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
+  /** Our server turned this phone away from the room: whoever shows it finds out why. */
+  refused: () => void
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
-  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.refused)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,

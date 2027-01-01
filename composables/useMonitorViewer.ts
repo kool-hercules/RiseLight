@@ -913,6 +913,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           detailWanted,
           pictureOnly: nativeAudio,
           liveKitNow: media !== null || remembered?.away === true,
+          refused: recheckRoom,
           liveKit: async events => {
             const token = media ?? await askForToken()
             // It lets one connection in; the next needs a new one.
