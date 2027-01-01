@@ -1,5 +1,5 @@
 import { onBeforeUnmount, onMounted, readonly, ref, shallowRef, watch } from 'vue'
-import type { DeviceCredential, Nursery, NurseryList, PresenceUpdate, RemovedNursery } from '../types/monitor'
+import type { DeviceCredential, Nursery, NurseryList, PresenceField, PresenceUpdate, RemovedNursery } from '../types/monitor'
 import { getNurseries, getNurseryPresence, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
 import type { Staleness } from '../utils/nurseryStatus'
 import { createCallGate } from '../utils/callGate'
@@ -139,9 +139,16 @@ let confirming: { timer: ReturnType<typeof setTimeout>; done: Promise<void>; end
 // Only the server's own refusal: no network, or a server in trouble, says nothing about access.
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
 
-/** Names, rooms and who may see them are as they were. */
-const withPresence = (known: NurseryList, { presence }: PresenceUpdate): NurseryList =>
-  ({ ...known, nurseries: known.nurseries.map(({ id, displayName, ...before }) => ({ id, displayName, ...(presence[id] ?? before) })) })
+/** All of them, or this doesn't compile: one that is missing in a short answer, like `asleep`, is over. */
+const PRESENCE: Record<PresenceField, undefined> = { online: undefined, lastSeenAt: undefined, capture: undefined, asleep: undefined, returning: undefined }
+const isPresence = (field: string): boolean => field in PRESENCE
+/** A short answer replaces only those fields, by name. Everything else, also what is added later, stays as it was. */
+const withPresence = (known: NurseryList, { presence }: PresenceUpdate): NurseryList => ({
+  ...known,
+  nurseries: known.nurseries.map(room => presence[room.id]
+    ? { ...Object.fromEntries(Object.entries(room).filter(([field]) => !isPresence(field))) as Omit<Nursery, PresenceField>, ...presence[room.id] }
+    : room)
+})
 
 const ask = async (credential: DeviceCredential, current: number, brief: boolean): Promise<void> => {
   const known = brief && list.value && pass?.deviceId === credential.deviceId ? pass.text : null

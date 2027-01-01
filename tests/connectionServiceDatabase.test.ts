@@ -411,6 +411,33 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect(await asked(70, 120)).toEqual([70, 75, 80, 90, 105])
     })
 
+    it('goes on marking the family when that fails at first, as long as it may run', async () => {
+      const marks = fakeMarks()
+      const nursery = await newNursery()
+      const phone = await newPhone(nursery)
+      await pool.query('update devices set revoked_at = now() where id = $1', [phone.id])
+      liveKit.rooms.set(await roomOf(nursery.nursery), [[`${phone.id}:video`, 'owner']])
+      let working = false
+      useMarksForTests({ ...marks, write: async (...given) => { if (!working) throw new Error('unavailable'); await marks.write(...given) } })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const run = expireSitters(at)
+        const ended = vi.fn()
+        void run.then(ended)
+        const turns = async (most: number, until = () => false) => { for (let turn = 0; turn < most && !until(); turn++) await new Promise(resolve => { setImmediate(resolve) }) }
+        await turns(Infinity, () => liveKit.deleteRoom.mock.calls.length > 0)
+        await turns(100)
+        // The room is closed, and everything else done.
+        expect(ended).not.toHaveBeenCalled()
+        working = true
+        await finish(run)
+        expect(await run).toEqual({ expired: 0, closed: 1 })
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(marks.kept.size).toBe(1)
+    })
+
     it('has the family asked anew when it moves a room', async () => {
       const marks = fakeMarks()
       const nursery = await newNursery()

@@ -3,7 +3,7 @@ import { query } from './_lib/db'
 import { familyChanges } from './_lib/familyMark'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
-import { closeRooms, connectedParticipants } from './_lib/rooms'
+import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 
@@ -37,6 +37,8 @@ import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 const EVERY_MINUTES = 5
 const CHECK_PHONES_MINUTES = 15
 const DAILY_SWEEP_HOUR_UTC = 9
+/** Netlify ends a scheduled function after 30 seconds. */
+const GO_ON_UNTIL_MS = 27_000
 
 type Participant = Awaited<ReturnType<typeof connectedParticipants>>[number]
 
@@ -138,6 +140,9 @@ const isDaily = (now: Date): boolean => now.getUTCHours() === DAILY_SWEEP_HOUR_U
 
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
   const daily = isDaily(now)
+  const startedAt = Date.now()
+  /** What others go on with after their response; here it is waited for, as long as there is time. */
+  const goingOn: Promise<unknown>[] = []
   let connected: Participant[] = []
   try {
     connected = await connectedParticipants()
@@ -165,7 +170,7 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (current.length) await Promise.all([
     query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)]),
     // Beside it, as there is no time to spare: either way a pass from before no longer counts.
-    ...[...new Set(current.map(({ household_id }) => household_id!))].map(id => familyChanges(id))
+    ...[...new Set(current.map(({ household_id }) => household_id!))].map(id => familyChanges(id, { waitUntil: work => { goingOn.push(work) } }))
   ])
   // Their connections to the connection service end too. That is not checked:
   // sendAccess() repeats it.
@@ -178,6 +183,7 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
       console.error('Waking nurseries failed', error instanceof Error ? error.message : 'Unknown error')
     })
   ])
+  await before(startedAt + GO_ON_UNTIL_MS, Promise.all(goingOn)).catch(() => undefined)
   if (!closed) throw new Error('A room that should be closed is still open; trying again next run')
   return { expired, closed: closing.size }
 }

@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { BlobsServer } from '@netlify/blobs/server'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { familyChanges, settledMark, SETTLED_AFTER_MS } from '../netlify/functions/_lib/familyMark'
+import { familyChanges, settledMark, SETTLED_AFTER_MS, useMarksForTests } from '../netlify/functions/_lib/familyMark'
+import { fakeMarks } from './helpers/fakeMarks'
 
 // With the real client, against Netlify's own stand-in for its store.
 
@@ -27,6 +28,8 @@ beforeEach(() => {
   vi.stubEnv('NETLIFY_BLOBS_CONTEXT', Buffer.from(JSON.stringify({ edgeURL: address, uncachedEdgeURL: address, siteID: 'site', token, primaryRegion: 'us-east-2' })).toString('base64'))
 })
 afterEach(() => {
+  useMarksForTests(null)
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
@@ -81,4 +84,47 @@ it('says that it doesn’t know where there are no Blobs at all', async () => {
   expect(await settledMark(randomUUID())).toBeNull()
   await familyChanges(randomUUID())
   expect(error).toHaveBeenCalledTimes(1)
+})
+
+it('reads from the store itself, not from a copy near by that may be a minute old', async () => {
+  const family = randomUUID()
+  await familyChanges(family)
+  muchLater()
+  const mark = await settledMark(family)
+  expect(mark).not.toBeNull()
+  // Nobody answers where copies are kept.
+  vi.stubEnv('NETLIFY_BLOBS_CONTEXT', Buffer.from(JSON.stringify({ edgeURL: 'http://127.0.0.1:1', uncachedEdgeURL: address, siteID: 'site', token, primaryRegion: 'us-east-2' })).toString('base64'))
+  expect(await settledMark(family)).toBe(mark)
+})
+
+it('trusts no mark for two whole minutes, twice what a function may take', async () => {
+  const marks = fakeMarks()
+  useMarksForTests(marks)
+  const family = randomUUID()
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+  await familyChanges(family)
+  clock.mockReturnValue(start + 119_999)
+  expect(await settledMark(family)).toBeNull()
+  clock.mockReturnValue(start + 120_000)
+  expect(await settledMark(family)).toBe([...marks.kept.values()][0])
+})
+
+it('tries twice to write before the change is saved', async () => {
+  const marks = fakeMarks()
+  const write = vi.fn(marks.write).mockRejectedValueOnce(new Error('unavailable'))
+  useMarksForTests({ ...marks, write })
+  await familyChanges(randomUUID())
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(marks.kept.size).toBe(1)
+})
+
+it('holds a change up for 3 seconds at most when the store doesn’t answer', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  vi.useFakeTimers()
+  useMarksForTests({ ...fakeMarks(), write: () => new Promise(() => undefined) })
+  const done = vi.fn()
+  void familyChanges(randomUUID()).then(done)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(done).toHaveBeenCalled()
 })

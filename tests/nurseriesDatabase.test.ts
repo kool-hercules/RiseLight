@@ -337,6 +337,8 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       const response = await nurseries(new Request('https://riselight.test/nurseries', { headers: { ...auth(device), ...(pass && { 'x-riselight-pass': pass }) } }), going)
       return { status: response.status, body: await response.json() as Answer, queries: queries.mock.calls.length }
     }
+    /** For a test that moves the clock: a minute into a quarter of an hour, so that no pass ends by itself meanwhile. */
+    const startOfQuarter = () => vi.spyOn(Date, 'now').mockReturnValue((Math.floor(Date.now() / 900_000) + 1) * 900_000 + 60_000)
     /** Maya is on, Leo is off. */
     const home = async (role: MemberRole = 'owner') => {
       const family = await newFamily('Maya', 'Leo')
@@ -392,12 +394,12 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
     const namesOf = ({ nurseries: rooms }: Answer) => rooms?.map(({ displayName }) => displayName)
 
     it('tells of a renamed room at the very next look, and then needs the database no more', async () => {
+      const clock = startOfQuarter()
       const { leo, phone, owner, pass } = await home('caregiver')
       expect((await rename(owner, leo.id, 'Leonard')).status).toBe(200)
       const renamed = await ask(phone, pass)
       expect(namesOf(renamed.body)).toEqual(['Maya', 'Leonard'])
       // Until the change is surely over, a pass from now doesn't count, then or later.
-      const clock = vi.spyOn(Date, 'now')
       const start = Date.now()
       const at = async (ms: number, text?: string) => { clock.mockReturnValue(start + ms); return ask(phone, text) }
       const during = await at(SETTLED_AFTER_MS - 5_000, renamed.body.pass)
@@ -406,7 +408,6 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect(settled.queries).toBeGreaterThan(0)
       expect(namesOf(settled.body)).toEqual(['Maya', 'Leonard'])
       expect((await at(SETTLED_AFTER_MS + 65_000, settled.body.pass)).queries).toBe(0)
-      clock.mockRestore()
     })
 
     it('tells of a removed room at the very next look, although its iPad still looks on', async () => {
@@ -446,6 +447,7 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
     })
 
     it('marks the family before the change is saved, so a look in between is not trusted later', async () => {
+      startOfQuarter()
       const { leo, phone, owner } = await home('caregiver')
       let between: Awaited<ReturnType<typeof ask>> | undefined
       useQueryForTests(async (text, params) => {
@@ -457,6 +459,38 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect(namesOf(between!.body)).toEqual(['Maya', 'Leo'])
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SETTLED_AFTER_MS + 1_000)
       expect(namesOf((await ask(phone, between!.body.pass)).body)).toEqual(['Maya', 'Leonard'])
+    })
+
+    it('marks the family before a phone is removed', async () => {
+      const { phone, owner } = await home('caregiver')
+      const order: string[] = []
+      useMarksForTests({ ...marks, write: async (...given) => {
+        await new Promise(resolve => setTimeout(resolve, 20))
+        await marks.write(...given)
+        order.push('marked')
+      } })
+      useQueryForTests(async (text, params) => {
+        if (/revoke_\w+\(/.test(text)) order.push('removed')
+        return (await pool.query(text, params)).rows
+      }, inTransaction)
+      expect((await revoke(phone, owner)).status).toBe(200)
+      expect(order).toEqual(['marked', 'removed'])
+    })
+
+    it("refuses a babysitter whose time ends while the answer is on its way", async () => {
+      const clock = startOfQuarter()
+      const { phone } = await home('sitter')
+      // Well within the time LiveKit has to answer.
+      const ends = Date.now() + 1_000
+      await pool.query('update members set access_expires_at = $2 where id = $1', [phone.memberId, new Date(ends)])
+      const { body: { pass } } = await ask(phone)
+      expect((await ask(phone, pass)).queries).toBe(0)
+      liveKit.listParticipants.mockImplementation(async room => {
+        clock.mockReturnValue(ends)
+        await pool.query("update members set access_expires_at = now() - interval '1 second' where id = $1", [phone.memberId])
+        return on.get(room) ?? []
+      })
+      expect((await ask(phone, pass)).status).toBe(401)
     })
 
     it('asks the database while the mark is missing, can’t be read, or takes too long', async () => {

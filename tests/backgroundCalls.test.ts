@@ -179,6 +179,30 @@ describe('the list from a server that gives passes', () => {
     expect(known.value!.nurseries).toEqual([{ id: 'maya', displayName: 'Maya', ...room }, { id: 'leo', displayName: 'Leo', ...room }])
   })
 
+  it('keeps what a short answer says nothing of, also fields from later', async () => {
+    api.getNurseries.mockImplementation(async () => ({
+      ...list({ pass: 'more', newAdditions: [{ id: 1 }] }), nurseries: [{ id: 'maya', displayName: 'Maya', ...room, removableFrom: '2027-01-08' }, { id: 'new', displayName: 'New', ...room, asleep: true }]
+    }))
+    await refreshNow(phone)
+    await pass(MINUTE)
+    expect(api.getNurseryPresence).toHaveBeenLastCalledWith(phone, 'more')
+    expect(known.value).toMatchObject({ newAdditions: [{ id: 1 }], nurseries: [{ removableFrom: '2027-01-08' }, { asleep: true }] })
+  })
+
+  it('ignores an answer that comes after a newer one', async () => {
+    let late!: () => void
+    api.getNurseryPresence.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve({ presence: { maya: { ...room, online: false } }, accessEndsInSeconds: 5, pass: 'late' }) }))
+    await pass(MINUTE)
+    // It is given up, and asked again.
+    await pass(MINUTE + 30_000)
+    expect(names()).toEqual([['Maya', true], ['Leo', true]])
+    late()
+    await flushPromises()
+    expect(names()).toEqual([['Maya', true], ['Leo', true]])
+    await pass(MINUTE)
+    expect(api.getNurseryPresence.mock.lastCall![1]).not.toBe('late')
+  })
+
   it('gives whoever asks while a look on the timer is under way the whole list, from after they asked', async () => {
     let answer!: () => void
     api.getNurseryPresence.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ presence: {}, accessEndsInSeconds: null, pass: 'late' }) }))
