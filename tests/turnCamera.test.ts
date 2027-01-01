@@ -8,7 +8,7 @@ import type { CaptureKind, Copy } from '../utils/nurseryCapture'
 // the real owner of the camera, with made-up cameras of which only one can be on.
 
 const world = vi.hoisted(() => {
-  type Way = 'works' | 'busy' | 'black' | 'hangs'
+  type Way = 'works' | 'busy' | 'black' | 'hangs' | 'waits'
   class Source extends EventTarget {
     readyState = 'live'
     constructor(readonly kind: string, readonly facing: string | undefined, public muted: boolean, readonly device: { copies: Set<Source> }) { super(); device.copies.add(this) }
@@ -20,6 +20,8 @@ const world = vi.hoisted(() => {
     ways: { user: 'works', environment: 'works' } as Record<string, Way>,
     /** On their own at that time: cameras, and microphones. */
     on: [] as { kind: string; facing?: string; copies: Set<Source> }[],
+    /** Let the cameras that were asked for go on, the first one first. */
+    waiting: [] as (() => void)[],
     most: 0, asked: [] as string[], says: true, microphones: 0
   }
   const running = (kind: string) => state.on.filter(device => device.kind === kind && device.copies.size)
@@ -60,6 +62,7 @@ const world = vi.hoisted(() => {
         state.asked.push(deviceId ? 'chosen' : facing)
         const way = state.ways[facing]
         if (way === 'hangs') return new Promise(() => undefined)
+        if (way === 'waits') await new Promise<void>(go => state.waiting.push(go))
         if (way === 'busy') throw Object.assign(new Error('Could not start video source'), { name: 'NotReadableError' })
         return track('video', state.says ? facing : undefined, way === 'black')
       }
@@ -117,7 +120,7 @@ const turn = async (publisher: ReturnType<typeof useMonitorPublisher>, to: 'user
 
 beforeEach(() => {
   vi.useFakeTimers()
-  Object.assign(world.state, { ways: { user: 'works', environment: 'works' }, on: [], most: 0, asked: [], says: true, microphones: 0 })
+  Object.assign(world.state, { ways: { user: 'works', environment: 'works' }, on: [], waiting: [], most: 0, asked: [], says: true, microphones: 0 })
   chosen.value = null
   cameras.value = [{}, {}]
 })
@@ -205,6 +208,29 @@ describe.each([['LiveKit’s own', false], ['one shared with direct phones', tru
     await pass(60_000)
     expect(picture()).toEqual(['user'])
     expect(world.running('video')).toHaveLength(1)
+  })
+
+  it('lets go of a camera that answers only once the turn is over, and keeps the one that comes back after it', async () => {
+    const { publisher } = await watched()
+    world.state.ways = { user: 'hangs', environment: 'hangs' }
+    const turning = publisher.turnCamera('environment')
+    await pass(20_000)
+    // The last one the turn asks for, just before its 30 seconds are over.
+    world.state.ways.user = 'waits'
+    await pass(9_900)
+    expect(world.state.waiting).toHaveLength(1)
+    await pass(200)
+    expect(await turning).toBe('failed')
+    world.state.waiting.shift()!()
+    await pass(50)
+    // Shared, whoever asks next gets the same camera: it, LiveKit's copy and none of the turn's.
+    expect(world.running('video').map(({ copies }) => copies.size)).toEqual(isShared ? [2] : [])
+    world.state.ways.user = 'works'
+    for (const go of world.state.waiting.splice(0)) go()
+    await pass(30_000)
+    expect(picture()).toEqual(['user'])
+    expect(world.running('video').map(({ copies }) => copies.size)).toEqual([isShared ? 2 : 1])
+    expect(world.state.most).toBe(1)
   })
 
   it.each(['in its list', 'with its button'])('leaves a camera alone that somebody chose at the iPad meanwhile, %s', async how => {
