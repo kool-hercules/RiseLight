@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { middleBrightness } from '../utils/direct/brightness'
 import { showsDetail } from '../utils/direct/shownSize'
-import { createSharperPicture, CAMERA_REST_MS, DETAIL_HOLDS_MS, healthOf, PROOF_LASTS_MS, soundOf, STEADY_MS, STEPS, type Listener, type ShownPicture, type StepName } from '../utils/direct/sharperPicture'
+import { createSharperPicture, CAMERA_REST_MS, DETAIL_HOLDS_MS, FORGIVEN_MS, healthOf, PROOF_LASTS_MS, soundOf, STEADY_MS, STEPS, type Listener, type ShownPicture, type StepName } from '../utils/direct/sharperPicture'
 
 // What a nursery iPad sends a phone at home, by the size it is shown at, the light in the room and the connection.
 
@@ -201,6 +201,10 @@ describe('how sharp a picture is sent', () => {
   })
 
   describe('gives way', () => {
+    const interrupt = ({ copy }: ReturnType<typeof phone>, muted: boolean) => {
+      copy.track.muted = muted
+      copy.track.dispatchEvent(new Event(muted ? 'mute' : 'unmute'))
+    }
     const sharp = async (one = phones[0]) => {
       one.detail = true
       await seconds(STEADY_MS / 1_000 + 4)
@@ -277,6 +281,103 @@ describe('how sharp a picture is sent', () => {
       await seconds(20)
       expect(stepOf(one)).toBe('sharp')
     })
+
+    it('to sound that is poor in every other report', async () => {
+      const [one] = phones
+      await sharp()
+      await seconds(7.5 - performance.now() / 1_000 % 5)
+      for (const loss of [0.2, 0, 0.2]) {
+        one.stats.sound.fractionLost = loss
+        await seconds(5)
+      }
+      expect(stepOf(one)).toBe('before')
+    })
+
+    it('for no longer after a call through which the sound stayed poor', async () => {
+      const [one] = phones
+      await sharp()
+      one.films = false
+      interrupt(one, true)
+      one.stats.sound.fractionLost = 0.2
+      await seconds(12 * 60)
+      one.films = true
+      interrupt(one, false)
+      // Still poor with a picture beside it: now it counts, as the first time.
+      await seconds(11)
+      one.stats.sound.fractionLost = 0
+      expect(stepOf(one)).toBe('before')
+      await seconds(4 * 60)
+      expect(stepOf(one)).toBe('before')
+      await seconds(70)
+      expect(stepOf(one)).not.toBe('before')
+    })
+
+    it('when the system takes the camera a second time under it, as an iPad that is too hot does, whoever watches', async () => {
+      const [one] = phones
+      await sharp()
+      // Shorter than the time between two looks.
+      interrupt(one, true)
+      interrupt(one, false)
+      await seconds(60)
+      expect(stepOf(one)).toBe('sharp')
+      interrupt(one, true)
+      await seconds(20 * 60)
+      // Cool enough to film again. It was opened afresh, and another phone watches.
+      phones = [phone('two')]
+      phones[0].detail = true
+      await seconds(4 * 60)
+      expect(stepOf(phones[0])).toBe('before')
+      await seconds(90)
+      expect(stepOf(phones[0])).toBe('sharp')
+      // Once more is enough now, and the rest is longer.
+      interrupt(phones[0], true)
+      interrupt(phones[0], false)
+      await seconds(9 * 60)
+      expect(stepOf(phones[0])).toBe('before')
+      await seconds(2 * 60)
+      expect(stepOf(phones[0])).toBe('sharp')
+    })
+
+    it('also where only a look finds the camera taken', async () => {
+      const [one] = phones
+      await sharp()
+      for (const _ of [1, 2]) {
+        one.copy.track.muted = true
+        await seconds(4)
+        one.copy.track.muted = false
+        await seconds(4)
+      }
+      expect(stepOf(one)).toBe('before')
+    })
+
+    it('with one rest at a time, also for a phone that has two connections for a moment', async () => {
+      phones = [phone('old', undefined, 'one'), phone('new', undefined, 'one')]
+      for (const each of phones) each.detail = true
+      await seconds(STEADY_MS / 1_000 + 4)
+      phones[1].stats.sound.fractionLost = 0.2
+      await seconds(11)
+      phones[1].stats.sound.fractionLost = 0
+      expect(stepOf(phones[1])).toBe('before')
+      await seconds(5 * 60)
+      expect(stepOf(phones[1])).not.toBe('before')
+    })
+
+    it('to no calls that are hours apart, or that come while nothing sharper is sent', async () => {
+      const [one] = phones
+      for (const _ of [1, 2, 3]) {
+        interrupt(one, true)
+        interrupt(one, false)
+        await seconds(4)
+      }
+      await sharp()
+      interrupt(one, true)
+      interrupt(one, false)
+      await seconds(FORGIVEN_MS / 1_000 + 60)
+      interrupt(one, true)
+      interrupt(one, false)
+      await seconds(10)
+      expect(stepOf(one)).toBe('sharp')
+    }, 30_000)
 
     it('for no longer than the system has the camera, for a call', async () => {
       const [one] = phones

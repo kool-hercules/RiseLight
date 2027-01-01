@@ -46,12 +46,20 @@ export const STEADY_MS = 20_000
 /** A connection finds out what it can carry in its first seconds. */
 const SETTLES_MS = 10_000
 const POOR_TICKS = 3
-/** Different ones in a row, from one phone: it says how it hears about every 5 seconds, and one may just be late. */
+/** Of one phone's last three: it says how it hears about every 5 seconds, and one may just be late. */
 const POOR_SOUND_REPORTS = 2
+const SOUND_REPORTS = 3
+/**
+ * How often the system may take the camera under 1080p. It does so for a call or another app, and
+ * for an iPad that is too hot, and doesn't say which. Once is no reason, and again within FORGIVEN_MS is.
+ */
+const INTERRUPTIONS = 2
+/** The iPad itself needs a rest, whoever watches. Kept with the phones' rests. */
+const IPAD = ''
 const FIRST_REST_MS = 5 * 60_000
 const LONGEST_REST_MS = 60 * 60_000
 /** Good for so long, a phone starts with the shortest rest again. */
-const FORGIVEN_MS = 4 * 60 * 60_000
+export const FORGIVEN_MS = 4 * 60 * 60_000
 /** Below what the picture always was allowed. */
 const POOR_BITRATE = 1_200_000
 const POOR_ROUND_TRIP_S = 0.3
@@ -97,6 +105,9 @@ interface Sent {
   poor: number
   /** The camera was changed for it, and hasn't been opened afresh since. */
   reshaped: boolean
+  /** The system has the camera, and that has been counted. */
+  interrupted: boolean
+  forget: () => void
 }
 interface Count { frames: number | null; stalled: number }
 const noCount = (): Count => ({ frames: null, stalled: 0 })
@@ -147,20 +158,31 @@ export const createSharperPicture = (options: {
   const sent = new Map<string, Sent>()
   /** By phone: a connection that broke under the sharper picture is a new one afterwards. */
   const rests = new Map<string, { count: number; until: number }>()
-  const heard = new WeakMap<Peer, { best: number; at: number; poor: number }>()
+  const heard = new WeakMap<Peer, { best: number; at: number; poor: boolean[] }>()
   const room = { slow: false, proven: false, looks: 0, since: 0, before: 0, notBefore: 0 }
   let cameraRestsUntil = -Infinity
+  const interruptions = { count: 0, last: -Infinity }
   let stopped = false
   let busy = false
   let ticks = 0
 
-  const restsUntil = (device: string): number => Math.max(cameraRestsUntil, rests.get(device)?.until ?? -Infinity)
+  const restsUntil = (device: string): number => Math.max(cameraRestsUntil, ...[IPAD, device].map(one => rests.get(one)?.until ?? -Infinity))
   const rest = (device: string): void => {
     const last = rests.get(device)
+    // What goes wrong meanwhile makes it no longer.
+    if (last && now() < last.until) return
     const count = last && now() - last.until < FORGIVEN_MS ? last.count + 1 : 0
     rests.set(device, { count, until: now() + Math.min(LONGEST_REST_MS, FIRST_REST_MS * 2 ** count) })
   }
   const cameraFailed = (): void => { cameraRestsUntil = now() + CAMERA_REST_MS }
+  const interrupted = (own: Sent): void => {
+    if (own.interrupted) return
+    own.interrupted = true
+    if (own.step !== 'sharp') return
+    interruptions.count = now() - interruptions.last < FORGIVEN_MS ? interruptions.count + 1 : 1
+    interruptions.last = now()
+    if (interruptions.count >= INTERRUPTIONS) rest(IPAD)
+  }
   const endSlow = (notBefore = room.notBefore): void => { Object.assign(room, { slow: false, proven: false, looks: 0, notBefore }) }
   /** With another copy in use Safari doesn't slow the camera down, it only leaves frames out. */
   const mayBeSlow = (shown: ShownPicture[]): boolean =>
@@ -189,22 +211,32 @@ export const createSharperPicture = (options: {
     const poor = await Promise.all(listeners.map(async ({ peer }) => {
       const sound = soundOf(await statsOf(peer).catch(() => []))
       if (!sound) return false
-      const last = heard.get(peer) ?? { best: Infinity, at: -1, poor: 0 }
+      const last = heard.get(peer) ?? { best: Infinity, at: -1, poor: [] }
       // Still the same report as at the last look.
       if (sound.at === last.at) return false
       const best = Math.min(sound.delay, last.best)
-      const count = sound.lost || sound.delay - best > POOR_SOUND_DELAY_S ? last.poor + 1 : 0
-      heard.set(peer, { best, at: sound.at, poor: count })
-      return count >= POOR_SOUND_REPORTS
+      const isPoor = sound.lost || sound.delay - best > POOR_SOUND_DELAY_S
+      const reports = [...last.poor, isPoor].slice(-SOUND_REPORTS)
+      heard.set(peer, { best, at: sound.at, poor: reports })
+      return isPoor && reports.filter(Boolean).length >= POOR_SOUND_REPORTS
     }))
     if (!poor.includes(true)) return
-    for (const { id, device } of shown) if (sent.get(id)!.step !== 'before') rest(device)
+    // While the system has the camera no picture is sent, so it isn't the picture's doing.
+    for (const { id, device, copy } of shown) if (sent.get(id)!.step !== 'before' && !copy.track.muted) rest(device)
   }
 
   const watch = async ({ device, peer, copy }: ShownPicture, own: Sent): Promise<void> => {
     const { camera, encoder, poor } = healthOf(await statsOf(peer))
     // A call or another app has the camera: nobody's fault, and it starts counting afresh.
-    if (copy.track.muted) return void Object.assign(own, { camera: noCount(), encoder: noCount(), poor: 0 })
+    if (copy.track.muted) {
+      interrupted(own)
+      Object.assign(own, { camera: noCount(), encoder: noCount(), poor: 0 })
+      // A rest for the iPad lasts on after it has the camera back.
+      const cooling = rests.get(IPAD)
+      if (cooling && now() < cooling.until) cooling.until = Math.max(cooling.until, now() + FIRST_REST_MS)
+      return
+    }
+    own.interrupted = false
     counted(own.camera, camera)
     counted(own.encoder, encoder)
     if (own.step === 'before') {
@@ -270,15 +302,22 @@ export const createSharperPicture = (options: {
     for (const [id, own] of [...sent]) {
       if (shown.some(picture => picture.id === id && picture.copy === own.copy)) continue
       sent.delete(id)
+      own.forget()
       // Hidden, but its connection stays, and so may the camera.
       if (own.step !== 'before') await limit(own.sender, 'before')
       if (own.shape !== USUAL_SHAPE) setBack(own.copy)
     }
     if (!shown.length) return endSlow()
     for (const { id, copy, sender } of shown) {
-      if (!sent.has(id)) sent.set(id, {
+      if (sent.has(id)) continue
+      // One may be over before the next look.
+      const taken = (): void => interrupted(own)
+      copy.track.addEventListener('mute', taken)
+      const own: Sent = {
+        interrupted: copy.track.muted, forget: () => copy.track.removeEventListener('mute', taken),
         copy, sender, step: 'before', shape: USUAL_SHAPE, since: now(), changedAt: now(), detailAt: -Infinity, camera: noCount(), encoder: noCount(), poor: 0, reshaped: false
-      })
+      }
+      sent.set(id, own)
     }
     const listeners = options.listeners()
     for (const picture of shown) await watch(picture, sent.get(picture.id)!).catch(() => undefined)
@@ -306,6 +345,7 @@ export const createSharperPicture = (options: {
     stop: (): void => {
       stopped = true
       clearInterval(timer)
+      for (const own of sent.values()) own.forget()
     }
   }
 }
