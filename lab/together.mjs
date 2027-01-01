@@ -484,6 +484,9 @@ await step('a microphone dies: talking to that room doesn’t make it pass for a
     return `warned after ${s(warned)}, and still after 12 s of talking ("${heard.trim()}")`
   } finally {
     await two.page.mouse.up()
+    // The voice was meant to be heard.
+    await sleep(500)
+    await pads.leo.page.evaluate(() => { window.lab.loudest = 0 })
     await closePad(pads.leo)
     pads.leo = await openPad(leo)
     await Promise.all([live(one, leo, 90), live(two, leo, 90)])
