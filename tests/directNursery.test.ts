@@ -5,6 +5,7 @@ import { describeAs, FakePeer, print } from './helpers/fakePeer'
 import { signGrant } from './helpers/signGrant'
 import { CONNECT_LIMIT_MS, createDirectNursery, GONE_AFTER_MS, RECHECK_MS, YIELD_AFTER_MS } from '../utils/direct/nursery'
 import type { NurseryMessage, PhoneMessage } from '../utils/direct/messages'
+import type { RoomTalkState } from '../utils/talk/talkMessages'
 import type { CaptureKind } from '../utils/nurseryCapture'
 
 // The iPad's rules for who is streamed to, with connections that always work.
@@ -26,7 +27,7 @@ const nursery = () => {
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
     /** Null: parents can't talk to this room. */
-    talk: null as 'ready' | 'busy' | 'pause' | null,
+    talk: null as RoomTalkState | null,
     talkHeard: vi.fn(),
     talkGone: vi.fn(),
     asking: () => {},
@@ -135,11 +136,21 @@ describe('who a nursery streams to directly', () => {
 
     it('says at once when that changes', async () => {
       const peer = await maya.join('one')
-      for (const [state, said] of [['busy', { busy: true }], ['pause', { busy: false, pause: true }], ['ready', { busy: false }]] as const) {
+      for (const [state, said] of [['busy', { busy: true }], ['busy-alive', { busy: true, alive: true }], ['pause', { busy: false, pause: true }], ['ready', { busy: false }]] as const) {
         maya.options.talk = state
         maya.direct.sayTalk()
         expect(peer.channel.sent.at(-1)).toEqual({ type: 'talk-ready', ...said })
       }
+    })
+
+    it('says once that it no longer can', async () => {
+      const peer = await maya.join('one')
+      maya.options.talk = 'busy-alive'
+      maya.direct.sayTalk()
+      maya.options.talk = null
+      maya.direct.sayTalk()
+      maya.direct.sayTalk()
+      expect(peer.channel.sent.filter(message => /^talk/.test((message as { type: string }).type))).toEqual([{ type: 'talk-ready', busy: true, alive: true }, { type: 'talk-off' }])
     })
 
     it('passes on nothing once monitoring is off', async () => {
@@ -163,8 +174,10 @@ describe('who a nursery streams to directly', () => {
       }
       expect(levels()).toEqual([0, 0])
       await maya.direct.muffle({} as MediaStreamTrack)
-      measured(5, 5)
-      await vi.advanceTimersByTimeAsync(2_000)
+      for (const second of [4, 5]) {
+        measured(second, second)
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
       await maya.direct.muffle(null)
       // What was measured of the other sound isn't counted towards the microphone either.
       for (let second = 6; second < 9; second++) {
@@ -193,6 +206,23 @@ describe('who a nursery streams to directly', () => {
       peer.transceivers[0].sender.replaceTrack.mockRejectedValueOnce(new Error('no'))
       await maya.direct.muffle(null)
       expect(maya.phones()).toEqual([])
+    })
+
+    it('lets it go too when giving it back hangs', async () => {
+      const peer = await maya.join('one')
+      await maya.direct.muffle({} as MediaStreamTrack)
+      peer.transceivers[0].sender.replaceTrack.mockImplementationOnce(() => new Promise(() => undefined))
+      const back = maya.direct.muffle(null)
+      await vi.advanceTimersByTimeAsync(2_100)
+      await back
+      expect(maya.phones()).toEqual([])
+    })
+
+    it('has the microphone itself to listen to, whatever is sent', async () => {
+      expect(maya.direct.microphone()).toBeNull()
+      await maya.join('one')
+      await maya.direct.muffle({} as MediaStreamTrack)
+      expect(maya.direct.microphone()).toEqual({ kind: 'audio' })
     })
   })
 

@@ -2,6 +2,8 @@ import type { CaptureReport } from '../nurseryStatus'
 import { checkGrant, type Identity } from './grant'
 import { microphoneLevel, type AudioEnergy } from './microphoneLevel'
 import { hasAddress, onlyHomeAddresses, routeOf, staysHome } from './localNetwork'
+import { inLimit } from '../inLimit'
+import { isBusy, TALK_BACK_MS } from '../talk/talkMessages'
 import type { CaptureKind, Copy } from '../nurseryCapture'
 import type { DirectSpeaker } from '../../composables/useRoomSpeaker'
 import { kindsIn, LINK_CHANNEL, parseMessage, sayApart, type LinkMessage, type NurseryMessage, type PhoneMessage, type Refusal, type Signal } from './messages'
@@ -73,6 +75,8 @@ interface Session {
   picture: boolean
   connected: boolean
   heardAt: number
+  /** It was told that a parent can talk here. */
+  offersTalk?: boolean
   timers: { connect?: ReturnType<typeof setTimeout>; grant?: ReturnType<typeof setTimeout> }
 }
 
@@ -394,7 +398,13 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
 
   const sayTalk = (session: Session): void => {
     const state = options.talk?.state() ?? null
-    if (state !== null) sayTo(session, { type: 'talk-ready', busy: state === 'busy', ...(state === 'pause' && { pause: true }) })
+    if (state === null) {
+      if (session.offersTalk) sayTo(session, { type: 'talk-off' })
+      session.offersTalk = false
+      return
+    }
+    session.offersTalk = true
+    sayTo(session, { type: 'talk-ready', busy: isBusy(state), ...(state === 'busy-alive' && { alive: true }), ...(state === 'pause' && { pause: true }) })
   }
 
   const watchTimer = setInterval(() => {
@@ -423,16 +433,14 @@ export const createDirectNursery = (options: DirectNurseryOptions) => {
       standIns++
       // Nothing measured so far is about what is sent from here on.
       for (const session of sessions.values()) session.energy = null
-      await Promise.all([...sessions.values()].map(session => sendTracks(session).catch(cause => {
+      await Promise.all([...sessions.values()].map(session => (instead ? sendTracks(session) : inLimit(sendTracks(session), TALK_BACK_MS, () => undefined)).catch(cause => {
         // A phone must never be left with it: it connects anew.
         if (!instead) return drop(session)
         throw cause
       })))
     },
-    microphoneSender: (): RTCRtpSender | null => {
-      const session = [...sessions.values()].find(({ connected, media }) => connected && media.audio)
-      return session ? senders(session, 'audio')[0] ?? null : null
-    },
+    /** The microphone itself, whatever phones are sent just now. */
+    microphone: (): MediaStreamTrack | null => [...sessions.values()].find(({ connected, media }) => connected && media.audio)?.media.audio?.track ?? null,
     /** At once: phones must know before what they hear changes, and not wait for the next second after. */
     sayTalk: (): void => { for (const session of sessions.values()) if (session.connected) sayTalk(session) },
     recheck: (): void => { void recheck() },
