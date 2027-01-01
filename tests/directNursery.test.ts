@@ -26,7 +26,7 @@ const nursery = () => {
     broken: {} as Partial<Record<CaptureKind, Error>>,
     mayAsk: false,
     /** Null: parents can't talk to this room. */
-    talk: null as boolean | null,
+    talk: null as 'ready' | 'busy' | 'pause' | null,
     talkHeard: vi.fn(),
     talkGone: vi.fn(),
     asking: () => {},
@@ -49,7 +49,7 @@ const nursery = () => {
     mayAskAgain: async () => { options.asking(); return options.mayAsk },
     allowed: options.allowed,
     onPhones: (now, both, hearing) => { phones = now; complete = both; sound = hearing },
-    talk: { busy: () => options.talk, hear: options.talkHeard, gone: options.talkGone }
+    talk: { state: () => options.talk, hear: options.talkHeard, gone: options.talkGone }
   })
   const offer = async (device: string, session = `${device}-1`, grant = grantFor(device).grant, sdp = describeAs(print('BB'))) => {
     const before = sent.length
@@ -128,9 +128,51 @@ describe('who a nursery streams to directly', () => {
       const peer = await maya.join('one')
       await vi.advanceTimersByTimeAsync(1_000)
       expect(peer.channel.sent).not.toContainEqual(expect.objectContaining({ type: 'talk-ready' }))
-      maya.options.talk = true
+      maya.options.talk = 'busy'
       await vi.advanceTimersByTimeAsync(1_000)
       expect(peer.channel.sent).toContainEqual({ type: 'talk-ready', busy: true })
+    })
+
+    it('says at once when that changes', async () => {
+      const peer = await maya.join('one')
+      for (const [state, said] of [['busy', { busy: true }], ['pause', { busy: false, pause: true }], ['ready', { busy: false }]] as const) {
+        maya.options.talk = state
+        maya.direct.sayTalk()
+        expect(peer.channel.sent.at(-1)).toEqual({ type: 'talk-ready', ...said })
+      }
+    })
+
+    it('passes on nothing once monitoring is off', async () => {
+      const peer = await maya.join('one')
+      maya.options.on = false
+      peer.channel.hear(offer)
+      peer.channel.hear({ type: 'talk-end', id: 't' })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(maya.options.talkHeard).not.toHaveBeenCalled()
+    })
+
+    it('never says that what is sent instead is the microphone', async () => {
+      const peer = await maya.join('one')
+      const measured = (energy: number, duration: number) => { peer.stats.set('m', { type: 'media-source', kind: 'audio', totalAudioEnergy: energy, totalSamplesDuration: duration }) }
+      const levels = () => (peer.channel.sent as { type: string; level?: number }[]).filter(({ type }) => type === 'microphone').map(({ level }) => level)
+      const stays = setInterval(() => peer.channel.hear({ type: 'here', picture: true }), 500)
+      staying.push(stays)
+      for (let second = 1; second < 4; second++) {
+        measured(0, second)
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(levels()).toEqual([0, 0])
+      await maya.direct.muffle({} as MediaStreamTrack)
+      measured(5, 5)
+      await vi.advanceTimersByTimeAsync(2_000)
+      await maya.direct.muffle(null)
+      // What was measured of the other sound isn't counted towards the microphone either.
+      for (let second = 6; second < 9; second++) {
+        measured(6, second)
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(new Set(levels())).toEqual(new Set([0]))
+      expect(levels().length).toBe(4)
     })
 
     it('sends every phone something else instead of the microphone, also one that joins meanwhile, and then the microphone again', async () => {

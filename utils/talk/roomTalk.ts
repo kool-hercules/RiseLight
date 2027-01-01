@@ -1,7 +1,7 @@
 import type { RemoteParticipant, RemoteTrack, RemoteTrackPublication, Room, RoomEvent as Events } from 'livekit-client'
 import { deviceIdFromIdentity, mediaIdentity, talkingDevice } from '../monitorIdentity'
 import type { Arrived } from '../direct/soundPath'
-import { encodeTalk, TALK_ATTRIBUTE, TALK_TOPIC, type TalkAnswer } from './talkMessages'
+import { encodeTalk, TALK_ATTRIBUTE, TALK_TOPIC, type RoomTalkState, type TalkAnswer } from './talkMessages'
 import type { TalkSpeaker } from './talkSpeaker'
 
 // The iPad's side of a parent's voice through LiveKit. A phone talks by
@@ -10,6 +10,8 @@ import type { TalkSpeaker } from './talkSpeaker'
 
 export const followRoomTalk = (room: Room, RoomEvent: typeof Events, speaker: TalkSpeaker) => {
   let current: { id: string; device: string; publication: RemoteTrackPublication } | null = null
+  /** Every one that was taken or refused: none is taken later, when nobody expects it any more. */
+  const answered = new Set<string>()
 
   const watches = (device: string): boolean => [...room.remoteParticipants.keys()]
     .some(identity => talkingDevice(identity) === null && deviceIdFromIdentity(identity) === device)
@@ -23,7 +25,8 @@ export const followRoomTalk = (room: Room, RoomEvent: typeof Events, speaker: Ta
   const published = async (publication: RemoteTrackPublication, participant: RemoteParticipant): Promise<void> => {
     const device = talkingDevice(participant.identity)
     const id = publication.trackSid
-    if (!device || publication.kind !== 'audio' || !watches(device) || current?.id === id) return
+    if (!device || publication.kind !== 'audio' || !watches(device) || answered.has(id)) return
+    answered.add(id)
     if (current?.device === device) speaker.end(current.id)
     if (!speaker.isBusy()) current = { id, device, publication }
     const began = await speaker.begin({
@@ -34,7 +37,16 @@ export const followRoomTalk = (room: Room, RoomEvent: typeof Events, speaker: Ta
         publication.setSubscribed(false)
       }
     })
-    if (began && current?.id === id) publication.setSubscribed(true)
+    if (current?.id !== id) return
+    if (began) publication.setSubscribed(true)
+    else current = null
+  }
+  // The connection a phone watches on can be seen here later than its voice, as can this iPad itself.
+  const lookAgain = (): void => {
+    for (const [identity, participant] of room.remoteParticipants) {
+      if (talkingDevice(identity) === null) continue
+      for (const publication of participant.trackPublications.values()) void published(publication, participant)
+    }
   }
   const ended = (id: string): void => { if (current?.id === id) speaker.end(id) }
 
@@ -48,12 +60,15 @@ export const followRoomTalk = (room: Room, RoomEvent: typeof Events, speaker: Ta
       return stats ? { packets: stats.bytesReceived ?? 0, samples: null } : null
     })
   })
+  room.on(RoomEvent.ParticipantConnected, lookAgain)
   room.on(RoomEvent.ParticipantDisconnected, () => { if (current && !watches(current.device)) speaker.end(current.id) })
   room.on(RoomEvent.Disconnected, () => { if (current) speaker.end(current.id) })
 
   return {
     /** Phones offer to talk only once this is here, and know when somebody else does. */
-    tell: (busy: boolean): void => { void room.localParticipant.setAttributes({ [TALK_ATTRIBUTE]: busy ? 'busy' : 'ready' }).catch(() => undefined) }
+    /** Null takes it away. Throws if phones may not have been told. */
+    tell: (state: RoomTalkState | null): Promise<void> => room.localParticipant.setAttributes({ [TALK_ATTRIBUTE]: state ?? '' }),
+    lookAgain
   }
 }
 export type RoomTalk = ReturnType<typeof followRoomTalk>
