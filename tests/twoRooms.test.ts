@@ -46,7 +46,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       bytes: 0 as FakeViewer['bytes'], stalled: false, peak: 0.01 as number | null,
       nativeAudio: false, nativeAudioStopped: ref(false), nativeCantStart: ref(false), nativeError: ref(null), nativeStatus: ref(null),
       connect: vi.fn(async () => undefined), setMuted: vi.fn(),
-      setVideoElement: vi.fn(), setAudioElement: vi.fn(), enableAudio: vi.fn(async () => undefined),
+      tellRoom: vi.fn(() => false), listenToRoom: vi.fn(), setVideoElement: vi.fn(), setAudioElement: vi.fn(), enableAudio: vi.fn(async () => undefined),
       soundReceived: async () => {
         if (!viewer.soundAvailable.value) return null
         if (viewer.bytes === 'fails') throw new Error('gone')

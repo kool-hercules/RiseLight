@@ -9,6 +9,8 @@ import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentit
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
 import { holdNursery } from '../utils/nurseryHere'
+import { CONTROL_TOPIC, decodeControl, encodeControl } from '../utils/roomControl/messages'
+import type { PhoneLine } from '../utils/roomControl/nursery'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
@@ -141,11 +143,14 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   const readySession = async (): Promise<void> => {
     if (!audioTrack && !owner.inUse('audio')) await setAudioMode('nursery')
   }
+  /** What phones ask about the light, whichever way it comes (useRoomControl.ts). */
+  let heardPhone = (_line: PhoneLine, _message: unknown): void => undefined
   const streams = useDirectStreams({
     wanted: () => wantsDirect(),
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
     inLiveKit: () => room?.state === 'connected',
+    control: (line, message) => heardPhone(line, message),
     line: { pass: pass => rest.pass(pass), heard: (news, capture) => rest.heard(news, capture), lost: () => rest.lineLost() }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
@@ -964,6 +969,20 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
         const news = parseNurseryNews(metadata)
         if (news) identity.announced(news)
       }))
+      opened.on(RoomEvent.DataReceived, own((payload, phone, _kind, topic) => {
+        // Our server put the device's ID in the token, so nobody can send as another.
+        const identity = phone?.identity
+        if (topic !== CONTROL_TOPIC || !identity) return
+        heardPhone({
+          id: identity,
+          device: deviceIdFromIdentity(identity),
+          say: message => {
+            if (room !== opened || !opened.remoteParticipants.has(identity)) return false
+            void opened.localParticipant.publishData(encodeControl(message), { reliable: true, topic: CONTROL_TOPIC, destinationIdentities: [identity] }).catch(() => undefined)
+            return true
+          }
+        }, decodeControl(payload))
+      }))
       opened.on(RoomEvent.Reconnecting, own(() => { state.value = 'reconnecting'; rest.unseen(); streams.recheck() }))
       // From the moment LiveKit starts sending the tracks again it waits for the
       // camera and microphone without a limit, and says nothing meanwhile.
@@ -1274,6 +1293,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     turnNotices: notices.turnHere,
     /** This iPad's own sound started, stopped or changed. */
     ownSoundChanged: notices.relearn,
+    /** What phones ask to change here goes to this one listener. */
+    listenToPhones: (heard: typeof heardPhone): void => { heardPhone = heard },
     connect,
     disconnect,
     flipCamera,

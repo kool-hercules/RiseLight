@@ -1,9 +1,9 @@
 <template>
   <div class="app-container">
     <NightLight
-      :current-color="displayColor"
-      :brightness="displayBrightness"
-      :is-lit="isLit"
+      :current-color="light.color.value"
+      :brightness="light.brightness.value"
+      :is-lit="light.state.value !== 'inactive'"
       :is-preview="previewMode !== null"
       :current-time="currentTime"
       :child-lock="settings.childLock"
@@ -20,12 +20,13 @@
         <component
           :is="settings.sceneStyle === 'lines' ? KidSceneLines : KidScene"
           v-if="settings.sceneEnabled"
-          :state="currentState"
+          :state="light.state.value"
           :progress="progress"
-          :color="displayColor"
-          :brightness="displayBrightness"
+          :color="light.color.value"
+          :brightness="light.brightness.value"
           :preview-mode="previewMode"
           :muted="parentVisible"
+          :style="light.scene.value === null ? undefined : { opacity: light.scene.value }"
         />
       </template>
     </NightLight>
@@ -45,7 +46,7 @@
       :pinned="showFirstRunHint"
       :lock-reset-notice="lockResetNotice.show.value"
       :child-lock="settings.childLock"
-      :brightness="isLit ? settings.brightness[currentState as LightMode] : null"
+      :brightness="light.level.value"
       :volume="settings.ambientVolume"
       :monitor-viewer-count="monitorPublisher.viewerCount.value"
       :sound-icon="playingSoundIcon"
@@ -58,7 +59,7 @@
       @turn-alerts="monitorPublisher.turnNotices"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
-      @update-brightness="value => isLit && updateBrightness(currentState as LightMode, value)"
+      @update-brightness="handleBrightness"
       @update-volume="ambient.setVolume"
       @toggle-light="handleToggleNightLight"
       @start-nap="handleStartNap"
@@ -148,6 +149,8 @@ import { useWakeAlarm } from '../composables/useWakeAlarm'
 import { MODE_PRESENTATION, describePhase, isSleepPhase, stateIcon } from '../utils/modes'
 import { formatClockTime } from '../utils/time'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
+import { useRemoteLight } from '../composables/useRemoteLight'
+import { useRoomControl } from '../composables/useRoomControl'
 import { useRoutineAudio } from '../composables/useRoutineAudio'
 import { useParentLayer } from '../composables/useParentLayer'
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
@@ -262,8 +265,6 @@ const {
   activeOverride,
   isLit,
   isArmed,
-  displayColor,
-  displayBrightness,
   currentState,
   progress,
   previewMode,
@@ -275,6 +276,15 @@ const {
   startPreview,
   stopPreview
 } = runtime
+
+// What it shows: the plan, or what a parent changed from a phone.
+const light = useRemoteLight(runtime, settings)
+useRoomControl({ light, credential, on: () => settings.value.monitorEnabled && setUp.value, listen: monitorPublisher.listenToPhones })
+const handleBrightness = (value: number): void => {
+  if (!isLit.value) return
+  light.here()
+  updateBrightness(currentState.value as LightMode, value)
+}
 
 // "Tonight's plan": each phase with its time, reactive to settings and the
 // weekly schedule, so the routine is visible at a glance.
@@ -333,13 +343,16 @@ watch(settingsUnread, unread => {
 // Keep the screen awake while the routine is armed — a night light that sleeps
 // is useless. useWakeLock covers the web; useKeepAwake is its native
 // counterpart (no-op on web).
-const wakeLock = useWakeLock(isArmed)
-const keepAwake = useKeepAwake(isArmed)
+// Also after a phone switched the light off: nobody is here to wake the screen,
+// and the camera would stop with it.
+const staysOn = computed(() => isArmed.value || (light.keepsAwake.value && settings.value.monitorEnabled))
+const wakeLock = useWakeLock(staysOn)
+const keepAwake = useKeepAwake(staysOn)
 
 // Warn when armed but nothing is holding the screen on. Debounced so the brief
 // gap while the lock is being acquired never flashes the warning.
 const screenMaySleep = refDebounced(
-  computed(() => isArmed.value && !keepAwake.supported && (!wakeLock.supported.value || !wakeLock.held.value)),
+  computed(() => staysOn.value && !keepAwake.supported && (!wakeLock.supported.value || !wakeLock.held.value)),
   2000
 )
 
@@ -359,17 +372,20 @@ const playingSoundIcon = computed(() =>
 )
 
 const { needsAudioUnlock, startAmbient, primeAudio } = useRoutineAudio({
-  currentState,
+  // A phone changes only the light. What sounds goes on as planned.
+  currentState: light.soundState,
   settings,
   isArmed,
   chime,
-  ambient
+  ambient,
+  mayChime: () => currentState.value === 'awake'
 })
 
 // "Start now" / "Off for now". Starting is a guaranteed gesture, so unlock
 // audio there too.
 const handleToggleNightLight = () => {
   dismissFirstRunHint()
+  light.here()
   if (isLit.value) {
     turnOffForNow()
   } else {
@@ -381,6 +397,7 @@ const handleToggleNightLight = () => {
 const handleStartNap = (minutes: number) => {
   dismissFirstRunHint()
   void primeAudio()
+  light.here()
   updateLastNapMinutes(minutes)
   startNap(minutes)
 }

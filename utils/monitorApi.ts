@@ -285,6 +285,9 @@ export const getDirectGrant = async (
 /** The phones that may watch this nursery now. */
 export const getDirectAccess = (credential: DeviceCredential): Promise<{ devices: string[] }> => request('/direct-access', {}, credential)
 
+/** For a nursery iPad: the phones that may change this room's light now. */
+export const getRoomControl = (credential: DeviceCredential): Promise<{ devices: string[] }> => request('/room-control', {}, credential)
+
 export const getNurseries = (credential: DeviceCredential): Promise<NurseryList> => request('/nurseries', {}, credential)
 
 export const renameNursery = (
