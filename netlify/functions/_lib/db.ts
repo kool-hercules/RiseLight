@@ -1,4 +1,5 @@
 import { neon } from '@neondatabase/serverless'
+import { refuseWrongSettings } from './settingsGuard'
 
 // One SQL statement in, rows out. Every atomic multi-row write is a single
 // statement or a plpgsql function (see db/migrations), so nothing here needs
@@ -15,6 +16,8 @@ let overrideTransaction: Transaction | null = null
 let production: Query | null = null
 
 const connect = () => {
+  // For whatever gets here without http.ts: the scheduled function, and a local run.
+  refuseWrongSettings(null)
   // Neon's HTTP driver: stateless, no connection to hold open between
   // function invocations.
   const url = process.env.DATABASE_URL

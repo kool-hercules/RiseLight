@@ -51,6 +51,8 @@ import { transactionsOn } from './helpers/transactionsOn'
 import { fakeMarks } from './helpers/fakeMarks'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `connection_test_${randomUUID().replace(/-/g, '')}`
 
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
@@ -1033,6 +1035,102 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
       expect((await look(second.pass)).asked).toBe(true)
       service.mockImplementation(async () => new Response(null, { status: 500 }))
       expect((await look(called.pass)).asked).toBe(true)
+    })
+
+    describe('while a phone is watching', () => {
+      const look = async (phone: Device, pass?: string) => {
+        const response = await nurseries(new Request('https://riselight.test/nurseries', {
+          headers: { authorization: `Device ${phone.id}.${phone.secret}`, ...(pass && { 'x-riselight-pass': pass }) }
+        }), { ip: '10.1.0.1' } as never)
+        return { status: response.status, body: await response.json() as { pass: string; presence?: Record<string, object> } }
+      }
+      const HOUR = 3_600_000
+      const ASLEEP_AFTER = 5 * 60_000
+      afterEach(() => { vi.useRealTimers() })
+
+      // The real functions through a night of eight hours: the job every five minutes, two iPads that
+      // ask just after every full hour, and pages that are open for six of the hours.
+      it.each([
+        ['one page', [17]], ['four pages', [3, 17, 38, 59]]
+      ])('wakes the database once an hour and no more, with %s left open', async (_what, seconds) => {
+        const nursery = await newNursery()
+        const room = await secondRoom(nursery)
+        const secret = randomSecret()
+        const { rows: [{ id }] } = await pool.query(
+          `insert into devices (household_id, monitor_id, display_name, role, kind, credential_hash) values ($1, $2, 'iPad', 'monitor', 'nursery', $3) returning id`,
+          [nursery.household, room, credentialHash(secret)])
+        const iPads: Device[] = [nursery, { ...nursery, id, secret, nursery: room }]
+        const phones = await Promise.all(seconds.map((_, index) => newPhone(nursery, index ? 'admin' : 'owner')))
+        idleOn(nursery.household)
+        vi.stubEnv('DIRECT_HOUSEHOLDS', nursery.household)
+        useMarksForTests(fakeMarks())
+        service.mockImplementation(async url => Response.json({ connectedDevice: iPads.find(iPad => url.includes(iPad.nursery))!.id, asleep: true }))
+
+        const start = (Math.floor(Date.now() / HOUR) + 1) * HOUR
+        const events: [number, () => Promise<unknown>][] = []
+        for (let at = 0; at < 8 * HOUR; at += 5 * 60_000) events.push([at + 2_000, () => runScheduled(new Date())])
+        for (let at = 0; at < 8 * HOUR; at += HOUR) iPads.forEach((iPad, index) => events.push([at + 30_000 + index * 1_000, async () =>
+          expect((await call(directAccess, '/direct-access', undefined, iPad, 'GET')).status).toBe(200)]))
+        let looks = 0
+        phones.forEach((phone, index) => {
+          let pass: string | undefined
+          for (let at = HOUR + 2 * 60_000 + seconds[index] * 1_000; at < 7 * HOUR; at += 60_000) events.push([at, async () => {
+            service.mockClear()
+            const answer = await look(phone, pass)
+            pass = answer.body.pass
+            looks++
+            // With a pass or without one, the service is asked about both iPads.
+            expect([answer.status, service.mock.calls.length]).toEqual([200, 2])
+          }])
+        })
+        const asked: number[] = []
+        queries.mockReset().mockImplementation(() => { asked.push(Date.now() - start) })
+        vi.useFakeTimers({ toFake: ['Date'] })
+        for (const [at, event] of events.sort(([a], [b]) => a - b)) {
+          vi.setSystemTime(start + at)
+          await event()
+        }
+        vi.useRealTimers()
+        queries.mockReset()
+
+        expect(looks).toBe(358 * phones.length)
+        const wakings = asked.filter((at, index) => !index || at - asked[index - 1] >= ASLEEP_AFTER)
+        expect(wakings.map(at => at / HOUR | 0)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+        // Always by the job itself. What follows is over within a minute and a half, the looks at opening a page aside.
+        expect(wakings.every(at => at % HOUR === 2_000)).toBe(true)
+        expect(asked.filter(at => at % HOUR > 80_000).every(at => at < HOUR + 4 * 60_000)).toBe(true)
+      }, 60_000)
+
+      it('a removed phone is refused at once where iPads are in LiveKit, and within the hour where they rest, if the note of it can’t be saved', async () => {
+        const start = (Math.floor(Date.now() / HOUR) + 1) * HOUR + 10 * 60_000
+        const now = vi.spyOn(Date, 'now')
+        for (const resting of [false, true]) {
+          now.mockReturnValue(start)
+          const nursery = await newNursery()
+          const [owner, phone] = [await newPhone(nursery), await newPhone(nursery, 'caregiver')]
+          const roomName = async () => (await pool.query('select room_name from monitors where id = $1', [nursery.nursery])).rows[0].room_name as string
+          if (resting) idleOn(nursery.household)
+          else liveKit.rooms.set(await roomName(), [[nursery.id, 'monitor', 'ready']])
+          says({ connectedDevice: nursery.id, asleep: true })
+          useMarksForTests({ ...fakeMarks(), write: async () => { throw new Error('unavailable') } })
+          const { body: { pass } } = await look(phone)
+          expect((await call(devices, `/family-devices/${phone.id}`, undefined, owner, 'DELETE')).status).toBe(200)
+          if (!resting) {
+            // Its iPad is in the new room now, as everybody was put out of the old one.
+            liveKit.rooms.set(await roomName(), [[nursery.id, 'monitor', 'ready']])
+            for (const name of liveKit.rooms.keys()) if (name !== await roomName()) liveKit.rooms.delete(name)
+            expect((await look(phone, pass)).status).toBe(401)
+            continue
+          }
+          now.mockReturnValue(start + 49 * 60_000)
+          const late = await look(phone, pass)
+          // Whether the iPad is on, and nothing else.
+          expect(Object.keys(late.body).sort()).toEqual(['accessEndsInSeconds', 'pass', 'presence'])
+          expect(Object.keys(late.body.presence!)).toEqual([nursery.nursery])
+          now.mockReturnValue(start + 51 * 60_000)
+          expect((await look(phone, late.body.pass)).status).toBe(401)
+        }
+      })
     })
 
     it('goes by LiveKit alone where the switch is off, and wherever the iPad is in its room', async () => {

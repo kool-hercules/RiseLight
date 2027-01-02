@@ -6,11 +6,13 @@
 // Runs only when MONITOR_TEST_DATABASE_URL points at a disposable database.
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { compareCounts, countRows, runChecks } from '../scripts/lib/family-access-checks.mjs'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schemas: string[] = []
 const clients: pg.Client[] = []
 

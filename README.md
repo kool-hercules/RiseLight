@@ -104,7 +104,7 @@ of its own. What happens without anybody doing something:
 
 | What | How often it needs the database |
 |---|---|
-| The watching page, every minute while it is on the screen | At :00, :15, :30 and :45, when an iPad is no longer where it was, and for 2 minutes after anything about the family changed. In between a signed pass answers, good for 15 minutes at most (`netlify/functions/_lib/nurseryPass.ts`) |
+| The watching page, every minute while it is on the screen | In the minute after :00, when an iPad is no longer where it was, and for 2 minutes after anything about the family changed. In between a signed pass answers, good until the next full hour (`netlify/functions/_lib/nurseryPass.ts`) |
 | `expire-sitters`, every 5 minutes | At :00. Also at :15, :30 and :45 while a phone is on LiveKit, and on every run while a phone has been in a room without its iPad for less than 15 minutes |
 | An iPad that streams on the home Wi-Fi, one whose room a phone may change, and one that parents may talk to | Half a minute after :00 |
 | A phone with an open invitation, while it watches | Half a minute after :00, :15, :30 and :45 |
@@ -114,7 +114,7 @@ Something new that asks by itself sets its timer with `untilSharedMoment()` (`ut
 Each family has a mark in Netlify Blobs, which needs no setup and is part of the plan: a time and a random ID, under a key
 that says nothing about the family (`netlify/functions/_lib/familyMark.ts`). A pass counts only while that mark is the same.
 **Whatever changes a family's rooms, devices, people, roles or accounts must call `familyChanges()` before it saves.** After a
-change made by hand in the database, other phones may show the old state for up to 15 minutes. If the function log
+change made by hand in the database, other phones may show the old state for up to an hour. If the function log
 says `Family mark: … failed`, every look needs the database again, as it did before there were passes.
 
 Netlify's free plan allows 125,000 function calls a month and pauses the whole
@@ -124,10 +124,10 @@ shows several nurseries it asks for the list once a minute
 asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
 
 1. Create a free Neon project and set its pooled connection string as
-   `DATABASE_URL` in Netlify (functions scope).
+   `DATABASE_URL` in Netlify, for the Production context only.
 2. Apply the schema: `DATABASE_URL=... npm run db:migrate` (safe to re-run;
-   it applies each file in `db/migrations` once). Deploy previews share this
-   database. The newest migration can be taken back if it has a file in
+   it applies each file in `db/migrations` once). Do it on the
+   [test copy](docs/test-site.md) first. The newest migration can be taken back if it has a file in
    `db/rollback`: `npm run db:migrate -- --back <file>`. Do either at a quiet
    time: it may hold a lock for up to 3 s.
 3. Create a LiveKit Cloud project and set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and
@@ -141,8 +141,10 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, or `APPLE_SERVICES_ID`,
    `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY`.
    - **Give them a value for the Production deploy context only**, never one for
-     all contexts, deploy previews or branch deploys: those share the production
-     database, so unreviewed code there could sign people in. Scope: Functions.
+     all contexts, deploy previews or branch deploys: unreviewed code there could
+     sign people in. Limiting them to Functions as well needs a
+     [paid Netlify plan](https://docs.netlify.com/build/environment-variables/overview/):
+     on the free one, production builds can read them too.
    - The return addresses to register are
      `https://<your-site>.netlify.app/sign-in/callback/google` and `/apple`.
 6. Run `netlify dev` when testing API calls locally. `npm run dev` still works
@@ -637,7 +639,7 @@ QA tips:
 ## Testing
 
 Three layers, all run in CI (`.github/workflows/ci.yml`; the browser tests are
-shared out over three machines, which together run each of them once):
+dealt out over 14 machines, which together run each of them once):
 
 - **Engine tests** (`tests/*.test.ts`, node): the routine, settings, audio
   engines, service worker and the e2e static server, with `TZ` pinned to
@@ -670,8 +672,20 @@ npx playwright test e2e/offline.spec.ts   # one spec, against the last build
 The API tests that need Postgres (`tests/familyInvites.test.ts`,
 `tests/monitorDatabase.test.ts` and others) are skipped unless
 `MONITOR_TEST_DATABASE_URL` points at a disposable database; CI always runs
-them. Never use a deploy preview for this: previews share the production
-database.
+them.
+
+Anywhere but on the live site, the functions refuse to run with settings that aren't
+plainly test values. A hosted copy to try a change on, with made-up families, and one
+command that checks it: [docs/test-site.md](docs/test-site.md).
+
+**Before publishing**, look at the `passed` job of the run for the newest commit
+of `main`. It is green only when every check passed for exactly those files. When
+the PR was already tested with the same files, main's run points to that run
+(`same-tree`) instead of repeating it. A newer push to `main` stops the run of an
+older one. `gh workflow run CI --ref main` runs everything, the iPhone build too.
+
+Updating Playwright means changing the image in `ci.yml` along with
+`package-lock.json`; `tests/ciScripts.test.ts` fails when they differ.
 
 Notes: the audio spec runs against Chromium's real autoplay policy. Playwright
 grants the page a user activation whenever it runs script there (evaluate,
@@ -679,9 +693,10 @@ locator and `expect` queries, trace DOM snapshots), so that spec reads the
 badge through console messages and taps with raw touchscreen input until the
 tap has happened. Press-and-hold specs step the page's timers with
 `page.clock` rather than waiting in real time. In CI a spec that only passes
-on retry fails the run. A change to anything under `pages/`, `components/`,
-`composables/`, `utils/` or `public/sw.js` needs `npm run generate` before
-re-running a single spec; with no build at all the server refuses to start.
+on retry fails the run. To run what one machine of CI ran:
+`node scripts/ci/deal-browser-tests.mjs 3/14` (after `npm run generate`). A change to
+anything under `pages/`, `components/`, `composables/`, `utils/` or
+`public/sw.js` needs `npm run generate` before re-running a single spec; with no build at all the server refuses to start.
 
 ## Technical details
 

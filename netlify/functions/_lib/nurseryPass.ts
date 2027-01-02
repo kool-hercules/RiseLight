@@ -14,16 +14,17 @@ import { plainlyOn, presenceOf, type NurseryPresence, type SeenNursery } from '.
 // It opens nothing: no stream, no token, no name. It counts only while nothing
 // about the family has changed (familyMark.ts) and every iPad is plainly where
 // the pass says, and never outlives a babysitter's access. Otherwise the
-// database decides, in the same request. It is short all the same, for a change
-// that could not be marked.
+// database decides, in the same request. It ends within the hour all the same,
+// for a change that could not be marked.
 
 /** Sent with GET /nurseries. */
 export const PASS_HEADER = 'x-riselight-pass'
-/** As long as a view may stay open when its room could not be closed (expire-sitters.ts). */
-export const PASS_LIFETIME_MS = 15 * 60_000
+/** From one hourly run of expire-sitters.ts to the next: ending sooner would wake the database for the pass alone. */
+export const PASS_LIFETIME_MS = 60 * 60_000
 /**
- * Passes end together, just after expire-sitters.ts has run: everything that
- * needs the database then does so while it is awake anyway.
+ * Passes end together, just after that run: everything that needs the database
+ * then does so while it is awake anyway. Each page asks at its own second of
+ * the minute that follows.
  */
 const AFTER_THE_JOB_MS = 20_000
 
