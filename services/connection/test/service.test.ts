@@ -127,7 +127,8 @@ describe('sleep and wake', () => {
     expect(await pad.next()).toEqual({ type: 'sleep-ok' })
   })
 
-  it('never says sleep-ok after a wake that arrived at the same moment', async () => {
+  // Twenty rounds, each with its own waits. Out of time, it would go on into the next test and spoil that too.
+  it('never says sleep-ok after a wake that arrived at the same moment', { timeout: 20_000 }, async () => {
     for (let round = 0; round < 20; round++) {
       const pad = await connected()
       pad.send({ type: 'sleep' })

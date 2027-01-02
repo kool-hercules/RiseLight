@@ -11,20 +11,16 @@ import SoundIcon from './SoundIcon.vue'
 import CaptureNotice from './CaptureNotice.vue'
 import { useStartPage } from '../composables/useStartPage'
 import type { CaptureCheck } from '../utils/nurseryStatus'
+import UnwatchedNursery from './UnwatchedNursery.vue'
+import StagePictures from './StagePictures.vue'
+import ScrollMore from './ScrollMore.vue'
+import type { Stage } from '../utils/stages'
 import { parentIdleMs } from '../utils/parentLayer'
 
 // Everything a parent needs, kept off the kid screen: start/stop, nap, sound,
 // settings, help, and tonight's plan. Opened by the child-lock hold (or any tap
 // with the lock off); hides itself after 15 seconds of no interaction (two
 // minutes while pinned for first run).
-
-interface PlanPhase {
-  key: LightMode
-  label: string
-  time: string
-  color: string
-  icon: ModeIconName
-}
 
 const props = defineProps<{
   headline: string
@@ -33,7 +29,7 @@ const props = defineProps<{
   isLit: boolean
   canNap: boolean
   lastNapMinutes: number
-  plan: PlanPhase[]
+  plan: readonly Stage[]
   hasSound: boolean
   isSoundPlaying: boolean
   screenMaySleep: boolean
@@ -60,6 +56,10 @@ const props = defineProps<{
     /** Turned off, but this device can't store that. */
     alertsForgotten?: boolean
   } | null
+  /** The part of the plan that is on now. */
+  current?: LightMode | null
+  /** A nursery no phone is linked to. */
+  unwatched?: boolean
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -69,6 +69,7 @@ const emit = defineEmits<{
   'toggle-sound': []
   'open-settings': []
   'set-up': []
+  'change-times': []
   'turn-alerts': [on: boolean]
   'allow-capture': []
   'check-capture': []
@@ -148,21 +149,23 @@ onBeforeUnmount(() => {
 <template>
   <div class="parent-layer">
     <div class="parent-scroll" @click.self="!pinned && emit('close')">
+      <ScrollMore />
       <div ref="panelRef" class="parent-center legible outline-none" role="region" aria-label="Parent controls" tabindex="-1">
         <ModeIcon :name="icon" class="w-12 h-12 mx-auto mb-3 text-white/90" />
-        <p v-if="monitor" class="eyebrow">Night light</p>
+        <p v-if="monitor || unwatched" class="eyebrow">Night light</p>
         <div class="text-3xl font-semibold mb-1">{{ headline }}</div>
         <div class="text-sm text-white/80 mb-6 min-h-[1.25rem]">{{ detail }}</div>
 
         <div v-if="screenMaySleep" class="screen-warning mb-5" role="alert">
-          Keep RiseLight open, on screen and plugged in — this browser may let the screen sleep.
+          Keep RiseLight open, on screen and plugged in. This browser may let the screen sleep.
         </div>
 
         <div v-if="needsCapture" class="screen-warning mb-5" :class="{ 'screen-warning--unsure': captureCheck }" :role="captureCheck ? undefined : 'alert'" data-testid="allow-capture">
           <CaptureNotice :failed="captureFailed" :check="captureCheck" :help="captureHelp" @allow="emit('allow-capture')" @check="emit('check-capture')" @steps="open => { showingSteps = open }" />
         </div>
 
-        <section v-if="monitor" class="monitor-line mb-6" aria-label="Baby monitor" data-testid="monitor-line">
+        <UnwatchedNursery v-if="unwatched" class="mb-6" @set-up="emit('set-up')" />
+        <section v-else-if="monitor" class="monitor-line mb-6" aria-label="Baby monitor" data-testid="monitor-line">
           <p class="eyebrow">Baby monitor</p>
           <template v-if="monitor.title">
             <p class="font-medium break-words">{{ monitor.name ? `${monitor.name}: ` : '' }}{{ monitor.title }}</p>
@@ -244,21 +247,11 @@ onBeforeUnmount(() => {
           </label>
         </div>
 
-        <div v-if="plan.length" class="plan mt-8 mx-auto max-w-[16rem] text-left">
-          <p class="text-xs uppercase tracking-wide text-white/70 mb-3 text-center">Tonight’s plan</p>
-          <ul class="space-y-2.5">
-            <li v-for="phase in plan" :key="phase.key" class="flex items-center gap-3">
-              <span
-                class="shrink-0 w-7 h-7 rounded-full flex items-center justify-center"
-                :style="{ backgroundColor: phase.color }"
-              >
-                <ModeIcon :name="phase.icon" class="w-4 h-4 text-black/70" />
-              </span>
-              <span class="flex-1 text-sm text-white/85">{{ phase.label }}</span>
-              <span class="text-sm text-white/80 tabular-nums">{{ phase.time }}</span>
-            </li>
-          </ul>
-        </div>
+        <section v-if="plan.length" class="plan mt-8" aria-labelledby="plan-title">
+          <h2 id="plan-title" class="mb-3 text-sm text-white/80">Tonight’s plan</h2>
+          <StagePictures :stages="plan" :current="current" :dim="isLit" />
+          <button class="control-button mt-3" @click="emit('change-times')">Change times</button>
+        </section>
 
         <p v-if="monitorViewerCount" class="mt-5 text-xs text-green-200" role="status">
           ● {{ monitorViewerCount }} {{ monitorViewerCount === 1 ? 'viewer' : 'viewers' }} watching
@@ -313,7 +306,7 @@ onBeforeUnmount(() => {
             </template>
           </svg>
         </button>
-        <button class="settings-button px-4 text-sm text-white" @click="emit('close')">
+        <button class="settings-button corner__done text-sm text-white" @click="emit('close')">
           {{ pinned ? 'Got it' : 'Done' }}
         </button>
       </div>
@@ -323,6 +316,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .parent-layer {
+  container: room / size;
   position: absolute;
   inset: 0;
   z-index: 20;
@@ -336,7 +330,8 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
   overflow-y: auto;
   padding: max(1.5rem, env(safe-area-inset-top, 0px)) max(1.5rem, env(safe-area-inset-right, 0px))
     0 max(1.5rem, env(safe-area-inset-left, 0px));
@@ -344,9 +339,34 @@ onBeforeUnmount(() => {
 
 .parent-center {
   text-align: center;
-  max-width: 24rem;
+  width: 100%;
+  max-width: 60rem;
   /* In the middle, but never above the top, where nothing could scroll to it. */
   margin-block: auto;
+  flex: none;
+}
+
+/* Only the four pictures need the width. */
+.parent-center > :not(.plan) { max-width: 24rem; margin-inline: auto; }
+
+/* Everything fits on a short, wide screen: first the pictures give way, then the gaps. */
+@container room (min-width: 50rem) {
+  .parent-center { display: flex; flex-direction: column; max-height: 100%; }
+  .parent-center > * { flex: none; }
+  .parent-center > :not(.plan, svg) { width: 100%; }
+  .parent-center > .plan { display: flex; flex-direction: column; align-items: center; flex: 0 1 auto; min-height: 14.75rem; }
+  .plan > :deep(.stages) { width: 100%; }
+  .plan > :not(.stages) { flex: none; }
+}
+@container room (min-width: 50rem) and (max-height: 48rem) {
+  .parent-scroll { padding-top: max(0.5rem, env(safe-area-inset-top, 0px)); }
+  .parent-center > svg { width: 2rem; height: 2rem; margin-bottom: 0.25rem; }
+  .parent-center > * { margin-bottom: 0.25rem; }
+  .parent-center > .quick-adjust { margin-top: 0.25rem; }
+  .quick-adjust > * { margin-top: 0; }
+  .parent-center > .plan { margin-top: 0.25rem; }
+  .plan > * { margin-block: 0 0.5rem; }
+  .plan > button { margin-bottom: 0; }
 }
 
 .eyebrow { @apply text-xs uppercase tracking-wide text-white/70 mb-1; }
@@ -397,14 +417,20 @@ onBeforeUnmount(() => {
 .corners {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  padding: 1rem max(1rem, env(safe-area-inset-right, 1rem)) max(1rem, env(safe-area-inset-bottom, 1rem)) max(1rem, env(safe-area-inset-left, 1rem));
+  gap: 0.5rem;
+  /* With large text on a small phone the sides give way, not the buttons. */
+  --side: min(1rem, 4vw);
+  padding: 1rem max(var(--side), env(safe-area-inset-right, 0px)) max(1rem, env(safe-area-inset-bottom, 1rem)) max(var(--side), env(safe-area-inset-left, 0px));
 }
 
 .corner {
   display: flex;
-  gap: 0.75rem;
+  gap: min(0.75rem, 2vw);
 }
+.corner:last-child { margin-left: auto; }
+.corner__done { padding-inline: min(1rem, 4vw); }
 
 @keyframes parent-in {
   from { opacity: 0; }

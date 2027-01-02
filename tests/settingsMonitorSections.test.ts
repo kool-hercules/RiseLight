@@ -114,15 +114,18 @@ describe('NurserySection', () => {
   describe('with no saved setup', () => {
     const nursery = family.credential.value
     afterEach(() => { family.credential.value = nursery })
-    it.each(['the switch', 'the button'])('leads to the set-up screen with %s, and makes nothing itself', async way => {
+    it('offers to set up this room or to watch one, and makes nothing itself', async () => {
       family.credential.value = null
       const wrapper = mount(NurserySection, { props: { enabled: false, state: 'disabled', viewerCount: 0, cameraFacing: 'user' }, global: { stubs } })
-      expect(wrapper.get('[data-testid="not-set-up"]').text()).toContain('Nobody can watch through it.')
-      const toggle = wrapper.get<HTMLInputElement>('input[aria-label="Baby monitor"]')
-      if (way === 'the switch') await toggle.setValue(true)
-      else await buttonNamed(wrapper, 'Set up baby monitor')!.trigger('click')
+      expect(wrapper.text()).not.toMatch(/Not set up|Nobody can watch/)
+      expect(wrapper.find('input[aria-label="Baby monitor"]').exists()).toBe(false)
+      const choices = wrapper.findAll('.choice')
+      expect(choices.map(choice => choice.get('.choice__name').text())).toEqual(['Set up this room', 'Watch a room on iPhone'])
+      await choices[1].trigger('click')
+      expect(wrapper.get('[data-testid="watch-steps"]').text()).toContain('Scan the code from the room.')
+      expect(wrapper.emitted('set-up')).toBeUndefined()
+      await choices[0].trigger('click')
       expect(wrapper.emitted('set-up')).toHaveLength(1)
-      expect(toggle.element.checked).toBe(false)
       expect(wrapper.emitted('update-enabled')).toBeUndefined()
       expect(family.initialize).not.toHaveBeenCalled()
       wrapper.unmount()
@@ -352,15 +355,15 @@ describe('PeopleSection', () => {
     const wrapper = mount(PeopleSection, { props: { enabled: false }, global: { stubs } })
     expect(wrapper.find('[data-testid="family-invites"]').exists()).toBe(true)
     expect(wrapper.findComponent(PairingSlot).exists()).toBe(false)
-    expect(buttonNamed(wrapper, 'Go to Nurseries')).toBeUndefined()
+    expect(buttonNamed(wrapper, 'Go to Baby monitor')).toBeUndefined()
     wrapper.unmount()
     family.credential.value = nursery
   })
 
-  it('points to Nurseries while the monitor is off', async () => {
+  it('points to Baby monitor while the monitor is off', async () => {
     const wrapper = mount(PeopleSection, { props: { enabled: false }, global: { stubs } })
     expect(wrapper.findComponent(PairingSlot).exists()).toBe(false)
-    await buttonNamed(wrapper, 'Go to Nurseries')!.trigger('click')
+    await buttonNamed(wrapper, 'Go to Baby monitor')!.trigger('click')
     expect(wrapper.emitted('open-section')).toEqual([['nurseries']])
     wrapper.unmount()
   })

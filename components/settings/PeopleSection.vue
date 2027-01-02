@@ -68,7 +68,7 @@ const decide = async (id: string, action: 'approve' | 'reject', code?: string): 
     <div v-else class="people-off">
       <p class="text-sm font-medium text-white">The baby monitor is off</p>
       <p class="text-xs text-gray-400">Turn it on for this nursery, then invite a parent's phone from here.</p>
-      <button class="control-button text-sm mt-2" @click="emit('open-section', 'nurseries')">Go to Nurseries</button>
+      <button class="control-button text-sm mt-2" @click="emit('open-section', 'nurseries')">Go to Baby monitor</button>
     </div>
   </div>
 </template>

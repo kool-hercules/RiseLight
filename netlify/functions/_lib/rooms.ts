@@ -1,3 +1,4 @@
+import type { ParticipantInfo } from 'livekit-server-sdk'
 import type { NurseryNews } from '../../../utils/nurseryNews'
 import { keepTrying, type Later } from './connection'
 import { roomService } from './server'
@@ -37,6 +38,20 @@ export const before = async <T>(deadline: number, call: Promise<T>): Promise<T> 
 const isGone = (error: unknown): boolean => {
   const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown }
   return code === 'not_found' || status === 404
+}
+
+/**
+ * Who is in this room. LiveKit closes a room once everybody has left, and may
+ * then say that it doesn't exist: nobody is in it. Only its own word for that
+ * counts, not every 404: a wrong address gives one too.
+ */
+export const participantsIn = async (room: string, deadline: number): Promise<ParticipantInfo[]> => {
+  try {
+    return await before(deadline, roomService().listParticipants(room))
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'not_found') return []
+    throw error
+  }
 }
 
 const closeRoom = async (room: string, deadline: number): Promise<boolean> => {

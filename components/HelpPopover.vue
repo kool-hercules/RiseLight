@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import type { Settings } from '../types'
-import { MODE_ORDER, MODE_PRESENTATION } from '../utils/modes'
-import ModeIcon from './ModeIcon.vue'
+import type { Stage } from '../utils/stages'
+import StagePictures from './StagePictures.vue'
+import ScrollMore from './ScrollMore.vue'
 
-defineProps<{ settings: Settings }>()
+defineProps<{ stages: readonly Stage[] }>()
 const emit = defineEmits<{ close: [] }>()
-
-const modes = MODE_ORDER.map(key => ({ key, ...MODE_PRESENTATION[key] }))
 
 // Move focus into the card so keyboard/VoiceOver users land inside it.
 const titleRef = ref<HTMLElement | null>(null)
@@ -15,81 +13,50 @@ onMounted(() => titleRef.value?.focus())
 </script>
 
 <template>
-  <div
-    class="help-scrim fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-    @click="emit('close')"
-  >
-    <div
-      class="settings-panel max-w-sm w-full"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="help-title"
-      @click.stop
-    >
-      <div class="flex items-center justify-between mb-4">
-        <h2 id="help-title" ref="titleRef" tabindex="-1" class="text-lg font-semibold outline-none">
-          How RiseLight works
-        </h2>
-        <button
-          @click="emit('close')"
-          class="text-gray-400 hover:text-white transition-colors"
-          aria-label="Close"
-        >
-          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+  <div class="help-scrim" @click="emit('close')">
+    <div class="help" role="dialog" aria-modal="true" aria-labelledby="help-title" data-testid="how-it-works" @click.stop>
+      <ScrollMore />
+      <header class="help__top">
+        <h2 id="help-title" ref="titleRef" tabindex="-1" class="help__title">How it works</h2>
+        <button class="help__close" aria-label="Close" @click="emit('close')">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
-      </div>
+      </header>
 
-      <p class="text-sm text-gray-400 mb-4 leading-relaxed">
-        Every day the light runs a routine on its own, showing little ones at a glance when to wind
-        down, when to stay in bed, and when it’s okay to get up.
-      </p>
+      <p class="help__text">Your child does what the bunny does. “Almost time” still means rest in bed.</p>
+      <StagePictures :stages="stages" />
 
-      <ul class="space-y-3 mb-4">
-        <li v-for="mode in modes" :key="mode.key" class="flex items-center gap-3">
-          <span
-            class="shrink-0 w-9 h-9 rounded-full flex items-center justify-center"
-            :style="{ backgroundColor: settings.colors[mode.key] }"
-          >
-            <ModeIcon :name="mode.icon" class="w-5 h-5 text-black/70" />
-          </span>
-          <div>
-            <div class="text-sm font-medium">{{ mode.label }}</div>
-            <div class="text-xs text-gray-400">{{ mode.blurb }}</div>
-          </div>
-        </li>
-      </ul>
-
-      <ul class="text-xs text-gray-400 mb-4 leading-relaxed space-y-2 list-disc pl-4">
-        <li>With the gear icon, set each day’s bedtime and the time it’s okay to get up (the light
-          changes to its get-up colour then, after a short sunrise), plus sounds and colors.</li>
-        <li>
-          <span class="text-gray-300">Child lock:</span> tap the night light to open the parent controls;
-          they hide again on their own. To keep little hands out, hold the top-right corner for
-          2 seconds to lock the screen. While locked, hold the corner for 2 seconds to open the
-          controls; it locks again when they hide. Turn the lock off for good in settings.
-        </li>
-        <li>
-          <span class="text-gray-300">Nap</span> starts a nap now; <span class="text-gray-300">Off for now</span>
-          darkens the light until the routine’s next step; <span class="text-gray-300">Start now</span> begins
-          the night early.
-        </li>
-        <li>Keep RiseLight open, on screen and plugged in. On iPhone or iPad, turn on Guided Access
-          (Settings › Accessibility) to keep little fingers inside the app.</li>
-      </ul>
-
-      <button @click="emit('close')" class="w-full control-button">Got it</button>
+      <h3 class="help__heading">How it fits together</h3>
+      <ol class="help__steps">
+        <li><b>Leave it open in the room.</b> Keep the screen on and plugged in. Once it has loaded, it works without internet.</li>
+        <li><b>Set your times.</b> The light and the bunny change by themselves, every day.</li>
+        <li><b>Turn on Child lock.</b> Hold the top-right corner for 2 seconds to lock the screen. Hold it again to open your controls. On an iPad, Guided Access also keeps little fingers in the app.</li>
+        <li><b>Add the baby monitor if you want it.</b> Watch and listen from the RiseLight app on your iPhone. It’s in Settings, under Baby monitor.</li>
+      </ol>
+      <button class="help__done" @click="emit('close')">Got it</button>
     </div>
   </div>
 </template>
 
 <style scoped>
 .help-scrim {
-  padding: 1rem;
-  padding-top: max(1rem, env(safe-area-inset-top, 0px));
-  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
-  padding-left: max(1rem, env(safe-area-inset-left, 0px));
-  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+  container: room / size;
+  @apply fixed inset-0 z-50 flex bg-black/60;
+  padding: max(.75rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) max(.75rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
+}
+.help { --more-over: #0b101a; @apply m-auto flex max-h-full w-full flex-col overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-[#0b101a] p-4 text-white shadow-2xl sm:p-6; max-width: 60rem; }
+.help__top { @apply flex items-center justify-between gap-3; }
+.help__title { @apply font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
+.help__close { @apply flex shrink-0 items-center justify-center text-white/70 hover:text-white; width: 44px; height: 44px; }
+.help__text { @apply mb-4 mt-1 text-white/80; }
+.help__heading { @apply mb-2 mt-6 text-lg font-semibold; }
+.help__steps { @apply list-decimal space-y-2 pl-5 text-white/80; }
+.help__steps b { @apply font-semibold text-white; }
+.help__done { @apply mt-5 w-full rounded-2xl bg-[#ffe6c7] font-semibold text-[#27180e] hover:bg-white; min-height: 48px; }
+@container room (min-width: 50rem) and (max-height: 48rem) {
+  .help { padding-block: .75rem; }
+  .help__heading, .help__done { margin-top: .75rem; }
 }
 </style>

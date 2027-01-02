@@ -104,7 +104,7 @@ test.describe('leaving the family', () => {
 
     await page.goto('/monitor/')
     await page.getByRole('button', { name: 'Link this phone again' }).click()
-    await expect(page.getByRole('heading', { name: 'Link this phone' })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('heading', { name: /^Link this/ })).toBeVisible({ timeout: 15_000 })
 
     expect(await page.evaluate(key => localStorage.getItem(key), CREDENTIAL_KEY)).toBeNull()
     await expect.poll(() => cachedPaths(page)).toEqual(['riselight-v4 /icon.svg'])

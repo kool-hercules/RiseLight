@@ -11,7 +11,7 @@ const device = (patch: Partial<FamilyDevice>): FamilyDevice => ({
 describe('settings sections', () => {
   it('lists the six sections in order, ending with Account', () => {
     expect(SETTINGS_SECTIONS.map(section => section.label)).toEqual([
-      'Light & schedule', 'Sound', 'Nurseries', 'People & invites', 'Devices', 'Account'
+      'Light & schedule', 'Sound', 'Baby monitor', 'People & invites', 'Devices', 'Account'
     ])
   })
 
@@ -40,7 +40,7 @@ describe('settings sections', () => {
     const summaries = sectionSummaries({ settings, now, monitorState: 'connected', devices: [device({ id: 'a' })], pendingCount: 0 })
     expect(summaries.light).toBe(`Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`)
     expect(summaries.sound).toBe('Rain, 40%')
-    expect(summaries.nurseries).toBe('Baby monitor: on')
+    expect(summaries.nurseries).toBe('On')
     expect(summaries.people).toBe('1 parent phone')
     expect(summaries.devices).toBe('Child lock on')
     expect(summaries.account).toBe('Help and reset')

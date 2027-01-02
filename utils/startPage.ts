@@ -32,6 +32,8 @@ export interface StartFacts {
   /** The night light was used here. */
   lightUsed: boolean
   phone: boolean
+  /** Not the app. The website is a night light first; the app is for watching, so it still asks. */
+  browser: boolean
 }
 
 /** For the plain address, and wherever a saved address would ask or link again. */
@@ -48,6 +50,7 @@ export const startPage = (facts: StartFacts): StartPage => {
   if (facts.monitorOn) return 'light'
   if (facts.opensOn === 'rooms' && facts.phone) return 'link'
   if (facts.opensOn === 'light') return 'light'
+  if (facts.browser) return 'light'
   // A phone is rarely a child's light. One whose monitor may have been on stays one.
   return facts.lightUsed && !(facts.phone && facts.monitorOff) ? 'light' : 'ask'
 }
