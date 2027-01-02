@@ -65,7 +65,8 @@ jobs:
   # together the shards run every test once.
   browser-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The slowest shard takes about 19 minutes.
+    timeout-minutes: 30
     strategy:
       # One failure doesn't stop the others: their results are wanted too.
       fail-fast: false
