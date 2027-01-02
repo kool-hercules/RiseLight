@@ -29,7 +29,7 @@ const make = (page: Page, change: Partial<Own['room']>): Promise<void> =>
 const heard = (page: Page): Promise<Own['heard']> => page.evaluate(() => (window as unknown as Own).heard)
 
 test('tells of crying and of movement, not while a phone watches, and plays nothing', async ({ page }) => {
-  test.setTimeout(120_000)
+  test.setTimeout(180_000)
   await open(page)
   await page.getByRole('button').click()
   await expect.poll(async () => (await heard(page)).states.at(-1), { timeout: 15_000 }).toEqual({ hears: true, sees: true })
@@ -39,7 +39,8 @@ test('tells of crying and of movement, not while a phone watches, and plays noth
   await make(page, { watched: false })
   await expect.poll(async () => (await heard(page)).notices, { timeout: 10_000 }).toEqual(['sound'])
   await make(page, { dark: true })
-  await expect.poll(async () => (await heard(page)).states.at(-1), { timeout: 10_000 }).toEqual({ hears: true, sees: 'dark' })
+  // Said only once it has lasted a minute.
+  await expect.poll(async () => (await heard(page)).states.at(-1), { timeout: 80_000 }).toEqual({ hears: true, sees: 'dark' })
   expect((await heard(page)).speakers).toBe(0)
   await page.evaluate(() => (window as unknown as Own).stop())
   await expect(page.locator('video')).toHaveCount(0)

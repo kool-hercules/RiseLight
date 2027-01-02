@@ -52,8 +52,9 @@ export const LONGEST_HOME_RETRY_MS = 60_000
 const AWAY_AFTER = 2
 /**
  * A family that had no LiveKit may have been given it since. Asked when it is missed, at
- * most this often, and then every quarter of an hour, when our server's database is awake
- * anyway. Nothing waits for that answer: direct goes on being tried, and the alarm with it.
+ * most this often, and then every quarter of an hour, at the same moment as everything else
+ * that asks (sharedMinute.ts). Nothing waits for that answer: direct goes on being tried, and
+ * the alarm with it.
  */
 export const HOME_ASK_MS = 5 * 60_000
 /** The iPad says once a second that it sends no picture, so a pause shorter than this means nothing. */

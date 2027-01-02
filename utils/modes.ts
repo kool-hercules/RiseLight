@@ -18,25 +18,25 @@ export const MODE_PRESENTATION: Record<LightMode, ModePresentation> = {
   bedtime: {
     label: 'Story time',
     line: 'Read together.',
-    settingHelp: 'Shows for the wind-down before bedtime.',
+    settingHelp: 'Shows before bedtime.',
     icon: 'book'
   },
   night: {
     label: 'Stay in bed',
     line: 'Time to sleep.',
-    settingHelp: 'Shows through the night until the wake-up window begins.',
+    settingHelp: 'Shows through the night until Almost time.',
     icon: 'moon'
   },
   wake: {
     label: 'Almost time',
     line: 'Rest in bed.',
-    settingHelp: 'Eases in during the wake-up window, right before okay-to-get-up.',
+    settingHelp: 'Eases in right before Okay to get up!',
     icon: 'sunrise'
   },
   awake: {
     label: 'Okay to get up!',
     line: 'You can get up.',
-    settingHelp: 'Shows from the okay-to-get-up time you set.',
+    settingHelp: 'Shows from the time you set.',
     icon: 'sun'
   }
 }

@@ -1,6 +1,7 @@
 import { endpoint, HttpError, json, only, routeId } from './_lib/http'
 import { query } from './_lib/db'
 import { accessChanged, nurseriesOf } from './_lib/connection'
+import { accessEnded } from './_lib/notices'
 import { familyChanges } from './_lib/familyMark'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
 import { authenticate, clientApiLevel, databaseRule, isUuid, roomService } from './_lib/server'
@@ -80,7 +81,8 @@ export default endpoint(async (request, context) => {
     // costs the ones not concerned only a reconnection.
     const closed = await Promise.all([
       closeRooms(previousRooms, context),
-      accessChanged({ households: [current.household_id], nurseries: () => nurseriesOf(current.household_id) }, context)
+      accessChanged({ households: [current.household_id], nurseries: () => nurseriesOf(current.household_id) }, context),
+      accessEnded(current.household_id, context).then(() => true)
     ])
     return json({ revoked: true, disconnected: closed.every(Boolean) })
   }

@@ -24,6 +24,8 @@ const stale = ref<Staleness>(false)
 /** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
 const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
+/** The look that the list is from. They are counted as they begin. */
+const answeredLook = ref(0)
 // Bumped by forget(), so that nothing is asked, or believed, for a family this phone has left.
 let generation = 0
 /** Every look at the list goes through this, whoever wants it. */
@@ -156,7 +158,7 @@ let confirming: { timer: ReturnType<typeof setTimeout>; done: Promise<void>; end
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
 
 /** All of them, or this doesn't compile: one that is missing in a short answer, like `asleep`, is over. */
-const PRESENCE: Record<PresenceField, undefined> = { online: undefined, lastSeenAt: undefined, capture: undefined, asleep: undefined, returning: undefined }
+const PRESENCE: Record<PresenceField, undefined> = { online: undefined, lastSeenAt: undefined, capture: undefined, asleep: undefined, returning: undefined, arriving: undefined, notices: undefined }
 const isPresence = (field: string): boolean => field in PRESENCE
 /** A short answer replaces only those fields, by name. Everything else, also what is added later, stays as it was. */
 const withPresence = (known: NurseryList, { presence }: PresenceUpdate): NurseryList => ({
@@ -176,10 +178,13 @@ const ask = async (credential: DeviceCredential, current: number, brief: boolean
   heardList(next)
   if ('presence' in next) {
     if (list.value) list.value = withPresence(list.value, next)
+    answeredLook.value = current
     return
   }
   // A server from before nurseries answers with something else entirely.
-  if (Array.isArray(next.nurseries)) list.value = next
+  if (!Array.isArray(next.nurseries)) return
+  list.value = next
+  answeredLook.value = current
 }
 
 /** `confirms`: the second look after a refusal, which is not a failure of its own. `brief`: how the iPads are will do. */
@@ -325,7 +330,7 @@ const forget = (moved = false): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, refreshNow, checkAccess, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), answeredLook: readonly(answeredLook), looks: () => latestRefresh, refresh, refreshNow, checkAccess, rename, remove, forget })
 
 // One timer for every component that shows the list, however many are on screen.
 interface Watcher {

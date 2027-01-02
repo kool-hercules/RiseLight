@@ -31,6 +31,8 @@ export const useDirectStreams = (options: {
   /** What utils/connection/idleRest.ts and homeLine.ts need to know of the line. */
   line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'> & Partial<Pick<NurserySignalEvents, 'welcome' | 'refused' | 'homeOnly'>>
   talk?: DirectSpeaker
+  /** The line to the connection service is open, the first time or again. */
+  lineOpened?: () => void
   /** Our server said whether parents may still talk, while it was asked who may watch. */
   mayTalk?: (on: boolean) => void
 }) => {
@@ -77,7 +79,7 @@ export const useDirectStreams = (options: {
   /** The line alone, for an iPad that isn't streamed from directly. */
   const startLine = (credential: DeviceCredential, nurseryId: string): void => {
     const signal = openNurserySignal(credential, request => request(), {
-      ...options.line, allowed: () => undefined, welcome: () => undefined, refused: () => undefined, inLiveKit: options.inLiveKit
+      ...options.line, allowed: () => undefined, welcome: () => options.lineOpened?.(), refused: () => undefined, inLiveKit: options.inLiveKit
     })
     running = { nurseryId, deviceId: credential.deviceId, direct: false, nursery: null, signal, sayReady: () => undefined }
   }
@@ -113,6 +115,7 @@ export const useDirectStreams = (options: {
       welcome: () => {
         sayReady(true)
         options.line?.welcome?.()
+        options.lineOpened?.()
       },
       refused: () => {
         nursery?.recheck()

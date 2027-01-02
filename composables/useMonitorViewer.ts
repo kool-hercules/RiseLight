@@ -32,6 +32,8 @@ import {
 import { useLostSoundRing } from './useLostSoundRing'
 import { useLoudAlerts } from './useLoudAlerts'
 import { useMonitorCredential } from './useMonitorCredential'
+import { leaveNotices, noteNoticesOffered, stayInNotices } from './useNoticeSettings'
+import { clearDeliveredAlerts } from '../utils/pushAddress'
 import { usePictureWatch } from './usePictureWatch'
 import { CONFIRM_REFUSAL_MS, readNurseryChoice, readRemovedNursery, useNurseries, writeNurseryChoice, writeRemovedNursery, type NurseryChoice } from './useNurseries'
 
@@ -783,8 +785,13 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     disconnect()
     if (nativeAudio) await MonitorAudio.stop().catch(() => undefined)
     let moved: AlreadyInFamilyError | null = null
+    // While our server still knows this phone. Whatever comes of it, the phone leaves.
+    const leaving = credentials.credential.value
+    const mayShowAlerts = leaving !== null && await leaveNotices(leaving)
     try {
       await credentials.clear()
+      // They carry the names of its rooms. Not before: this takes away every notification, also one of lost sound.
+      if (mayShowAlerts) void clearDeliveredAlerts()
     } catch (cause) {
       if (cause instanceof AlreadyInFamilyError) moved = cause
       leavingFamily.value = false
@@ -792,6 +799,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       // go back to watching (native audio included) if it was, and let the
       // caller say that leaving failed.
       if (!moved) {
+        if (leaving) stayInNotices(leaving)
         nativeStarted = false
         nativeStatus.value = null
         nativeError.value = null
@@ -904,6 +912,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         nurseryUnavailable.value = false
         homeOnly.value = media.homeOnly === true
         homeOnlyAt = media.homeOnly ? performance.now() : -Infinity
+        noteNoticesOffered(credential, media.alerts === true)
         rememberDirect(credential.deviceId, isDirect(media), wanted ? undefined : media.nursery, homeOnly.value)
         return media
       }
@@ -960,6 +969,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           playedBefore: nativeAudio || playedHere,
           nurseryOff: () => !nurseries.stale.value && listed()?.online === false,
           homeOnly: () => homeOnly.value,
+          // At home it may never ask for a token, which says the same.
+          ticket: ({ alerts }) => { if (!stale()) noteNoticesOffered(credential, alerts === true) },
           refused: recheckRoom,
           liveKit: async events => {
             const token = media && !media.homeOnly ? media : await askForToken()

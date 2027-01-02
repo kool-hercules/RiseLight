@@ -1,6 +1,7 @@
 import { deviceIdFromIdentity } from '../../../utils/monitorIdentity'
 import type { NurseryStatus } from '../../../utils/connectionProtocol'
 import { CAPTURE_ATTRIBUTE, captureReport, type CaptureReport } from '../../../utils/nurseryStatus'
+import { apart, decodeNotices, NOTICES_ATTRIBUTE, type NoticesReport } from '../../../utils/roomNotice/noticeReport'
 import { outsideLiveKit } from './connection'
 import { query } from './db'
 import { isHomeOnly } from './liveKitAccess'
@@ -19,7 +20,10 @@ export interface NurseryPresence {
   asleep?: boolean
   /** Still out of LiveKit, but on its way there. */
   returning?: boolean
+  /** What it says of alerts. Absent where the family has none, or its page is from before them. */
+  notices?: NoticesReport
 }
+const withReport = (notices: NoticesReport | null): { notices?: NoticesReport } => notices ? { notices } : {}
 
 /** A nursery says how its camera is as soon as it connects. */
 const ARRIVING_MS = 15_000
@@ -42,7 +46,7 @@ const atHome = ({ camera }: SeenNursery, known: NurseryStatus | null | undefined
   // It says how its camera is right after it connects, in the same words as one that sleeps.
   return {
     online: true, lastSeenAt: new Date().toISOString(),
-    ...(known.asleep ? { capture: known.capture === undefined ? 'ready' : captureReport(known.capture) ?? 'failed' } : { capture: null, arriving: true })
+    ...(known.asleep ? { capture: known.capture === undefined ? 'ready' : captureReport(apart(known.capture).capture) ?? 'failed' } : { capture: null, arriving: true })
   }
 }
 
@@ -71,15 +75,16 @@ export const presenceOf = async (householdId: string, nurseries: readonly SeenNu
         const known = away?.get(nursery.id)
         if (away && !known) return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
         if (!known || !camera || known.connectedDevice !== camera.id) return [nursery.id, { online: false, lastSeenAt: seen, capture: null }]
+        const said = known.capture === undefined ? null : apart(known.capture)
         return [nursery.id, {
           online: true, lastSeenAt: new Date().toISOString(),
           // Called, or going back by itself, it isn't ready until it is there.
-          ...(known.asleep ? { capture: known.capture === undefined ? 'ready' : captureReport(known.capture) ?? 'failed', asleep: true } : { capture: null, returning: true })
+          ...(known.asleep ? { capture: said ? captureReport(said.capture) ?? 'failed' : 'ready', asleep: true, ...withReport(said?.notices ?? null) } : { capture: null, returning: true })
         }]
       }
       const capture = captureReport(device.attributes?.[CAPTURE_ATTRIBUTE])
       const arriving = !capture && Date.now() - Number(device.joinedAt ?? 0) * 1000 < ARRIVING_MS
-      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture, ...(arriving ? { arriving } : {}) }]
+      return [nursery.id, { online: true, lastSeenAt: new Date().toISOString(), capture, ...(arriving ? { arriving } : {}), ...withReport(decodeNotices(device.attributes?.[NOTICES_ATTRIBUTE])) }]
     } catch {
       return [nursery.id, { online: null, lastSeenAt: seen, capture: null }]
     }

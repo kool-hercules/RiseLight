@@ -2,6 +2,7 @@ import type { Context } from '@netlify/functions'
 import { clientIp } from './_lib/http'
 import { query } from './_lib/db'
 import { consumeRateLimit, isSecret, opaqueSecret } from './_lib/server'
+import { refuseWrongSettings } from './_lib/settingsGuard'
 import { completionHash, isProvider, provenSubject, providersFor, siteOrigin, stateHash } from './_lib/signIn'
 import type { SignInProblem } from '../../types/monitor'
 
@@ -59,6 +60,7 @@ const handle = async (request: Request, context: Context): Promise<Response> => 
 // It always goes on to a page of ours, never to an error in JSON.
 export default async (request: Request, context: Context): Promise<Response> => {
   try {
+    if (context?.deploy) refuseWrongSettings(context.deploy)
     return await handle(request, context)
   } catch (error) {
     console.error('Sign-in callback failed', error instanceof Error ? error.message : 'Unknown error')

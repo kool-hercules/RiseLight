@@ -4,20 +4,51 @@ on:
   pull_request:
   push:
     branches: [main]
+  # By hand, before an app upload: every check, with the iPhone app built.
+  #   gh workflow run CI --ref main
+  workflow_dispatch:
 
 # Read-only token: nothing here writes to the repo. Explicit so a change to
 # the repository's default token permissions can't widen it.
 permissions:
   contents: read
 
-# A new push to a PR supersedes its running check. Runs on main are never
-# cancelled, so every commit that lands keeps its result.
+# A new push supersedes the running check, on a PR and on main: only the newest
+# commit of main is ever published, and its run checks all that came before it.
+# A run started by hand is left alone.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # After a merge main often holds exactly the files its PR was tested with. Then
+  # that run counts, and the jobs below don't repeat it. Without clear proof
+  # `run` stays empty and everything runs.
+  same-tree:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      # Actions are pinned to full commit SHAs (a tag can be moved to other
+      # code); the comment is the release the SHA belongs to.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Look for a green run of the same files
+        id: look
+        run: node scripts/ci/passed-before.mjs tree
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
   test:
+    needs: same-tree
+    if: ${{ !cancelled() && !needs.same-tree.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Real Postgres for tests/monitorDatabase.test.ts (migration, plpgsql
@@ -34,8 +65,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    # Actions are pinned to full commit SHAs (a tag can be moved to other
-    # code); the comment is the release the SHA belongs to.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -61,16 +90,36 @@ jobs:
       - name: Typecheck
         run: npm run typecheck && npm run typecheck:server
 
-  # In real browsers against the static build, shared out over a few machines:
-  # together the shards run every test once.
+      # The iPhone app carries the web pages as files. That they can be built and
+      # put into it is checked here, on every run; ios-build compiles the rest.
+      - name: Web pages go into the iPhone app
+        run: |
+          npm run generate
+          npx cap copy ios
+          diff -r -x cordova.js -x cordova_plugins.js .output/public ios/App/App/public
+
+  # In real browsers against the static build, dealt out over the machines
+  # (scripts/ci/deal-browser-tests.mjs): together they run every test once.
   browser-tests:
+    needs: same-tree
+    if: ${{ !cancelled() && !needs.same-tree.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Playwright's own image, with the browsers and every system library in it.
+    # Installing those from Ubuntu's servers took over 10 minutes now and then.
+    # The version must be the one in package-lock.json: with another one
+    # Playwright finds no browsers and says so.
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-resolute@sha256:f76885029244e5a384243a930ff283cef67d90653978ee27a77dd4cff8882fb4
+      options: --ipc=host
+      # The image has no font of its own for plain text and would set it in a
+      # Chinese one. With the machine's fonts the pages look as they always did.
+      volumes: ['/usr/share/fonts:/usr/local/share/fonts/runner:ro']
     strategy:
       # One failure doesn't stop the others: their results are wanted too.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -90,28 +139,11 @@ jobs:
       - name: Generate static build
         run: npm run generate
 
-      - name: Resolve Playwright version
-        id: playwright
-        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright browsers
-        id: browsers
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-webkit-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-
-      - name: Install browsers and system libraries
-        if: steps.browsers.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium webkit
-
-      # A cache hit restores the browser but not the OS libraries it links to.
-      - name: Install system libraries
-        if: steps.browsers.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium webkit
+      - name: The font pages are set in
+        run: fc-match system-ui && ! fc-match system-ui | grep -q wqy
 
       - name: End-to-end tests
-        run: npx playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/ci/deal-browser-tests.mjs ${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Upload Playwright report
         if: failure()
@@ -126,6 +158,8 @@ jobs:
   # The connection service is its own package: Wrangler needs a newer Node than
   # the site. Runs in Cloudflare's local runtime; no account, nothing deployed.
   connection-service:
+    needs: same-tree
+    if: ${{ !cancelled() && !needs.same-tree.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -165,6 +199,8 @@ jobs:
   # Pure Swift logic behind the iOS parent's native audio (drop alarm timer,
   # reconnect backoff, media-token handling). The runner image ships Swift.
   native-logic:
+    needs: same-tree
+    if: ${{ !cancelled() && !needs.same-tree.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -175,51 +211,37 @@ jobs:
       - name: MonitorCore tests
         run: swift test --package-path ios/MonitorCore
 
-  # Decides whether a pull request needs ios-build: macOS runners are scarce, so
-  # web-only PRs skip it. Only a clean "nothing changed" answer skips; any error
-  # leaves the output unset or true, and ios-build runs.
-  ios-changes:
-    if: github.event_name == 'pull_request'
+  # Decides whether ios-build is needed: macOS runners are scarce. It isn't when
+  # the app was already built from exactly the same native files (the list is in
+  # scripts/ci/passed-before.mjs), on whichever branch, in the last 30 days.
+  # Without clear proof `run` stays empty and ios-build runs.
+  ios-inputs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      ios: ${{ steps.diff.outputs.ios }}
+      name: ${{ steps.look.outputs.name }}
+      run: ${{ steps.look.outputs.run }}
     steps:
-      # A PR checks out its merge commit; depth 2 adds both parents, and the
-      # diff against the first (the base branch) is exactly what the PR changes.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 2
           persist-credentials: false
 
-      # The paths are what ios-build depends on beyond the web code, whose
-      # `npm run generate` the test job already covers. --no-renames so a file
-      # moved out of ios/ still counts.
-      - name: Look for iOS-relevant changes
-        id: diff
-        run: |
-          status=0
-          git rev-parse --verify --quiet 'HEAD^2' >/dev/null &&
-            git diff --quiet --no-renames 'HEAD^1' HEAD -- \
-              ios \
-              'capacitor.config.*' \
-              package.json \
-              package-lock.json \
-              .npmrc \
-              .nvmrc \
-              .github/workflows/ci.yml || status=$?
-          if [ "$status" -eq 0 ]; then ios=false; else ios=true; fi
-          echo "ios=$ios (exit status $status)"
-          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+      - name: Look for a build from the same native files
+        id: look
+        run: node scripts/ci/passed-before.mjs ios
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   # Compiles the iOS app (web bundle, Capacitor plugins via CocoaPods, LiveKit
   # and MonitorCore via SwiftPM, our Swift) for the simulator, unsigned, so a
-  # native break shows up on the PR instead of at release time. Runs on every
-  # push to main, and on PRs unless ios-changes found nothing relevant
-  # (!cancelled() keeps it running when that job fails or is skipped).
+  # native break shows up on the PR instead of at release time. Always in a run
+  # started by hand.
   ios-build:
-    needs: ios-changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.ios-changes.outputs.ios != 'false') }}
+    needs: ios-inputs
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !needs.ios-inputs.outputs.run) }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -275,3 +297,59 @@ jobs:
           app="$(xcodebuild -showBuildSettings -workspace ios/App/App.xcworkspace -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" 2>/dev/null | awk -F' = ' '/ CODESIGNING_FOLDER_PATH = /{print $2; exit}')"
           echo "$app"
           plutil -lint "$app/PrivacyInfo.xcprivacy"
+
+      # The proof ios-inputs looks for.
+      - name: Write down what was built
+        if: needs.ios-inputs.outputs.name
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/built-ios.txt"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: needs.ios-inputs.outputs.name
+        with:
+          name: ${{ needs.ios-inputs.outputs.name }}
+          path: ${{ runner.temp }}/built-ios.txt
+          overwrite: true
+          retention-days: 30
+
+  # Green only when every check above passed, or was passed before by the same
+  # files. This is the one to look at before publishing. It leaves the proof
+  # same-tree looks for, which counts only once this whole run is green.
+  passed:
+    needs: [same-tree, test, browser-tests, connection-service, native-logic, ios-inputs, ios-build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result) \(.value.outputs.run // "")"' <<< "$NEEDS"
+          jq -e '
+            (."same-tree".outputs.run // "") as $tree |
+            (."ios-inputs".outputs.run // "") as $ios |
+            ([.test, ."browser-tests", ."connection-service", ."native-logic"] |
+              all(.result == "success" or ($tree != "" and .result == "skipped"))) and
+            (."ios-build".result == "success" or ($ios != "" and ."ios-build".result == "skipped"))
+          ' <<< "$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+
+      # Only what this run tested itself, so that a proof never outlives its tests.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ !needs.same-tree.outputs.run }}
+        with:
+          persist-credentials: false
+
+      - name: Name the files that passed
+        id: tree
+        if: ${{ !needs.same-tree.outputs.run }}
+        run: |
+          echo "name=passed-tree-$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed-tree.txt"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !needs.same-tree.outputs.run }}
+        with:
+          name: ${{ steps.tree.outputs.name }}
+          path: ${{ runner.temp }}/passed-tree.txt
+          overwrite: true
+          retention-days: 14

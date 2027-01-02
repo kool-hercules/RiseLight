@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import type { Stage } from '../utils/stages'
 import StagePictures from './StagePictures.vue'
+import ScrollMore from './ScrollMore.vue'
 
 defineProps<{ stages: readonly Stage[] }>()
 const emit = defineEmits<{ close: [] }>()
@@ -14,6 +15,7 @@ onMounted(() => titleRef.value?.focus())
 <template>
   <div class="help-scrim" @click="emit('close')">
     <div class="help" role="dialog" aria-modal="true" aria-labelledby="help-title" data-testid="how-it-works" @click.stop>
+      <ScrollMore />
       <header class="help__top">
         <h2 id="help-title" ref="titleRef" tabindex="-1" class="help__title">How it works</h2>
         <button class="help__close" aria-label="Close" @click="emit('close')">
@@ -40,10 +42,11 @@ onMounted(() => titleRef.value?.focus())
 
 <style scoped>
 .help-scrim {
+  container: room / size;
   @apply fixed inset-0 z-50 flex bg-black/60;
   padding: max(.75rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) max(.75rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
 }
-.help { @apply m-auto max-h-full w-full overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-[#0b101a] p-4 text-white shadow-2xl sm:p-6; max-width: 60rem; }
+.help { --more-over: #0b101a; @apply m-auto flex max-h-full w-full flex-col overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-[#0b101a] p-4 text-white shadow-2xl sm:p-6; max-width: 60rem; }
 .help__top { @apply flex items-center justify-between gap-3; }
 .help__title { @apply font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .help__close { @apply flex shrink-0 items-center justify-center text-white/70 hover:text-white; width: 44px; height: 44px; }
@@ -52,4 +55,8 @@ onMounted(() => titleRef.value?.focus())
 .help__steps { @apply list-decimal space-y-2 pl-5 text-white/80; }
 .help__steps b { @apply font-semibold text-white; }
 .help__done { @apply mt-5 w-full rounded-2xl bg-[#ffe6c7] font-semibold text-[#27180e] hover:bg-white; min-height: 48px; }
+@container room (min-width: 50rem) and (max-height: 48rem) {
+  .help { padding-block: .75rem; }
+  .help__heading, .help__done { margin-top: .75rem; }
+}
 </style>

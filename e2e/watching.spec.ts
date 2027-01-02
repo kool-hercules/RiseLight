@@ -92,7 +92,12 @@ for (const viewport of PHONES) {
         })
 
         for (const ring of ['off', 'on'] as const) {
-          test(`shows a loss from its first second, with the ring ${ring}`, async ({ page }) => {
+          test(`shows a loss from its first second, with the ring ${ring}`, async ({ page, browserName }) => {
+            // A round of the ring takes a while, and sounds the same at every size.
+            const listens = viewport === PHONES[0] && letters === 1
+            // Real time it can't do without: Playwright's clock waits for the browser after each of the page's
+            // 1,500 or so timers, slowest in WebKit, and a ring that is on is heard out before and after Stop.
+            if (listens && both && (ring === 'on' || browserName === 'webkit')) test.setTimeout(60_000)
             await openWatching(page, { ...scene, ring })
             await page.getByTestId('room-name').first().click()
             await page.getByTestId('room-name').first().click()
@@ -116,8 +121,6 @@ for (const viewport of PHONES) {
             await page.clock.runFor(100_000)
             await seen(page, `No sound from ${name} since 10:07 PM`)
             await expect(stop).toHaveCount(ring === 'on' ? 1 : 0)
-            // A round of the ring takes a while, and sounds the same at every size.
-            const listens = viewport === PHONES[0] && letters === 1
             if (ring === 'off') {
               if (listens) expect(await loudness(page)).toBe(0)
             } else {

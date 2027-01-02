@@ -1,6 +1,9 @@
 import { directIsOff } from './direct/grant'
 import { createPatience, inLimit, TOKEN_LIMIT_MS } from './inLimit'
+import type { ChoicesAnswer } from './roomNotice/askChoices'
 import type { SentNotice } from './roomNotice/sendNotice'
+import type { NoticeChoice } from './roomNotice/noticeSign'
+import type { PushAddress } from './pushAddress'
 import type {
   AccountConnected,
   AccountState,
@@ -38,7 +41,7 @@ export class MonitorApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it' | 'too_new',
+    public reason?: InviteProblem | 'use_link' | 'nursery_removed' | 'connected_with_less' | 'another_account' | 'not_connected' | 'came_in_with_it' | 'some_told' | 'too_new',
     /** With 'nursery_removed': the name it had. */
     public nurseryName?: string,
     /** With 'connected_with_less': who has the account. */
@@ -237,12 +240,30 @@ export const noteAddition = (additionId: number, credential: DeviceCredential): 
 export const signOutDevice = (credential: DeviceCredential, signal?: AbortSignal): Promise<unknown> =>
   accountAction({ action: 'sign_out' }, credential, signal)
 
-/** From a nursery: phones that chose it are told of sound or movement in its room. Only the word is sent, never what was heard or seen. */
-export const sendRoomNotice = async (credential: DeviceCredential, notice: SentNotice, signal: AbortSignal): Promise<void> => {
+/** From a nursery: phones that chose it are told of sound or movement in its room. Only the word is sent, never what was heard or seen. Answers what phones want now. */
+export const sendRoomNotice = async (credential: DeviceCredential, notice: SentNotice, signal: AbortSignal): Promise<ChoicesAnswer & { taken: boolean }> => {
   const body = JSON.stringify({ nurseryId: credential.monitorId, ...notice })
-  const { taken } = await request<{ taken?: boolean }>('/room-notice', { method: 'POST', body, signal }, credential)
+  const answer = await request<ChoicesAnswer & { taken: boolean }>('/room-notice', { method: 'POST', body, signal }, credential)
   // A site without this answers every address with its page.
-  if (taken !== true) throw new Error('The notice was not taken')
+  if (typeof answer.taken !== 'boolean') throw new Error('The notice was not taken')
+  return answer
+}
+/** From a nursery: what its phones want to be told of now. */
+export const getNoticeChoice = (credential: DeviceCredential, signal: AbortSignal): Promise<ChoicesAnswer> =>
+  request('/room-notice', { signal }, credential)
+
+/** GET /notice-settings: what this phone chose for each room it may watch. */
+export type NoticeSettings = { offered: false } | { offered: true; reachable: boolean; rooms: { id: string; choice: NoticeChoice }[] }
+export const getNoticeSettings = (credential: DeviceCredential, signal: AbortSignal): Promise<NoticeSettings> =>
+  request('/notice-settings', { signal }, credential)
+/** One choice for one room, or where this phone is reached. False where alerts are off by now. */
+export const saveNoticeSetting = async (
+  credential: DeviceCredential, setting: { nurseryId: string; choice: NoticeChoice } | PushAddress, signal: AbortSignal
+): Promise<boolean> => (await request<{ offered?: boolean }>('/notice-settings', { method: 'POST', body: JSON.stringify(setting), signal }, credential)).offered === true
+/** For a phone that leaves its family: no alerts any more, and no address kept. */
+export const forgetNoticeSettings = async (credential: DeviceCredential, signal: AbortSignal): Promise<void> => {
+  const { forgotten } = await request<{ forgotten?: boolean }>('/notice-settings', { method: 'DELETE', signal }, credential)
+  if (forgotten !== true) throw new Error('Nothing was forgotten')
 }
 
 export const getMediaToken = (
@@ -255,8 +276,8 @@ export const getMediaToken = (
   /** A phone whose family had no LiveKit, as far as it knows: if it has now, its iPad has to hear of it too. */
   wasHomeOnly = false
 ): Promise<MediaAnswer> => {
-  // An iPad's page from before it could report trouble is never asked to listen for phones.
-  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { reportsTrouble: true }), ...(wasHomeOnly && { wasHomeOnly }) })
+  // An iPad's page from before it heard of a later Off, or told phones how it goes, is never asked to listen for them.
+  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { followsChoices: true }), ...(wasHomeOnly && { wasHomeOnly }) })
   const options = { method: 'POST', body }
   return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential, nurseryId)
 }
@@ -271,7 +292,10 @@ export type ConnectionTicket = { enabled: false } | {
   talk?: true
   /** For an iPad: what it asks checkConnection() with. */
   pass?: string
+  /** For the iPhone app: as in the media token. */
+  alerts?: true
 }
+export type OpenTicket = Extract<ConnectionTicket, { enabled: true }>
 
 /** How this device connects to the connection service, if its family has it. A phone says for which nursery. */
 export const getConnectionTicket = (

@@ -201,10 +201,10 @@ never gives them a LiveKit token.
 
 1. Merge and deploy with `LIVEKIT_HOUSEHOLDS` unset. Nothing changes for anybody.
 2. Reload RiseLight on every iPad and phone of your own family, and check picture and sound.
-3. **Take the LiveKit keys away from deploy previews**, and from branch deploys: on Netlify,
-   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` for Production only. Leave `LIVEKIT_URL`, which
-   every build needs. Previews use the real database, and would give every family a token. Previews made before this keep their keys until
-   step 8.
+3. **Take the live settings away from deploy previews and branch deploys**, above all
+   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`: see [the live site's part](../../docs/test-site.md#the-live-sites-part).
+   Previews from before the live and test settings were kept apart use the real database and give
+   every family a token. They keep their keys until step 8.
 4. Check that your family is in `CONNECTION_HOUSEHOLDS`. Put its ID in `LIVEKIT_HOUSEHOLDS`
    too, for **Production only**.
 5. In the daytime, with nobody asleep, start a production deploy. Then check your own family at
@@ -212,6 +212,10 @@ never gives them a LiveKit token.
    - **If it doesn't play away from home:** remove the setting, deploy again, then reload the
      iPads, then the phones. An iPad also comes back to LiveKit by itself once a phone of
      its family that had been told "home Wi-Fi only" opens the room.
+   - **A page that stays open may learn of the change up to an hour later**, just after the next
+     full hour: until then its list of rooms needs no database. That is only about what the page
+     says and how often it asks. Who gets LiveKit follows the setting at once, with every new
+     token. To see it all at once, reload the page.
 6. Within an hour or so, look at the log of `expire-sitters`. There must be no `WRONG ID` and no
    `WRONG ENTRY`. After 9:00 UTC, `LiveKit is limited to N approved families` must name the
    number you expect.
@@ -379,7 +383,9 @@ tells phones so:
 1. Update this service first, then the site. Then reload RiseLight on every iPad of the
    family, and only then list it in `NOTICE_HOUSEHOLDS` and let its phones choose. A page
    from before iPads could report trouble says nothing of it, and our server never asks
-   such a page to listen: until its reload, that room sends no alerts.
+   such a page to listen: until its reload, that room sends no alerts. Reload the iPads
+   once more after listing the family, while nobody watches: a page that connected before
+   that has to connect again for the first choice, and waits with it while somebody watches.
 2. Before the **site** goes back to a version from before iPads could report trouble,
    switch off [leaving LiveKit](#letting-its-ipads-leave-livekit) and wait until the
    iPads are back in LiveKit. An iPad with the newer page and this service would go on
@@ -387,8 +393,22 @@ tells phones so:
    that can't be heard. In LiveKit even an older site reads it.
 3. The **service** may go back alone: an iPad with trouble then goes back to LiveKit.
 
-To switch it off, take the family out of `NOTICE_HOUSEHOLDS`, start a production deploy,
-and once it is live reload RiseLight on its iPads: until then they go on listening.
+Before a family relies on it, try on a real iPad, with an iPhone that has chosen alerts:
+
+- **A talk, then crying.** Talk to the room from a phone for half a minute and close the
+  room there. No alert may come of the voice. Then play crying beside the iPad: the alert
+  has to come, though the room's sound is learned afresh for about ten seconds first.
+- **A volume change during crying.** While crying plays, turn the iPad's own sound up from
+  a phone and close the room there. The alert has to come for the crying. Then stop the
+  crying and turn the sound up again: no alert may come of the iPad's own sound.
+- **Crying that goes on.** With nobody watching, alerts come at once, after 5 and 10
+  minutes, and then every 15.
+
+To switch it off, choose **Off** for every room on the family's phones first. Their iPads
+stop listening within moments; check that the sign is gone. Then take the family out of
+`NOTICE_HOUSEHOLDS` and start a production deploy. Where that isn't possible, reload
+RiseLight on its iPads once the deploy is live: until then they go on listening, for up
+to a day.
 
 ## Switching a family off
 

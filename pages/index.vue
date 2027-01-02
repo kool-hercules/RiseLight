@@ -13,7 +13,7 @@
       :nursery-status="nurseryState"
       :nursery-name="identity.unfinished.value ? null : identity.name.value"
       :identifying="identity.identifying.value"
-      @reveal="openParent"
+      @reveal="handleTap"
       @lock="updateToggle('childLock', true)"
     >
       <template #scene>
@@ -57,6 +57,7 @@
       :monitor="monitorLine"
       :current="currentState === 'inactive' ? null : currentState"
       :unwatched="unwatched"
+      :unsaved-note="unsavedNote"
       @set-up="openSetUp"
       @change-times="changeTimes"
       @turn-alerts="monitorPublisher.turnNotices"
@@ -91,6 +92,10 @@
       :capture-failed="monitorPublisher.failed.value"
       :capture-check="captureCheck"
       :capture-help="captureHelp"
+      :current-time="currentTime"
+      :override="runtime.override.value"
+      :settings-unread="settingsUnread"
+      :persist="saveSettings"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @capture-steps="open => { settingsShowSteps = open }"
@@ -130,15 +135,17 @@
       @check-capture="monitorPublisher.checkCapture"
     />
 
-    <button v-if="offersLight" class="turn-on" @click="dayLight.turnOn">Turn on</button>
+    <button v-if="offersLight" class="turn-on" @click="turnOn">Turn on</button>
 
     <FirstVisit
       v-if="isFirstVisit"
       :settings="settings"
+      :current-time="currentTime"
+      :override="runtime.override.value"
       @save="saveFirstTimes"
       @help="showHelp = true"
       @off="turnOffFirstVisit"
-      @unattended="firstVisit.end"
+      @unattended="firstVisit.rest"
     />
 
     <HelpPopover
@@ -165,6 +172,7 @@ import { describePhase, isSleepPhase, stateIcon } from '../utils/modes'
 import type { SettingsSectionId } from '../utils/settingsSections'
 import { formatClockTime } from '../utils/time'
 import { buildSameSchedule } from '../utils/settings'
+import { takeUnsaved } from '../utils/unsavedNote'
 import { stagesOf, type Night } from '../utils/stages'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRemoteLight } from '../composables/useRemoteLight'
@@ -211,7 +219,8 @@ const {
   updateChimeEnabled,
   updateLastNapMinutes,
   switchMonitor,
-  resetSettings
+  resetSettings,
+  saveSettings
 } = useSettings()
 
 // Read after useSettings() has loaded (and possibly reset) the stored lock.
@@ -328,6 +337,9 @@ const light = useRemoteLight(runtime, settings)
 const { showOnboarding: isNewHere } = useOnboarding()
 const firstVisit = useFirstVisit()
 const isFirstVisit = computed(() => firstVisit.active.value && inBrowser && isOnlyLight.value)
+// Its buttons would get a child past the lock, also one that was turned on in
+// another tab. Whoever locks the screen is no new visitor any more.
+watch(() => settings.value.childLock, locked => { if (locked) firstVisit.end() }, { immediate: true, flush: 'sync' })
 const dayLight = useDayLight({
   dark: computed(() => light.state.value === 'inactive' && !previewMode.value),
   nursery: computed(() => credential.value?.role === 'monitor' && !unwatched.value)
@@ -405,8 +417,10 @@ const chime = useChime(computed(() => settings.value.chimeEnabled))
 const ambient = useAmbient()
 const activeSoundId = ambient.activeSoundId
 const isSoundPlaying = ambient.isPlaying
-// Its own sound would otherwise count as sound in the room.
-watch([isSoundPlaying, activeSoundId, ambient.volume], () => monitorPublisher.ownSoundChanged())
+// Its own sound would otherwise count as sound in the room, and the light a phone changed as movement.
+// A phone's volume takes up to 20 seconds: the room is learned again once it is there.
+watch([isSoundPlaying, activeSoundId, ambient.volume, ambient.isGliding], () => monitorPublisher.ownSoundChanged())
+watch(light.fading, () => monitorPublisher.ownLightChanged())
 const playingSoundIcon = computed(() =>
   AMBIENT_SOUNDS.find(sound => sound.id === activeSoundId.value)?.icon ?? null
 )
@@ -487,6 +501,10 @@ const {
   toggleLight: handleToggleNightLight
 })
 
+// Said in the parent controls only, never on the light: changes that were dropped.
+const unsavedNote = ref(false)
+watch(() => parentVisible.value && !isFirstVisit.value, visible => { unsavedNote.value = visible && takeUnsaved() }, { immediate: true })
+
 // Setting this device up as a nursery, on a screen of its own.
 const nurserySetUp = useNurserySetUp({
   ready: computed(() => credentialReady.value && !settingsUnread.value),
@@ -509,6 +527,15 @@ const offersLight = computed(() => {
   if (credential.value) return unwatched.value && !settings.value.childLock
   return settingsUnread.value || credentialError.value !== null || (inBrowser && isOnlyLight.value && isNewHere.value)
 })
+/** The first screen comes back for ten more minutes, not for good: this may be an iPad that lost everything. */
+const turnOn = (): void => {
+  if (firstVisit.rested.value && !settings.value.childLock && !credential.value && isOnlyLight.value) firstVisit.wake()
+  else dayLight.turnOn()
+}
+const handleTap = (): void => {
+  if (firstVisit.rested.value && !settings.value.childLock && offersLight.value) turnOn()
+  else openParent()
+}
 const saveFirstTimes = (times: Times): void => {
   updateSchedule(buildSameSchedule({ bedtime: times.bedtime, okayTime: times.okayTime }))
   updateWindDownMinutes(times.windDown)
@@ -526,9 +553,22 @@ const turnOffFirstVisit = (): void => {
   openParent()
 }
 const changeTimes = (): void => {
+  openedBy = 'Change times'
   handleToggleSettings()
   settingsSection.value = 'light'
 }
+
+// Closing Settings puts the keyboard back on what opened it. The controls are
+// drawn anew by then, so the button is found again by its name.
+let openedBy = 'Open settings'
+watch(isSettingsOpen, async open => {
+  if (open) return
+  const name = openedBy
+  openedBy = 'Open settings'
+  await nextTick()
+  ;[...document.querySelectorAll<HTMLButtonElement>('.parent-layer button')]
+    .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === name)?.focus()
+})
 
 const openSetUp = (): void => {
   closeSettings()

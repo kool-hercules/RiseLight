@@ -67,8 +67,8 @@ public struct HomePath {
     /// So many tries in a row that the iPad answered, without a way between the two.
     static let awayAfter = 2
     /// A family that had no LiveKit may have been given it since. Asked when it is
-    /// missed, at most this often, and then at the next of the moments when our
-    /// server's database is awake anyway (utils/sharedMinute.ts). Nothing waits for it.
+    /// missed, at most this often, and then at the next of the moments at which every
+    /// device asks (utils/sharedMinute.ts). Nothing waits for it.
     static let askAgain: TimeInterval = 5 * 60
     /// Half a minute after each quarter of an hour.
     public static func untilSharedMoment(_ date: Date = Date()) -> TimeInterval {

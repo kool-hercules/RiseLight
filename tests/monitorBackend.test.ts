@@ -10,14 +10,14 @@ const server = vi.hoisted(() => ({
   }))
 }))
 
-vi.mock('../netlify/functions/_lib/server', () => ({ ...server, clientVersion: () => null, isUuid: (value: unknown) => typeof value === 'string' }))
+vi.mock('../netlify/functions/_lib/server', () => ({ ...server, clientVersion: (request: Request) => request.headers.get('x-riselight-client'), isUuid: (value: unknown) => typeof value === 'string' }))
 // Which nurseries a caller may open is covered on Postgres (nurseriesDatabase.test.ts).
 vi.mock('../netlify/functions/_lib/nurseries', () => ({
   requireNursery: vi.fn(async () => ({ id: 'nursery', display_name: 'Nursery', room_name: 'private-room', nursery_count: 1 }))
 }))
 
-const notices = vi.hoisted(() => ({ noticesFor: vi.fn(async (): Promise<string | null> => null) }))
-vi.mock('../netlify/functions/_lib/notices', () => notices)
+const notices = vi.hoisted(() => ({ noticesFor: vi.fn(async (): Promise<object> => ({})), noticesOn: vi.fn(() => false) }))
+vi.mock('../netlify/functions/_lib/notices', async original => ({ ...await original<object>(), ...notices }))
 
 import mediaToken from '../netlify/functions/media-token'
 
@@ -171,18 +171,33 @@ describe('monitor media token endpoint', () => {
     })
   })
 
-  it.each([['{}', false], ['{"reportsTrouble":"yes"}', false], ['{"reportsTrouble":true}', true], [undefined, false]])('believes only a page that says it can report trouble (%j)', async (body, can) => {
+  it.each([['{}', false], ['{"followsChoices":"yes"}', false], ['{"followsChoices":true}', true], ['{"reportsTrouble":true}', false], [undefined, false]])('asks only a page that says it follows later choices, and none from before that (%j)', async (body, can) => {
     server.authenticate.mockResolvedValue(parent)
     expect((await requestToken(body)).status).toBe(200)
     expect(notices.noticesFor.mock.calls).toEqual([[parentDevice, can]])
   })
 
+  it('still gives the token when it is not known what phones chose, and says so apart', async () => {
+    server.authenticate.mockResolvedValue(parent)
+    notices.noticesFor.mockResolvedValueOnce({ noticesUnknown: true })
+    const body = await (await requestToken()).json() as object
+    expect(body).toMatchObject({ token: expect.any(String), noticesUnknown: true })
+    expect(body).not.toHaveProperty('notices')
+  })
+
   it.each(['sound', 'sound and movement', null])('gives on what phones chose (%s), and says nothing where that is nothing', async choice => {
     server.authenticate.mockResolvedValue(parent)
-    notices.noticesFor.mockResolvedValueOnce(choice)
+    notices.noticesFor.mockResolvedValueOnce(choice ? { notices: choice, noticesAskInMs: 5 } : {})
     const body = await (await requestToken()).json() as object
-    if (choice) expect(body).toMatchObject({ notices: choice })
+    if (choice) expect(body).toMatchObject({ notices: choice, noticesAskInMs: 5 })
     else expect(body).not.toHaveProperty('notices')
+  })
+
+  it.each([['riselight-ios; api=2', true, true], ['riselight-web; api=2', true, false], ['riselight-ios; api=2', false, false]])('offers alerts only in the iPhone app, and only where they are on (%s, %s)', async (client, on, offers) => {
+    server.authenticate.mockResolvedValue(parent)
+    notices.noticesOn.mockReset().mockReturnValue(on)
+    const response = await mediaToken(new Request('https://riselight.test/media-token', { method: 'POST', body: '{}', headers: { 'x-riselight-client': client } }), context)
+    expect('alerts' in (await response.json() as object)).toBe(offers)
   })
 
   describe('sending data in the room', () => {

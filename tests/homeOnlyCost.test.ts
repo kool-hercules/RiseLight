@@ -48,6 +48,7 @@ vi.mock('../utils/direct/homeRoom', async original => {
   }
 })
 
+import { passEnd } from '../netlify/functions/_lib/nurseryPass'
 import { useDirectStreams } from '../composables/useDirectStreams'
 import { useFamilyInvites } from '../composables/useFamilyInvites'
 import { useNurseries } from '../composables/useNurseries'
@@ -84,8 +85,6 @@ class Line {
   close() { this.readyState = 3 }
 }
 
-const QUARTER = 15 * 60_000
-const passEnd = (now: number) => (Math.floor((now - 20_000) / QUARTER) + 1) * QUARTER + 20_000
 const answer = async (path: string, init: RequestInit): Promise<unknown> => {
   const headers = new Headers(init.headers)
   const who = /^Device ([^.]+)/.exec(headers.get('authorization') ?? '')?.[1] ?? 'nobody'
@@ -101,7 +100,7 @@ const answer = async (path: string, init: RequestInit): Promise<unknown> => {
     case '/direct-access': return { devices: ['phone'] }
     case '/nurseries': {
       const room = (id: string) => off.includes(id) ? { online: false, lastSeenAt: null, capture: null } : { online: true, lastSeenAt: null, capture: 'ready' }
-      const pass = String(passEnd(Date.now()))
+      const pass = String(passEnd(Date.now(), null))
       if (Number(headers.get('x-riselight-pass')) > Date.now()) {
         call.database = false
         return { presence: Object.fromEntries(family.map(({ id }) => [id, room(id)])), accessEndsInSeconds: null, pass }

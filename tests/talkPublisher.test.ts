@@ -50,9 +50,12 @@ vi.mock('../composables/useMonitorDevices', () => ({
 const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getDirectAccess: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
-const notices = vi.hoisted(() => ({ relearn: vi.fn() }))
+const notices = vi.hoisted(() => ({ relearn: vi.fn(), ownVoice: (): boolean => false }))
 vi.mock('../composables/useRoomNotices', () => ({
-  useRoomNotices: () => ({ choice: ref('off'), here: ref({}), choose: () => undefined, look: () => undefined, again: () => undefined, relearn: notices.relearn, lookAfresh: () => undefined })
+  useRoomNotices: ({ ownVoice }: { ownVoice: () => boolean }) => {
+    notices.ownVoice = ownVoice
+    return { choice: ref('off'), report: ref('off'), lapse: () => undefined, backOnline: () => undefined, passedOn: () => undefined, here: ref({}), choose: () => undefined, look: () => undefined, again: () => undefined, relearn: notices.relearn, lookAfresh: () => undefined }
+  }
 }))
 
 import { useMonitorPublisher } from '../composables/useMonitorPublisher'
@@ -240,6 +243,21 @@ it('has what listens to the room here get to know it afresh when the voice start
   room().emit('unpublished', publication)
   await pass(1_000)
   expect(notices.relearn).toHaveBeenCalledTimes(2)
+})
+
+it('says to what listens to the room here that a parent talks, until the microphone is back with the phones', async () => {
+  await watched(true)
+  expect(notices.ownVoice()).toBe(false)
+  const publication = await talks()
+  expect(notices.ownVoice()).toBe(true)
+  let back!: () => void
+  liveKit.replaceTrack.mockImplementationOnce(() => new Promise(resolve => { back = () => resolve(undefined) }))
+  room().emit('unpublished', publication)
+  await pass(1_000)
+  expect(notices.ownVoice()).toBe(true)
+  back()
+  await pass(10)
+  expect(notices.ownVoice()).toBe(false)
 })
 
 describe('when talking is switched off', () => {

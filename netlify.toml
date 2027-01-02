@@ -1,5 +1,5 @@
 [build]
-  command = "npm run generate"
+  command = "node scripts/check-settings.mjs && npm run generate"
   publish = ".output/public"
   functions = "netlify/functions"
   # Security headers (CSP, HSTS, framing, Permissions-Policy, ...) are not set
@@ -76,6 +76,16 @@
 [[redirects]]
   from = "/connection-check"
   to = "/.netlify/functions/connection-check"
+  status = 200
+
+[[redirects]]
+  from = "/room-notice"
+  to = "/.netlify/functions/room-notice"
+  status = 200
+
+[[redirects]]
+  from = "/notice-settings"
+  to = "/.netlify/functions/notice-settings"
   status = 200
 
 [[redirects]]

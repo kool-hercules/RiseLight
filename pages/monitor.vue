@@ -15,6 +15,7 @@ import { useLoudAlerts } from '../composables/useLoudAlerts'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { isMadeUpName, nurseryNameIn } from '../utils/nurseryNames'
+import { refreshAddress, stopLeftoverAlerts, useNoticesOffered } from '../composables/useNoticeSettings'
 import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
@@ -41,6 +42,7 @@ import { LOCKED_WORDS, lockedPhone } from '../utils/lockedPhone'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
 import { loudLabel, OUT_OF_REACH, TALKS } from '../utils/roomStatus'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import NoticeSettings from '../components/monitor/NoticeSettings.vue'
 import NameRoom from '../components/monitor/NameRoom.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -220,6 +222,14 @@ const savable = ({ id, name }: { id: symbol; name: string }) => {
 /** This person's account, once the list has said so. */
 const signsInWith = computed(() => nurseries.list.value?.signsInWith ?? null)
 const showFamily = ref<'rooms' | 'people' | 'account' | null>(null)
+/** Alerts from rooms nobody watches: only where our server says this phone may choose them. */
+const showNotices = ref(false)
+const noticesOffered = useNoticesOffered(() => viewer.credential.value)
+watch(noticesOffered, offers => { if (offers && viewer.credential.value) void refreshAddress(viewer.credential.value as DeviceCredential) }, { immediate: true })
+const openNotices = (): void => {
+  showMore.value = false
+  showNotices.value = true
+}
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 // Which nursery that invitation says it is from. Null from an older nursery.
@@ -847,7 +857,7 @@ const openTapped = async (): Promise<boolean> => {
   const credential = viewer.credential.value
   if (!room || !credential) return false
   const tap = ++taps
-  showMore.value = false
+  showMore.value = showNotices.value = false
   closeAdding()
   showFamily.value = null
   notOpened.value = null
@@ -870,7 +880,7 @@ const openTapped = async (): Promise<boolean> => {
     await seeRoom(room)
     return true
   }
-  notOpened.value = opens === null ? `Couldn’t check ${room.displayName}. What was on stays on.` : `This phone can’t open ${room.displayName} any more.`
+  notOpened.value = opens === null ? `Couldn’t open ${room.displayName}. Check your connection.` : `This phone can’t open ${room.displayName} any more.`
   return false
 }
 // The one that opened the app waits until its rooms are open.
@@ -881,6 +891,7 @@ watch(tappedRoom, async room => {
 })
 
 onMounted(async () => {
+  void stopLeftoverAlerts()
   const url = new URL(window.location.href)
   const invited = url.searchParams.get('invite')
   const claimed = url.searchParams.has('claim')
@@ -1136,6 +1147,7 @@ onBeforeUnmount(() => {
           <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         </template>
         <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>{{ loudAlerts === null ? 'If the sound is lost' : `Alerts on this ${onIPad ? 'iPad' : 'phone'}` }}</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
+        <button v-if="noticesOffered" class="more__row" data-testid="open-notices" @click="openNotices"><span>Alerts when nobody’s watching</span> <span>›</span></button>
         <button v-if="canFill" class="more__row" @click="fillScreen"><span>Full screen</span></button>
         <h3 class="more__heading">Family</h3>
         <template v-if="credentialRole === 'owner'">
@@ -1147,6 +1159,10 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">This phone</h3>
         <NuxtLink to="/" class="more__row"><span>Use as a night light</span> <span>›</span></NuxtLink>
         <button class="more__row more__row--leave" @click="askToLeave">{{ signsInWith ? 'Sign out this phone' : 'Leave this family' }}</button>
+      </WatchSheet>
+
+      <WatchSheet v-if="showNotices" title="Alerts when nobody’s watching" :opener="more" @close="showNotices = false">
+        <NoticeSettings :credential="viewer.credential.value" />
       </WatchSheet>
 
       <Transition name="dim" @after-leave="afterDark">
