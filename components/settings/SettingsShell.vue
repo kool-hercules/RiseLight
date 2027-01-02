@@ -461,7 +461,7 @@ onBeforeUnmount(() => {
   }
 
   .settings-scrim:has(.settings-shell--light) { padding: max(1.5rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px)) max(1.5rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px)); background: rgb(5 7 13 / .9); }
-  .settings-shell.settings-shell--light { width: min(85rem, 100%); height: 100%; max-height: 60rem; border-radius: 24px; }
+  .settings-shell.settings-shell--light { width: min(85rem, 100%); height: 100%; max-height: 72rem; border-radius: 24px; }
   .settings-shell.settings-shell--light .settings-shell__nav { flex-basis: min(12rem, 28%); }
   .settings-shell--light .settings-shell__back--sub { display: flex; width: auto; }
   .settings-shell.settings-shell--light .settings-shell__row--current { background: #222731; box-shadow: inset 0 0 0 1px #8a765e; }

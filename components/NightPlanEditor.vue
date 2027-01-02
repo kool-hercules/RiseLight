@@ -224,7 +224,7 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
 }
 .night__card--open { background: #222731; border-color: #baa083; }
 .night__art { flex: none; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; }
-.night__art img { display: block; width: 100%; height: 100%; object-fit: cover; filter: brightness(.65); }
+.night__art img { display: block; width: 100%; height: 100%; object-fit: cover; filter: brightness(.9); }
 .night__words { display: flex; flex: 1 1 7rem; flex-direction: column; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
 .night__name { font-weight: 600; font-size: 0.9375rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .night__time { font-weight: 700; font-size: 1.375rem; line-height: 1.2; font-variant-numeric: tabular-nums; color: #ffe6c7; }
@@ -250,7 +250,7 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
 .night__label { display: block; font-size: 0.75rem; color: #b9bfcb; }
 .night__label output { margin-left: 0.5rem; font-size: 0.9375rem; font-weight: 600; color: #ffe6c7; }
 .night__field { min-width: min(100%, 11rem); }
-.night__input { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 0 0.75rem; font-size: 1.25rem; font-variant-numeric: tabular-nums; color: #fff3e2; background: #05070d; border: 1px solid #404957; border-radius: 10px; color-scheme: dark; }
+.night__input { display: block; margin-top: 0.375rem; width: 100%; min-width: 0; min-height: 44px; padding: 0 0.75rem; font-size: 1.25rem; font-variant-numeric: tabular-nums; color: #fff3e2; background: #05070d; border: 1px solid #404957; border-radius: 10px; color-scheme: dark; }
 .night__input[aria-invalid='true'] { border-color: #f5c77e; }
 .night__problem:not(:empty) { margin-top: 0.25rem; padding: 0.25rem 0.5rem; font-size: 0.8125rem; color: #f5c77e; background: #342719; border-radius: 8px; }
 .night__fields { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
@@ -267,7 +267,9 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
 .night__ends { display: flex; justify-content: space-between; font-size: 0.75rem; color: #b9bfcb; }
 .night__minutes { width: 6rem; font-size: 0.75rem; color: #b9bfcb; }
 
-.night__card:focus-visible, .night__input:focus-visible { outline: 3px solid #c5a783; outline-offset: 3px; }
+.night__card:focus-visible { outline: 3px solid #c5a783; outline-offset: 3px; }
+/* Close to its box, clear of the label above. */
+.night__input:focus-visible { outline: 3px solid #c5a783; outline-offset: 2px; }
 
 /* A large screen: each picture as wide as its card, with the window, the bed and
    the bunny inside the cut, and no bars beside it. */
@@ -286,6 +288,18 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
   @container (min-width: 50rem) {
     .night__grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
+}
+/* An iPad held upright: a little shorter, from the window to the bunny's feet. */
+@media (min-height: 560px) and (orientation: portrait) {
+  @container (min-width: 30rem) {
+    .night__art { aspect-ratio: 1024 / 850; }
+    .night__art img { object-position: 50% 24%; }
+  }
+}
+/* A short laptop: tighter words and editor, so the pictures keep their size. */
+@media (min-width: 1280px) and (min-height: 560px) and (max-height: 860px) {
+  .night__words { padding-block: 0.25rem; }
+  .night__editor { padding-block: 0.375rem; }
 }
 /* On its side: four across, small pictures. */
 @media (max-height: 559px) {

@@ -208,7 +208,7 @@ describe('the schedule screen', () => {
     expect(store.settings.value.brightness.night).toBe(20)
     const hex = wrapper!.get('input[type="text"]')
     await hex.setValue('#12')
-    expect(text()).toContain('Use a colour like #ffe6c7.')
+    expect(text()).toContain('Use a color like #ffe6c7.')
     expect(store.settings.value.colors.night).toBe('#ffe6c7')
     expect(wrapper!.emitted('preview-mode')).toBeUndefined()
   })

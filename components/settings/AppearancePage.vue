@@ -29,7 +29,7 @@ const pictureOptions: { key: PictureChoice, label: string }[] = [
 const picture = computed<PictureChoice>(() => props.settings.sceneEnabled ? props.settings.sceneStyle : 'off')
 const pictureHelp = computed(() => ({
   painted: 'A painted bunny in bed that shows little ones what time it is.',
-  lines: 'A simple line drawing in the light colour: a moon that sets and a sun that rises.',
+  lines: 'A simple line drawing in the light color: a moon that sets and a sun that rises.',
   off: 'Just the glow.'
 })[picture.value])
 
@@ -136,10 +136,10 @@ const onStageKey = async (event: KeyboardEvent): Promise<void> => {
       <h4 id="look-stage" class="look__heading">{{ label }}</h4>
       <p class="look__small">{{ MODE_PRESENTATION[stage].settingHelp }}</p>
       <div class="look__row">
-        <input type="color" class="look__swatch" :value="settings.colors[stage]" :aria-label="`${label} colour`" @input="setColor(($event.target as HTMLInputElement).value)" @change="done" @blur="done">
-        <input type="text" class="look__hex" :value="typed ?? settings.colors[stage]" :aria-label="`${label} colour code`" :aria-invalid="typed !== null" aria-describedby="look-problem" maxlength="7" autocapitalize="off" spellcheck="false" @input="typeColor" @blur="done">
+        <input type="color" class="look__swatch" :value="settings.colors[stage]" :aria-label="`${label} color`" @input="setColor(($event.target as HTMLInputElement).value)" @change="done" @blur="done">
+        <input type="text" class="look__hex" :value="typed ?? settings.colors[stage]" :aria-label="`${label} color code`" :aria-invalid="typed !== null" aria-describedby="look-problem" maxlength="7" autocapitalize="off" spellcheck="false" @input="typeColor" @blur="done">
       </div>
-      <p id="look-problem" class="look__problem">{{ typed === null ? '' : 'Use a colour like #ffe6c7.' }}</p>
+      <p id="look-problem" class="look__problem">{{ typed === null ? '' : 'Use a color like #ffe6c7.' }}</p>
       <label class="look__label" for="look-brightness">Brightness: {{ settings.brightness[stage] }}%</label>
       <input id="look-brightness" type="range" class="slider look__slider" min="0" max="100" step="5" :value="settings.brightness[stage]" :aria-label="`${label} brightness`" @input="setBrightness" @pointerdown="done" @pointerup="done" @blur="done">
       <div class="look__ends" aria-hidden="true"><span>0%</span><span>100%</span></div>
@@ -160,7 +160,7 @@ const onStageKey = async (event: KeyboardEvent): Promise<void> => {
 .look__stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 0.5rem; }
 .look__stage { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; min-height: 44px; padding: 0.5rem 0.25rem; font-size: 0.875rem; text-align: center; background: #151f2d; border: 1px solid #404957; border-radius: 12px; }
 .look__stage[aria-selected='true'] { background: #222731; border-color: #baa083; }
-.look__stage img { width: 56px; height: 56px; border-radius: 8px; filter: brightness(.65); }
+.look__stage img { width: 56px; height: 56px; border-radius: 8px; filter: brightness(.9); }
 .look__form { padding: 0.75rem; background: #191e28; border: 1px solid #8a765e; border-radius: 14px; }
 .look__heading { font-weight: 600; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .look__swatch { width: 48px; height: 48px; background: transparent; border: 0; cursor: pointer; }

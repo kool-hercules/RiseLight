@@ -21,8 +21,8 @@ const presets: { key: SchedulePreset; label: string }[] = [
   { key: 'custom', label: 'Custom' }
 ]
 const groups = [
-  { key: 'weekday', label: 'Weekdays · Sun–Thu nights' },
-  { key: 'weekend', label: 'Weekend · Fri–Sat nights' }
+  { key: 'weekday', label: 'Weekdays · Sun–Thu nights', short: 'Sun–Thu' },
+  { key: 'weekend', label: 'Weekend · Fri–Sat nights', short: 'Fri–Sat' }
 ] as const
 
 /** One Tab stop for a set of choices; the arrows, Home and End pick within it. */
@@ -114,7 +114,7 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
 </script>
 
 <template>
-  <div class="schedule" :class="{ 'schedule--tight': plan.selected && plan.preset !== 'same' }">
+  <div class="schedule">
     <div class="schedule__bar">
       <label class="schedule__auto">
         <span>
@@ -126,16 +126,17 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
       <div class="schedule__choices schedule__patterns" role="radiogroup" aria-label="Schedule pattern" @keydown="onPresetKey">
         <button v-for="option in presets" :key="option.key" type="button" role="radio" class="schedule__choice" :aria-checked="plan.preset === option.key" :tabindex="plan.preset === option.key ? 0 : -1" @click="plan.pickPreset(option.key)">{{ option.label }}</button>
       </div>
-      <div v-if="plan.preset === 'split'" class="schedule__choices" role="radiogroup" aria-label="Which nights" @keydown="onGroupKey">
-        <button v-for="option in groups" :key="option.key" type="button" role="radio" class="schedule__choice" :aria-checked="plan.group === option.key" :tabindex="plan.group === option.key ? 0 : -1" @click="plan.group = option.key">{{ option.label }}</button>
-      </div>
-      <div v-else-if="plan.preset === 'custom'" class="schedule__choices" role="tablist" aria-label="Night" @keydown="onDayKey">
-        <button v-for="day in WEEK" :key="day" type="button" role="tab" class="schedule__choice schedule__day" :aria-selected="plan.day === day" :aria-label="`${DAY_NAMES[day]} night`" :tabindex="plan.day === day ? 0 : -1" @click="plan.day = day">{{ DAY_NAMES[day].slice(0, 3) }}</button>
-      </div>
     </div>
 
+    <!-- The nights switch sits by the heading it changes, apart from the patterns. -->
     <div class="schedule__heading">
       <h3>{{ plan.scopeTitle }}</h3>
+      <div v-if="plan.preset === 'split'" class="schedule__nights" role="radiogroup" aria-label="Which nights" @keydown="onGroupKey">
+        <button v-for="option in groups" :key="option.key" type="button" role="radio" class="schedule__night" :aria-label="option.label" :aria-checked="plan.group === option.key" :tabindex="plan.group === option.key ? 0 : -1" @click="plan.group = option.key">{{ option.short }}</button>
+      </div>
+      <div v-else-if="plan.preset === 'custom'" class="schedule__nights" role="tablist" aria-label="Night" @keydown="onDayKey">
+        <button v-for="day in WEEK" :key="day" type="button" role="tab" class="schedule__night" :aria-selected="plan.day === day" :aria-label="`${DAY_NAMES[day]} night`" :tabindex="plan.day === day ? 0 : -1" @click="plan.day = day">{{ DAY_NAMES[day].slice(0, 3) }}</button>
+      </div>
       <p>{{ scopeLine }}</p>
     </div>
     <p v-if="elsewhere" class="schedule__small">Now: {{ elsewhere }}</p>
@@ -172,7 +173,6 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
           <button type="button" class="schedule__choice" :disabled="!targets.length" @click="copy">Copy to selected nights</button>
         </div>
       </div>
-      <button v-else ref="copyButton" type="button" class="schedule__text" @click="copying = true">Copy this night…</button>
       <p v-if="copied" class="schedule__small" role="status">{{ copied }}</p>
     </template>
 
@@ -195,12 +195,13 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
     </div>
 
     <div class="schedule__after">
+    <button v-if="plan.preset === 'custom' && !copying" ref="copyButton" type="button" class="schedule__text" @click="copying = true">Copy this night…</button>
     <div class="schedule__impact">
       <p>{{ plan.impact }}</p>
       <p v-if="plan.preset === 'custom' && lengthsChanged">Length changes apply every night.</p>
     </div>
     <button type="button" class="schedule__appearance" data-testid="appearance-link" @click="emit('appearance')">
-      <span>Picture, colours &amp; brightness</span>
+      <span>Picture, colors &amp; brightness</span>
       <span class="schedule__small">{{ picture }} · Four stage settings</span>
       <span class="schedule__chevron" aria-hidden="true">›</span>
     </button>
@@ -224,10 +225,13 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
 .schedule__choice { min-height: 48px; min-width: 44px; padding: 0.25rem 0.875rem; font-size: 0.875rem; background: #1b2432; border: 1px solid #404957; border-radius: 12px; }
 .schedule__choice[aria-checked='true'], .schedule__choice[aria-selected='true'] { background: #37322e; border-color: #baa083; color: #ffe6c7; }
 .schedule__choice:disabled { opacity: 0.5; }
-.schedule__day { padding-inline: 0.625rem; }
-.schedule__heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; }
+/* One track with the choice filled in: not another row of patterns. */
+.schedule__nights { display: flex; flex-wrap: wrap; min-width: 0; background: #05070d; border: 1px solid #404957; border-radius: 24px; }
+.schedule__night { min-height: 44px; min-width: 44px; padding: 0 0.75rem; font-size: 0.875rem; color: #b9bfcb; border-radius: 22px; }
+.schedule__night[aria-checked='true'], .schedule__night[aria-selected='true'] { color: #fff; font-weight: 600; background: #3d4a60; }
+.schedule__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; }
 .schedule__heading h3 { font-size: 1.375rem; line-height: 1.3; font-weight: 700; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
-.schedule__heading p { font-size: 0.875rem; color: #b9bfcb; }
+.schedule__heading p { margin-left: auto; font-size: 0.875rem; color: #b9bfcb; }
 .schedule__text { align-self: flex-start; min-height: 48px; padding: 0 0.25rem; color: #ffe6c7; text-decoration: underline; text-underline-offset: 4px; }
 .schedule__copy, .schedule__replaced { padding: 0.75rem; background: #151f2d; border: 1px solid #404957; border-radius: 14px; }
 .schedule__copy { container-type: inline-size; }
@@ -252,14 +256,14 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
   .schedule__impact { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
 }
 
-/* A laptop with an editor open: the switch shares the pattern's line, so the night and its editor stay in view. */
+/* A laptop: the switch shares the patterns' line and the last row is one line, editor open or not, so nothing moves and it all stays in view. */
 @media (min-height: 560px) and (min-width: 1280px) {
-  .schedule--tight .schedule__auto { width: auto; margin-right: auto; }
-  .schedule--tight .schedule__auto .schedule__small { display: none; }
-  .schedule--tight .schedule__choice { min-height: 44px; padding-inline: 0.625rem; }
-  .schedule--tight .schedule__day { padding-inline: 0.25rem; }
-  .schedule--tight .schedule__after { flex-direction: row; align-items: stretch; }
-  .schedule--tight .schedule__impact { flex: 1; min-width: 0; }
-  .schedule--tight .schedule__appearance { flex: 0 1 22rem; }
+  .schedule__auto { width: auto; margin-right: auto; }
+  .schedule__after { flex-direction: row; align-items: stretch; }
+  .schedule__impact { flex: 1; min-width: 0; }
+  .schedule__appearance { flex: 0 1 22rem; }
+}
+@media (min-width: 1280px) and (min-height: 560px) and (max-height: 860px) {
+  .schedule { gap: 0.375rem; }
 }
 </style>

@@ -284,7 +284,7 @@ const updatePreviewColor = (event: Event) => {
       :monitor-status="monitorStatus"
       :save-failed="saveFailed"
       :newer-settings-stored="newerSettingsStored"
-      :subpage="plan.page === 'appearance' ? 'Picture, colours & brightness' : null"
+      :subpage="plan.page === 'appearance' ? 'Picture, colors & brightness' : null"
       :modal="leaving !== null"
       @update:section="openSection"
       @back="closeAppearance"

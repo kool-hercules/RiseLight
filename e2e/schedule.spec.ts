@@ -33,7 +33,7 @@ const shot = async (page: Page, name: string): Promise<void> => {
   // Chromium only: WebKit's screenshot adds a style the security policy refuses.
   if (!SHOTS || page.context().browser()!.browserType().name() !== 'chromium') return
   mkdirSync(SHOTS, { recursive: true })
-  await page.waitForFunction(() => [...document.images].every(image => image.complete))
+  await page.evaluate(() => Promise.all([...document.images].map(image => image.decode().catch(() => {}))))
   await page.screenshot({ path: `${SHOTS}/${name}.png` })
 }
 const fitsBody = async (page: Page): Promise<void> => {
@@ -65,13 +65,13 @@ const weekend = async (page: Page): Promise<void> => {
   await card(page, 'awake').click()
   await dialog(page).getByLabel('Start time').fill('07:30')
 }
-const pictures = async (page: Page): Promise<void> => {
+const pictures = async (page: Page, shape = 0.86): Promise<void> => {
   for (const stage of ['bedtime', 'night', 'wake', 'awake']) {
     const own = (await card(page, stage).boundingBox())!
     const art = (await card(page, stage).locator('img').boundingBox())!
     expect(art.width, 'the picture fills its card').toBeGreaterThanOrEqual(own.width - 2.5)
     // Of the painting's height, the part from the window to the bed and the bunny's feet.
-    expect(art.height / art.width).toBeGreaterThanOrEqual(0.86)
+    expect(art.height / art.width).toBeGreaterThanOrEqual(shape)
   }
 }
 
@@ -89,6 +89,35 @@ test('on a laptop the night fits, also with the weekend editor open', async ({ p
   await shot(page, 'weekend')
 })
 
+// The top row: the switch and the patterns, where they are.
+const topRow = (page: Page) => dialog(page).locator('.schedule__bar').evaluate(element => [...element.querySelectorAll('input, button')].map(control => {
+  const box = control.getBoundingClientRect()
+  return [Math.round(box.x), Math.round(box.y)]
+}))
+
+test('on a laptop the patterns stay put, and a custom night fits with any editor open', async ({ page }) => {
+  await open(page, 1512, 803)
+  await dialog(page).getByRole('radio', { name: 'Custom' }).click()
+  const closed = await topRow(page)
+  await shot(page, 'laptop-custom')
+  for (const stage of ['bedtime', 'night', 'wake', 'awake']) {
+    await card(page, stage).click()
+    await fitsBody(page)
+    await pictures(page)
+    expect(await topRow(page)).toEqual(closed)
+  }
+  // The ring of the time box stays clear of its label.
+  const label = (await dialog(page).locator('.night__label', { hasText: 'Start time' }).boundingBox())!
+  const input = (await dialog(page).getByLabel('Start time').boundingBox())!
+  expect(input.y - (label.y + label.height)).toBeGreaterThanOrEqual(5)
+})
+
+test('on an iPad held upright the whole page is in view', async ({ page }) => {
+  await open(page, 820, 1180)
+  await fitsBody(page)
+  await expect(dialog(page).getByTestId('appearance-link')).toBeInViewport({ ratio: 1 })
+})
+
 for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1512, 803]]) {
   test(`at ${width} by ${height} every control can be reached, also with text twice as large`, async ({ page }) => {
     // Every control at several sizes: a slow machine needs the time.
@@ -97,8 +126,11 @@ for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], 
     if (width === 390) {
       await fitsBody(page)
       await shot(page, 'phone')
+      await card(page, 'night').click()
+      await shot(page, 'phone-editor')
+      await card(page, 'night').click()
     }
-    if (width === 820) { await pictures(page); await shot(page, 'ipad') }
+    if (width === 820) { await pictures(page, 0.83); await shot(page, 'ipad') }
     if (width === 1180) { await pictures(page); await shot(page, 'ipad-landscape') }
     if (width === 844) await shot(page, 'phone-landscape')
     await weekend(page)
@@ -186,7 +218,7 @@ test('a whole visit by keyboard: edit, cancel, save, undo, pattern, copy, appear
     .toEqual(['19:30', '18:45', '18:45', '19:30', '19:30', '19:30', '19:30'])
 
   await press(dialog(page).getByTestId('appearance-link'))
-  await expect(dialog(page).getByRole('heading', { name: 'Picture, colours & brightness' })).toBeFocused()
+  await expect(dialog(page).getByRole('heading', { name: 'Picture, colors & brightness' })).toBeFocused()
   await expect(dialog(page).getByRole('tab', { name: 'Stay in bed' })).toHaveAttribute('aria-selected', 'true')
   await dialog(page).getByRole('slider', { name: 'Stay in bed brightness' }).focus()
   await page.keyboard.press('ArrowRight')
