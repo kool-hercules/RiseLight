@@ -22,15 +22,16 @@ export type Group = 'weekday' | 'weekend'
 export const morningAfter = (evening: number): number => (evening + 1) % 7
 
 export const ALL_NIGHTS = [0, 1, 2, 3, 4, 5, 6]
-export const GROUP_NIGHTS: Record<Group, number[]> = { weekday: [0, 1, 2, 3, 4], weekend: [5, 6] }
+export const GROUP_NIGHTS: { [group in Group]: number[] } = { weekday: [0, 1, 2, 3, 4], weekend: [5, 6] }
 /** Monday first, the way parents think about a week. */
 export const WEEK = [1, 2, 3, 4, 5, 6, 0]
 export const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
 export const groupOf = (evening: number): Group => GROUP_NIGHTS.weekend.includes(evening) ? 'weekend' : 'weekday'
 
-export const nightsOf = (preset: SchedulePreset, group: Group, day: number): number[] =>
-  preset === 'same' ? ALL_NIGHTS : preset === 'split' ? GROUP_NIGHTS[group] : [day]
+export function nightsOf(preset: SchedulePreset, group: Group, day: number): number[] {
+  return preset === 'same' ? ALL_NIGHTS : preset === 'split' ? GROUP_NIGHTS[group] : [day]
+}
 
 export const draftOf = (settings: Settings): Draft => ({
   schedule: settings.schedule.map(({ okayTime, bedtime }) => ({ okayTime, bedtime })),
@@ -95,6 +96,10 @@ export const timeProblem = (field: keyof DaySchedule, text: string): string | nu
   return field === 'bedtime' ? 'Choose a bedtime from 3:00 PM to 11:59 PM.' : 'Choose a time from 4:00 AM to 1:00 PM.'
 }
 export const isValidTime = (field: keyof DaySchedule, text: string): boolean => (field === 'bedtime' ? isValidBedtime : isValidOkayTime)(text)
+
+/** Why Save can't be used, naming what to look at. */
+export const checkLine = (fields: readonly string[]): string => fields.length ? `Check ${fields.join(' and ')} to save.` : ''
+export const FIELD_NAMES = { bedtime: 'Bedtime', okayTime: 'the Okay to get up! time', wake: 'the Almost time length' }
 
 /** Whole minutes: the settings are stored with the fraction rounded away. */
 export const lengthProblem = (text: string): string | null => {
@@ -162,16 +167,38 @@ export interface ImpactInput {
   override: Override | null
 }
 
+/** What saving changes: nothing runs by itself, something before this night is over, or only later. */
+export const savedEffect = ({ now, saved, next, override }: ImpactInput): 'off' | 'tonight' | 'later' => {
+  if (!next.autoSchedule) return 'off'
+  // By 6 PM the next day every morning and its hold are over.
+  const end = atTime(nextDay(tonightOf(now, saved)), '18:00').getTime()
+  for (let at = now.getTime(); at < end; at += 60_000) {
+    const when = new Date(at)
+    if (resolvePhase(when, saved, override).state !== resolvePhase(when, next, override).state) return 'tonight'
+  }
+  return 'later'
+}
+
 /** What happens to the real night, now and if the draft is saved. */
 export const impactLine = ({ now, saved, next, override }: ImpactInput): string => {
   const before = resolvePhase(now, saved, override)
   const after = resolvePhase(now, next, override)
   const changed = changedPaths(draftOf(saved), draftOf(next))
   const auto = next.autoSchedule
+  /** What shows at once when this is saved. */
+  const onSaving = (): string => {
+    if (after.state === 'inactive') {
+      return before.state === 'inactive' ? stageNow(after, next) : `The light will turn off now. ${stageNow(after, next)}`
+    }
+    if (after.state === before.state) return stageNow(after, next)
+    const then = after.state === 'bedtime' ? ` Stay in bed at ${clock(after.phaseEnd!)}.`
+      : after.state === 'awake' ? '' : ` Okay to get up! at ${clock(after.okayAt!)}.`
+    return `${label(after)} will show now.${then}`
+  }
 
   if (before.override) {
     if (!changed.length) return overrideNow(now, before, saved)
-    if (!after.override) return `Applies now when you save. ${stageNow(after, next)}`
+    if (!after.override || after.state !== before.state) return `Applies now when you save. ${onSaving()}`
     const line = overrideNow(now, before, saved)
     if (overrideTime(after) !== overrideTime(before)) return `${line} Saving changes that time to ${clock(overrideTime(after))}.`
     return before.override.kind === 'off' && after.state === 'inactive' ? `${line} The light stays off for now.` : line
@@ -184,7 +211,7 @@ export const impactLine = ({ now, saved, next, override }: ImpactInput): string 
   if (!saved.autoSchedule) return `Applies now when you save. ${stageNow(after, next)}`
 
   if (changed.some(path => path === 'windDownMinutes' || path === 'wakeDuration' || path === 'awakeHoldMinutes')) {
-    return `Length changes apply every night, including tonight. ${stageNow(after, next)}`
+    return `Length changes apply every night, including tonight. ${onSaving()}`
   }
 
   const tonight = tonightOf(now, saved)
@@ -199,13 +226,9 @@ export const impactLine = ({ now, saved, next, override }: ImpactInput): string 
   }
 
   const prefix = 'Applies tonight when you save.'
-  if (after.state === 'inactive') {
-    return before.state === 'inactive' ? `${prefix} ${stageNow(after, next)}` : `${prefix} The light will turn off now. ${stageNow(after, next)}`
-  }
-  if (after.state === 'bedtime' && before.state !== 'bedtime') return `${prefix} Story time will show now. Stay in bed at ${clock(after.phaseEnd!)}.`
   const storyStart = atTime(tonight, is.bedtime, next.windDownMinutes)
   if (after.state === 'night' && was.bedtime !== is.bedtime && next.windDownMinutes > 0 && storyStart <= now) {
     return `${prefix} Stay in bed now. Story time has already passed.`
   }
-  return `${prefix} ${stageNow(after, next)}`
+  return `${prefix} ${onSaving()}`
 }

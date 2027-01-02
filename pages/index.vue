@@ -57,6 +57,7 @@
       :monitor="monitorLine"
       :current="currentState === 'inactive' ? null : currentState"
       :unwatched="unwatched"
+      :unsaved-note="unsavedNote"
       @set-up="openSetUp"
       @change-times="changeTimes"
       @turn-alerts="monitorPublisher.turnNotices"
@@ -171,6 +172,7 @@ import { describePhase, isSleepPhase, stateIcon } from '../utils/modes'
 import type { SettingsSectionId } from '../utils/settingsSections'
 import { formatClockTime } from '../utils/time'
 import { buildSameSchedule } from '../utils/settings'
+import { takeUnsaved } from '../utils/unsavedNote'
 import { stagesOf, type Night } from '../utils/stages'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRemoteLight } from '../composables/useRemoteLight'
@@ -493,6 +495,10 @@ const {
   firstRun: { pinned: computed(() => showFirstRunPin.value && !inBrowser && credential.value?.role !== 'monitor'), dismiss: dismissFirstRunHint },
   toggleLight: handleToggleNightLight
 })
+
+// Said in the parent controls only, never on the light: changes that were dropped.
+const unsavedNote = ref(false)
+watch(() => parentVisible.value && !isFirstVisit.value, visible => { unsavedNote.value = visible && takeUnsaved() }, { immediate: true })
 
 // Setting this device up as a nursery, on a screen of its own.
 const nurserySetUp = useNurserySetUp({

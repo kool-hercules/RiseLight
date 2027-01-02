@@ -72,20 +72,29 @@ const cards = computed(() => {
     awake: end.value.line
   }
   const edits: Record<LightMode, string> = { bedtime: 'edit length', night: 'edit bedtime', wake: 'edit length', awake: 'edit time' }
+  // A value that can't be saved is marked on its picture, whichever is open.
+  const bad: Partial<Record<LightMode, string>> = {}
+  if (props.typed.bedtime !== undefined) bad.night = 'Check this time'
+  if (props.typed.wake !== undefined) bad.wake = 'Check this length'
+  if (props.typed.okayTime !== undefined) bad.awake = 'Check this time'
   return stagesOf(night.value, { autoSchedule: props.auto, windDownMinutes: props.windDown }).map(stage => ({
     ...stage,
-    line: line[stage.key],
-    name: `${stage.label}, ${stage.time}, ${line[stage.key].replace(/ · /g, ', ').replace(/ min\b/g, ' minutes')}, ${edits[stage.key]}${props.current === stage.key ? ', on now' : ''}`
+    line: bad[stage.key] ?? line[stage.key],
+    bad: stage.key in bad,
+    name: `${stage.label}, ${stage.time}, ${line[stage.key].replace(/ · /g, ', ').replace(/ min\b/g, ' minutes')}, ${edits[stage.key]}${props.current === stage.key ? ', on now' : ''}${stage.key in bad ? `, ${bad[stage.key]!.toLowerCase()}` : ''}`
   }))
 })
 
+const editor = ref<HTMLElement | null>(null)
+const setEditor = (element: unknown): void => { editor.value = element as HTMLElement | null }
 const heading = ref<HTMLElement | null>(null)
 const setHeading = (element: unknown): void => { heading.value = element as HTMLElement | null }
 watch(() => props.selected, async selected => {
   if (!selected) return
   await nextTick()
   heading.value?.focus({ preventScroll: true })
-  heading.value?.scrollIntoView?.({ block: 'nearest' })
+  // All of it, so that its field is on screen too.
+  editor.value?.scrollIntoView?.({ block: 'nearest' })
 })
 
 // An empty field is only said to be wrong once it is left.
@@ -108,7 +117,7 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
           :id="`${id}-card-${card.key}`"
           type="button"
           class="night__card"
-          :class="{ 'night__card--open': selected === card.key }"
+          :class="{ 'night__card--open': selected === card.key, 'night__card--bad': card.bad }"
           :data-stage="card.key"
           :aria-label="card.name"
           :aria-expanded="selected === card.key"
@@ -126,7 +135,7 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
           <span class="night__chevron" aria-hidden="true">›</span>
         </button>
 
-        <div v-if="selected === card.key" :id="`${id}-editor`" class="night__editor" role="group" :aria-labelledby="`${id}-heading`">
+        <div v-if="selected === card.key" :id="`${id}-editor`" :ref="setEditor" class="night__editor" role="group" :aria-labelledby="`${id}-heading`">
           <div class="night__about">
             <h4 :id="`${id}-heading`" :ref="setHeading" class="night__heading" tabindex="-1">{{ card.label }}</h4>
             <p v-if="card.key === 'bedtime'" class="night__help">{{ windDown > 0 ? `Starts at ${story}. Moves with bedtime.` : 'Story time is skipped.' }}</p>
@@ -223,6 +232,8 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
   overflow: hidden;
 }
 .night__card--open { background: #222731; border-color: #baa083; }
+.night__card--bad { border-color: #f5c77e; }
+.night__card--bad .night__line { color: #f5c77e; font-weight: 600; }
 .night__art { flex: none; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; }
 .night__art img { display: block; width: 100%; height: 100%; object-fit: cover; filter: brightness(.9); }
 .night__words { display: flex; flex: 1 1 7rem; flex-direction: column; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }

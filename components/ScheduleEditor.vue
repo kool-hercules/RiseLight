@@ -92,6 +92,14 @@ watch(() => props.plan.impact, line => {
 })
 onBeforeUnmount(() => { if (saying) clearTimeout(saying) })
 
+// A change from another tab may be below what is in view.
+const conflict = ref<HTMLElement | null>(null)
+watch(() => props.plan.conflicts.length, async count => {
+  if (!count) return
+  await nextTick()
+  conflict.value?.scrollIntoView?.({ block: 'nearest' })
+})
+
 // Copying one night onto others.
 const copying = ref(false)
 const targets = ref<number[]>([])
@@ -186,7 +194,7 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
       </details>
     </div>
 
-    <div v-if="plan.conflicts.length" class="schedule__replaced" role="alert">
+    <div v-if="plan.conflicts.length" ref="conflict" class="schedule__replaced" role="alert">
       <p>Times changed in another tab.</p>
       <div class="schedule__copy-actions">
         <button type="button" class="schedule__choice" @click="plan.useSaved()">Use saved times</button>

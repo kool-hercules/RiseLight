@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  changedNights, changedPaths, convertSchedule, copyNight, draftOf, impactLine, lengthProblem, nightPair, nightsOf,
+  changedNights, changedPaths, convertSchedule, copyNight, draftOf, impactLine, savedEffect, lengthProblem, nightPair, nightsOf,
   setNightTime, timeProblem, tonightOf
 } from '../utils/scheduleEditor'
 import { createDefaultSettings, detectSchedulePreset } from '../utils/settings'
@@ -118,6 +118,33 @@ describe('what happens tonight', () => {
 
   it('takes the stage a shorter hold leaves', () => {
     const now = new Date(2027, 0, 2, 7, 45)
-    expect(line(d => { d.awakeHoldMinutes = 30 }, { now })).toMatch(/including tonight\. Story time starts at 7:10 PM\.$/)
+    expect(line(d => { d.awakeHoldMinutes = 30 }, { now })).toMatch(/including tonight\. The light will turn off now\. Story time starts at 7:10 PM\.$/)
+  })
+})
+
+describe('what saving changes', () => {
+  const effect = (edit: (draft: ReturnType<typeof defaults>) => void, now = FRIDAY, base = createDefaultSettings()) =>
+    savedEffect({ now, saved: base, next: withDraft(edit, base), override: null })
+
+  it('is tonight only when the light does something else before the night is over', () => {
+    expect(effect(d => setNightTime(d, [5], 'okayTime', '07:30'))).toBe('tonight')
+    // Story time and bedtime have passed, and it is Stay in bed either way.
+    expect(effect(d => setNightTime(d, [5], 'bedtime', '20:00'))).toBe('later')
+    expect(effect(d => setNightTime(d, [2], 'bedtime', '20:00'))).toBe('later')
+    expect(effect(d => { d.autoSchedule = false })).toBe('off')
+    expect(effect(d => setNightTime(d, [5], 'bedtime', '20:00'), FRIDAY, { ...createDefaultSettings(), autoSchedule: false })).toBe('off')
+  })
+
+  it('says a length change turns the light off, or shows another stage, at once', () => {
+    expect(line(d => { setNightTime(d, [5], 'bedtime', '23:00'); d.awakeHoldMinutes = 120 }))
+      .toBe('Length changes apply every night, including tonight. The light will turn off now. Story time starts at 10:40 PM.')
+    expect(line(d => { d.wakeDuration = 60 }, { now: new Date(2027, 0, 2, 6, 15) }))
+      .toBe('Length changes apply every night, including tonight. Almost time will show now. Okay to get up! at 7:00 AM.')
+  })
+
+  it('does not call the get-up light on once saving moves it later, after Start now', () => {
+    const override: Override = { kind: 'on', start: new Date(2027, 0, 1, 20).getTime() }
+    expect(line(d => setNightTime(d, [5], 'okayTime', '08:00'), { override, now: new Date(2027, 0, 2, 7, 10) }))
+      .toBe('Applies now when you save. Stay in bed will show now. Okay to get up! at 8:00 AM.')
   })
 })

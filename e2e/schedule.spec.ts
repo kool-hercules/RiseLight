@@ -240,3 +240,100 @@ test('a whole visit by keyboard: edit, cancel, save, undo, pattern, copy, appear
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toHaveCount(0)
 })
+
+// Taken with made-up times.
+const bedtime = async (page: Page, time: string): Promise<void> => {
+  await card(page, 'night').click()
+  await dialog(page).getByLabel('Bedtime', { exact: true }).fill(time)
+}
+const footer = (page: Page) => dialog(page).locator('.settings-shell__footer')
+
+test('says what saving did: automatic off, and a length change that turns the light off', async ({ page }) => {
+  await open(page, 390, 844)
+  await bedtime(page, '23:00')
+  await card(page, 'awake').click()
+  await dialog(page).getByRole('radio', { name: '2 hours' }).check()
+  await expect(dialog(page).locator('.schedule__impact')).toContainText('The light will turn off now.')
+  await dialog(page).locator('.schedule__impact').scrollIntoViewIfNeeded()
+  await shot(page, 'note-light-off')
+  await button(page, 'Save changes').click()
+  await page.waitForTimeout(600)
+  await dialog(page).getByRole('switch').click()
+  await button(page, 'Save changes').click()
+  await expect(footer(page)).toContainText('Saved. Automatic nights are off.')
+  await shot(page, 'note-auto-off')
+})
+
+test('a double tap on Save leaves Settings open, and dropped changes are said in the parent controls', async ({ page }) => {
+  await page.clock.install({ time: new Date(2027, 0, 1, 21) })
+  await open(page, 390, 844)
+  await bedtime(page, '20:15')
+  await button(page, 'Save changes').dblclick()
+  await expect(footer(page)).toContainText('Saved.')
+  await expect(dialog(page)).toBeVisible()
+
+  await dialog(page).getByLabel('Bedtime', { exact: true }).fill('20:30')
+  await page.clock.runFor(61_000)
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(page.getByText('Your changes weren’t saved.')).toHaveCount(0)
+  await page.mouse.click(195, 400)
+  await expect(page.locator(PARENT_CONTROLS).getByText('Your changes weren’t saved.')).toBeVisible()
+  await page.waitForTimeout(1500)
+  await shot(page, 'note-dropped')
+  expect((await saved(page)).schedule[1].bedtime).toBe('20:15')
+})
+
+test('browser Back drops changes and says so', async ({ page }) => {
+  await page.goto('/icon.svg')
+  await open(page, 390, 844)
+  await bedtime(page, '20:15')
+  await page.goBack()
+  await page.goto(URL)
+  await expect(page.locator(CORNER)).toBeAttached()
+  await expect(page.getByText('Your changes weren’t saved.')).toHaveCount(0)
+  await page.mouse.click(195, 400)
+  await expect(page.locator(PARENT_CONTROLS).getByText('Your changes weren’t saved.')).toBeVisible()
+})
+
+test('names why Save is off: a hidden value, and a change from another tab', async ({ page, context }) => {
+  await open(page, 390, 844)
+  await bedtime(page, '14:00')
+  await card(page, 'awake').click()
+  await expect(footer(page)).toContainText('Check Bedtime to save.')
+  await expect(card(page, 'night')).toContainText('Check this time')
+  await card(page, 'night').scrollIntoViewIfNeeded()
+  await shot(page, 'note-check-field')
+
+  await dialog(page).getByLabel('Start time').fill('07:15')
+  await card(page, 'night').click()
+  await dialog(page).getByLabel('Bedtime', { exact: true }).fill('20:45')
+  const other = await context.newPage()
+  await open(other, 390, 844)
+  await bedtime(other, '19:00')
+  await button(other, 'Save changes').click()
+  await expect(footer(page)).toContainText('Times changed in another tab. Choose which to keep.')
+  await expect(button(page, 'Keep my changes')).toBeInViewport({ ratio: 1 })
+  await shot(page, 'note-other-tab')
+})
+
+test('the first visit says why Save times is off', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?clock=2027-01-01T14:00')
+  await page.getByRole('button', { name: /Set tonight/ }).click()
+  await page.locator('button[data-stage="night"]').click()
+  await page.getByLabel('Bedtime', { exact: true }).fill('14:00')
+  await page.locator('button[data-stage="awake"]').click()
+  await expect(page.getByText('Check Bedtime to save.')).toBeVisible()
+  await page.getByRole('button', { name: 'Save times' }).scrollIntoViewIfNeeded()
+  await shot(page, 'note-first-visit')
+})
+
+for (const [width, height] of [[320, 568], [390, 844], [820, 1180], [1512, 803]]) {
+  test(`at ${width} by ${height} an opened picture brings its field into view`, async ({ page }) => {
+    await open(page, width, height)
+    for (const stage of ['bedtime', 'night', 'wake', 'awake']) {
+      await card(page, stage).click()
+      for (const input of await dialog(page).locator('.night__editor input').all()) await expect(input).toBeInViewport({ ratio: 0.9 })
+    }
+  })
+}

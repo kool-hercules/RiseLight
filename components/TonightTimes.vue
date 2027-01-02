@@ -5,7 +5,7 @@ export interface Times { bedtime: string; okayTime: string; windDown: number; wa
 import { computed, onMounted, reactive, ref } from 'vue'
 import type { LightMode, Settings } from '../types'
 import type { Override } from '../utils/routine'
-import { impactLine, isValidTime, lengthProblem, nextDay, tonightOf } from '../utils/scheduleEditor'
+import { FIELD_NAMES, checkLine, impactLine, isValidTime, lengthProblem, nextDay, tonightOf } from '../utils/scheduleEditor'
 import { buildSameSchedule } from '../utils/settings'
 import NightPlanEditor, { type Typed } from './NightPlanEditor.vue'
 
@@ -42,7 +42,8 @@ const setWakeText = (text: string): void => {
 }
 
 const evening = computed(() => tonightOf(now.value, props.settings))
-const invalid = computed(() => Object.values(typed).some(text => text !== undefined))
+const blocked = computed(() => checkLine((Object.keys(FIELD_NAMES) as (keyof Typed)[]).filter(field => typed[field] !== undefined).map(field => FIELD_NAMES[field])))
+const invalid = computed(() => blocked.value !== '')
 const impact = computed(() => impactLine({
   now: now.value,
   saved: props.settings,
@@ -88,6 +89,7 @@ const onEscape = (event: KeyboardEvent): void => {
       @hold="minutes => { times.hold = minutes }"
     />
     <p class="tonight__impact">{{ impact }}</p>
+    <p v-if="blocked" class="tonight__blocked" role="status">{{ blocked }}</p>
     <div class="tonight__actions">
       <button type="submit" class="tonight__save" :disabled="invalid">Save times</button>
       <button type="button" class="tonight__back" @click="emit('back')">Back</button>
@@ -106,6 +108,7 @@ const onEscape = (event: KeyboardEvent): void => {
 .tonight__text { @apply mt-1 text-sm text-[#fff3e2]/80; }
 .tonight__night { @apply mb-3 mt-1 text-sm text-[#b9bfcb]; }
 .tonight__impact { @apply mt-3 rounded-xl border px-3 py-2 text-sm; color: #d3dfd5; background: #17251f; border-color: #385345; }
+.tonight__blocked { @apply mt-3 text-sm; color: #f5c77e; }
 .tonight__actions { @apply mt-5 flex flex-wrap gap-3; }
 .tonight__save, .tonight__back { @apply rounded-2xl px-5 font-semibold transition-colors; min-height: 48px; }
 .tonight__save { @apply bg-[#ffe6c7] text-[#27180e] hover:bg-white disabled:opacity-60; }

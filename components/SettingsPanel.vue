@@ -13,6 +13,7 @@ import DevicesSection from './settings/DevicesSection.vue'
 import AccountSection from './settings/AccountSection.vue'
 import { MODE_PRESENTATION } from '../utils/modes'
 import { resolvePhase, type Override } from '../utils/routine'
+import { noteUnsaved, takeUnsaved } from '../utils/unsavedNote'
 import { useScheduleDraft } from '../composables/useScheduleDraft'
 import type { AppearancePlace } from './settings/AppearancePage.vue'
 
@@ -164,6 +165,31 @@ const onEscape = (event: KeyboardEvent): void => {
 onMounted(() => window.addEventListener('keydown', onEscape, true))
 onBeforeUnmount(() => window.removeEventListener('keydown', onEscape, true))
 
+// Leaving the page, such as by the browser's Back or a reload, drops the draft.
+const onPageHide = (): void => { if (props.isOpen && plan.dirty) noteUnsaved() }
+// Back again with the page as it was: nothing is lost after all.
+const onPageShow = (event: PageTransitionEvent): void => { if (event.persisted && props.isOpen && plan.dirty) takeUnsaved() }
+onMounted(() => {
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
+})
+onBeforeUnmount(() => {
+  onPageHide()
+  window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('pageshow', onPageShow)
+})
+
+// Done and Undo take Save's place: the second tap of a double tap isn't meant for them.
+const SECOND_TAP_MS = 500
+let savedAt = -SECOND_TAP_MS
+const secondTap = (event: MouseEvent): boolean => event.detail > 0 && performance.now() - savedAt < SECOND_TAP_MS
+const save = (): Promise<void> => {
+  savedAt = performance.now()
+  return then(plan.save())
+}
+const done = (event: MouseEvent): void => { if (!secondTap(event)) close() }
+const undo = (event: MouseEvent): void => { if (!secondTap(event)) void then(plan.undo()) }
+
 // A button in the footer goes away once used: the keyboard goes to what says why.
 const footer = ref<HTMLElement | null>(null)
 const then = async (done: void | Promise<unknown>): Promise<void> => {
@@ -180,6 +206,7 @@ watch(keep, button => button?.focus())
 const reload = (): void => window.location.reload()
 
 const STATUS = {
+  'saved-off': 'Saved. Automatic nights are off.',
   'saved-tonight': 'Saved. Applies tonight.',
   'saved-later': 'Saved. Tonight is unchanged.',
   unsaved: 'Applied now, but this device could not save them. They may be lost after a reload.',
@@ -280,6 +307,7 @@ const updatePreviewColor = (event: Event) => {
       v-else
       :section="section"
       :settings="settings"
+      :now="now"
       :monitor-state="monitorState"
       :monitor-status="monitorStatus"
       :save-failed="saveFailed"
@@ -366,7 +394,7 @@ const updatePreviewColor = (event: Event) => {
             <template v-if="plan.dirty">
               <p>Unsaved changes{{ plan.footerScope ? ` · ${plan.footerScope}` : '' }}</p>
               <p v-if="plan.changed.some(path => path === 'windDownMinutes' || path === 'wakeDuration' || path === 'awakeHoldMinutes')">Includes every-night durations.</p>
-              <p v-if="plan.invalid">Check the marked value to save.</p>
+              <p v-if="plan.blocked" class="footer__blocked" role="status">{{ plan.blocked }}</p>
             </template>
             <p v-else-if="plan.status" :role="plan.status === 'unsaved' ? 'alert' : 'status'" tabindex="-1">{{ STATUS[plan.status] }}</p>
           </div>
@@ -374,12 +402,12 @@ const updatePreviewColor = (event: Event) => {
             <button v-if="newerSettingsStored" type="button" class="footer__other" @click="reload">Reload RiseLight</button>
             <template v-if="plan.dirty">
               <button type="button" class="footer__other" @click="then(plan.cancel())">Cancel</button>
-              <button type="button" class="footer__primary" :disabled="plan.invalid || plan.conflicts.length > 0 || newerSettingsStored" @click="then(plan.save())">Save changes</button>
+              <button type="button" class="footer__primary" :disabled="plan.invalid || plan.conflicts.length > 0 || newerSettingsStored" @click="save">Save changes</button>
             </template>
             <template v-else>
               <button v-if="plan.status === 'unsaved'" type="button" class="footer__other" @click="then(plan.retry())">Retry save</button>
-              <button v-if="plan.canUndo" type="button" class="footer__other" @click="then(plan.undo())">Undo</button>
-              <button type="button" class="footer__primary" @click="close">Done</button>
+              <button v-if="plan.canUndo" type="button" class="footer__other" @click="undo">Undo</button>
+              <button type="button" class="footer__primary" @click="done">Done</button>
             </template>
           </div>
         </template>
@@ -389,6 +417,7 @@ const updatePreviewColor = (event: Event) => {
         <div v-if="leaving" class="ask">
           <div class="ask__card" role="alertdialog" aria-modal="true" aria-labelledby="ask-title">
             <h3 id="ask-title">Save your changes?</h3>
+            <p v-if="plan.blocked" class="ask__blocked">{{ plan.blocked }}</p>
             <div class="footer__actions">
               <button ref="keep" type="button" class="footer__other" @click="stay">Keep editing</button>
               <button type="button" class="footer__other" @click="discard">Discard changes</button>
@@ -423,6 +452,8 @@ input[type="range"] {
 }
 
 .footer__status { flex: 1 1 12rem; min-width: 0; font-size: 0.875rem; color: #b9bfcb; }
+.footer__blocked, .ask__blocked { color: #f5c77e; }
+.ask__blocked { margin-bottom: 1rem; }
 .footer__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-left: auto; }
 .footer__primary, .footer__other { min-height: 48px; min-width: 44px; padding: 0 1rem; font-weight: 600; border: 1px solid #404957; border-radius: 12px; }
 .footer__primary { color: #211910; background: #d8b898; border-color: #d8b898; }

@@ -2,11 +2,12 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { DaySchedule, LightMode, Settings } from '../types'
 import type { Override } from '../utils/routine'
 import {
-  DAY_NAMES, changedPaths, convertSchedule, copyNight, dayPath, draftOf, groupOf, impactLine, isValidTime,
-  lengthProblem, nightsOf, setAt, setNightTime, tonightOf, valueAt,
+  DAY_NAMES, FIELD_NAMES, changedPaths, checkLine, convertSchedule, copyNight, dayPath, draftOf, groupOf, impactLine, isValidTime,
+  lengthProblem, nightsOf, savedEffect, setAt, setNightTime, tonightOf, valueAt,
   type Draft, type DraftPath, type Group
 } from '../utils/scheduleEditor'
 import { detectSchedulePreset, type SchedulePreset } from '../utils/settings'
+import { noteUnsaved } from '../utils/unsavedNote'
 import type { Typed } from '../components/NightPlanEditor.vue'
 
 export interface DraftCommits {
@@ -20,7 +21,9 @@ export interface DraftCommits {
 }
 
 type Value = string | number | boolean
-type Status = 'saved-tonight' | 'saved-later' | 'unsaved' | 'undone' | 'undo-refused' | null
+/** What to say once the settings are stored. */
+type Stored = 'saved-off' | 'saved-tonight' | 'saved-later' | 'undone'
+type Status = Stored | 'unsaved' | 'undo-refused' | null
 
 const clone = (draft: Draft): Draft => JSON.parse(JSON.stringify(draft)) as Draft
 
@@ -63,6 +66,16 @@ export const useScheduleDraft = (options: {
     bedtime: typed[`${scopeKey.value}.bedtime`], okayTime: typed[`${scopeKey.value}.okayTime`], wake: typed.wake
   }))
   const invalid = computed(() => Object.values(typed).some(text => text !== undefined))
+  /** Why Save can't be used. The values may be on nights that aren't shown. */
+  const blocked = computed(() => {
+    if (conflicts.value.length) return 'Times changed in another tab. Choose which to keep.'
+    return checkLine(Object.keys(typed).filter(key => typed[key] !== undefined).map(key => {
+      if (key === 'wake') return FIELD_NAMES.wake
+      const [scope, field] = key.split('.') as [string, keyof DaySchedule]
+      const where = scope === 'same' ? '' : scope.startsWith('day') ? ` on ${DAY_NAMES[Number(scope.slice(3))]} night` : ` on ${scope} nights`
+      return `${FIELD_NAMES[field]}${where}`
+    }))
+  })
   const changed = computed(() => changedPaths(baseline.value, draft.value))
   const dirty = computed(() => invalid.value || changed.value.length > 0)
   const footerScope = computed(() => {
@@ -88,6 +101,7 @@ export const useScheduleDraft = (options: {
     selected.value = null
   }
 
+  let stored: Stored = 'saved-later'
   /** Settings was opened: start from what is stored, at the night that is running or next. */
   const reset = (): void => {
     cancel()
@@ -98,7 +112,12 @@ export const useScheduleDraft = (options: {
     undoable.value = []
   }
   reset()
-  watch(options.isOpen, open => { if (open) reset(); else cancel() }, { flush: 'sync' })
+  watch(options.isOpen, open => {
+    if (open) return reset()
+    // Closed with changes still unsaved: not by choice, which asks first.
+    if (dirty.value) noteUnsaved()
+    cancel()
+  }, { flush: 'sync' })
 
   const edit = (): void => { if (status.value !== 'unsaved') status.value = null }
 
@@ -165,8 +184,7 @@ export const useScheduleDraft = (options: {
     const values = clone(draft.value)
     const paths = [...changed.value]
     if (!paths.length) return true
-    const now = options.now()
-    const before = impactLine({ now, saved: options.settings(), next: merged(values), override: options.override() })
+    stored = `saved-${savedEffect({ now: options.now(), saved: options.settings(), next: merged(values), override: options.override() })}`
     const steps = paths.map(path => ({ path, from: valueAt(baseline.value, path), to: valueAt(values, path) }))
     commit(values, paths)
     baseline.value = saved()
@@ -174,7 +192,7 @@ export const useScheduleDraft = (options: {
     replaced.value = false
     undoable.value = steps
     const ok = await write()
-    status.value = !ok ? 'unsaved' : before.startsWith('Tonight is unchanged') ? 'saved-later' : 'saved-tonight'
+    status.value = ok ? stored : 'unsaved'
     return ok
   }
 
@@ -193,12 +211,13 @@ export const useScheduleDraft = (options: {
     baseline.value = saved()
     draft.value = saved()
     preset.value = detectSchedulePreset(draft.value.schedule)
-    status.value = await write() ? 'undone' : 'unsaved'
+    stored = 'undone'
+    status.value = await write() ? stored : 'unsaved'
   }
 
-  const retry = (): void => { if (commits.persist()) status.value = 'saved-tonight' }
+  const retry = (): void => { if (commits.persist()) status.value = stored }
   // The settings are retried on their own as well.
-  watch(options.saveFailed, failed => { if (!failed && status.value === 'unsaved') status.value = 'saved-tonight' })
+  watch(options.saveFailed, failed => { if (!failed && status.value === 'unsaved') status.value = stored })
 
   // Saved elsewhere, such as in another tab, while this is open.
   watch(() => JSON.stringify(saved()), () => {
@@ -225,7 +244,7 @@ export const useScheduleDraft = (options: {
 
   return reactive({
     baseline, draft, typed, preset, group, day, selected, page, conflicts, replaced, status,
-    tonight, nights, scopeTitle, fields, invalid, changed, dirty, footerScope, impact,
+    tonight, nights, scopeTitle, fields, invalid, blocked, changed, dirty, footerScope, impact,
     canUndo: computed(() => undoable.value.length > 0),
     reset, cancel, pickPreset, setTime, setWake, setWakeText, set, copy, save, undo, retry, useSaved, keepMine
   })

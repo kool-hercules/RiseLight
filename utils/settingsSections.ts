@@ -1,6 +1,7 @@
 import type { Settings } from '../types'
 import type { FamilyDevice, MonitorConnectionState } from '../types/monitor'
 import { AMBIENT_SOUNDS } from './ambient'
+import { tonightOf } from './scheduleEditor'
 
 // The settings sections, in the order the sidebar (iPad) and the root list
 // (phone) show them. Family access (more nurseries, people with roles,
@@ -72,7 +73,8 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 // state of things without opening each one. Each must fit on one line.
 export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId, string> => {
   const { settings, now, monitorState, devices, pendingCount, isParentDevice = false } = input
-  const today = now.getDay()
+  // The night that is running, also past midnight, or else the next one.
+  const today = tonightOf(now, settings).getDay()
   const tonight = settings.schedule[today]
   const tomorrow = settings.schedule[(today + 1) % 7]
   const sound = AMBIENT_SOUNDS.find(item => item.id === settings.ambientSound)

@@ -23,6 +23,8 @@ import bunnyThumb from '../../assets/settings/bunny-thumb.webp'
 const props = defineProps<{
   section: SettingsSectionId | null
   settings: Settings
+  /** The light's own clock. */
+  now?: Date
   monitorState?: MonitorConnectionState
   monitorStatus?: NurseryStatus | null
   saveFailed?: boolean
@@ -61,7 +63,7 @@ const pendingCount = computed(() =>
 )
 const summaries = computed(() => sectionSummaries({
   settings: props.settings,
-  now: new Date(),
+  now: props.now ?? new Date(),
   monitorState: props.monitorState ?? 'disabled',
   monitorTitle: props.monitorStatus?.title,
   devices: family.devices.value,

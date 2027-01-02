@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { useSettings } from '../composables/useSettings'
 import { SETTINGS_STORAGE_KEY } from '../utils/settings'
 import SettingsPanel from '../components/SettingsPanel.vue'
+import { takeUnsaved } from '../utils/unsavedNote'
 import type { Settings } from '../types'
 
 const store = useSettings()
@@ -65,7 +66,8 @@ describe('the schedule screen', () => {
     expect(stored().schedule).toEqual(Array.from({ length: 7 }, () => ({ bedtime: '20:00', okayTime: '07:00' })))
     expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY)!).version).toBe(3)
     expect(persisted).toBe(1)
-    expect(text()).toContain('Saved. Applies tonight.')
+    // At 9 PM the light is on Stay in bed either way.
+    expect(text()).toContain('Saved. Tonight is unchanged.')
     await click('Undo')
     expect(stored().schedule[3].bedtime).toBe('19:30')
     expect(text()).toContain('Change undone.')
@@ -211,5 +213,82 @@ describe('the schedule screen', () => {
     expect(text()).toContain('Use a color like #ffe6c7.')
     expect(store.settings.value.colors.night).toBe('#ffe6c7')
     expect(wrapper!.emitted('preview-mode')).toBeUndefined()
+  })
+})
+
+describe('what the screen says', () => {
+  const bed = async (time: string) => {
+    await edit('night')
+    const input = wrapper!.get('input[type="time"]')
+    for (const limit of ['min', 'max']) input.element.removeAttribute(limit)
+    await input.setValue(time)
+  }
+
+  it('after saving a time that changes tonight', async () => {
+    await open({ currentTime: new Date(2027, 0, 1, 18) })
+    await bed('20:15')
+    await click('Save changes')
+    expect(text()).toContain('Saved. Applies tonight.')
+  })
+
+  it('with automatic nights off, also when turning them off', async () => {
+    await open()
+    await wrapper!.get('input[role="switch"]').setValue(false)
+    await click('Save changes')
+    expect(text()).toContain('Saved. Automatic nights are off.')
+  })
+
+  it.each([['18:00', 'Saved. Applies tonight.'], ['21:00', 'Saved. Tonight is unchanged.']])('the same after Retry save, at %s', async (time, said) => {
+    persistFails = true
+    await open({ currentTime: new Date(2027, 0, 1, Number(time.slice(0, 2))) })
+    await bed('20:15')
+    await click('Save changes')
+    expect(text()).toContain('could not save them')
+    persistFails = false
+    await click('Retry save')
+    expect(text()).toContain(said)
+  })
+
+  it('names what keeps Save off, with another picture open, and marks its card', async () => {
+    await open()
+    await bed('14:00')
+    await edit('awake')
+    expect(text()).toContain('Check Bedtime to save.')
+    expect(wrapper!.get('button[data-stage="night"]').text()).toContain('Check this time')
+    expect(wrapper!.get('button[data-stage="night"]').attributes('aria-label')).toContain('check this time')
+  })
+
+  it('does not take the second tap of a double tap on Save as Done or Undo', async () => {
+    await open()
+    await bed('20:15')
+    await click('Save changes')
+    await button('Done')!.trigger('click', { detail: 2 })
+    await button('Undo')!.trigger('click', { detail: 2 })
+    expect(wrapper!.emitted('close')).toBeUndefined()
+    expect(stored().schedule[0].bedtime).toBe('20:15')
+    await new Promise(resolve => setTimeout(resolve, 550))
+    await button('Done')!.trigger('click', { detail: 1 })
+    expect(wrapper!.emitted('close')).toHaveLength(1)
+  })
+
+  it('remembers changes dropped without asking, and no others', async () => {
+    await open()
+    await bed('20:15')
+    await click('Cancel')
+    await wrapper!.setProps({ isOpen: false })
+    expect(takeUnsaved()).toBe(false)
+    await wrapper!.setProps({ isOpen: true })
+    await flushPromises()
+    await bed('20:15')
+    await wrapper!.setProps({ isOpen: false })
+    expect(takeUnsaved()).toBe(true)
+    expect(takeUnsaved()).toBe(false)
+  })
+
+  it('remembers them when the page is left', async () => {
+    await open()
+    await bed('20:15')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(takeUnsaved()).toBe(true)
   })
 })
