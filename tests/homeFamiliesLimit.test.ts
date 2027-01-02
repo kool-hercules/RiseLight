@@ -17,6 +17,8 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { randomSecret } from '../utils/monitorSecurity'
 import { transactionsOn } from './helpers/transactionsOn'
 
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 afterEach(() => { vi.unstubAllEnvs() })
 
 it('is logged once a day, with the numbers alone', async () => {

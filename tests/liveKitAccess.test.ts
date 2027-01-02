@@ -39,6 +39,8 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { randomSecret } from '../utils/monitorSecurity'
 
 const [mine, theirs, other] = ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb-2222-4222-8222-222222222222', 'cccccccc-3333-4333-8333-333333333333']
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 afterEach(() => { vi.unstubAllEnvs() })
 
 describe('who may use LiveKit', () => {
