@@ -1,0 +1,203 @@
+import { mkdirSync } from 'node:fs'
+import { expect, test, type Page } from './fixtures'
+import { CORNER, PARENT_CONTROLS } from './helpers'
+
+// Settings > Light & schedule, on Friday 1 January 2027 at 9 PM.
+const URL = '/?clock=2027-01-01T21:00'
+// SHOTS=<folder> also saves pictures of the screen.
+const SHOTS = process.env.SHOTS
+
+const seed = async (page: Page): Promise<void> => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem('riselight-onboarded')) return
+    localStorage.setItem('riselight-onboarded', '1')
+    localStorage.setItem('riselight-lock-default-v2', '1')
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: {} }))
+  })
+}
+const open = async (page: Page, width: number, height: number): Promise<void> => {
+  await page.setViewportSize({ width, height })
+  await seed(page)
+  await page.goto(URL)
+  await expect(page.locator(CORNER)).toBeAttached()
+  await page.mouse.click(width / 2, height / 2)
+  await page.locator(PARENT_CONTROLS).getByRole('button', { name: 'Change times' }).click()
+  await expect(dialog(page).locator('button[data-stage]')).toHaveCount(4)
+}
+const dialog = (page: Page) => page.getByRole('dialog', { name: 'Settings' })
+const card = (page: Page, stage: string) => dialog(page).locator(`button[data-stage="${stage}"]`)
+const button = (page: Page, name: string) => dialog(page).getByRole('button', { name, exact: true })
+const stored = (page: Page) => page.evaluate(() => localStorage.getItem('nightlight-settings'))
+const saved = async (page: Page) => JSON.parse((await stored(page))!).settings
+const shot = async (page: Page, name: string): Promise<void> => {
+  // Chromium only: WebKit's screenshot adds a style the security policy refuses.
+  if (!SHOTS || page.context().browser()!.browserType().name() !== 'chromium') return
+  mkdirSync(SHOTS, { recursive: true })
+  await page.waitForFunction(() => [...document.images].every(image => image.complete))
+  await page.screenshot({ path: `${SHOTS}/${name}.png` })
+}
+const fitsBody = async (page: Page): Promise<void> => {
+  const body = dialog(page).locator('.settings-shell__body')
+  const size = await body.evaluate(element => [element.scrollHeight, element.clientHeight])
+  expect(size[0], 'the main part scrolls').toBeLessThanOrEqual(size[1])
+}
+/** Nothing sideways, and every control can be brought into view, clear of the buttons below. */
+const reachable = async (page: Page): Promise<void> => {
+  const sideways = await dialog(page).locator('.settings-shell__body').evaluate(element => element.scrollWidth - element.clientWidth)
+  expect(sideways, 'sideways scrolling').toBeLessThanOrEqual(0)
+  for (const control of await dialog(page).locator('.settings-shell__pane').locator('button:visible, input:visible').all()) {
+    await control.scrollIntoViewIfNeeded()
+    // One taller than the room there is can't all show at once.
+    const room = await dialog(page).locator('.settings-shell__body').evaluate(element => element.clientHeight)
+    await expect(control).toBeInViewport({ ratio: Math.min(0.9, 0.9 * room / (await control.boundingBox())!.height) })
+    const box = (await control.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1)
+  }
+}
+const weekend = async (page: Page): Promise<void> => {
+  await button(page, 'Weekdays & weekends').or(dialog(page).getByRole('radio', { name: 'Weekdays & weekends' })).click()
+  await card(page, 'awake').click()
+  await dialog(page).getByLabel('Start time').fill('07:30')
+}
+const pictures = async (page: Page): Promise<void> => {
+  for (const stage of ['bedtime', 'night', 'wake', 'awake']) {
+    const own = (await card(page, stage).boundingBox())!
+    const art = (await card(page, stage).locator('img').boundingBox())!
+    expect(art.width, 'the picture fills its card').toBeGreaterThanOrEqual(own.width - 2.5)
+    // Of the painting's height, the part from the window to the bed and the bunny's feet.
+    expect(art.height / art.width).toBeGreaterThanOrEqual(0.86)
+  }
+}
+
+test('on a laptop the night fits, also with the weekend editor open', async ({ page }) => {
+  await open(page, 1512, 803)
+  await fitsBody(page)
+  await pictures(page)
+  await expect(dialog(page).getByText(/when you save|Unsaved changes/)).toHaveCount(0)
+  await expect(card(page, 'night')).toHaveAttribute('aria-current', 'step')
+  await shot(page, 'laptop')
+  await weekend(page)
+  await fitsBody(page)
+  await pictures(page)
+  await expect(dialog(page).getByText('Unsaved changes · Weekend times')).toBeVisible()
+  await shot(page, 'weekend')
+})
+
+for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1512, 803]]) {
+  test(`at ${width} by ${height} every control can be reached, also with text twice as large`, async ({ page }) => {
+    await open(page, width, height)
+    if (width === 390) {
+      await fitsBody(page)
+      await shot(page, 'phone')
+    }
+    if (width === 820) { await pictures(page); await shot(page, 'ipad') }
+    if (width === 1180) { await pictures(page); await shot(page, 'ipad-landscape') }
+    if (width === 844) await shot(page, 'phone-landscape')
+    await weekend(page)
+    await reachable(page)
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    await reachable(page)
+    for (const stage of ['bedtime', 'night', 'wake']) {
+      await card(page, stage).click()
+      await reachable(page)
+    }
+    await button(page, 'Save changes').scrollIntoViewIfNeeded()
+    await expect(button(page, 'Save changes')).toBeInViewport({ ratio: 0.9 })
+    if (width === 390) await shot(page, 'phone-text-200')
+  })
+}
+
+test('opening, closing and reloading change nothing, and unsaved changes are simply gone', async ({ page }) => {
+  await open(page, 390, 844)
+  // A load writes the settings out in full, as it always has.
+  await expect.poll(() => stored(page)).toContain('schedule')
+  const before = await stored(page)
+  await button(page, 'Done').click()
+  await expect(dialog(page)).toHaveCount(0)
+  expect(await stored(page)).toBe(before)
+  await expect(page.locator(PARENT_CONTROLS).getByRole('button', { name: 'Change times' })).toBeFocused()
+  await page.locator(PARENT_CONTROLS).getByRole('button', { name: 'Change times' }).click()
+  await card(page, 'night').click()
+  await dialog(page).getByLabel('Bedtime', { exact: true }).fill('22:00')
+  await expect(card(page, 'bedtime')).toContainText('9:40')
+  await page.reload()
+  expect(await stored(page)).toBe(before)
+  expect(await page.evaluate(() => localStorage.getItem('riselight-override'))).toBeNull()
+})
+
+test('a whole visit by keyboard: edit, cancel, save, undo, pattern, copy, appearance, preview, exit', async ({ page }) => {
+  await open(page, 1512, 803)
+  const press = async (locator: ReturnType<typeof card>, key = 'Enter') => { await locator.focus(); await page.keyboard.press(key) }
+
+  await press(card(page, 'night'))
+  await expect(dialog(page).getByRole('heading', { name: 'Stay in bed' })).toBeFocused()
+  await dialog(page).getByLabel('Bedtime', { exact: true }).fill('20:00')
+  await page.keyboard.press('Escape')
+  await expect(card(page, 'night')).toBeFocused()
+  await press(button(page, 'Cancel'))
+  await expect(card(page, 'night')).toContainText('7:30')
+
+  await press(card(page, 'wake'))
+  await dialog(page).getByRole('slider', { name: 'Almost time length in minutes' }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(card(page, 'wake')).toContainText('29 min')
+  await press(button(page, 'Save changes'))
+  await expect(dialog(page).getByText(/^Saved\./)).toBeFocused()
+  expect((await saved(page)).wakeDuration).toBe(29)
+  await press(button(page, 'Undo'))
+  await expect(dialog(page).getByText('Change undone.')).toBeFocused()
+  await expect.poll(async () => (await saved(page)).wakeDuration).toBe(30)
+
+  await dialog(page).getByRole('radio', { name: 'Same every day' }).focus()
+  await page.keyboard.press('End')
+  await expect(dialog(page).getByRole('radio', { name: 'Custom' })).toBeFocused()
+  await dialog(page).getByRole('tab', { name: 'Friday night' }).focus()
+  await page.keyboard.press('Home')
+  await expect(dialog(page).getByRole('tab', { name: 'Monday night' })).toHaveAttribute('aria-selected', 'true')
+  await card(page, 'night').click()
+  await dialog(page).getByLabel('Bedtime', { exact: true }).fill('18:45')
+  await press(button(page, 'Copy this night…'))
+  await dialog(page).getByRole('checkbox', { name: 'Tuesday night' }).focus()
+  await page.keyboard.press('Space')
+  await press(button(page, 'Copy to selected nights'))
+  await expect(dialog(page).getByText('Copied to Tuesday night. Save to apply.')).toBeVisible()
+
+  // Escape: the editor, then the question, which Escape leaves.
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  const ask = page.getByRole('alertdialog', { name: 'Save your changes?' })
+  await expect(ask.getByRole('button', { name: 'Keep editing' })).toBeFocused()
+  for (let tabs = 0; tabs < 5; tabs++) {
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[role="alertdialog"]')))).toBe(true)
+  }
+  await page.keyboard.press('Escape')
+  await expect(ask).toHaveCount(0)
+  await press(button(page, 'Save changes'))
+  await expect.poll(async () => (await saved(page)).schedule.map((day: { bedtime: string }) => day.bedtime))
+    .toEqual(['19:30', '18:45', '18:45', '19:30', '19:30', '19:30', '19:30'])
+
+  await press(dialog(page).getByTestId('appearance-link'))
+  await expect(dialog(page).getByRole('heading', { name: 'Picture, colours & brightness' })).toBeFocused()
+  await expect(dialog(page).getByRole('tab', { name: 'Stay in bed' })).toHaveAttribute('aria-selected', 'true')
+  await dialog(page).getByRole('slider', { name: 'Stay in bed brightness' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(async () => (await saved(page)).brightness.night).toBe(25)
+  await press(button(page, 'Undo appearance change'))
+  await expect.poll(async () => (await saved(page)).brightness.night).toBe(20)
+  await press(button(page, 'Preview'))
+  await expect(page.getByRole('button', { name: 'Adjust settings' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(button(page, 'Preview')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog(page).getByTestId('appearance-link')).toBeFocused()
+
+  // Tab stays inside.
+  for (let tabs = 0; tabs < 30; tabs++) {
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')))).toBe(true)
+  }
+  await page.keyboard.press('Escape')
+  await expect(dialog(page)).toHaveCount(0)
+})

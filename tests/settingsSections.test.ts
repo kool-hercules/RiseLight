@@ -38,7 +38,7 @@ describe('settings sections', () => {
     const tonight = settings.schedule[now.getDay()]
     const tomorrow = settings.schedule[(now.getDay() + 1) % 7]
     const summaries = sectionSummaries({ settings, now, monitorState: 'connected', devices: [device({ id: 'a' })], pendingCount: 0 })
-    expect(summaries.light).toBe(`Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`)
+    expect(summaries.light).toBe(`Stay in bed ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`)
     expect(summaries.sound).toBe('Rain, 40%')
     expect(summaries.nurseries).toBe('On')
     expect(summaries.people).toBe('1 parent phone')

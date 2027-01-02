@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Settings } from '../types'
+import type { Override } from '../utils/routine'
 import { BEDROOM_ART, BEDROOM_SIZES } from '../utils/bedroomArt'
 import TonightTimes, { type Times } from './TonightTimes.vue'
 
@@ -8,7 +9,7 @@ import TonightTimes, { type Times } from './TonightTimes.vue'
 // the time. A picture of story time, not the routine, and nothing is saved
 // before they say so.
 
-defineProps<{ settings: Settings }>()
+defineProps<{ settings: Settings; currentTime?: Date; override?: Override | null }>()
 const emit = defineEmits<{ save: [times: Times]; help: []; off: []; unattended: [] }>()
 
 /** Nobody has touched it: perhaps an iPad that lost everything it knew, in a dark room. */
@@ -40,7 +41,7 @@ const back = async (): Promise<void> => {
 
 <template>
   <div class="first" data-testid="first-visit">
-    <TonightTimes v-if="editing" :settings="settings" @save="times => emit('save', times)" @back="back" />
+    <TonightTimes v-if="editing" :settings="settings" :current-time="currentTime" :override="override" @save="times => emit('save', times)" @back="back" />
     <main v-else class="first__page">
       <img class="first__picture" :srcset="BEDROOM_ART.bedtime" :sizes="BEDROOM_SIZES" alt="A bunny sits in bed and reads a book by a warm lamp." fetchpriority="high" draggable="false">
       <div class="first__words">

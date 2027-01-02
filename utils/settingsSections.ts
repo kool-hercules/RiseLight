@@ -87,7 +87,7 @@ export const sectionSummaries = (input: SummaryInput): Record<SettingsSectionId,
 
   return {
     light: settings.autoSchedule && tonight && tomorrow
-      ? `Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`
+      ? `Stay in bed ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`
       : 'Runs when you tap Start now',
     sound: sound ? `${sound.label}, ${settings.ambientVolume}%` : 'Off',
     nurseries: settings.monitorEnabled ? capitalized(input.monitorTitle ?? MONITOR_STATE_LABEL[monitorState]) : 'Off',

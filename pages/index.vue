@@ -91,6 +91,10 @@
       :capture-failed="monitorPublisher.failed.value"
       :capture-check="captureCheck"
       :capture-help="captureHelp"
+      :current-time="currentTime"
+      :override="runtime.override.value"
+      :settings-unread="settingsUnread"
+      :persist="saveSettings"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @capture-steps="open => { settingsShowSteps = open }"
@@ -135,6 +139,8 @@
     <FirstVisit
       v-if="isFirstVisit"
       :settings="settings"
+      :current-time="currentTime"
+      :override="runtime.override.value"
       @save="saveFirstTimes"
       @help="showHelp = true"
       @off="turnOffFirstVisit"
@@ -211,7 +217,8 @@ const {
   updateChimeEnabled,
   updateLastNapMinutes,
   switchMonitor,
-  resetSettings
+  resetSettings,
+  saveSettings
 } = useSettings()
 
 // Read after useSettings() has loaded (and possibly reset) the stored lock.
@@ -526,9 +533,22 @@ const turnOffFirstVisit = (): void => {
   openParent()
 }
 const changeTimes = (): void => {
+  openedBy = 'Change times'
   handleToggleSettings()
   settingsSection.value = 'light'
 }
+
+// Closing Settings puts the keyboard back on what opened it. The controls are
+// drawn anew by then, so the button is found again by its name.
+let openedBy = 'Open settings'
+watch(isSettingsOpen, async open => {
+  if (open) return
+  const name = openedBy
+  openedBy = 'Open settings'
+  await nextTick()
+  ;[...document.querySelectorAll<HTMLButtonElement>('.parent-layer button')]
+    .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === name)?.focus()
+})
 
 const openSetUp = (): void => {
   closeSettings()
