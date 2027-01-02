@@ -24,7 +24,7 @@ const measure = (): void => {
   }
   // At its lower edge: from the top, as what sticks to the bottom goes no lower than where it stands.
   root.value.style.top = `${scroller.clientHeight - (parseFloat(paddingTop) || 0)}px`
-  const edge = scroller.getBoundingClientRect().bottom
+  const edge = scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight
   let line = edge - LEAST
   const boxes = [...scroller.querySelectorAll(CONTROLS)].map(one => one.getBoundingClientRect())
   // One as tall as half the screen can't always be shown whole.
