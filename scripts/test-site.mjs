@@ -74,7 +74,7 @@ const settings = (...needed) => {
 }
 
 const onDatabase = async work => {
-  const { DATABASE_URL, CREDENTIAL_PEPPER, CREDENTIAL_PEPPER_NEXT, TEST_DEVICES_KEY } = settings('DATABASE_URL', 'CREDENTIAL_PEPPER', 'TEST_DEVICES_KEY')
+  const { DATABASE_URL, CREDENTIAL_PEPPER, TEST_DEVICES_KEY } = settings('DATABASE_URL', 'CREDENTIAL_PEPPER', 'TEST_DEVICES_KEY')
   const client = new pg.Client({ connectionString: DATABASE_URL })
   // Its errors can name the server and the user.
   const failed = error => stop(`The test database said no (${error.code ?? error.name}).`)
@@ -83,11 +83,7 @@ const onDatabase = async work => {
     // The server's own word, beside the address.
     const { rows } = await client.query('select current_database() as name')
     if (rows[0].name !== TEST_DATABASE) stop(`Refusing to run: this database is not called ${TEST_DATABASE}.`)
-    await work(client, {
-      pepper: CREDENTIAL_PEPPER, devicesKey: TEST_DEVICES_KEY,
-      // A key made for a replacement marks its hashes, which fill() doesn't.
-      replacing: Boolean(CREDENTIAL_PEPPER_NEXT) || CREDENTIAL_PEPPER.includes('rlkey_')
-    })
+    await work(client, { pepper: CREDENTIAL_PEPPER, devicesKey: TEST_DEVICES_KEY })
   } finally {
     await client.end()
   }
@@ -96,12 +92,7 @@ const onDatabase = async work => {
 const bringUpToDate = async client => {
   for (const file of await migrate(client)) console.log(`applied ${file}`)
 }
-const mayFill = ({ replacing }) => {
-  if (replacing) stop(`The made-up devices can only be filled in with a plain test-… key, not one that starts with test-rlkey_, and not while a key is being replaced: they wouldn't get in. Put the first CREDENTIAL_PEPPER back in ${FILE}, without CREDENTIAL_PEPPER_NEXT. Nothing was changed.`)
-}
-const fillIt = async (client, keys) => {
-  mayFill(keys)
-  const { pepper, devicesKey } = keys
+const fillIt = async (client, { pepper, devicesKey }) => {
   await bringUpToDate(client)
   await fill(client, pepper, devicesKey)
   console.log(`The made-up families are ready. Devices: ${Object.keys(devicesFor(devicesKey)).join(', ')}`)
@@ -127,7 +118,6 @@ switch (command) {
     break
   case 'reset':
     await onDatabase(async (client, keys) => {
-      mayFill(keys)
       await client.query('drop schema public cascade')
       await client.query('create schema public')
       await fillIt(client, keys)

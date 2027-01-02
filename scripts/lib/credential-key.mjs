@@ -11,14 +11,25 @@ export const newKey = ({ forTest = false } = {}) => {
   return `${body}_${checksumOf(body)}`
 }
 
+/** Null unless the key was made above, and is whole. */
+const markOf = key => {
+  const [, body, checksum] = /^((?:test-)?rlkey_[0-9a-f]{64})_([0-9a-f]{8})$/.exec(key) ?? []
+  return body && checksumOf(body) === checksum ? labelOf(key, 'riselight credential key mark v1') : null
+}
+
+/** What credentialHash() stores while this is the key, for the test copy's made-up devices. */
+export const hashWith = (key, text) => {
+  const mark = markOf(key.trim())
+  const hash = createHmac('sha256', mark ? key.trim() : key).update(text).digest('hex')
+  return mark ? `${mark}:${hash}` : hash
+}
+
 /** Says which key it is, never the key. */
 export const describeKey = text => {
   const key = text.trim()
   if (!key) return { ok: false, text: 'There is nothing to check: the clipboard is empty.' }
-  const [, body, checksum] = /^((?:test-)?rlkey_[0-9a-f]{64})_([0-9a-f]{8})$/.exec(key) ?? []
-  if (body && checksumOf(body) === checksum) {
-    return { ok: true, text: `A whole key. The devices on it have the mark ${labelOf(key, 'riselight credential key mark v1')}.` }
-  }
+  const mark = markOf(key)
+  if (mark) return { ok: true, text: `A whole key. The devices on it have the mark ${mark}.` }
   if (/rlkey_/i.test(text)) return { ok: false, text: 'This key is damaged: something is missing, added or mistyped.' }
   const number = Number.parseInt(labelOf(text, 'riselight first credential key v1'), 16) & 0x7fffffff
   return {

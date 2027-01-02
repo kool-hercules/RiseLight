@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import familyInvites from '../netlify/functions/family-invites'
 import redeem from '../netlify/functions/pairing-redeem'
 import { migrate } from '../scripts/lib/migrations.mjs'
+import { newKey } from '../scripts/lib/credential-key.mjs'
 import { devicesFor, FAMILIES, inviteFor } from '../scripts/lib/test-families.mjs'
 import { openNeon } from './helpers/neonServer'
 
@@ -108,18 +109,36 @@ describe.skipIf(!url)('the test copy', () => {
     expect(await rowsOfLive()).toEqual(before)
   }, 60_000)
 
-  it('is not filled while its key is being replaced, which would unlink the made-up devices', async () => {
-    const before = (await test.query('select id, credential_hash from devices order by id')).rows
-    const key = `test-rlkey_${'0f'.repeat(32)}_12345678`
-    for (const name of ['fill', 'reset']) {
-      for (const keys of [{ CREDENTIAL_PEPPER: PEPPER, CREDENTIAL_PEPPER_NEXT: key }, { CREDENTIAL_PEPPER: key }] as Record<string, string>[]) {
-        const { status, said } = await command([name], { DATABASE_URL: addressOf('riselight_test'), TEST_DEVICES_KEY: DEVICES_KEY, ...keys })
-        expect({ status, said }).toEqual({ status: 1, said: expect.stringMatching(/test-rlkey_,.*being replaced/) })
-        expect(said).not.toContain(key)
-      }
+  // Each step of docs/KEYS.md, forth and back, with `fill` and `reset` at any of them.
+  it('can be filled at every step of replacing its key, and lets every made-up device in there and in the next', async () => {
+    const key = newKey({ forTest: true })
+    const steps: [string, string, string][] = [[PEPPER, '', ''], [PEPPER, key, ''], [PEPPER, key, '1'], [key, '', ''], [key, PEPPER, '']]
+    const settings = ([CREDENTIAL_PEPPER, CREDENTIAL_PEPPER_NEXT, CREDENTIAL_PEPPER_USE_NEXT]: string[]) =>
+      ({ DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER, CREDENTIAL_PEPPER_NEXT, CREDENTIAL_PEPPER_USE_NEXT })
+    const allIn = async () => {
+      for (const [name, { rooms }] of Object.entries(devicesFor(DEVICES_KEY))) expect(await roomsOf(name)).toEqual({ status: 200, names: rooms })
     }
-    expect((await test.query('select id, credential_hash from devices order by id')).rows).toEqual(before)
-  }, 30_000)
+    for (const [at, step] of steps.entries()) {
+      const { status, said } = await command([at % 2 ? 'fill' : 'reset'], { ...settings(step), TEST_DEVICES_KEY: DEVICES_KEY })
+      expect({ status, said }).toMatchObject({ status: 0 })
+      for (const secret of [key, PEPPER]) expect(said).not.toContain(secret)
+      const marked = (await test.query("select bool_and(credential_hash like '%:%') as all, bool_or(credential_hash like '%:%') as some from devices")).rows[0]
+      expect(marked).toEqual({ all: step[0] === key, some: step[0] === key })
+      for (const settled of steps.slice(at, at + 2)) {
+        use(settings(settled))
+        // From the second step to the last, every device has to have called.
+        await allIn()
+      }
+      // The invitation too, by its code, which is hashed in its own way.
+      use(settings(step))
+      const answer = await redeem(new Request('https://riselight.test/pairing-invites/redeem', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ deviceName: 'New phone', deviceSecret: 's'.repeat(43), code: inviteFor(DEVICES_KEY).code })
+      }), deployed('deploy-preview'))
+      expect(answer.status).toBe(202)
+    }
+    expect((await command(['reset'], { ...settings(steps[0]), TEST_DEVICES_KEY: DEVICES_KEY })).status).toBe(0)
+  }, 120_000)
 
   describe('with its own values', () => {
     beforeEach(() => use({ DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER: PEPPER, LIVEKIT_URL: 'wss://no-livekit.invalid', LIVEKIT_API_KEY: 'test-none', LIVEKIT_API_SECRET: 'test-secret' }))

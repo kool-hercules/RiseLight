@@ -3,6 +3,7 @@
 // this computer has, so this public file lets nobody in. Not from CREDENTIAL_PEPPER: they
 // have to stay the same while that is being replaced, as real devices' do.
 import { createHmac, randomBytes } from 'node:crypto'
+import { hashWith } from './credential-key.mjs'
 
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`
 
@@ -69,8 +70,7 @@ export const inviteFor = key => ({
  * about them is gone; families that somebody set up by hand stay.
  */
 export const fill = async (client, pepper, key) => {
-  // As credentialHash() in netlify/functions/_lib/server.ts.
-  const hash = secret => createHmac('sha256', pepper).update(secret).digest('hex')
+  const hash = secret => hashWith(pepper, secret)
   const devices = devicesFor(key)
   await client.query('begin')
   try {

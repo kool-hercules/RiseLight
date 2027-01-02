@@ -7,7 +7,7 @@ import fc from 'fast-check'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { credentialHash, credentialHashes, credentialKeys, keyInUse, numberOf } from '../netlify/functions/_lib/credentialKeys'
 import { authorizeUrl, provenSubject } from '../netlify/functions/_lib/signIn'
-import { describeKey, newKey } from '../scripts/lib/credential-key.mjs'
+import { describeKey, hashWith, newKey } from '../scripts/lib/credential-key.mjs'
 
 const FIRST = 'a-first-key-with-enough-entropy'
 const set = (key?: string, next?: string, use?: string) => {
@@ -203,6 +203,14 @@ describe('the script', () => {
     expect(one.stdout).not.toBe(other.stdout)
     set(one.stdout)
     expect(inOrder()).toEqual([one.stdout])
+  })
+
+  it('hashes as the server does, for the test copy', () => {
+    const made = newKey({ forTest: true })
+    for (const key of [FIRST, ` ${FIRST}\n`, newKey(), made, ` ${made}\n`, made.slice(0, -1)]) {
+      set(key)
+      expect(hashWith(key, 'secret')).toBe(credentialHash('secret'))
+    }
   })
 
   it('names a key as the server does, and never shows it', () => {

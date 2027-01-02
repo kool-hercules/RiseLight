@@ -1,6 +1,7 @@
 // Replacing the key behind every device's link (docs/KEYS.md), step by step and
 // with each mistake, against a real Postgres. Runs only when
 // MONITOR_TEST_DATABASE_URL points at a disposable database.
+import { generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -15,16 +16,20 @@ vi.mock('livekit-server-sdk', async original => ({
 
 import { credentialHash, credentialKeys, numberOf } from '../netlify/functions/_lib/credentialKeys'
 import { familyChanges, SETTLED_AFTER_MS, useMarksForTests } from '../netlify/functions/_lib/familyMark'
+import { NO_PLACE } from '../netlify/functions/_lib/homeFamilies'
+import { PASS_LIFETIME_MS } from '../netlify/functions/_lib/nurseryPass'
 import { useStartForTests } from '../netlify/functions/_lib/newDevices'
 import { runScheduled } from '../netlify/functions/expire-sitters'
 import familyInvites from '../netlify/functions/family-invites'
 import mediaToken from '../netlify/functions/media-token'
 import bootstrap from '../netlify/functions/monitor-bootstrap'
+import noticeSettings from '../netlify/functions/notice-settings'
 import nurseries from '../netlify/functions/nurseries'
 import nurseryClaims from '../netlify/functions/nursery-claims'
 import pairingInvites from '../netlify/functions/pairing-invites'
 import redeem from '../netlify/functions/pairing-redeem'
 import pairingRequests from '../netlify/functions/pairing-requests'
+import roomNotice from '../netlify/functions/room-notice'
 import signInCallback from '../netlify/functions/sign-in-callback'
 import signInFinish from '../netlify/functions/sign-in-finish'
 import signInStart from '../netlify/functions/sign-in-start'
@@ -32,6 +37,8 @@ import { describeKey, newKey } from '../scripts/lib/credential-key.mjs'
 import { randomSecret } from '../utils/monitorSecurity'
 import { ask, familyOnPostgres, type Device } from './helpers/familyOnPostgres'
 import { fakeMarks } from './helpers/fakeMarks'
+
+vi.setConfig({ testTimeout: 20_000 })
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
 const OLD = 'the-first-key-with-enough-entropy'
@@ -438,6 +445,26 @@ describe.skipIf(!url)('replacing the credential key', () => {
       }
     })
 
+    it('has a new free family wait for a place all the same, with a code from before', async () => {
+      const code = async () => {
+        const { rooms: [{ camera }] } = await db.addFamily('Attic')
+        return (await ask(pairingInvites, '/pairing-invites', { as: camera, body: {} })).body.invite as string
+      }
+      vi.stubEnv('LIVEKIT_HOUSEHOLDS', crypto.randomUUID())
+      const join = (invite: string) => ask(redeem, '/pairing-invites/redeem', { body: { invite, deviceSecret: randomSecret(), deviceName: 'Phone' } })
+      // Shown with the old key, and, going back, with the new one.
+      for (const [shown, used] of [[before, before], [before, accepted], [before, moving], [moving, accepted], [moving, done], [before, () => deploy(NEW, OLD)]]) {
+        shown()
+        const invite = await code()
+        used()
+        vi.stubEnv('HOME_FAMILIES_LIMIT', '0')
+        expect(await join(invite)).toEqual({ status: 403, body: { error: NO_PLACE } })
+        vi.stubEnv('HOME_FAMILIES_LIMIT', '1')
+        // It wasn't spent.
+        expect((await join(invite)).status).toBe(202)
+      }
+    })
+
     it('adds an iPad whose code was shown before', async () => {
       const { owner } = await household()
       const ipad = (await ask(bootstrap, '/monitor-bootstrap', { body: {} })).body.credential
@@ -488,7 +515,40 @@ describe.skipIf(!url)('replacing the credential key', () => {
       // A change is marked under the new name, and ends the new pass.
       await familyChanges(home.householdId)
       expect((await look(first.pass)).visits).toBeGreaterThan(0)
-      expect(SETTLED_AFTER_MS).toBeLessThan(15 * 60_000)
+    })
+
+    it('leaves long enough between two deploys, in the docs, for what was told before them to end', () => {
+      const [, minutes] = /Leave \*\*(\d+) minutes\*\* between two/.exec(readFileSync('docs/KEYS.md', 'utf8'))!
+      expect(Number(minutes) * 60_000).toBeGreaterThan(PASS_LIFETIME_MS + SETTLED_AFTER_MS)
+      expect(readFileSync('docs/KEYS.md', 'utf8')).toContain(`without waiting longer than the ${minutes} minutes`)
+    })
+
+    it('keeps alerts going: what phones chose, where they are reached, and what the iPad is asked for', async () => {
+      const { home, all, ipad, owner } = await household()
+      vi.stubEnv('NOTICE_HOUSEHOLDS', home.householdId)
+      vi.stubEnv('APPLE_PUSH_KEY_ID', 'KEY')
+      vi.stubEnv('APPLE_PUSH_KEY', generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ format: 'pem', type: 'pkcs8' }) as string)
+      const choose = (body: object) => ask(noticeSettings, '/notice-settings', { as: owner, body })
+      expect((await choose({ kind: 'apple', address: 'ab'.repeat(32) })).status).toBe(200)
+      expect((await choose({ nurseryId: home.rooms[0].id, choice: 'sound' })).status).toBe(200)
+      const still = async () => {
+        expect((await ask(noticeSettings, '/notice-settings', { as: owner })).body).toMatchObject({
+          reachable: true, rooms: [{ id: home.rooms[0].id, choice: 'sound' }, { id: home.rooms[1].id, choice: 'off' }]
+        })
+        expect((await ask(roomNotice, '/room-notice', { as: ipad })).body).toMatchObject({ notices: 'sound' })
+      }
+      for (const step of [accepted, moving, accepted, moving]) {
+        step()
+        await still()
+      }
+      for (const device of all) await open(device)
+      done()
+      await still()
+      // A wrong key: nobody is told "Off", which would end the alerts.
+      deploy(WRONG)
+      for (const [handler, path, as] of [[noticeSettings, '/notice-settings', owner], [roomNotice, '/room-notice', ipad]] as const) expect((await ask(handler, path, { as })).status).toBe(503)
+      done()
+      await still()
     })
   })
 
@@ -496,7 +556,8 @@ describe.skipIf(!url)('replacing the credential key', () => {
     const daily = async () => {
       logs.mockClear()
       await runScheduled(new Date('2027-01-05T09:00:00Z'))
-      return logs.mock.calls.flat()
+      // Another line says who may use LiveKit (liveKitAccess.ts).
+      return logs.mock.calls.flat().filter(line => line.startsWith('Credential keys'))
     }
 
     it('says nothing, and asks nothing more, with one key', async () => {

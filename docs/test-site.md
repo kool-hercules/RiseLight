@@ -143,13 +143,12 @@ To look around: `npm run test-site -- open https://test--PROJECT.netlify.app own
 **A new migration** goes there first: `npm run test-site -- migrate` applies it to the families that are there.
 Deploy, check, and only then run `db:migrate` on the live database.
 
-**Replacing `CREDENTIAL_PEPPER`** can be rehearsed there once [#106](https://github.com/kool-hercules/RiseLight/pull/106)
-is in. The test copy starts with the plain `test-…` key that `settings` makes, never with a `test-rlkey_…` one: `fill` can't make
-devices for that kind yet, and stops. Make the new key with #106's `npm run new-credential-key -- --test`. It starts with
+**Replacing `CREDENTIAL_PEPPER`** can be rehearsed there, with the steps in [KEYS.md](KEYS.md#a-planned-replacement).
+Make the new key with `npm run new-credential-key -- --test`. It starts with
 `test-rlkey_`; a live key never does. Put it into the file as `CREDENTIAL_PEPPER_NEXT`, then set
 `CREDENTIAL_PEPPER_USE_NEXT` to `1`, or leave that line out: nothing else is allowed. The made-up devices keep
-their secrets, as real ones do, so `check` has to pass after every step. `fill` and `reset` refuse until the first key is
-back alone.
+their secrets, as real ones do, so `check` has to pass after every step. `fill` and `reset` work at every step too. They
+link the devices with the key in `CREDENTIAL_PEPPER`, so that in the second step there is something left to move.
 
 **When it is worth it:** for a change to the database, the functions, `public/sw.js`, the build,
 `netlify.toml`, the security headers or the connection service. Not for words, looks or tests: CI
@@ -174,7 +173,7 @@ that watch on the home Wi-Fi alone can't start watching until midnight UTC.
 ## Starting over, and throwing it away
 
 - `npm run test-site -- fill` puts the made-up families back as they were. Do it too when the invitation
-  has run out, a week after the last time. Pages may show the old state for up to 15 minutes.
+  has run out, a week after the last time. Pages may show the old state for up to an hour.
 - `npm run test-site -- reset` empties the database first. It can only empty one called `riselight_test`.
 - To throw it away, check each name twice: delete the Neon project, the Netlify project, and the Worker
   (`npm run wrangler -- delete --name riselight-connection-test`). Then delete `.env.test-site.local`.

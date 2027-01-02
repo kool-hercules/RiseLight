@@ -63,8 +63,9 @@ one before you change anything. If you are sure that it is, see
 
 ### A planned replacement
 
-By day, with half an hour for the first two steps. Leave **20 minutes** between two
-deploys: what a phone was told by the last one counts for up to 15.
+By day, with an hour and a half for the first two steps. Leave **65 minutes** between two
+deploys: what a phone was told by the last one counts for up to an hour. Sooner, a phone that is
+removed meanwhile could go on hearing how the iPads are, though never see or hear the room.
 
 1. **Let the server know the new key.** Make one:
 
@@ -134,6 +135,8 @@ early. To let such a device in, set `CREDENTIAL_PEPPER_NEXT` to the old key and 
 | Step 2 | Delete `CREDENTIAL_PEPPER_USE_NEXT`, deploy | Both keys are accepted, and devices move back when they call. Delete `CREDENTIAL_PEPPER_NEXT` only once the log counts 0 devices and 0 invitations and requests on it, and 0 on neither. Go by these counts: its last words stay "Keep both keys" |
 | Step 3 | Set `CREDENTIAL_PEPPER_NEXT` to the **old** key, deploy | Both are accepted again, the new one stays in use. To take the old one out again, go by the counts here too |
 
+If monitors aren't working, go back at once, without waiting for the 65 minutes.
+
 **Never publish an older deploy in Netlify instead.** Count on it that it comes with the
 settings of its day (Netlify's documentation doesn't say so plainly). One from before
 step 1 doesn't know the new key, and one from before this page existed would refuse every
@@ -143,7 +146,7 @@ device that has moved: iPads then stop until somebody reloads them.
 
 The key alone opens nothing: a device's own secret is 256 random bits, which nobody can
 work out from it. So nobody needs to be locked out, and the steps are the same, only
-without waiting longer than the 20 minutes: 1, 2, reload every device, 3.
+without waiting longer than the 65 minutes: 1, 2, reload every device, 3.
 
 If somebody may have a copy of the **database** too, they could work out the short codes of
 open invitations. Cancel those at once under People & invites. A leaked `DATABASE_URL` is
@@ -199,6 +202,7 @@ Open RiseLight on a phone that has long been linked, and [check](#check-your-cop
 | Signing in with Google or Apple | One begun just before steps 2 or 3 says that it ran out. Sign in again |
 | Passes that save asking the database | End. Each open phone asks it once more, and for about 2 minutes as it did before there were passes |
 | The families' marks in Netlify Blobs | Begin anew under other names. The old ones stay unused, a few bytes each |
+| Alerts of sound and movement: each phone's choices, and where Apple reaches it | Stay. They hang on the device, not on its key |
 | Six-digit codes for approving | Kept as they were made |
 | Connection tickets, LiveKit tokens | Don't use it |
 
@@ -221,6 +225,8 @@ If it is really gone, every device has to be linked again:
    ```sql
    update devices set revoked_at = now() where revoked_at is null and credential_hash not like 'MARK:%';
    ```
+
+   Their alerts of sound and movement go with them: choose them again on each phone.
 
 3. Link the phones. A parent who connected a Google or Apple account signs in with it on
    the "Link this phone" page and is in the same family as before, with its rooms.
@@ -268,5 +274,5 @@ their addresses, as those belong to the app and not to the key. In between, noti
 ## Trying it on a test copy
 
 Every key of a test copy starts with `test-`. `npm run new-credential-key -- --test` makes
-such a one, and the server takes it like any other that it made. With two of them each step
-above can be tried there. Never use one on the live site.
+such a one, and the server takes it like any other that it made. How each step above is
+tried there is in [test-site.md](test-site.md#using-it). Never use one on the live site.

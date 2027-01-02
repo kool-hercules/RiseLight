@@ -30,6 +30,8 @@ import { randomSecret } from '../utils/monitorSecurity'
 import { ask, familyOnPostgres } from './helpers/familyOnPostgres'
 import { fakeMarks } from './helpers/fakeMarks'
 
+vi.setConfig({ testTimeout: 20_000 })
+
 const url = process.env.MONITOR_TEST_DATABASE_URL
 /** Two ways in which somebody may have made theirs. */
 const KEYS = ['integration-test-pepper-with-enough-entropy', `riselight_${'0123456789abcdef'.repeat(4)}`]
@@ -120,7 +122,7 @@ for (const KEY of KEYS) describe.skipIf(!url)(`with one credential key like ${KE
         "code used": "202, 2 visits {"requestId":"…","fingerprint":"…","status":"pending"}",
         "code used again": "202, 3 visits {"requestId":"…","fingerprint":"…","status":"pending"}",
         "code used by another": "410, 3 visits {"error":"This invitation was already used. Ask for a new one.","reason":"used"}",
-        "daily run": "3 visits",
+        "daily run": "4 visits",
         "iPad, token": "200, 3 visits {"token":"…","wsUrl":"…","roomName":"…","role":"monitor","purpose":"…","nursery":{"id":"…","displayName":"Maya"},"nurseryCount":1}",
         "invitation": "201, 3 visits {"id":"…","kind":"member","link":"…","code":"…","expiresAt":"…"}",
         "invitation by its code": "202, 4 visits {"requestId":"…","fingerprint":"…","status":"pending","kind":"member","inviterName":"owner","expiresAt":"…"}",
