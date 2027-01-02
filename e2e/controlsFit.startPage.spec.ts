@@ -59,59 +59,66 @@ const readOn = async (page: Page, where: string, what: string): Promise<void> =>
 
 // Without the smooth scroll, which a next tap would only start again.
 test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } })
-for (const [width, height, letters] of SIZES) {
-  const computer = letters === 1 && width > 1000
-  test.describe(`${width}x${height}${letters > 1 ? `, letters at ${letters * 100}%` : ''}`, () => {
-    test.use({ viewport: { width, height } })
-    test.beforeEach(({ page }) => page.addInitScript(letters => {
-      // Kept on, as on a real screen: no warning that it may sleep.
-      const held = () => Object.assign(new EventTarget(), { released: false, release: async () => undefined })
-      Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => held() } })
-      addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = `${letters * 100}%` })
-    }, letters))
+test.beforeEach(({ page }) => page.addInitScript(() => {
+  // Kept on, as on a real screen: no warning that it may sleep.
+  const held = () => Object.assign(new EventTarget(), { released: false, release: async () => undefined })
+  Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async () => held() } })
+}))
 
-    test('the parent controls fit or say there is more, with and without the sound on', async ({ page }) => {
-      test.setTimeout(60_000)
-      await page.addInitScript(() => {
-        localStorage.setItem('riselight-onboarded', '1')
-        localStorage.setItem('riselight-lock-default-v2', '1')
-        localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { ambientSound: 'white', ambientAutoStart: false } }))
-      })
-      // Where it scrolls anyway, the one with the most buttons and the one most seen.
-      for (const [state, time] of Object.entries(STATES).filter(([state]) => computer || ['before bedtime', 'stay in bed'].includes(state))) {
-        await page.goto(`/?clock=${time}`)
-        await expect(page.locator(CORNER)).toBeAttached()
-        await page.mouse.click(width / 2, height / 3)
-        await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
-        if (state === 'off') await page.getByRole('button', { name: 'Off for now' }).click()
-        // Only there until the screen is known to stay on.
-        await expect(page.locator('.screen-warning')).toHaveCount(0)
-        for (const sound of ['', ', with a sound']) {
-          if (sound) {
-            await page.getByRole('button', { name: 'Play sound' }).click()
-            await expect(page.getByLabel('Sound volume')).toBeAttached()
-          }
-          await check(page, '.parent-layer', state + sound, computer)
-          await readOn(page, '.parent-layer', state + sound)
-        }
-      }
-    })
-
-    test('the first times, How it works and Settings fit or say there is more', async ({ page }) => {
-      await page.goto('/?clock=14:00')
-      await page.getByRole('button', { name: 'How it works' }).click()
-      await check(page, '.help-scrim', 'How it works', computer)
-      await readOn(page, '.help-scrim', 'How it works')
-      await page.getByRole('button', { name: 'Got it' }).click()
-      await page.getByRole('button', { name: /Set tonight/ }).click()
-      await check(page, '.first', 'Tonight’s plan', computer)
-      await readOn(page, '.first', 'Tonight’s plan')
-      await page.getByRole('button', { name: 'Save times' }).click()
-      await page.getByRole('button', { name: 'Open settings' }).click()
-      await check(page, '.settings-shell', 'Settings', false)
-      await page.locator('[data-section="nurseries"]').click()
-      await check(page, '.settings-shell', 'Baby monitor', false)
-      await readOn(page, '.settings-shell__pane', 'Baby monitor')
-    })
-  })
+/** What is open, at one size after the other. On a computer and an iPad on its side all of it fits. */
+const atEverySize = async (page: Page, where: string, what: string, scrolls = true): Promise<void> => {
+  for (const [width, height, letters] of SIZES) {
+    const computer = letters === 1 && width > 1000
+    if (!computer && !scrolls) continue
+    const here = `${what}, ${width}x${height}, letters at ${letters * 100}%`
+    await page.setViewportSize({ width, height })
+    await page.evaluate(([where, letters]) => {
+      document.documentElement.style.fontSize = `${letters * 100}%`
+      for (const one of document.querySelectorAll(`${where}, ${where} *`)) one.scrollTop = 0
+    }, [where, letters] as const)
+    // The parent controls close by themselves once nobody uses them.
+    await page.keyboard.press('Shift')
+    await check(page, where, here, computer && !where.startsWith('.settings'))
+    await readOn(page, where, here)
+  }
 }
+
+test('the parent controls fit or say there is more, with and without the sound on', async ({ page }) => {
+  test.setTimeout(180_000)
+  await page.addInitScript(() => {
+    localStorage.setItem('riselight-onboarded', '1')
+    localStorage.setItem('riselight-lock-default-v2', '1')
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { ambientSound: 'white', ambientAutoStart: false } }))
+  })
+  for (const [state, time] of Object.entries(STATES)) {
+    await page.setViewportSize({ width: 1512, height: 803 })
+    await page.goto(`/?clock=${time}`)
+    await expect(page.locator(CORNER)).toBeAttached()
+    await page.mouse.click(700, 260)
+    await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+    if (state === 'off') await page.getByRole('button', { name: 'Off for now' }).click()
+    // Only there until the screen is known to stay on.
+    await expect(page.locator('.screen-warning')).toHaveCount(0)
+    // Where it scrolls anyway, the one with the most buttons and the one most seen.
+    const scrolls = ['before bedtime', 'stay in bed'].includes(state)
+    await atEverySize(page, '.parent-layer', state, scrolls)
+    await page.getByRole('button', { name: 'Play sound' }).click()
+    await expect(page.getByLabel('Sound volume')).toBeAttached()
+    await atEverySize(page, '.parent-layer', `${state}, with a sound`, scrolls)
+  }
+})
+
+test('the first times, How it works and Settings fit or say there is more', async ({ page }) => {
+  test.setTimeout(180_000)
+  await page.goto('/?clock=14:00')
+  await page.getByRole('button', { name: 'How it works' }).click()
+  await atEverySize(page, '.help-scrim', 'How it works')
+  await page.getByRole('button', { name: 'Got it' }).click()
+  await page.getByRole('button', { name: /Set tonight/ }).click()
+  await atEverySize(page, '.first', 'Tonight’s plan')
+  await page.getByRole('button', { name: 'Save times' }).click()
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await atEverySize(page, '.settings-shell__nav', 'the list in Settings')
+  await page.locator('[data-section="nurseries"]').click()
+  await atEverySize(page, '.settings-shell__pane', 'Baby monitor')
+})
