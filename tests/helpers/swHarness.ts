@@ -18,7 +18,7 @@ export const build = (id: string, files: string[]): Network => async path => {
   return response(`start page of ${id}`)
 }
 
-export const loadServiceWorker = (network: Network, seed: Record<string, Record<string, Response>> = {}, { locks = true } = {}) => {
+export const loadServiceWorker = (network: Network, seed: Record<string, Record<string, Response>> = {}, { locks = true, active = false } = {}) => {
   // Named caches, like Cache Storage. `seed` stands in for caches an older
   // worker left behind.
   const caches = new Map<string, Map<string, Response>>()
@@ -31,6 +31,8 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   const origin = 'https://riselight.test'
   const key = (request: string | { url: string }) => new URL(typeof request === 'string' ? request : request.url, origin).href
   let pages: string[] = []
+  /** Pages that open later, one each time the worker looks. */
+  const opening: string[] = []
 
   for (const [name, entries] of Object.entries(seed)) {
     for (const [path, value] of Object.entries(entries)) named(name).set(key(path), value)
@@ -51,12 +53,17 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   let tookOver = false
   const self = {
     location: { origin },
+    registration: { active: active ? {} : null },
     navigator: locks ? { locks: { request: (_name: string, job: () => Promise<unknown>) => job() } } : {},
     addEventListener: (type: string, handler: (event: unknown) => void) => listeners.set(type, handler),
     skipWaiting: async () => { tookOver = true },
     clients: {
       claim: async () => {},
-      matchAll: async () => pages.map(id => ({ id }))
+      matchAll: async () => {
+        const open = pages.map(id => ({ id }))
+        if (opening.length) pages = [opening.shift()!]
+        return open
+      }
     }
   }
 
@@ -93,7 +100,8 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   }
 
   /** Whether the worker took over; false when its install failed, as the browser then keeps the older one. */
-  const install = async (): Promise<boolean> => {
+  const install = async (reloads: string[] = []): Promise<boolean> => {
+    opening.push(...reloads)
     listeners.get('install')!({ waitUntil })
     await settle().catch(() => undefined)
     return tookOver
@@ -114,5 +122,5 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   /** Whether any cache holds `path`. */
   const cached = (path: string): boolean => [...caches.values()].some(store => store.has(key(path)))
 
-  return { caches, cached, navigate, request, install, activate, pageSays, key }
+  return { caches, cached, navigate, request, install, activate, pageSays, opening, tookOver: () => tookOver, key }
 }

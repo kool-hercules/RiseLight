@@ -32,6 +32,7 @@ const OPEN_PAGE = '/open-page'
 const BUILD_FILE = /^\/_nuxt\/(?!builds\/latest\.json$)/
 /** A launch waits this long for the network and a new build, then opens the saved one. */
 const LAUNCH_LIMIT_MS = 4_000
+const SETTLED_MS = 2_000
 // Saved with a build when they can be; the light starts without them.
 const CORE_SHELL_URLS = [
   '/',
@@ -127,9 +128,22 @@ const launch = async (request, saving) => {
   return page ?? response ?? fetch(request)
 }
 
+/** No page has just opened: one that is loading while another worker takes over can lose its files (WebKit). */
+const settled = async () => {
+  const openPages = async () => (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).map(page => page.id).sort().join()
+  let before
+  let now = await openPages()
+  while (now !== before) {
+    before = now
+    await new Promise(resolve => setTimeout(resolve, SETTLED_MS))
+    now = await openPages()
+  }
+}
+
 // Takes over only with a whole build saved; until then the older worker stays.
+// The first worker of all has nobody to wait for.
 self.addEventListener('install', event => {
-  event.waitUntil(save().then(() => self.skipWaiting()))
+  event.waitUntil(save().then(() => self.registration.active && settled()).then(() => self.skipWaiting()))
 })
 
 // Caches from before v5 may hold API responses, so they go at once.

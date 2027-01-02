@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isMonitorApiPath } from '../utils/monitorCache'
 import { build, loadServiceWorker, response } from './helpers/swHarness'
 
@@ -46,6 +46,14 @@ describe('service worker', () => {
     const sw = loadServiceWorker(site)
     expect(await sw.install()).toBe(true)
     for (const path of ['/', ...files]) expect(sw.cached(path), path).toBe(true)
+  })
+
+  it('waits with taking over from another worker while pages are opening', async () => {
+    const sw = loadServiceWorker(build('one', ['/_nuxt/a.js']), {}, { active: true })
+    const took = sw.install(['first', 'reloaded', 'reloaded again'])
+    await vi.waitFor(() => expect(sw.opening).toEqual([]))
+    expect(sw.tookOver()).toBe(false)
+    expect(await took).toBe(true)
   })
 
   it('starts without an icon that is gone', async () => {

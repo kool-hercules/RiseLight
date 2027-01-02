@@ -82,10 +82,15 @@ const openNew = async (page: Page, site: Site) => {
 }
 /** What the browser does by itself some time after a deploy. */
 const lookForWorker = (page: Page) => page.evaluate(async () => { await (await navigator.serviceWorker.getRegistration())!.update().catch(() => undefined) })
-const isNewWorker = (page: Page) => expect.poll(async () => (await saved(page)).includes('riselight-v6 /')).toBe(true)
 /** The page is still the one that was marked: nothing reloaded it. */
-const mark = (page: Page) => page.evaluate(() => { (window as never as { marked: boolean }).marked = true })
+const mark = (page: Page) => page.evaluate(() => {
+  const own = window as never as { marked: boolean; tookOver?: boolean }
+  own.marked = true
+  navigator.serviceWorker.addEventListener('controllerchange', () => { own.tookOver = true })
+})
 const isMarked = (page: Page) => page.evaluate(() => (window as never as { marked?: boolean }).marked === true)
+/** Another worker answers for the marked page now. A reload in that very instant can go unanswered in Chromium, whichever worker it is. */
+const tookOver = (page: Page) => expect.poll(() => page.evaluate(() => (window as never as { tookOver?: boolean }).tookOver === true), { timeout: 15_000 }).toBe(true)
 
 const stall = (path: string) => path.startsWith('/_nuxt/')
 
@@ -105,7 +110,7 @@ test.describe('from the worker before this one', () => {
     site.wifi(true)
     await mark(page)
     await lookForWorker(page)
-    await isNewWorker(page)
+    await tookOver(page)
     await shows(page, main1)
     expect(await isMarked(page)).toBe(true)
     // It runs a build this worker has not saved, so its files stay.
@@ -149,8 +154,10 @@ test.describe('from the worker before this one', () => {
 
   test('an iPad whose saved page lost its files opens again', async ({ page, site }) => {
     await openBefore(page, site)
+    await mark(page)
     site.now = main2
     await lookForWorker(page)
+    await tookOver(page)
     await expect.poll(() => page.evaluate(async id => (await (await caches.match('/'))!.text()).includes(id), main2.id)).toBe(true)
     site.wifi(false)
     await page.reload()
@@ -189,7 +196,7 @@ for (const [what, next] of [['the same worker', () => new2], ['another worker', 
       await mark(page)
       site.now = next()
       await lookForWorker(page)
-      if (next() === new3) await expect.poll(() => savedWhole(page, next())).toBe(true)
+      if (next() === new3) await tookOver(page)
       await shows(page, new1)
       expect(await isMarked(page)).toBe(true)
       site.wifi(false)
@@ -296,8 +303,8 @@ test('an open page finds its files through two more deploys, and they go when it
     await shows(second, next)
     await expect.poll(() => savedWhole(second, next)).toBe(true)
   }
-  // Long enough for the worker to have asked both pages.
-  await second.waitForTimeout(2_000)
+  // Long enough for the last worker to take over and for both pages to have said what they use.
+  await second.waitForTimeout(6_000)
   // Every file of the first build, as the page would load it later.
   const lost = await page.evaluate(async files => {
     const missing: string[] = []
