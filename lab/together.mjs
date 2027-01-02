@@ -207,6 +207,7 @@ const browser = await type.connect(`ws://127.0.0.1:${pw}/`, { headers: {
 } })
 /** Loudest any iPad page ever was at its speaker, also of pages closed since. */
 const padSound = []
+let stepNow = ''
 // Still pictures: drawing the moving ones without a graphics card takes several processors.
 const newContext = (width, height) => browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
 const openPage = async (context, setup, route, port = web) => {
@@ -225,8 +226,20 @@ const openPad = async (room, { port = web, context } = {}) => {
 }
 /** A page that hangs answers nothing, ever. */
 const reply = (page, run) => Promise.race([page.evaluate(run), sleep(10_000).then(() => { throw new Error('this page has stopped answering: the browser hangs') })])
-const noteSound = async page => { padSound.push(await reply(page, () => ({ page: location.pathname, loudest: +window.lab.loudest.toFixed(3), rings: window.lab.rings.length })).catch(() => null)) }
-const closePad = async pad => { for (const page of pad.context.pages()) await noteSound(page); await pad.context.close() }
+const noteSound = async (pad, page = pad.page) => {
+  const heard = await reply(page, () => ({ page: location.pathname, loudest: +window.lab.loudest.toFixed(3), rings: window.lab.rings.length })).catch(() => null)
+  padSound.push(heard && { iPad: pad.room.name, step: stepNow, ...heard })
+}
+const closePad = async pad => { for (const page of pad.context.pages()) await noteSound(pad, page); await pad.context.close() }
+/** A parent's voice was meant to be heard: only what comes after it counts again. If the message that ends it is lost, it plays a few seconds more. */
+const voiceOver = async pad => {
+  const took = await until(`${pad.room.name} is silent again`, 15, async () => {
+    await pad.page.evaluate(() => { window.lab.loudest = 0 })
+    await sleep(1000)
+    return await pad.page.evaluate(() => window.lab.loudest) <= 0.001
+  }).catch(() => null)
+  if (took === null || took > 3000) console.log(`      ${pad.room.name}'s iPad: ${took === null ? 'still not silent' : `silent ${s(took)}`} after "${stepNow}"`)
+}
 const openPhone = async (credential, port = web, more = {}) => {
   const context = await newContext(390, 844)
   const at = Date.now()
@@ -287,7 +300,10 @@ const rings = phone => phone.page.evaluate(() => window.lab.rings)
 mkdirSync(shots, { recursive: true })
 const pads = {}
 let one, two, failed = 0
+const only = process.env.STEPS && new RegExp(process.env.STEPS)
 const step = async (name, run) => {
+  if (only && !only.test(name)) return
+  stepNow = name
   try {
     console.log(`ok    ${name}: ${await run()}`)
   } catch (cause) {
@@ -383,7 +399,7 @@ if (!home) await step('two phones change one room: its light, the volume of its 
   return `the light for both after ${s(lit)}, the other camera's picture after ${s(turned)}, and the room heard on`
 })
 if (!home) await step('a parent talks to one room: only that iPad plays it, and nobody is warned', async () => {
-  for (const pad of [pads.maya, pads.leo]) { await noteSound(pad.page); if (browserName === 'webkit') await pad.page.mouse.click(5, 5) }
+  for (const pad of [pads.maya, pads.leo]) { await noteSound(pad); if (browserName === 'webkit') await pad.page.mouse.click(5, 5) }
   const from = Date.now()
   const button = await talk(one, maya)
   try {
@@ -416,10 +432,7 @@ if (!home) await step('a parent talks to one room: only that iPad plays it, and 
     return `heard after ${s(took)}, for 25 s; both hear Maya again ${s(Date.now() - let_go)} after letting go`
   } finally {
     await one.page.mouse.up()
-    await until('Maya is silent again', 10, async () => !await hears(pads.maya, VOICE)).catch(() => undefined)
-    // The voice was meant to be heard: only what comes after it counts again.
-    await sleep(500)
-    await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
+    await voiceOver(pads.maya)
   }
 })
 if (!home) await step('a talk that is never let go ends after a minute, and the room is heard before the next one', async () => {
@@ -429,7 +442,12 @@ if (!home) await step('a talk that is never let go ends after a minute, and the 
   try {
     await until('the button says that Maya hears it', 12, async () => /Talking/.test(await button.innerText()))
     const from = Date.now()
-    await until('it ends by itself', 70, async () => /Wait a moment/.test(await button.innerText()))
+    const said = []
+    await until('it ends by itself', 70, async () => {
+      const now = await button.innerText()
+      if (said.at(-1)?.now !== now) said.push({ now, at: Date.now() - from })
+      return /Wait a moment/.test(now)
+    }).catch(async cause => { throw new Error(`${cause.message.split('\n')[0]}: ${said.map(({ now, at }) => `${now.trim()} at ${s(at)}`).join(', ')}; ${await inLiveKit(maya, mom) ? 'in LiveKit' : 'direct'}`) })
     const took = Date.now() - from
     if (took < 50_000) throw new Error(`ended after ${s(took)}`)
     if (await one.page.evaluate(() => window.lab.captured.readyState) !== 'ended') throw new Error('the microphone is still on')
@@ -440,8 +458,7 @@ if (!home) await step('a talk that is never let go ends after a minute, and the 
     return `ended after ${s(took)}, both hear Maya again, and she can be talked to ${s(Date.now() - back)} later`
   } finally {
     await one.page.mouse.up()
-    await sleep(500)
-    await pads.maya.page.evaluate(() => { window.lab.loudest = 0 })
+    await voiceOver(pads.maya)
   }
 })
 if (home) await step('an iPad is reloaded while watched', async () => {
@@ -600,9 +617,7 @@ if (!home) await step('a microphone dies while somebody talks: that is told as s
     return `warned ${s(warned)} after it died, and still all through ${s(talked)} more of talking (${presses} presses)`
   } finally {
     await two.page.mouse.up()
-    // The voice was meant to be heard.
-    await sleep(500)
-    await pads.leo.page.evaluate(() => { window.lab.loudest = 0 })
+    await voiceOver(pads.leo)
     await closePad(pads.leo)
     pads.leo = await openPad(leo)
     await Promise.all([live(one, leo, 90), live(two, leo, 90)])
@@ -612,15 +627,14 @@ if (!home) await step('a microphone dies while somebody talks: that is told as s
 })
 if (!home) await step('the second phone vanishes while its parent talks, and the first hears on', async () => {
   if (browserName === 'webkit') await pads.leo.page.mouse.click(5, 5)
-  await noteSound(pads.leo.page)
+  await noteSound(pads.leo)
   const button = await talk(two, leo)
   await until('Leo hears it', 12, async () => /Talking/.test(await button.innerText()) && await hears(pads.leo, VOICE))
   await two.context.close()
   two = null
   await until('Leo is silent again', 12, async () => !await hears(pads.leo, VOICE))
   await live(one, leo, 10)
-  await sleep(500)
-  await pads.leo.page.evaluate(() => { window.lab.loudest = 0 })
+  await voiceOver(pads.leo)
   for (let i = 0; i < 20; i++) { await sleep(500); if (!await stillHears(one, maya) || !await stillHears(one, leo)) throw new Error('Mom lost a room') }
   return '10 s without a gap'
 })
@@ -655,7 +669,7 @@ await step(idle ? 'nobody watches any more, and the iPad leaves LiveKit again' :
   await one.context.close()
   one = null
   if (home) return `after ${s(await until('both still Ready', 30, async () => await asleep(maya) && await asleep(leo) && /Ready/.test(await pads.maya.page.innerText('body'))))}`
-  if (pads.maya.stale) { await noteSound(pads.maya.stale); await pads.maya.stale.close() }
+  if (pads.maya.stale) { await noteSound(pads.maya, pads.maya.stale); await pads.maya.stale.close() }
   if (!idle) return stays(maya, leo)
   const took = await until('Maya asleep', 150, () => asleep(maya))
   if (OLD_SITE && !await inLiveKit(leo, leo.pad)) throw new Error('the iPad on the older page left LiveKit')
@@ -667,7 +681,7 @@ if (OLD_SITE && !home) await step(idle ? 'a phone still on the older page wakes 
   return `heard after ${s(Date.now() - one.at)}`
 })
 await step('no iPad ever made a sound', async () => {
-  for (const pad of [pads.maya, pads.leo]) for (const page of pad.context.pages()) await noteSound(page)
+  for (const pad of [pads.maya, pads.leo]) for (const page of pad.context.pages()) await noteSound(pad, page)
   // The old tab plays the room it watches, as any phone does; it must not ring.
   const loud = padSound.filter(one => one && (one.rings || (one.page === '/' && one.loudest > 0.001)))
   if (loud.length) throw new Error(JSON.stringify(loud))
