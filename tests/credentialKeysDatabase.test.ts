@@ -13,7 +13,7 @@ vi.mock('livekit-server-sdk', async original => ({
   }
 }))
 
-import { credentialHash, credentialKeys } from '../netlify/functions/_lib/credentialKeys'
+import { credentialHash, credentialKeys, numberOf } from '../netlify/functions/_lib/credentialKeys'
 import { familyChanges, SETTLED_AFTER_MS, useMarksForTests } from '../netlify/functions/_lib/familyMark'
 import { useStartForTests } from '../netlify/functions/_lib/newDevices'
 import { runScheduled } from '../netlify/functions/expire-sitters'
@@ -528,9 +528,6 @@ describe.skipIf(!url)('replacing the credential key', () => {
       await db.sql("update devices set credential_hash = repeat('0', 64), revoked_at = now() where id = $1", [sitter.deviceId])
       const goAhead = 'Nothing needs the other key any more (the first key, in CREDENTIAL_PEPPER).'
       expect((await daily())[0]).toContain(goAhead)
-      // The second setting put to rest in the last step, or the old key put back: it is named too.
-      deploy(NEW, OLD)
-      expect((await daily())[0]).toContain('Nothing needs the other key any more (the first key, in CREDENTIAL_PEPPER_NEXT).')
       deploy(newKey(), OLD)
       expect((await daily())[0]).toMatch(/On neither: 4 devices\..* A key is missing for 4 devices\. Keep both keys\.$/)
     })
@@ -551,6 +548,47 @@ describe.skipIf(!url)('replacing the credential key', () => {
       expect(line).toMatch(/: 5 devices .*: 0 devices .*On neither: 0 devices\./)
       expect(line).toMatch(/CREDENTIAL_PEPPER_NEXT is accepted but not in use\. Keep both keys\.$/)
       expect(line).not.toContain('Nothing needs')
+    })
+
+    it.each([
+      ['a damaged key', () => deploy(NEW.slice(0, -3), OLD)],
+      ['a blank key', () => deploy(' ', OLD)],
+      ['a damaged key beside a made one', () => deploy(NEW.slice(0, -3), NEW)]
+    ])('gives no go-ahead for %s, whatever the one in use is', async (_what, settings) => {
+      const { all } = await household()
+      if (_what.endsWith('made one')) {
+        moving()
+        for (const device of all) await open(device)
+      }
+      settings()
+      const [line] = await daily()
+      expect(line).toMatch(/^Credential keys\. In use \([^)]*, in CREDENTIAL_PEPPER_NEXT\): 5 devices .*: 0 devices .*On neither: 0 devices\./)
+      expect(line).toContain('CREDENTIAL_PEPPER is damaged.')
+      expect(line).toMatch(/\. Keep both keys\.$/)
+    })
+
+    it('gives no go-ahead for a damaged key that the database knows as the first', async () => {
+      const { all } = await household()
+      moving()
+      for (const device of all) await open(device)
+      const secret = NEW.slice(0, -3)
+      await db.sql("update api_rate_limits set hits = $1 where key = 'credential-key:first'", [numberOf({ secret, mark: null, setting: 'CREDENTIAL_PEPPER' })])
+      deploy(secret, NEW)
+      expect((await daily())[0]).toMatch(/Other \(the first key, in CREDENTIAL_PEPPER\): 0 devices .* Keep both keys\.$/)
+    })
+
+    it('gives no go-ahead while the old key isn’t the one the database knows, as it can’t count what is on it', async () => {
+      const { all, owner } = await household()
+      await ask(familyInvites, '/family-invites', { as: owner, body: { kind: 'member', role: 'caregiver' } })
+      moving()
+      for (const device of all) await open(device)
+      for (const change of ["update api_rate_limits set hits = 1 where key = 'credential-key:first'", "delete from api_rate_limits where key = 'credential-key:first'"]) {
+        await db.sql(change)
+        for (const expiry of ["now() + interval '1 day'", 'now()']) {
+          await db.sql(`update pairing_invites set expires_at = ${expiry}`)
+          expect((await daily())[0]).toMatch(/: 5 devices .*On neither: 0 devices\. Keep both keys\.$/)
+        }
+      }
     })
 
     it('says every day that the switch is wrong, or has no second key', async () => {

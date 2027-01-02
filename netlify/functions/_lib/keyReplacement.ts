@@ -5,6 +5,8 @@ import { KEY_TROUBLE_DAYS, STILL_IN } from './server'
 interface Use {
   /** What a person can know the key by: its mark, or that it is the first. */
   name: string
+  /** Whether what hangs on it can be told from what hangs on a key we don't have. */
+  known: boolean
   /** Devices that can still come in, and were linked with this key. */
   devices: number
   /** Of those: not seen for 30 days. */
@@ -37,6 +39,7 @@ const keyUse = async (keys: CredentialKey[]): Promise<{ uses: Use[]; neither: nu
     const row = key.mark || isFirst ? rows.find(item => item.key === key.mark) : undefined
     return {
       name: `${key.mark ? `mark ${key.mark}` : isFirst ? 'the first key' : 'not a key that any device was linked with'}, in ${key.setting}`,
+      known: !!key.mark || numberOf(key) === proven,
       devices: row?.devices ?? 0, unseen: row?.unseen ?? 0, waiting: row?.waiting ?? 0
     }
   })
@@ -56,11 +59,13 @@ export const logKeyUse = async (): Promise<void> => {
   const { uses: [now, old], neither } = await keyUse(keys)
   const counts = ({ devices, unseen, waiting }: Use) =>
     `${devices} devices (${unseen} not seen for ${KEY_TROUBLE_DAYS} days), ${waiting} open invitations and requests`
-  // Before the second is in use nobody has moved, so that nothing is on it says nothing.
-  const begun = inUse.setting === 'CREDENTIAL_PEPPER_NEXT' || (inUse.mark && !other.mark)
+  // The go-ahead for the last step, in which the key in CREDENTIAL_PEPPER goes. Before
+  // the second is in use nobody has moved, so that nothing is on it says nothing.
+  const begun = inUse.setting === 'CREDENTIAL_PEPPER_NEXT'
+  const sure = inUse.mark && !problems.length && old.known
   console.log(`Credential keys. In use (${now.name}): ${counts(now)}. Other (${old.name}): ${counts(old)}. On neither: ${neither} devices.${odd} ` + (
     neither ? `A key is missing for ${neither} devices. Keep both keys.`
       : !begun ? 'CREDENTIAL_PEPPER_NEXT is accepted but not in use. Keep both keys.'
-        : old.devices || old.waiting ? 'Keep both keys.'
+        : old.devices || old.waiting || !sure ? 'Keep both keys.'
           : `Nothing needs the other key any more (${old.name}).`))
 }

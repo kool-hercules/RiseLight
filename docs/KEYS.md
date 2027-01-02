@@ -79,11 +79,14 @@ deploys: what a phone was told by the last one counts for up to 15.
    one, and both must know it.
 2. **Use it.** Set `CREDENTIAL_PEPPER_USE_NEXT` to `1`. Deploy. Every device moves with
    its next call. A phone calls when RiseLight is opened. An iPad that streams may not call for
-   hours: reload RiseLight on it. Open each room once and check picture and sound.
-3. **Retire the old key**, once [nothing needs it](#how-far-is-it). There is no hurry. In
-   this order: set `CREDENTIAL_PEPPER` to the new key, then delete
-   `CREDENTIAL_PEPPER_USE_NEXT`, then `CREDENTIAL_PEPPER_NEXT`. Deploy. Keep the old key in
-   your password manager for another 30 days.
+   hours: reload RiseLight on it. Open each room once and check picture and sound. If you
+   use signing in with Google, sign in with it once right away, while going back is easy.
+3. **Retire the old key**, once [nothing needs it](#how-far-is-it). There is no hurry: if it
+   goes too early, a device that is still on it and wasn't seen for 30 days is refused, and
+   has to be linked again unless you put the old key back. In this order: set
+   `CREDENTIAL_PEPPER` to the new key, then delete `CREDENTIAL_PEPPER_USE_NEXT`, then
+   `CREDENTIAL_PEPPER_NEXT`. Deploy. Keep the old key in your password manager for another
+   30 days.
 
 A deploy that happens in between, from a merge for example, does no harm at any point.
 
@@ -112,9 +115,9 @@ calls each key by its mark, or "the first key", and by its setting. At its end:
 
 | Log | Meaning |
 |---|---|
-| `Nothing needs the other key any more (…)` | The key it names can go: step 3, if that is the one in `CREDENTIAL_PEPPER` |
-| `Keep both keys` | Some are still on the other one |
-| `is accepted but not in use` | It is still step 1, or step 2 didn't take: `CREDENTIAL_PEPPER_USE_NEXT` must be exactly `1` |
+| `Nothing needs the other key any more (…)` | The old key, which it names, can go: step 3 |
+| `Keep both keys` | Some are still on the other one, or [something is odd](#if-something-is-wrong) about the settings or [the number](#a-wrong-number) |
+| `is accepted but not in use` | It is still step 1, or step 2 didn't take: `CREDENTIAL_PEPPER_USE_NEXT` must be exactly `1`. Or you went [back](#going-back) |
 | `A key is missing for …` | That many were linked with a key that is in neither setting |
 
 **A device that was off for months** still gets in, and moves, for as long as the old
@@ -128,8 +131,8 @@ early. To let such a device in, set `CREDENTIAL_PEPPER_NEXT` to the old key and 
 | From | Do this | Then |
 |---|---|---|
 | Step 1 | Delete `CREDENTIAL_PEPPER_NEXT`, deploy | All is as it was |
-| Step 2 | Delete `CREDENTIAL_PEPPER_USE_NEXT`, deploy | Both keys are accepted, and devices move back when they call. Delete `CREDENTIAL_PEPPER_NEXT` only once the log counts 0 devices and 0 invitations on it |
-| Step 3 | Set `CREDENTIAL_PEPPER_NEXT` to the **old** key, deploy | Both are accepted again, the new one stays in use |
+| Step 2 | Delete `CREDENTIAL_PEPPER_USE_NEXT`, deploy | Both keys are accepted, and devices move back when they call. Delete `CREDENTIAL_PEPPER_NEXT` only once the log counts 0 devices and 0 invitations and requests on it, and 0 on neither. Go by these counts: its last words stay "Keep both keys" |
+| Step 3 | Set `CREDENTIAL_PEPPER_NEXT` to the **old** key, deploy | Both are accepted again, the new one stays in use. To take the old one out again, go by the counts here too |
 
 **Never publish an older deploy in Netlify instead.** Count on it that it comes with the
 settings of its day (Netlify's documentation doesn't say so plainly). One from before
@@ -152,14 +155,15 @@ A linked device isn't refused because of a wrong, missing, damaged or swapped ke
 "Service unavailable" and keeps trying, iPads at least every 30 seconds, and is back by
 itself once it is right. The exceptions:
 
-- **Who is just joining** is told that the invitation, code or request isn't valid. Nothing
-  is lost: once the key is right, the same invitation works, or make a new one.
+- **Who is just joining** is told that the invitation, code or request isn't valid. An
+  invitation that nobody had used yet works again once the key is right. A phone that had
+  already sent its request drops it, and its invitation then counts as used: make a new one.
 - **Who joined or set up a family while the key was wrong** has to do it again afterwards.
 - **A device not seen for 30 days** is refused if one of the two keys is right for others. An
   iPad then stops asking: reload RiseLight on it once the key is right.
 - **A family that began less than a day ago** may be refused. Reload, too.
 
- Views that are open go on meanwhile. Put it right the same
+Views that are open go on meanwhile. Put it right the same
 day: each iPad that tries counts as 2,880 calls a day in Netlify and keeps the database awake.
 
 The function log says, without the key:
