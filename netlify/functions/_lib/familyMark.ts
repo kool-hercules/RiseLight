@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto'
 import { getStore } from '@netlify/blobs'
 import { keepTrying, type Later } from './connection'
+import { keyInUse } from './credentialKeys'
 import { before } from './rooms'
 
 // When anything about a family last began to change, kept in Netlify Blobs: a
@@ -30,11 +31,8 @@ export interface Marks {
 let forTests: Marks | null = null
 export const useMarksForTests = (marks: Marks | null): void => { forTests = marks }
 
-const nameFor = (what: string, value: string): string => {
-  const pepper = process.env.CREDENTIAL_PEPPER
-  if (!pepper) throw new Error('Missing CREDENTIAL_PEPPER')
-  return createHmac('sha256', pepper).update(`riselight family mark v1 ${what} ${value}`).digest('hex')
-}
+const nameFor = (what: string, value: string): string =>
+  createHmac('sha256', keyInUse()).update(`riselight family mark v1 ${what} ${value}`).digest('hex')
 /** Says nothing about the family to whoever sees the store. */
 const keyOf = (householdId: string): string => nameFor('family', householdId.toLowerCase())
 

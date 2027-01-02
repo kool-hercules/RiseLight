@@ -45,7 +45,7 @@ const NEEDS_NONE: Record<string, { writes: string[]; why: string }> = {
   },
   '_lib/additions.ts': { writes: ['insert family_events'], why: 'That somebody knows a new device: account.ts marks the family before it.' },
   '_lib/presence.ts': { writes: ['update devices'], why: 'Only when an iPad was last seen, which comes with every answer.' },
-  '_lib/server.ts': { writes: ['consume_monitor_rate_limit', 'update devices'], why: 'Only when a device last asked and with which version, and the counts for the limits.' }
+  '_lib/server.ts': { writes: ['consume_monitor_rate_limit', 'insert api_rate_limits', 'update devices'], why: 'Only when a device last asked and with which version, the key its link is kept with, and the counts for the limits.' }
 }
 
 const functions = writingFunctions()

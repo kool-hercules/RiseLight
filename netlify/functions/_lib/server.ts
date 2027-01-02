@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { RoomServiceClient } from 'livekit-server-sdk'
+import { credentialHash, credentialHashes, credentialKeys, FIRST_KEY, heldKeys, keyInUse, madeWithAnother, markIn } from './credentialKeys'
 import { HttpError } from './http'
 import { query } from './db'
 import type { MonitorDeviceRole } from '../../../types/monitor'
@@ -77,9 +78,7 @@ export const roomService = (): RoomServiceClient => {
 export const opaqueSecret = (): string => randomBytes(32).toString('base64url')
 export const newRoomName = (): string => `monitor-${opaqueSecret()}`
 
-export const credentialHash = (secret: string): string => createHmac('sha256', required('CREDENTIAL_PEPPER'))
-  .update(secret)
-  .digest('hex')
+export { credentialHash, credentialHashes }
 
 export const validName = (name: unknown): string => {
   if (typeof name !== 'string') throw new HttpError(400, 'A device name is required')
@@ -87,6 +86,21 @@ export const validName = (name: unknown): string => {
   if (clean.length < 1 || clean.length > 40) throw new HttpError(400, 'Device name must be 1 to 40 characters')
   return clean
 }
+
+/** SQL: device `d` may still come in: it, its person, its nursery and its family. */
+export const STILL_IN = `d.revoked_at is null
+          and exists (select 1 from households h where h.id = d.household_id and h.deleted_at is null)
+          and (
+            (d.kind = 'nursery' and exists (select 1 from monitors n where n.id = d.monitor_id and n.removed_at is null))
+            or (d.kind = 'member' and exists (
+              select 1 from members m
+               where m.id = d.member_id and m.removed_at is null
+                 and (m.access_expires_at is null or m.access_expires_at > now())
+            ))
+          )`
+
+/** A device that was here this lately, and whose key we don't have, has lost nothing: we have. */
+export const KEY_TROUBLE_DAYS = 30
 
 /**
  * Validates the device credential and returns who is acting. Refuses a revoked
@@ -99,12 +113,18 @@ export const validName = (name: unknown): string => {
  *
  * An expired sitter is refused here the moment the window ends; the scheduled
  * expire-sitters.ts then revokes their devices and ends open connections.
+ *
+ * The same statement moves a device to the key in use, while there are two
+ * (credentialKeys.ts). If its link was made with a key we don't have, that is
+ * no refusal but trouble of ours: an iPad that is refused stops for good.
  */
 export const authenticate = async (request: Request, action?: FamilyAction): Promise<AuthContext> => {
   const header = request.headers.get('authorization') ?? ''
   const match = /^Device ([^.\s]+)\.(\S+)$/.exec(header)
   if (!match || !isUuid(match[1]) || !isSecret(match[2])) throw new HttpError(401, 'Device authorization required')
 
+  const keys = credentialKeys()
+  const held = heldKeys(keys)
   const [row] = await query<{
     id: string
     household_id: string
@@ -116,33 +136,40 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
     member_display_name: string | null
     access_role: MemberRole | null
     access_expires_at: string | null
+    key_missing: boolean
   }>(
     `with touched as (
        update devices d set
          last_seen_at = now(),
+         credential_hash = case when $6::text is null or ($7 and $5::int is distinct from ${FIRST_KEY}) then d.credential_hash else $6 end,
          client_version = coalesce($3, d.client_version),
          client_version_seen_at = case when $3::text is null then d.client_version_seen_at else now() end,
          legacy_client_seen_at = case when $3::text is null then now() else d.legacy_client_seen_at end
-        where d.id = $1 and d.credential_hash = $2 and d.revoked_at is null
-          and exists (select 1 from households h where h.id = d.household_id and h.deleted_at is null)
-          and (
-            (d.kind = 'nursery' and exists (select 1 from monitors n where n.id = d.monitor_id and n.removed_at is null))
-            or (d.kind = 'member' and exists (
-              select 1 from members m
-               where m.id = d.member_id and m.removed_at is null
-                 and (m.access_expires_at is null or m.access_expires_at > now())
-            ))
-          )
-       returning d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind
+        where d.id = $1 and d.credential_hash = any($2::text[]) and ${STILL_IN}
+       returning d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind, d.credential_hash
+     ), proven as (
+       insert into api_rate_limits (key, window_started_at, hits)
+       select 'credential-key:first', 'infinity', $5 from touched
+        where $5::int is not null and ${markIn('credential_hash')} is null and ${FIRST_KEY} is null
+       on conflict (key) do nothing
      )
      select t.id, t.household_id, t.monitor_id, t.member_id, t.display_name, t.kind::text as kind,
             h.display_name as household_display_name,
-            m.display_name as member_display_name, m.access_role::text as access_role, m.access_expires_at
+            m.display_name as member_display_name, m.access_role::text as access_role, m.access_expires_at, false as key_missing
        from touched t
        join households h on h.id = t.household_id
-       left join members m on m.id = t.member_id`,
-    [match[1], credentialHash(match[2]), clientVersion(request)]
+       left join members m on m.id = t.member_id
+     union all
+     select d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind::text, '', null, null, null, true
+       from devices d
+      where not exists (select 1 from touched) and d.id = $1 and ${STILL_IN}
+        and coalesce(d.last_seen_at, d.created_at) > now() - interval '${KEY_TROUBLE_DAYS} days'
+        and ${madeWithAnother('d.credential_hash', '$4', '$5')}`,
+    [match[1], credentialHashes(match[2]), clientVersion(request), held.marks, held.first,
+      keys.length > 1 ? credentialHash(match[2]) : null, held.firstInUse]
   )
+  // Answered as "Service unavailable": every iPad and phone then goes on trying.
+  if (row?.key_missing) throw new Error('This device was linked with a key that is not in CREDENTIAL_PEPPER. See docs/KEYS.md')
   if (!row) throw new HttpError(401, 'Device authorization failed')
 
   // The actor comes from the device's kind, never from what happens to be
@@ -190,7 +217,7 @@ export const enforceRateLimit = async (key: string, maximumHits: number, windowS
 }
 
 export const fingerprint = (invite: string, requestId: string): string => {
-  const hex = createHmac('sha256', required('CREDENTIAL_PEPPER')).update(`${invite}:${requestId}`).digest('hex')
+  const hex = createHmac('sha256', keyInUse()).update(`${invite}:${requestId}`).digest('hex')
   return (Number.parseInt(hex.slice(0, 12), 16) % 1_000_000).toString().padStart(6, '0').replace(/(\d{3})(\d{3})/, '$1 $2')
 }
 

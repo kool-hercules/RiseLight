@@ -4,7 +4,7 @@ import type { InvitePurpose, PairingRequest } from '../../../types/monitor'
 import { query } from './db'
 import { can, type Actor, type MemberRole } from './permissions'
 import { ME, letInFrom } from './newDevices'
-import { consumeRateLimit, credentialHash } from './server'
+import { consumeRateLimit, credentialHash, credentialHashes } from './server'
 
 /** How long a member invite may live, and what the app offers. */
 export const MEMBER_INVITE_LIFETIMES_SECONDS: readonly number[] = [3600, 86_400, 604_800]
@@ -33,7 +33,9 @@ export const newInviteCode = (): string =>
   Array.from(randomBytes(INVITE_CODE_LENGTH), byte => INVITE_CODE_ALPHABET[byte % 32]).join('')
 
 /** Prefixed so a code's hash can never equal a link token's or a device secret's. */
-export const inviteCodeHash = (code: string): string => credentialHash(`invite-code:${code}`)
+const codeText = (code: string): string => `invite-code:${code}`
+export const inviteCodeHash = (code: string): string => credentialHash(codeText(code))
+export const inviteCodeHashes = (code: string): string[] => credentialHashes(codeText(code))
 
 /**
  * SQL: the invite's creator may still grant what it grants. Checked when an

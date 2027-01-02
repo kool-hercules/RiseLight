@@ -2,7 +2,7 @@ import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query, type Statement } from './_lib/db'
 import { checkWait, letInWait, unlessWaiting } from './_lib/newDevices'
 import { familyChanges } from './_lib/familyMark'
-import { authenticate, clientApiLevel, credentialHash, databaseRule, enforceRateLimit, isSecret, isUuid, type AuthContext } from './_lib/server'
+import { authenticate, clientApiLevel, credentialHashes, databaseRule, enforceRateLimit, isSecret, isUuid, type AuthContext } from './_lib/server'
 import { APPROVAL_CODE_TRIES, countApprovalTry, requiredCode } from './_lib/invites'
 import type { InvitePurpose, MonitorDeviceRole } from '../../types/monitor'
 
@@ -81,8 +81,8 @@ export default endpoint(async (request, context) => {
          left join devices d on d.id = r.approved_device_id and d.revoked_at is null
          left join members m on m.id = d.member_id and m.removed_at is null
                and (m.access_expires_at is null or m.access_expires_at > now())
-        where r.id = $1 and r.requested_credential_hash = $2`,
-      [requestId, credentialHash(deviceSecret)]
+        where r.id = $1 and r.requested_credential_hash = any($2::text[])`,
+      [requestId, credentialHashes(deviceSecret)]
     )
     if (!pairing) throw new HttpError(404, 'Pairing request not found')
     // The remote join screen polls slowly. The in-person flow in older builds

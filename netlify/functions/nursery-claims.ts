@@ -6,7 +6,7 @@ import { accessChanged } from './_lib/connection'
 import { closeRooms } from './_lib/rooms'
 import { checkWait, claimWait, nurseryWait, unlessWaiting } from './_lib/newDevices'
 import {
-  authenticate, credentialHash, databaseRule, enforceRateLimit, fingerprint, isSecret, isUuid,
+  authenticate, credentialHash, credentialHashes, databaseRule, enforceRateLimit, fingerprint, isSecret, isUuid,
   opaqueSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName, type AuthContext
 } from './_lib/server'
 import {
@@ -176,11 +176,11 @@ const redeem = async (request: Request, ip: string): Promise<Response> => {
   const [created] = await query<{ id: string }>(
     `with family as materialized (
        select h.id from households h
-        where h.id = (select household_id from pairing_invites where invite_hash = $1) and h.id <> $7 and h.deleted_at is null
+        where h.id = (select household_id from pairing_invites where invite_hash = any($1::text[])) and h.id <> $7 and h.deleted_at is null
           for key share
      ), invite as (
        update pairing_invites i set consumed_at = now()
-        where household_id = (select id from family) and invite_hash = $1 and purpose = 'nursery_claim'
+        where household_id = (select id from family) and invite_hash = any($1::text[]) and purpose = 'nursery_claim'
           and consumed_at is null and revoked_at is null and expires_at > now()
         returning id, household_id, monitor_id
      )
@@ -192,7 +192,7 @@ const redeem = async (request: Request, ip: string): Promise<Response> => {
             now() + make_interval(secs => $6), $8, $9
        from invite
      returning id`,
-    [credentialHash(body.claim), requestId, displayName, credentialHash(opaqueSecret()), requestFingerprint,
+    [credentialHashes(body.claim), requestId, displayName, credentialHash(opaqueSecret()), requestFingerprint,
       PAIRING_REQUEST_LIFETIME_SECONDS, device.household_id, device.id, replaces]
   )
   if (!created) {
@@ -203,9 +203,9 @@ const redeem = async (request: Request, ip: string): Promise<Response> => {
          from pairing_invites i
          join pairing_requests r on r.invite_id = i.id
          left join monitors old on old.id = r.replaces_monitor_id
-        where i.invite_hash = $1 and i.purpose = 'nursery_claim' and r.claimed_by_device_id = $2
+        where i.invite_hash = any($1::text[]) and i.purpose = 'nursery_claim' and r.claimed_by_device_id = $2
           and r.status = 'pending' and r.expires_at > now()`,
-      [credentialHash(body.claim), device.id]
+      [credentialHashes(body.claim), device.id]
     )
     if (mine) return json({ requestId: mine.id, fingerprint: mine.fingerprint, status: 'pending', nurseryName: mine.name, replaces: mine.replaces }, 202)
   }

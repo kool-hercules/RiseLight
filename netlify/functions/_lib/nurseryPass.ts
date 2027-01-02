@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { PresenceUpdate } from '../../../types/monitor'
 import type { Later } from './connection'
+import { keyInUse } from './credentialKeys'
 import { settledMark } from './familyMark'
 import type { AuthContext } from './server'
 import { plainlyOn, presenceOf, type NurseryPresence, type SeenNursery } from './presence'
@@ -42,10 +43,8 @@ export const passEnd = (now: number, accessEnds: number | null): number =>
 
 /** `authorization`: the phone's own header, its secret included. A pass is worth nothing without the one it was made for. */
 const signatureOf = (payload: string, authorization: string): Buffer => {
-  const pepper = process.env.CREDENTIAL_PEPPER
-  if (!pepper) throw new Error('Missing CREDENTIAL_PEPPER')
   // A key of its own, so that nothing else signed with the pepper can pass for one.
-  const key = createHmac('sha256', pepper).update('riselight nurseries pass v1').digest()
+  const key = createHmac('sha256', keyInUse()).update('riselight nurseries pass v1').digest()
   return createHmac('sha256', key).update(`${payload}\n${authorization}`).digest()
 }
 
