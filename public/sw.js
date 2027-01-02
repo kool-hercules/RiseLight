@@ -2,26 +2,37 @@
 // must keep glowing through the night even if Wi-Fi drops, so once the app has
 // been opened online it should launch and run fully offline.
 //
-// Strategy:
-//   • Navigations → network-first, falling back to the cached shell. This keeps
-//     the app fresh when online but always launchable offline.
-//   • Fingerprinted build assets (/_nuxt/<hash>.js|css) → cache-first with a
-//     background refresh (stale-while-revalidate); their names change on every
-//     build, so a cached copy is never wrong.
-//   • Other static files on an allow-list (icons, manifest, sounds, any other
-//     /_nuxt file) → network-first with a cache fallback. Serving those
-//     cache-first handed a dev server stale Vite modules and left the page blank.
+// One cache holds whole builds. `save` keeps the newest one: first every build
+// file the site lists (scripts/offline-files.mjs), and only then its start page.
+// So the saved start page always has all its files, and a save that stops
+// halfway leaves the older page and its files as they were.
+//
+//   • Navigations → save the newest build, then open the saved start page. Slow
+//     or failed: the older saved page opens, and the next launch tries again.
+//   • Build files (/_nuxt/, a new name for every change) → from the cache, else
+//     the network.
+//   • Other static files on an allow-list (icons, manifest, sounds) → from the
+//     network, else the cache.
 //   • Everything else, above all the monitor API → not handled at all, so the
 //     browser goes to the network. API responses carry device secrets (an
 //     approved GET /pairing-requests/:id returns the new device's secret) and
 //     family data. The Cache API ignores `cache-control: no-store`, so anything
 //     stored here would outlive "Leave this family" and be served stale offline.
+//     Only `save` writes to the cache, and only files of the build.
 //
-// The cache is versioned; bump CACHE_VERSION to invalidate on a shell change.
-// v5 drops every v4 cache, which could hold cached API responses.
+// A new build needs no new CACHE_VERSION: a new name would leave open pages
+// without their files.
 
-const CACHE_VERSION = 'riselight-v5'
-const FINGERPRINTED = /^\/_nuxt\/[\w.-]+\.(?:js|css)$/
+const CACHE_VERSION = 'riselight-v6'
+// The worker before this one kept its files here. Pages it opened still need them.
+const PREVIOUS_CACHE = 'riselight-v5'
+const BUILD_LIST = '/offline-files.json'
+/** A note in the cache for each open page: the build files it has loaded. */
+const OPEN_PAGE = '/open-page'
+const BUILD_FILE = /^\/_nuxt\/(?!builds\/latest\.json$)/
+/** A launch waits this long for the network and a new build, then opens the saved one. */
+const LAUNCH_LIMIT_MS = 4_000
+// Saved with a build when they can be; the light starts without them.
 const CORE_SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -30,7 +41,6 @@ const CORE_SHELL_URLS = [
   '/icons/icon-512.png',
   '/apple-touch-icon.png'
 ]
-const OPTIONAL_SHELL_URLS = ['/monitor/']
 
 // The monitor API routes (netlify.toml redirects) and the functions behind
 // them. Keep in step with utils/monitorCache.ts; tests/serviceWorker.test.ts
@@ -42,60 +52,99 @@ const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/').concat
 
 const isStaticAsset = pathname => STATIC_FILES.has(pathname) || STATIC_PREFIXES.some(prefix => pathname.startsWith(prefix))
 
-self.addEventListener('install', event => {
-  event.waitUntil(
-    caches
-      .open(CACHE_VERSION)
-      .then(async cache => {
-        await cache.addAll(CORE_SHELL_URLS)
-        // Monitor mode needs a network connection to stream. Cache its route
-        // opportunistically, but never let it weaken the light's offline shell.
-        await cache.addAll(OPTIONAL_SHELL_URLS).catch(() => undefined)
-      })
-      .then(() => self.skipWaiting())
-      .catch(() => {
-        // A failed precache must not block activation; runtime caching still works.
-      })
-  )
+const isHtml = response => (response.headers.get('content-type') ?? '').includes('text/html')
+
+// Netlify answers a missing file with the start page and a 200.
+const download = async path => {
+  const response = await fetch(path, { cache: 'no-cache' })
+  if (response.status !== 200 || response.redirected || isHtml(response) !== (path === '/')) {
+    throw new Error(`Not saved: ${path}`)
+  }
+  return response
+}
+
+// One at a time, across the old and the new worker: tidying must not remove what a save just stored.
+const alone = job => self.navigator?.locks ? self.navigator.locks.request(CACHE_VERSION, job) : job()
+
+/** Keeps the newest build, whole. Rejects, with the older one still in place, when anything is missing. */
+const save = () => alone(async () => {
+  const list = await download(BUILD_LIST)
+  const { build, files } = await list.clone().json()
+  const cache = await caches.open(CACHE_VERSION)
+  await Promise.all(files.map(async file => {
+    if (!(await cache.match(file))) await cache.put(file, await download(file))
+  }))
+  if ((await (await cache.match('/'))?.text())?.includes(build)) return
+
+  const page = await download('/')
+  // Another deploy may have landed since the list.
+  if (!(await page.clone().text()).includes(build)) throw new Error('The start page is of another build')
+  await Promise.all(CORE_SHELL_URLS.filter(path => path !== '/').map(path =>
+    download(path).then(response => cache.put(path, response)).catch(() => undefined)))
+  await cache.put(`${BUILD_LIST}?${build}`, list)
+  await cache.put('/', page)
 })
 
+/** Notes what a page has loaded, then removes what neither the saved start page nor an open page needs. Unsure about one page, it removes nothing. */
+const tidy = (id, loaded) => alone(async () => {
+  const cache = await caches.open(CACHE_VERSION)
+  await cache.put(`${OPEN_PAGE}?${id}`, new Response(JSON.stringify(loaded)))
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const notes = pages.map(page => `${OPEN_PAGE}?${page.id}`)
+  const open = await Promise.all(notes.map(async note => (await cache.match(note))?.json()))
+  const start = await (await cache.match('/'))?.text()
+  const pathOf = request => request.url.slice(self.location.origin.length)
+  const saved = await cache.keys()
+  const needed = new Set([...CORE_SHELL_URLS, ...notes])
+  const known = new Set()
+  for (const request of saved.filter(request => pathOf(request).startsWith(`${BUILD_LIST}?`))) {
+    const { build, files } = await (await cache.match(request)).json()
+    const users = open.filter(loaded => loaded?.every(path => files.includes(path)))
+    if (!users.length && !start?.includes(build)) continue
+    users.forEach(user => known.add(user))
+    for (const path of [pathOf(request), ...files]) needed.add(path)
+  }
+  if (!open.every(loaded => known.has(loaded))) return
+  await Promise.all(saved.filter(request => !needed.has(pathOf(request))).map(request => cache.delete(request)))
+  await caches.delete(PREVIOUS_CACHE)
+})
+
+const savedFile = async request => {
+  const cache = await caches.open(CACHE_VERSION)
+  return (await cache.match(request, { ignoreVary: true })) ?? caches.match(request, { ignoreVary: true })
+}
+
+const launch = async (request, saving) => {
+  const limit = new Promise(resolve => setTimeout(resolve, LAUNCH_LIMIT_MS))
+  const response = await Promise.race([fetch(request).catch(() => undefined), limit])
+  // An error, a redirect or a file of its own is not the app: show it as it is.
+  if (response && (!response.ok || response.redirected || !isHtml(response))) return response
+  if (response) await Promise.race([saving, limit])
+  const page = await (await caches.open(CACHE_VERSION)).match('/')
+  return page ?? response ?? fetch(request)
+}
+
+// Takes over only with a whole build saved; until then the older worker stays.
+self.addEventListener('install', event => {
+  event.waitUntil(save().then(() => self.skipWaiting()))
+})
+
+// Caches from before v5 may hold API responses, so they go at once.
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches
       .keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_VERSION).map(key => caches.delete(key))))
+      .then(keys => Promise.all(keys.filter(key => key !== CACHE_VERSION && key !== PREVIOUS_CACHE).map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   )
 })
 
-// The page loads its build files before this worker controls it, so they'd
-// only be cached on the *next* visit. The page posts the ones it loaded (see
-// plugins/pwa.client.ts) so a single online visit is enough to launch offline.
+// Each page says which build files it has loaded (plugins/pwa.client.ts).
 self.addEventListener('message', event => {
-  const data = event.data
-  if (!data || data.type !== 'cache-urls' || !Array.isArray(data.urls)) {
-    return
-  }
-  const urls = new Set()
-  for (const href of data.urls) {
-    try {
-      const url = new URL(href, self.location.origin)
-      if (url.origin === self.location.origin && FINGERPRINTED.test(url.pathname) && !url.search) {
-        urls.add(url.href)
-      }
-    } catch {
-      // Not a URL; skip it.
-    }
-  }
-  event.waitUntil(
-    caches
-      .open(CACHE_VERSION)
-      // addAll rejects the whole batch on a duplicate, hence the Set.
-      .then(cache => cache.addAll([...urls]))
-      .catch(() => {
-        // Best effort; runtime caching still fills in on the next load.
-      })
-  )
+  const { type, urls } = event.data ?? {}
+  if (type !== 'cache-urls' || !Array.isArray(urls)) return
+  const loaded = urls.map(url => new URL(url, self.location.origin).pathname).filter(path => BUILD_FILE.test(path))
+  if (loaded.length) event.waitUntil(tidy(event.source.id, loaded))
 })
 
 self.addEventListener('fetch', event => {
@@ -115,48 +164,22 @@ self.addEventListener('fetch', event => {
     return
   }
 
-  // App launch / navigations: prefer the network, fall back to the cached shell.
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then(response => {
-          // Only a real, direct 200 may become the offline shell: a 404/5xx or
-          // a captive-portal redirect would otherwise replace the app.
-          if (response.ok && !response.redirected) {
-            const copy = response.clone()
-            caches.open(CACHE_VERSION).then(cache => cache.put('/', copy))
-          }
-          return response
-        })
-        .catch(() => caches.match('/').then(cached => cached ?? caches.match(request)))
-    )
+    const saving = save().catch(() => undefined)
+    event.waitUntil(saving)
+    event.respondWith(launch(request, saving))
     return
-  }
-
-  const store = response => {
-    if (response && response.status === 200) {
-      const copy = response.clone()
-      caches.open(CACHE_VERSION).then(cache => cache.put(request, copy))
-    }
-    return response
   }
 
   if (!isStaticAsset(url.pathname)) {
     return
   }
 
-  if (!FINGERPRINTED.test(url.pathname) || url.search) {
-    event.respondWith(fetch(request).then(store).catch(() => caches.match(request)))
-    return
-  }
-
-  // Fingerprinted assets: serve from cache immediately, refresh in the background.
-  event.respondWith(
-    caches.match(request).then(cached => {
-      const network = fetch(request)
-        .then(store)
-        .catch(() => cached)
-      return cached ?? network
-    })
-  )
+  event.respondWith(BUILD_FILE.test(url.pathname) && !url.search
+    ? savedFile(request).then(saved => saved ?? fetch(request))
+    : fetch(request).catch(async error => {
+      const saved = await savedFile(request)
+      if (!saved) throw error
+      return saved
+    }))
 })

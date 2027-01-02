@@ -649,6 +649,10 @@ npm run e2e         # generate + browser tests
 npx playwright test e2e/offline.spec.ts   # one spec, against the last build
 ```
 
+`e2e/offlineUpdate.spec.ts` takes an open page through deploys with the Wi-Fi
+failing at each stage, in Chromium and WebKit. It makes its deploys from the one
+build, by renaming its files.
+
 The API tests that need Postgres (`tests/familyInvites.test.ts`,
 `tests/monitorDatabase.test.ts` and others) are skipped unless
 `MONITOR_TEST_DATABASE_URL` points at a disposable database; CI always runs
@@ -678,6 +682,14 @@ re-running a single spec; with no build at all the server refuses to start.
   `NUXT_PUBLIC_MONITOR_API_BASE` origin (when set), and deploy previews may
   frame Netlify's review Drawer. A new third-party origin (an API, font or
   analytics host) needs adding there, or the browser will block it.
+- **Offline worker** (`public/sw.js`): saves each build whole, from the list
+  `npm run generate` writes to `.output/public/offline-files.json`
+  (`scripts/offline-files.mjs`), and opens the newest build that is whole. A
+  launch online waits up to four seconds for a new one, so one reload is enough
+  after a deploy; no page reloads by itself. Two things to keep: don't change
+  `CACHE_VERSION` for a new build, and don't go back to a worker from before this
+  one (`riselight-v5`), which can lose the saved page's files. To undo a release,
+  revert the app and leave `public/sw.js` and `scripts/offline-files.mjs` in place.
 - **Tailwind CSS**, **TypeScript**.
 - The routine is a **pure function** (`utils/routine.ts`): `resolvePhase(now,
   settings, override)` derives the phase on every tick from the weekly schedule
