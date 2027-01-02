@@ -304,7 +304,7 @@ onBeforeUnmount(() => {
             </template>
           </svg>
         </button>
-        <button class="settings-button px-4 text-sm text-white" @click="emit('close')">
+        <button class="settings-button corner__done text-sm text-white" @click="emit('close')">
           {{ pinned ? 'Got it' : 'Done' }}
         </button>
       </div>
@@ -392,14 +392,20 @@ onBeforeUnmount(() => {
 .corners {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  padding: 1rem max(1rem, env(safe-area-inset-right, 1rem)) max(1rem, env(safe-area-inset-bottom, 1rem)) max(1rem, env(safe-area-inset-left, 1rem));
+  gap: 0.5rem;
+  /* With large text on a small phone the sides give way, not the buttons. */
+  --side: min(1rem, 4vw);
+  padding: 1rem max(var(--side), env(safe-area-inset-right, 0px)) max(1rem, env(safe-area-inset-bottom, 1rem)) max(var(--side), env(safe-area-inset-left, 0px));
 }
 
 .corner {
   display: flex;
-  gap: 0.75rem;
+  gap: min(0.75rem, 2vw);
 }
+.corner:last-child { margin-left: auto; }
+.corner__done { padding-inline: min(1rem, 4vw); }
 
 @keyframes parent-in {
   from { opacity: 0; }

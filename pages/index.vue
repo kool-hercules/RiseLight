@@ -13,7 +13,7 @@
       :nursery-status="nurseryState"
       :nursery-name="identity.unfinished.value ? null : identity.name.value"
       :identifying="identity.identifying.value"
-      @reveal="openParent"
+      @reveal="handleTap"
       @lock="updateToggle('childLock', true)"
     >
       <template #scene>
@@ -130,7 +130,7 @@
       @check-capture="monitorPublisher.checkCapture"
     />
 
-    <button v-if="offersLight" class="turn-on" @click="dayLight.turnOn">Turn on</button>
+    <button v-if="offersLight" class="turn-on" @click="turnOn">Turn on</button>
 
     <FirstVisit
       v-if="isFirstVisit"
@@ -138,7 +138,7 @@
       @save="saveFirstTimes"
       @help="showHelp = true"
       @off="turnOffFirstVisit"
-      @unattended="firstVisit.end"
+      @unattended="firstVisit.rest"
     />
 
     <HelpPopover
@@ -509,6 +509,15 @@ const offersLight = computed(() => {
   if (credential.value) return unwatched.value && !settings.value.childLock
   return settingsUnread.value || credentialError.value !== null || (inBrowser && isOnlyLight.value && isNewHere.value)
 })
+/** The first screen comes back for ten more minutes, not for good: this may be an iPad that lost everything. */
+const turnOn = (): void => {
+  if (firstVisit.rested.value && !credential.value && isOnlyLight.value) firstVisit.wake()
+  else dayLight.turnOn()
+}
+const handleTap = (): void => {
+  if (firstVisit.rested.value && offersLight.value) turnOn()
+  else openParent()
+}
 const saveFirstTimes = (times: Times): void => {
   updateSchedule(buildSameSchedule({ bedtime: times.bedtime, okayTime: times.okayTime }))
   updateWindDownMinutes(times.windDown)

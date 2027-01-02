@@ -193,11 +193,63 @@ describe('the very first visit in a browser', () => {
     expect(controls().text()).toContain('8:00 PM')
   })
 
-  it('that nobody touches goes dark after ten minutes', async () => {
+  const touch = () => {
+    document.querySelector('.first__picture')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    document.querySelector<HTMLElement>('.first__picture')!.click()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+  }
+
+  it('that nobody uses goes dark after ten minutes, whatever touches it', async () => {
     const { first, lit } = await open()
     await vi.advanceTimersByTimeAsync(9 * 60_000)
+    touch()
     expect(first()).toBe(true)
     await vi.advanceTimersByTimeAsync(61_000)
+    expect(first() || lit()).toBe(false)
+  })
+
+  it.each(['a tap anywhere', 'Turn on'])('comes back by %s, for ten minutes more each time', async how => {
+    const { first, lit, reveal, tap, controls } = await open()
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    for (let times = 0; times < 2; times++) {
+      expect(first() || lit()).toBe(false)
+      await (how === 'Turn on' ? tap('Turn on') : reveal())
+      expect(first()).toBe(true)
+      expect(controls().exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(9 * 60_000)
+      touch()
+      expect(first()).toBe(true)
+      await vi.advanceTimersByTimeAsync(61_000)
+    }
+    expect(first() || lit()).toBe(false)
+  })
+
+  it('once dark stays dark through a reload, also after a tap, and a tap still lights it for ten minutes only', async () => {
+    await open()
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    for (let times = 0; times < 2; times++) {
+      const { first, lit, reveal } = await open({}, false)
+      expect(first() || lit()).toBe(false)
+      await reveal()
+      expect(first()).toBe(true)
+    }
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    expect(page!.find('[data-testid="first-visit"]').exists()).toBe(false)
+  })
+
+  it.each(['Set tonight’s times', 'How it works'])('stays on once somebody used “%s”', async name => {
+    const { first, tap } = await open()
+    await tap(name)
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(first()).toBe(true)
+  })
+
+  it('gone dark, is no longer brought back by a tap once this is a nursery', async () => {
+    const { first, lit, reveal } = await open()
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    credential.value = NURSERY
+    await flushPromises()
+    await reveal()
     expect(first() || lit()).toBe(false)
   })
 
