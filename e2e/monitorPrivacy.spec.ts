@@ -44,15 +44,15 @@ test('the service worker never caches an API response that carries a device secr
     await fetch('/family-devices', { headers: { authorization: 'Device a.b' } })
     // A plain GET with no secret header must not be cached either.
     await fetch('/pairing-requests/0f8a2c1e')
-    // Then a static file the worker does cache: its write is queued after any
-    // write for the API calls above, so once it lands, theirs would have too.
-    await fetch('/icons/icon-192.png?sentinel')
     return (await approved.json()).credential.secret
   })
   expect(secret).toBe(credential.secret)
-  await expect.poll(() => page.evaluate(async () => !!(await caches.match('/icons/icon-192.png?sentinel')))).toBe(true)
+  // A launch saves the build again, and any write for the calls above would have landed by then.
+  await page.reload()
+  await expect(page.locator(CORNER)).toBeVisible()
 
   const paths = await cachedPaths(page)
+  expect(paths).toContain('riselight-v6 /')
   expect(paths.filter(path => /pairing-requests|family-devices/.test(path))).toEqual([])
 
   // Offline, the API fails instead of answering from a stale copy.

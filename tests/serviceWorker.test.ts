@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceCredential } from '../types/monitor'
 import { forgetNoticeSettings, getNoticeChoice, getNoticeSettings, saveNoticeSetting, sendRoomNotice } from '../utils/monitorApi'
 import { isMonitorApiPath } from '../utils/monitorCache'
-import { loadServiceWorker, response } from './helpers/swHarness'
+import { build, loadServiceWorker, response } from './helpers/swHarness'
 
 // Every API route Netlify serves (netlify.toml redirects, bar the SPA
 // fallback), with a sample id, plus the functions they point at.
@@ -15,42 +15,120 @@ const apiPaths = (): string[] => {
   return [...routes, '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
 }
 
-// The alert routes are not in the list of public/sw.js yet; the next worker adds
-// them. Until then it lets them go for other reasons, tested on their own below.
-const NOT_LISTED_YET = ['/room-notice', '/notice-settings']
-
 afterEach(() => vi.unstubAllGlobals())
 
 describe('service worker', () => {
   it('never replaces the cached app shell with an error or redirected page', async () => {
     let online = true
-    const sw = loadServiceWorker(async url => {
-      if (!online) {
-        throw new TypeError('offline')
-      }
-      if (url.endsWith('/missing')) {
-        return response('not found', 404)
-      }
-      if (url.endsWith('/portal')) {
-        return response('hotel wifi login', 200, true)
-      }
-      return response('app shell')
+    const site = build('one', ['/_nuxt/a.js'])
+    const sw = loadServiceWorker(async path => {
+      if (!online) throw new TypeError('offline')
+      if (path === '/missing') return response('not found', { status: 404 })
+      if (path === '/portal') return response('hotel wifi login', { redirected: true })
+      return site(path)
     })
 
-    await sw.navigate('/')
-    await sw.navigate('/missing')
-    await sw.navigate('/portal')
+    await sw.start()
+    expect(await (await sw.navigate('/missing'))?.text()).toBe('not found')
+    expect(await (await sw.navigate('/portal'))?.text()).toBe('hotel wifi login')
     online = false
-    expect((await sw.navigate('/'))?.body).toBe('app shell')
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
   })
 
-  it('caches the build files the page already loaded, so the first visit is enough to launch offline', async () => {
-    const sw = loadServiceWorker(async url => response(`file ${url}`))
-    // Performance entries list a file once per fetch, so duplicates are normal.
-    await sw.message({ type: 'cache-urls', urls: ['/_nuxt/entry.abc123.js', '/_nuxt/entry.abc123.css', '/_nuxt/entry.abc123.js', 'https://elsewhere.test/x.js'] })
-    expect(sw.cached('/_nuxt/entry.abc123.js')).toBe(true)
-    expect(sw.cached('/_nuxt/entry.abc123.css')).toBe(true)
-    expect(sw.cached('https://elsewhere.test/x.js')).toBe(false)
+  const nothing = () => new Promise<Response>(() => {})
+
+  it('takes over and ends every event, whatever never answers', async () => {
+    const sw = loadServiceWorker(nothing, { 'riselight-v5': { '/': response('start page of before') } })
+    await sw.fire('install')
+    // Installed already, and not yet under a page that may still be loading.
+    expect(sw.tookOver()).toBe(false)
+    await vi.waitFor(() => expect(sw.tookOver()).toBe(true))
+    await sw.fire('activate')
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of before')
+    await sw.pageSays(['one'], 'one', ['/_nuxt/a.js']).catch(() => undefined)
+    await expect(sw.request('/icon.svg')).rejects.toThrow()
+  })
+
+  it('opens the page of the site, and says so in the log, while no build can be saved whole, and the page saved before offline', async () => {
+    const files = ['/_nuxt/a.js', '/_nuxt/b.js']
+    const site = build('one', files)
+    const before = () => ({ 'riselight-v5': { '/': response('start page of before') } })
+    let online = true
+    const sites = {
+      'a 404': async (path: string) => path === '/_nuxt/b.js' ? response('gone', { status: 404 }) : site(path),
+      'the start page in its place': async (path: string) => path === '/_nuxt/b.js' ? response('start page of one') : site(path),
+      'another deploy since the list': async (path: string) => path === '/' ? response('start page of two') : site(path),
+      'no answer': (path: string) => path === '/_nuxt/b.js' ? nothing() : site(path)
+    }
+    for (const [what, network] of Object.entries(sites)) {
+      online = true
+      const sw = loadServiceWorker(path => online ? network(path) : Promise.reject(new TypeError('offline')), before())
+      await sw.start()
+      expect(await (await sw.navigate('/'))?.text(), what).toBe(what.startsWith('another') ? 'start page of two' : 'start page of one')
+      expect(sw.log[0]?.[0], what).toContain('is not saved')
+      online = false
+      expect(await (await sw.navigate('/'))?.text(), what).toBe('start page of before')
+    }
+    const full = loadServiceWorker(site, before(), { full: true })
+    await full.start()
+    await vi.waitFor(() => expect(full.tookOver()).toBe(true))
+    expect(await (await full.navigate('/'))?.text()).toBe('start page of one')
+
+    const sw = loadServiceWorker(site, before())
+    await sw.start()
+    for (const path of ['/', ...files]) expect(sw.cached(path), path).toBe(true)
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
+    expect(sw.log).toEqual([])
+  })
+
+  it('starts without an icon that is gone', async () => {
+    const site = build('one', ['/_nuxt/a.js'])
+    const sw = loadServiceWorker(async path => path === '/icon.svg' ? response('start page of one') : site(path))
+    await sw.start()
+    expect(sw.cached('/')).toBe(true)
+    expect(sw.cached('/icon.svg')).toBe(false)
+  })
+
+  it('opens the newest build once it is whole, and the older one until then', async () => {
+    const two = build('two', ['/_nuxt/b.js'])
+    let site = build('one', ['/_nuxt/a.js'])
+    const sw = loadServiceWorker(path => site(path))
+    await sw.start()
+    site = async path => path === '/_nuxt/b.js' ? response('gone', { status: 404 }) : two(path)
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
+    site = two
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of two')
+  })
+
+  it('removes a build once no open page needs it, and nothing while a page says nothing', async () => {
+    let site = build('one', ['/_nuxt/a.js', '/_nuxt/same.js'])
+    const sw = loadServiceWorker(path => site(path), { 'riselight-v5': { '/_nuxt/before.js': response('before', { type: 'text/plain' }) } })
+    await sw.start()
+    site = build('two', ['/_nuxt/b.js', '/_nuxt/same.js'])
+    await sw.navigate('/')
+
+    await sw.pageSays(['new', 'silent'], 'new', ['/_nuxt/b.js'])
+    expect(await (await sw.request('/_nuxt/before.js')).response?.text()).toBe('before')
+    expect(sw.cached('/_nuxt/a.js')).toBe(true)
+    await sw.pageSays(['new', 'before'], 'before', ['/_nuxt/before.js'])
+    expect(sw.cached('/_nuxt/before.js')).toBe(true)
+    await sw.pageSays(['new', 'old'], 'old', ['/_nuxt/a.js', '/_nuxt/same.js'])
+    expect(sw.cached('/_nuxt/before.js')).toBe(false)
+    expect(sw.cached('/_nuxt/a.js')).toBe(true)
+    await sw.pageSays(['new'], 'new', ['/_nuxt/b.js', '/_nuxt/builds/latest.json?1'])
+    expect(sw.cached('/_nuxt/a.js')).toBe(false)
+    for (const path of ['/', '/_nuxt/b.js', '/_nuxt/same.js']) expect(sw.cached(path), path).toBe(true)
+  })
+
+  it('removes nothing where it cannot keep a save and the tidying apart', async () => {
+    let site = build('one', ['/_nuxt/a.js'])
+    const sw = loadServiceWorker(path => site(path), {}, { locks: false })
+    await sw.start()
+    await sw.navigate('/')
+    site = build('two', ['/_nuxt/b.js'])
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of two')
+    await sw.pageSays(['new'], 'new', ['/_nuxt/b.js'])
+    expect(sw.cached('/_nuxt/a.js')).toBe(true)
   })
 
   describe('monitor API', () => {
@@ -70,16 +148,14 @@ describe('service worker', () => {
         const { handled } = await sw.request(path, { Authorization: 'Device id.secret' })
         expect(handled, path).toBe(false)
         expect((await sw.request(path, { 'x-pairing-device-secret': 'pairing-secret' })).handled, path).toBe(false)
-        // With no secret header too: the route alone decides, bar those not listed yet.
-        if (!NOT_LISTED_YET.includes(path)) {
-          expect((await sw.request(path)).handled, path).toBe(false)
-          expect(await sw.navigate(path), path).toBeUndefined()
-        }
+        // With no secret header too: the route alone decides.
+        expect((await sw.request(path)).handled, path).toBe(false)
+        expect(await sw.navigate(path), path).toBeUndefined()
         expect(sw.cached(path), path).toBe(false)
       }
     })
 
-    it('lets every request about alerts go by its secret header, as the worker does not list those routes yet', async () => {
+    it('lets every request about alerts go, which also carries its secret header', async () => {
       const sent: { path: string; headers: Headers }[] = []
       vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
         sent.push({ path, headers: new Headers(init.headers) })
@@ -95,24 +171,13 @@ describe('service worker', () => {
       expect(sent.map(({ path }) => path)).toEqual(['/room-notice', '/room-notice', '/notice-settings', '/notice-settings', '/notice-settings'])
 
       const sw = loadServiceWorker(async () => response('private'), {
-        'riselight-v5': Object.fromEntries(NOT_LISTED_YET.map(path => [path, response('stale')]))
+        'riselight-v5': Object.fromEntries(sent.map(({ path }) => [path, response('stale')]))
       })
       for (const { path, headers } of sent) {
         expect(headers.get('authorization'), path).toBe('Device id.secret')
         // The worker sees each as a GET here, the only kind it ever looks at.
         expect((await sw.request(path, Object.fromEntries(headers))).handled, path).toBe(false)
       }
-      for (const path of NOT_LISTED_YET) expect([...sw.caches.values()].map(store => store.get(sw.key(path))?.body)).toEqual(['stale'])
-    })
-
-    it('stores nothing of the alert routes without a secret header either', async () => {
-      // All the server says then is that it doesn't know who asks.
-      const sw = loadServiceWorker(async () => response('who are you', 401))
-      for (const path of NOT_LISTED_YET) {
-        expect((await sw.request(path)).handled, path).toBe(false)
-        await sw.navigate(path)
-      }
-      expect([...sw.caches.values()].flatMap(store => [...store.keys()])).toEqual([])
     })
 
     it('never caches a request that carries credentials, whatever its path', async () => {
@@ -134,48 +199,52 @@ describe('service worker', () => {
 
     it('does not let an API page opened in the browser become the offline shell', async () => {
       let online = true
-      const sw = loadServiceWorker(async url => {
+      const site = build('one', ['/_nuxt/a.js'])
+      const sw = loadServiceWorker(async path => {
         if (!online) throw new TypeError('offline')
-        return response(url.includes('pairing-requests') ? '{"credential":{"secret":"s"}}' : 'app shell')
+        return path.includes('pairing-requests') ? response('{"credential":{"secret":"s"}}') : site(path)
       })
-      await sw.navigate('/')
+      await sw.start()
       // Not handled: the browser goes to the network itself.
       expect(await sw.navigate('/pairing-requests/abc')).toBeUndefined()
       online = false
-      expect((await sw.navigate('/'))?.body).toBe('app shell')
-      expect([...sw.caches.values()].some(store => [...store.values()].some(value => value.body.includes('secret')))).toBe(false)
+      expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
+      const kept = await Promise.all([...sw.caches.values()].flatMap(store => [...store.values()].map(value => value.clone().text())))
+      expect(kept.filter(text => text.includes('secret'))).toEqual([])
     })
 
     it('deletes the older caches, which may hold API responses, when it takes over', async () => {
-      const sw = loadServiceWorker(async url => response(`file ${url}`), {
+      const sw = loadServiceWorker(async path => response(`file ${path}`), {
         'riselight-v4': {
           '/': response('old shell'),
           '/pairing-requests/abc': response('{"credential":{"secret":"s"}}'),
           '/family-devices': response('family')
         }
       })
-      await sw.activate()
+      await sw.fire('activate')
       expect([...sw.caches.keys()]).not.toContain('riselight-v4')
       expect(sw.cached('/pairing-requests/abc')).toBe(false)
       expect(sw.cached('/family-devices')).toBe(false)
     })
   })
 
-  it('caches only allow-listed static files, not arbitrary same-origin GETs', async () => {
+  it('keeps nothing but the build, whatever the page asks for', async () => {
     let online = true
-    const sw = loadServiceWorker(async url => {
+    const site = build('one', ['/_nuxt/a.js'])
+    const sw = loadServiceWorker(async path => {
       if (!online) throw new TypeError('offline')
-      return response(`file ${url}`)
+      return site(path)
     })
+    await sw.start()
+    const kept = [...sw.caches.get('riselight-v6')!.keys()]
     expect((await sw.request('/icons/icon-192.png')).handled).toBe(true)
     expect((await sw.request('/manifest.webmanifest')).handled).toBe(true)
-    expect((await sw.request('/_nuxt/builds/meta/abc.json')).handled).toBe(true)
+    expect((await sw.request('/_nuxt/other.js')).handled).toBe(true)
     expect((await sw.request('/report.json')).handled).toBe(false)
-    expect(sw.cached('/icons/icon-192.png')).toBe(true)
-    expect(sw.cached('/_nuxt/builds/meta/abc.json')).toBe(true)
-    expect(sw.cached('/report.json')).toBe(false)
+    await sw.navigate('/monitor/')
+    expect([...sw.caches.get('riselight-v6')!.keys()]).toEqual(kept)
 
     online = false
-    expect((await sw.request('/icons/icon-192.png')).response?.body).toContain('icon-192')
+    expect(await (await sw.request('/icons/icon-192.png')).response?.text()).toContain('icon-192')
   })
 })

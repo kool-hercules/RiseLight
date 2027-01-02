@@ -28,8 +28,8 @@ export default defineNuxtPlugin(() => {
     return
   }
 
-  // Hand the worker the build files this page already loaded (before it was
-  // in control), so the very first visit is enough to launch offline.
+  // Tell the worker which build files this page runs on, so it keeps them, and
+  // the rest of their build, for as long as the page is open.
   const sendLoadedAssets = (worker: ServiceWorker | null) => {
     const urls = performance
       .getEntriesByType('resource')

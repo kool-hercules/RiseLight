@@ -181,9 +181,17 @@ export const securityHeaders = ({ scriptHashes, connectOrigins, frameOrigins }) 
 // extension, so it needs its type spelled out.
 export const APP_LINKS_PATH = '/.well-known/apple-app-site-association'
 
-/** Netlify `_headers` file contents applying the headers to every path. */
+/**
+ * Netlify `_headers` file contents applying the headers to every path. The
+ * start page also empties the browser's own cache of this site: WebKit keeps a
+ * script that failed offline there, and the page stays blank online too. What
+ * the offline worker saved is not part of it. Safari knows this header from
+ * version 17 on. Temporary: remove it once both nursery iPads run the worker
+ * that saves whole builds (README, "Offline worker", says how to tell).
+ */
 export const headersFile = headers =>
   `/*\n${Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`).join('\n')}\n` +
+  '/\n  Clear-Site-Data: "cache"\n' +
   `${APP_LINKS_PATH}\n  Content-Type: application/json\n`
 
 const htmlFiles = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {

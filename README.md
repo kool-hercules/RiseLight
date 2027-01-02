@@ -669,6 +669,10 @@ npm run e2e         # generate + browser tests
 npx playwright test e2e/offline.spec.ts   # one spec, against the last build
 ```
 
+`e2e/offlineUpdate.spec.ts` takes an open page through deploys with the Wi-Fi
+failing at each stage, in Chromium and WebKit. It makes its deploys from the one
+build, by renaming its files.
+
 The API tests that need Postgres (`tests/familyInvites.test.ts`,
 `tests/monitorDatabase.test.ts` and others) are skipped unless
 `MONITOR_TEST_DATABASE_URL` points at a disposable database; CI always runs
@@ -711,6 +715,10 @@ anything under `pages/`, `components/`, `composables/`, `utils/` or
   `NUXT_PUBLIC_MONITOR_API_BASE` origin (when set), and deploy previews may
   frame Netlify's review Drawer. A new third-party origin (an API, font or
   analytics host) needs adding there, or the browser will block it.
+- **Offline worker** (`public/sw.js`): saves each build whole, from the list
+  `npm run generate` writes to `.output/public/offline-files.json`
+  (`scripts/offline-files.mjs`), and opens the newest build that is whole. See
+  [Offline worker](#offline-worker).
 - **Tailwind CSS**, **TypeScript**.
 - The routine is a **pure function** (`utils/routine.ts`): `resolvePhase(now,
   settings, override)` derives the phase on every tick from the weekly schedule
@@ -733,6 +741,66 @@ locked-screen audio is **not reliable in a PWA** — iOS suspends the AudioConte
 Closing that gap (background audio, alarm notifications when the app is closed,
 app-store presence) is the reason to wrap this same codebase in **Capacitor**
 later; it needs no rewrite.
+
+
+### Offline worker
+
+What the nursery iPad opens at night without Wi-Fi is up to `public/sw.js`.
+
+- **A launch** waits up to four seconds for a new build, then opens the newest
+  one that is saved whole. Until this worker has saved its first build, it opens
+  the site's own page, and the one that the worker before it kept only when the
+  site doesn't answer. One reload is normally enough after a deploy; on slow
+  Wi-Fi, or within half a minute of a download that hung, a later one gets it. No
+  page reloads by itself.
+- **A device that can't save** (no room, a file that is missing) keeps opening
+  the last build this worker saved, online too. Nothing on the screen says so; the
+  browser's log does: "The newest RiseLight is not saved on this device".
+- **A new worker gets in by itself.** It installs at once, takes over three seconds
+  later and saves only then. While a worker installs, WebKit can stop taking new
+  ones until the app is closed, and a save can stall or run out of room. The
+  three seconds are for the page that brought it: WebKit can leave requests
+  unanswered when the worker changes while a page loads. No event in the worker
+  waits longer than 30 seconds, because a browser can hold the next worker back
+  while this one is busy. (A file already on its way to the page may take
+  longer.) It can need the app closed and opened once more when the browser's own
+  request for `sw.js` hangs, or when the browser ends the new worker within its
+  three seconds. Chromium sometimes puts the change off until the next reload.
+- **The start page empties the browser's own cache** of this site
+  (`Clear-Site-Data`, in `scripts/security-headers.mjs`). WebKit remembers a
+  script that failed offline for as long as the tab is open, and the page would
+  stay blank online too. Saved builds and settings are not part of that cache.
+  Only Safari 17 and later knows this header; on an older iPad, close the app and
+  open it again. **It is temporary:** a page opened from a whole saved build loses
+  no scripts, so the header comes out once both nursery iPads run this worker. To
+  tell, connect the iPad to a Mac, open RiseLight's page in Safari's Web
+  Inspector (the home-screen app and Safari keep separate storage, so look where
+  the nursery opens it) and run `await caches.keys()`: it says
+  `["riselight-v6"]` and nothing else.
+- **Don't change `CACHE_VERSION`** for a new build: open pages would lose their
+  files.
+
+**Going back.** Revert the app, but leave `public/sw.js`,
+`scripts/offline-files.mjs`, `scripts/security-headers.mjs` and the `generate`
+script as they are. Don't republish a deploy from before this worker: it brings
+back the one that can lose the saved page's files. After one online reload, an
+offline reload was blank every time we tried, or had its light but no bunny when
+the app was the same. If it has to be, reload every device online twice, ten
+seconds apart: then it was whole every time.
+
+**In an emergency**, when the worker itself does harm and a corrected one isn't
+ready: put this in `public/sw.js` in place of what is there and deploy. It is
+tested with every change, and has never been deployed. Devices open only online
+from then on, each from its next online reload. If that reload stays blank, its
+build is no longer on the site: reload once more. A device that doesn't follow:
+close the app completely and open it online. The next good `sw.js` simply takes
+over again.
+
+```js
+// Takes the offline worker off a device. Saves nothing, needs no download, and answers nothing.
+self.addEventListener('install', () => self.skipWaiting())
+self.addEventListener('activate', event => event.waitUntil(self.registration.unregister()))
+```
 
 ## Project structure
 

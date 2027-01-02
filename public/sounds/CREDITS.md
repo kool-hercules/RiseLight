@@ -24,10 +24,9 @@ approximation always plays, so a sound is never silent.
    `assetUrlFor` that returns the URL for that id (or extend `AMBIENT_SOUNDS` /
    `SOUND_DEFS` with an `assetUrl`). The engine handles fetch → decode → looping
    buffer, caches the decoded buffer, and falls back to synth on any failure.
-5. For guaranteed offline playback, add the file's path to `SHELL_URLS` in
-   `public/sw.js` **and bump `CACHE_VERSION`** (e.g. `riselight-v2`) so the
-   service worker re-precaches. Note: `cache.addAll` is atomic — only list files
-   that actually exist, or the whole precache fails.
+5. For offline playback, add the file's path to `CORE_SHELL_URLS` in
+   `public/sw.js`. Leave `CACHE_VERSION` alone: the worker saves the file with
+   the next build. A replaced recording needs no new name.
 
 ## Provenance
 
