@@ -1,4 +1,5 @@
 import type { Context } from '@netlify/functions'
+import { refuseWrongSettings } from './settingsGuard'
 
 export class HttpError extends Error {
   /** `details` are sent beside the message, for clients that go by more than its text. */
@@ -97,6 +98,8 @@ export const endpoint = (
     return withCors(request, preflight)
   }
   try {
+    // Without Netlify's word, as in a test, db.ts still looks before it connects.
+    if (context?.deploy) refuseWrongSettings(context.deploy)
     return withCors(request, await handler(request, context))
   } catch (error) {
     if (error instanceof HttpError) return withCors(request, json({ ...error.details, error: error.message }, error.status))

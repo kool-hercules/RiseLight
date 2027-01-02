@@ -1,10 +1,11 @@
-import type { Config } from '@netlify/functions'
+import type { Config, Context } from '@netlify/functions'
 import { query } from './_lib/db'
 import { familyChanges } from './_lib/familyMark'
 import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
 import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
+import { refuseWrongSettings } from './_lib/settingsGuard'
 import { deviceIdFromIdentity } from '../../utils/monitorIdentity'
 
 // Ends live views that should have ended. The API refuses a babysitter from
@@ -210,6 +211,10 @@ export const runScheduled = async (now = new Date()): Promise<void> => {
   ])
 }
 
-export default (): Promise<void> => runScheduled()
+export default async (_request: Request, context: Context): Promise<void> => {
+  // Before LiveKit is asked, which comes before the database here.
+  refuseWrongSettings(context?.deploy)
+  await runScheduled()
+}
 
 export const config: Config = { schedule: '*/5 * * * *' }

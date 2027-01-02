@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Settings } from '../types'
 import { BEDROOM_ART, BEDROOM_SIZES } from '../utils/bedroomArt'
+import ScrollMore from './ScrollMore.vue'
 import TonightTimes, { type Times } from './TonightTimes.vue'
 
 // The first screen somebody new sees, in a browser: the light is on, whatever
@@ -11,26 +12,26 @@ import TonightTimes, { type Times } from './TonightTimes.vue'
 defineProps<{ settings: Settings }>()
 const emit = defineEmits<{ save: [times: Times]; help: []; off: []; unattended: [] }>()
 
-/** Nobody has touched it: perhaps an iPad that lost everything it knew, in a dark room. */
-const UNTOUCHED_MS = 10 * 60_000
+/** Nobody has used it: perhaps an iPad that lost everything it knew, in a dark room. A touch may be a child's. */
+const UNUSED_MS = 10 * 60_000
 let timer: ReturnType<typeof setTimeout> | null = null
-const touched = (): void => {
+const used = (): void => {
   if (timer) clearTimeout(timer)
   timer = null
 }
-onMounted(() => {
-  timer = setTimeout(() => emit('unattended'), UNTOUCHED_MS)
-  window.addEventListener('pointerdown', touched, true)
-  window.addEventListener('keydown', touched, true)
-})
-onBeforeUnmount(() => {
-  touched()
-  window.removeEventListener('pointerdown', touched, true)
-  window.removeEventListener('keydown', touched, true)
-})
+onMounted(() => { timer = setTimeout(() => emit('unattended'), UNUSED_MS) })
+onBeforeUnmount(used)
 
 const editing = ref(false)
 const setTimes = ref<HTMLButtonElement | null>(null)
+const edit = (): void => {
+  used()
+  editing.value = true
+}
+const help = (): void => {
+  used()
+  emit('help')
+}
 const back = async (): Promise<void> => {
   editing.value = false
   await nextTick()
@@ -40,6 +41,7 @@ const back = async (): Promise<void> => {
 
 <template>
   <div class="first" data-testid="first-visit">
+    <ScrollMore />
     <TonightTimes v-if="editing" :settings="settings" @save="times => emit('save', times)" @back="back" />
     <main v-else class="first__page">
       <img class="first__picture" :srcset="BEDROOM_ART.bedtime" :sizes="BEDROOM_SIZES" alt="A bunny sits in bed and reads a book by a warm lamp." fetchpriority="high" draggable="false">
@@ -47,8 +49,8 @@ const back = async (): Promise<void> => {
         <h1 class="first__title">Your night light is on</h1>
         <p class="first__text">A warm light for story time.</p>
         <div class="first__actions">
-          <button ref="setTimes" class="first__main" @click="editing = true">Set tonight’s times</button>
-          <button class="first__other" @click="emit('help')">How it works</button>
+          <button ref="setTimes" class="first__main" @click="edit">Set tonight’s times</button>
+          <button class="first__other" @click="help">How it works</button>
         </div>
         <p class="first__note">Story time preview · Sound off <button class="first__off" @click="emit('off')">Turn off</button></p>
       </div>
@@ -59,6 +61,7 @@ const back = async (): Promise<void> => {
 <style scoped>
 /* The glow needs no file, so the light is there before the picture is. */
 .first {
+  container: room / size;
   @apply absolute inset-0 overflow-y-auto text-[#fff3e2];
   z-index: 30;
   background: radial-gradient(circle at 50% 38%, #8a5420 0%, #3d2410 42%, #120c0a 78%, #05070d 100%) #05070d;

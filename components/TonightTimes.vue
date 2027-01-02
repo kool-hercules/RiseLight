@@ -89,19 +89,26 @@ const save = (): void => { if (!problem.value) emit('save', { ...times }) }
 
 <style scoped>
 .tonight {
-  @apply mx-auto flex w-full flex-col justify-center;
+  @apply mx-auto flex w-full flex-col;
   min-height: 100%;
   max-width: 60rem;
-  padding: max(1.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1.5rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(1.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0 max(1rem, env(safe-area-inset-left));
 }
-.tonight__title { @apply font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
+.tonight__title { @apply mt-auto font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .tonight__text { @apply mb-4 mt-1 text-sm text-[#fff3e2]/80; }
 .tonight__field { @apply mt-3 block text-sm text-white/80; }
 .tonight__field input[type='time'] { @apply mt-1 block w-full min-w-0 rounded-lg border border-white/30 bg-[#05070d] px-2 text-base text-white; min-height: 48px; color-scheme: dark; }
 .tonight__field b { @apply font-semibold text-white; }
 .tonight__problem { @apply mt-4 text-amber-300; }
-.tonight__actions { @apply mt-5 flex flex-wrap gap-3; }
+.tonight__actions { @apply mb-auto mt-5 flex flex-wrap gap-3; padding-bottom: max(1.5rem, env(safe-area-inset-bottom)); }
 .tonight__save, .tonight__back { @apply rounded-2xl px-5 font-semibold transition-colors; min-height: 48px; }
 .tonight__save { @apply bg-[#ffe6c7] text-[#27180e] hover:bg-white disabled:opacity-60; }
 .tonight__back { @apply border border-[#ffe6c7]/50 hover:bg-white/10; }
+/* As tall as the screen, so that the pictures give way to the rest. */
+@container room (min-width: 50rem) { .tonight { --stages-least: 21rem; height: 100%; } }
+@container room (min-width: 50rem) and (max-height: 48rem) {
+  .tonight { padding-top: max(.75rem, env(safe-area-inset-top)); }
+  .tonight__text { margin-bottom: .5rem; }
+  .tonight__actions { margin-top: .75rem; padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+}
 </style>

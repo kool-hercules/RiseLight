@@ -13,7 +13,7 @@
       :nursery-status="nurseryState"
       :nursery-name="identity.unfinished.value ? null : identity.name.value"
       :identifying="identity.identifying.value"
-      @reveal="openParent"
+      @reveal="handleTap"
       @lock="updateToggle('childLock', true)"
     >
       <template #scene>
@@ -130,7 +130,7 @@
       @check-capture="monitorPublisher.checkCapture"
     />
 
-    <button v-if="offersLight" class="turn-on" @click="dayLight.turnOn">Turn on</button>
+    <button v-if="offersLight" class="turn-on" @click="turnOn">Turn on</button>
 
     <FirstVisit
       v-if="isFirstVisit"
@@ -138,7 +138,7 @@
       @save="saveFirstTimes"
       @help="showHelp = true"
       @off="turnOffFirstVisit"
-      @unattended="firstVisit.end"
+      @unattended="firstVisit.rest"
     />
 
     <HelpPopover
@@ -328,6 +328,9 @@ const light = useRemoteLight(runtime, settings)
 const { showOnboarding: isNewHere } = useOnboarding()
 const firstVisit = useFirstVisit()
 const isFirstVisit = computed(() => firstVisit.active.value && inBrowser && isOnlyLight.value)
+// Its buttons would get a child past the lock, also one that was turned on in
+// another tab. Whoever locks the screen is no new visitor any more.
+watch(() => settings.value.childLock, locked => { if (locked) firstVisit.end() }, { immediate: true, flush: 'sync' })
 const dayLight = useDayLight({
   dark: computed(() => light.state.value === 'inactive' && !previewMode.value),
   nursery: computed(() => credential.value?.role === 'monitor' && !unwatched.value)
@@ -509,6 +512,15 @@ const offersLight = computed(() => {
   if (credential.value) return unwatched.value && !settings.value.childLock
   return settingsUnread.value || credentialError.value !== null || (inBrowser && isOnlyLight.value && isNewHere.value)
 })
+/** The first screen comes back for ten more minutes, not for good: this may be an iPad that lost everything. */
+const turnOn = (): void => {
+  if (firstVisit.rested.value && !settings.value.childLock && !credential.value && isOnlyLight.value) firstVisit.wake()
+  else dayLight.turnOn()
+}
+const handleTap = (): void => {
+  if (firstVisit.rested.value && !settings.value.childLock && offersLight.value) turnOn()
+  else openParent()
+}
 const saveFirstTimes = (times: Times): void => {
   updateSchedule(buildSameSchedule({ bedtime: times.bedtime, okayTime: times.okayTime }))
   updateWindDownMinutes(times.windDown)

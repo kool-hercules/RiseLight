@@ -508,6 +508,140 @@ test('the first screen goes on through a reload, and after Turn off never comes 
   }
 })
 
+test('the first screen goes dark after ten minutes although a child touches it, and a tap brings it back for ten more', async ({ page }) => {
+  await stub(page)
+  await page.clock.install()
+  await page.goto('/?clock=14:00')
+  await expect(first(page)).toBeVisible()
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 5_000))
+  for (let times = 0; times < 2; times++) {
+    await page.clock.runFor(8 * 60_000)
+    await page.locator('.first__picture').click()
+    await expect(first(page)).toBeVisible()
+    await page.clock.runFor(2 * 60_000)
+    await expect(first(page)).toHaveCount(0)
+    await expect(page.locator('.light-layer')).toHaveCSS('opacity', '0')
+    await page.mouse.click(200, 300)
+    await expect(first(page)).toBeVisible()
+  }
+  // Lit by a tap only: a reload is dark.
+  await page.reload()
+  await onLight(page)
+  await expect(first(page)).toHaveCount(0)
+})
+
+test.describe('a first screen that went dark and was then locked', () => {
+  test.use({ viewport: { width: 820, height: 1180 } })
+  const TURN_ON = { name: 'Turn on', exact: true }
+  const holdCorner = async (page: Page) => {
+    const box = (await page.locator(CORNER).boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.clock.runFor(2_000)
+    await page.mouse.up()
+  }
+  const isLocked = async (page: Page) => {
+    await page.clock.runFor(1_000)
+    expect(JSON.parse((await stored(page, 'nightlight-settings'))!).settings.childLock).toBe(true)
+  }
+  const freeze = async (page: Page) => page.clock.pauseAt(await page.evaluate(() => Date.now() + 5_000))
+  const darkAndLocked = async (page: Page, clock = '14:00') => {
+    await stub(page)
+    await page.clock.install()
+    await page.goto(`/?clock=${clock}`)
+    await expect(first(page)).toBeVisible()
+    await freeze(page)
+    await page.clock.runFor(10 * 60_000)
+    await expect(first(page)).toHaveCount(0)
+    await holdCorner(page)
+    await isLocked(page)
+  }
+  const childGetsNowhere = async (page: Page) => {
+    await page.mouse.click(410, 400)
+    await page.clock.runFor(1_000)
+    await expect(first(page)).toHaveCount(0)
+    await expect(page.locator(PARENT_CONTROLS)).toHaveCount(0)
+  }
+
+  for (const reloaded of [false, true]) {
+    test(`gives a child only the lamp, and the corner opens the controls${reloaded ? ', also after a reload' : ''}`, async ({ page }) => {
+      await darkAndLocked(page)
+      if (reloaded) {
+        await page.reload()
+        await onLight(page)
+        await freeze(page)
+      }
+      await childGetsNowhere(page)
+      await page.getByRole('button', TURN_ON).click()
+      await expect(page.locator('.light-layer')).not.toHaveCSS('opacity', '0')
+      await childGetsNowhere(page)
+      await holdCorner(page)
+      await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
+      await expect(first(page)).toHaveCount(0)
+    })
+  }
+
+  // Lit from 7:10 PM to 8 AM.
+  for (const [what, clock, before, after] of [['starts', '18:55', 'dark', 'lit'], ['ends', '07:45', 'lit', 'dark']]) {
+    test(`stays away when the plan’s own light ${what}`, async ({ page }) => {
+      await darkAndLocked(page, clock)
+      const offered = page.getByRole('button', TURN_ON)
+      await expect(offered).toHaveCount(before === 'dark' ? 1 : 0)
+      await page.clock.runFor(8 * 60_000)
+      await expect(offered).toHaveCount(after === 'dark' ? 1 : 0)
+      await childGetsNowhere(page)
+      if (after === 'dark') await offered.click()
+      await childGetsNowhere(page)
+    })
+  }
+
+  test('goes at once when the screen is locked in another tab', async ({ page, context }) => {
+    await stub(page)
+    await page.goto('/?clock=14:00')
+    await expect(first(page)).toBeVisible()
+    const other = await context.newPage()
+    await other.goto('/?clock=14:00')
+    await onLight(other)
+    const box = (await other.locator(CORNER).boundingBox())!
+    await other.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await other.mouse.down()
+    await other.waitForTimeout(2_300)
+    await other.mouse.up()
+    await expect(first(page)).toHaveCount(0)
+    await page.reload()
+    await onLight(page)
+    await page.waitForTimeout(1_000)
+    await expect(first(page)).toHaveCount(0)
+  })
+})
+
+for (const size of ['100%', '150%', '200%']) {
+  test(`the buttons under the parent controls are whole on a small phone, letters at ${size}`, async ({ page }) => {
+    await stub(page)
+    for (const [width, height] of [[320, 568], [568, 320]]) {
+      await page.setViewportSize({ width, height })
+      // With a sound chosen there is one button more.
+      for (const sound of ['none', 'rain']) {
+        // Where no RiseLight page saves its own settings over these.
+        await page.goto('/no-such-page')
+        await page.evaluate(sound => {
+          localStorage.clear()
+          localStorage.setItem('riselight-onboarded', '1')
+          localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { childLock: false, monitorEnabled: false, ambientSound: sound } }))
+        }, sound)
+        await page.goto('/?clock=14:00')
+        await onLight(page)
+        await page.evaluate(size => { document.documentElement.style.fontSize = size }, size)
+        await page.mouse.click(width / 2, height / 2)
+        const buttons = page.locator('.corners button')
+        await expect(buttons.last()).toHaveText('Done')
+        await expect(buttons).toHaveCount(sound === 'rain' ? 4 : 3)
+        for (const button of await buttons.all()) await expect(button).toBeInViewport({ ratio: 0.99 })
+      }
+    }
+  })
+}
+
 test.describe('no light and no first screen by themselves', () => {
   test.use({ serviceWorkers: 'block' })
   const dark = async (page: Page) => {
