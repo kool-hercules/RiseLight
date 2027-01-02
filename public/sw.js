@@ -7,12 +7,14 @@
 // So the saved start page always has all its files, and a save that stops
 // halfway leaves the older page and its files as they were.
 //
-// A new worker takes over first and saves afterwards, and nothing here waits
-// for longer than LIMIT_MS. So no stall, full disk or half-done update can keep
-// a corrected sw.js out (README, "Offline worker").
+// A new worker takes over first and saves afterwards, and no event here waits
+// for longer than LIMIT_MS. So a stalled download, a full disk or a half-done
+// update doesn't keep a corrected sw.js out (README, "Offline worker").
 //
 //   • Navigations → save the newest build, then open the saved start page. Slow
 //     or failed: the older saved page opens, and the next launch tries again.
+//     Before the first save, the site's own page opens, and without Wi-Fi the
+//     page that the worker before this one kept.
 //   • Build files (/_nuxt/, a new name for every change) → from the cache, else
 //     the network.
 //   • Other static files on an allow-list (icons, manifest, sounds) → from the
@@ -36,7 +38,7 @@ const OPEN_PAGE = '/open-page'
 const BUILD_FILE = /^\/_nuxt\/(?!builds\/latest\.json$)/
 /** A launch waits this long for the network and a new build, then opens the saved one. */
 const LAUNCH_LIMIT_MS = 4_000
-/** Nothing lasts longer: a browser can hold the next worker back while this one is busy. */
+/** No event waits longer: a browser can hold the next worker back while this one is busy. */
 const LIMIT_MS = 30_000
 /** By then the page that brought a new worker has loaded. WebKit can leave requests unanswered when it changes workers under a loading page. */
 const TAKEOVER_MS = 3_000
@@ -65,7 +67,7 @@ const isHtml = response => (response.headers.get('content-type') ?? '').includes
 
 const within = job => Promise.race([job, new Promise((_, reject) => setTimeout(() => reject(new Error('Took too long')), LIMIT_MS))])
 
-/** A request that gets no answer is given up, or it would keep a connection busy. */
+/** A request that gets no answer is given up, or it would keep a connection busy. Once it has one, a slow file may take its time. */
 const ask = request => {
   const limit = new AbortController()
   const timer = setTimeout(() => limit.abort(), LIMIT_MS)
@@ -115,7 +117,7 @@ const save = () => {
   setTimeout(() => limit.abort(), LIMIT_MS)
   saving = alone(() => saveNewest(limit.signal), limit.signal)
     .catch(error => {
-      console.warn('The newest RiseLight is not saved on this device, so the one saved before keeps opening.', error)
+      console.warn('The newest RiseLight is not saved on this device. What was saved before stays.', error)
       throw error
     })
     .finally(() => { saving = undefined })
@@ -146,9 +148,9 @@ const tidy = (id, loaded) => alone(async () => {
   await caches.delete(PREVIOUS_CACHE)
 })
 
-const saved = async (request, options) =>
-  (await (await caches.open(CACHE_VERSION)).match(request, options)) ?? (await before)?.match(request, options)
-const savedFile = request => saved(request, { ignoreVary: true })
+const saved = async (request, options) => (await caches.open(CACHE_VERSION)).match(request, options)
+const savedFile = async request =>
+  (await saved(request, { ignoreVary: true })) ?? (await before)?.match(request, { ignoreVary: true })
 
 const launch = async (request, saving) => {
   const limit = new Promise(resolve => setTimeout(resolve, LAUNCH_LIMIT_MS))
@@ -157,7 +159,8 @@ const launch = async (request, saving) => {
   // An error, a redirect or a file of its own is not the app: show it as it is.
   if (response && (!response.ok || response.redirected || !isHtml(response))) return response
   if (response) await Promise.race([saving, limit])
-  return await saved('/').catch(() => undefined) ?? response ?? network
+  // The worker before this one could keep a page without its files, so that one is only for when the site doesn't answer.
+  return await saved('/').catch(() => undefined) ?? response ?? await before.then(cache => cache?.match('/')).catch(() => undefined) ?? network
 }
 
 // Not waited for: while a worker installs, WebKit can stop taking new ones.

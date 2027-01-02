@@ -49,10 +49,11 @@ describe('service worker', () => {
     await expect(sw.request('/icon.svg')).rejects.toThrow()
   })
 
-  it('opens the page saved before, and says so in the log, while a build cannot be saved whole', async () => {
+  it('opens the page of the site, and says so in the log, while no build can be saved whole, and the page saved before offline', async () => {
     const files = ['/_nuxt/a.js', '/_nuxt/b.js']
     const site = build('one', files)
     const before = () => ({ 'riselight-v5': { '/': response('start page of before') } })
+    let online = true
     const sites = {
       'a 404': async (path: string) => path === '/_nuxt/b.js' ? response('gone', { status: 404 }) : site(path),
       'the start page in its place': async (path: string) => path === '/_nuxt/b.js' ? response('start page of one') : site(path),
@@ -60,15 +61,18 @@ describe('service worker', () => {
       'no answer': (path: string) => path === '/_nuxt/b.js' ? nothing() : site(path)
     }
     for (const [what, network] of Object.entries(sites)) {
-      const sw = loadServiceWorker(network, before())
+      online = true
+      const sw = loadServiceWorker(path => online ? network(path) : Promise.reject(new TypeError('offline')), before())
       await sw.start()
-      expect(await (await sw.navigate('/'))?.text(), what).toBe('start page of before')
+      expect(await (await sw.navigate('/'))?.text(), what).toBe(what.startsWith('another') ? 'start page of two' : 'start page of one')
       expect(sw.log[0]?.[0], what).toContain('is not saved')
+      online = false
+      expect(await (await sw.navigate('/'))?.text(), what).toBe('start page of before')
     }
     const full = loadServiceWorker(site, before(), { full: true })
     await full.start()
     await vi.waitFor(() => expect(full.tookOver()).toBe(true))
-    expect(await (await full.navigate('/'))?.text()).toBe('start page of before')
+    expect(await (await full.navigate('/'))?.text()).toBe('start page of one')
 
     const sw = loadServiceWorker(site, before())
     await sw.start()

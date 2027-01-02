@@ -108,6 +108,7 @@ const lookForWorker = (page: Page) => page.evaluate(async () => { await (await n
 const mark = (page: Page) => page.evaluate(() => {
   const own = window as never as { marked: boolean; tookOver?: boolean }
   own.marked = true
+  own.tookOver = false
   navigator.serviceWorker.addEventListener('controllerchange', () => { own.tookOver = true })
 })
 const isMarked = (page: Page) => page.evaluate(() => (window as never as { marked?: boolean }).marked === true)
@@ -252,6 +253,38 @@ test.describe('from the worker before this one', () => {
     site.wifi(false)
     await page.reload()
     await shows(page, new1)
+  })
+
+  test('an iPad that cannot save opens the newest page online, though the saved one lost its files', async ({ page, site }) => {
+    await openBefore(page, site)
+    await mark(page)
+    site.now = main2
+    await lookForWorker(page)
+    await tookOver(page)
+    await expect.poll(() => page.evaluate(async id => (await (await caches.match('/'))!.text()).includes(id), main2.id)).toBe(true)
+    await mark(page)
+    site.now = new1
+    site.trouble = (path, response) => {
+      if (path !== '/offline-files.json') return false
+      response.writeHead(404, { 'content-type': 'text/plain' }).end('gone')
+      return true
+    }
+    await lookForWorker(page)
+    await tookOver(page)
+    // And a newer deploy: main2's files are gone from the site.
+    for (const next of [new1, new2]) {
+      site.now = next
+      await page.reload()
+      await shows(page, next)
+    }
+    expect((await saved(page)).filter(path => path.startsWith('riselight-v6'))).toEqual([])
+    site.trouble = null
+    await page.reload()
+    await shows(page, new2)
+    await keepsOnly(page, new2)
+    site.wifi(false)
+    await page.reload()
+    await shows(page, new2)
   })
 })
 
