@@ -353,7 +353,8 @@ for (const viewport of PHONES) for (const both of [false, true]) for (const lett
     await page.clock.runFor(200_000)
     for (const words of ['Can’t reach the iPad in Blue room', 'Watching works when this phone is on the same Wi-Fi. A guest network doesn’t count.', ...(both ? ['Two phones are already watching Green room'] : [])]) {
       await page.getByText(words).filter({ visible: true }).first().scrollIntoViewIfNeeded()
-      await expect(page.getByText(words).filter({ visible: true }).first()).toBeInViewport({ ratio: 1 })
+      // Scrolling stops at whole pixels, up to one short of the last line's end.
+      await expect(page.getByText(words).filter({ visible: true }).first()).toBeInViewport({ ratio: .97 })
     }
     await expect(page.getByText('Not monitoring').filter({ visible: true }).first()).toBeVisible()
     await expect(live(page)).toHaveCount(0)
