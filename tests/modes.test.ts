@@ -7,7 +7,7 @@ describe('mode presentation', () => {
 
     for (const mode of MODE_ORDER) {
       expect(MODE_PRESENTATION[mode].label.length).toBeGreaterThan(0)
-      expect(MODE_PRESENTATION[mode].blurb.length).toBeGreaterThan(0)
+      expect(MODE_PRESENTATION[mode].line.length).toBeGreaterThan(0)
       expect(MODE_PRESENTATION[mode].icon).toBeTruthy()
     }
   })

@@ -12,6 +12,8 @@ import { useNurseryIdentity } from './useNurseryIdentity'
 const devices = ref<FamilyDevice[]>([])
 /** The list above is the server's, not just empty. */
 const loaded = ref(false)
+/** The family it is certain for. Null from the moment a phone is let in until the list is there again. */
+const certainFor = ref<string | null>(null)
 const pending = ref<PairingRequest[]>([])
 const invite = ref<PairingInvite | null>(null)
 const inviteQr = ref<string | null>(null)
@@ -93,6 +95,7 @@ const forget = (): void => {
   clearInvite()
   devices.value = []
   loaded.value = false
+  certainFor.value = null
   pending.value = []
   error.value = null
   busy.value = false
@@ -163,6 +166,7 @@ export const useMonitorFamily = () => {
       if (generation !== familyGeneration) return false
       devices.value = response.devices
       loaded.value = true
+      certainFor.value = credential.householdId
       pending.value = response.pending
       // An in-person request newer than the invitation means someone used it: the code is
       // spent, so take it down and let the approve/reject card take its place.
@@ -219,6 +223,7 @@ export const useMonitorFamily = () => {
     // actions may still run meanwhile (approving while a code is being made).
     if (!credential || deciding.has(requestId)) return false
     deciding.add(requestId)
+    if (action === 'approve') certainFor.value = null
     const generation = familyGeneration
     try {
       await decidePairing(requestId, action, credential, code)
@@ -293,6 +298,7 @@ export const useMonitorFamily = () => {
     canManage,
     devices: readonly(devices),
     loaded: readonly(loaded),
+    certainFor: readonly(certainFor),
     pending: readonly(pending),
     invite: readonly(invite),
     inviteQr: readonly(inviteQr),

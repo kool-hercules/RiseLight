@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useFirstVisit } from '../composables/useFirstVisit'
 import { useKeepAwake } from '../composables/useKeepAwake'
 import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { useOnboarding } from '../composables/useOnboarding'
@@ -7,8 +8,8 @@ import { useStartPage } from '../composables/useStartPage'
 import { useWakeLock } from '../composables/useWakeLock'
 import { LEFT_ALONE_MS, LINKING_ALONE_MS } from '../utils/startPage'
 
-// An iPad that lost its storage at night doesn't know it is a nursery's, and
-// asks. Nobody is there to answer, so it goes to the light by itself. Somebody
+// An iPad that lost its storage at night doesn't know it is a nursery's, and the
+// app asks. Nobody is there to answer, so it goes to the light by itself. Somebody
 // who has begun to link it gets much longer, and may put it down meanwhile.
 
 const router = useRouter()
@@ -36,6 +37,8 @@ const arm = (): void => {
     if (begun.value && document.hidden) return
     // Locked from the start, like any light left alone.
     useOnboarding().completeOnboarding()
+    // And dark by day: it may be a nursery that lost everything.
+    useFirstVisit().end()
     void router.replace('/')
   }, begun.value ? LINKING_ALONE_MS : LEFT_ALONE_MS) : null
 }

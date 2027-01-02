@@ -7,6 +7,7 @@ import {
 } from '../utils/monitorApi'
 import { isMadeUpName, withNurseryName } from '../utils/nurseryNames'
 import { isInPersonRequest } from '../utils/pairingSlot'
+import { isNurseryInOtherTab } from '../utils/nurseryHere'
 import { combineCodes } from '../utils/riseLightCode'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { clearSetUp, holdSetUp, isAbandoned, isOwnSetUp, markSetUp, readSetUp } from '../utils/setUpMarker'
@@ -34,7 +35,7 @@ const CAMERA_TIMEOUT_MS = 30_000
 const CHECKING = 'No answer from the server. Checking whether the approval went through…'
 const NOT_THROUGH = 'The approval did not go through. Check the connection and approve again.'
 const CHECKING_ACCESS = 'Checking this device’s access…'
-const ACCESS_ENDED = 'This device’s access has ended. Close this, then open Settings > Nurseries.'
+const ACCESS_ENDED = 'This device’s access has ended. Close this, then open Settings > Baby monitor.'
 
 export type SetUpStep =
   | 'closed'
@@ -92,6 +93,8 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     return name && !isMadeUpName(name) ? name : null
   })
 
+  /** Made for a code and given back, on this page. Each new one costs the server a family. */
+  let spare: DeviceCredential | null = null
   let disposed = false
   /** Bumped when the screen is left, so that late answers are dropped. */
   let visit = 0
@@ -204,6 +207,32 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     if (turnedOn) setEnabled(false)
     if (isOwnSetUp(marker)) clearSetUp()
     letGo()
+    void discard()
+  }
+
+  /**
+   * An identity made only to show a code goes with the set-up: left behind, it
+   * would make this a nursery nobody asked for. No phone can be linked to it, as
+   * that takes an approval here, and one that is still open keeps this from
+   * being called. The next try on this page uses it again.
+   */
+  let discarding: Promise<void> | null = null
+  const discard = (): Promise<void> => {
+    discarding ??= (async () => {
+      const mine = visit
+      const credential = current()
+      if (!credential || !identity.unfinished.value) return
+      // Another tab may be showing this identity's code.
+      if (await isNurseryInOtherTab()) return
+      identity.recheckUnfinished()
+      if (disposed || mine !== visit || isOpen.value || readSetUp() || !identity.unfinished.value || hasPhone()) return
+      if (current()?.deviceId !== credential.deviceId) return
+      await credentials.clear()
+      identity.setUnfinished(false)
+      family.forget()
+      spare = credential
+    })().catch(() => undefined).finally(() => { discarding = null })
+    return discarding
   }
 
   /** Linked, or moved: says whether parents can really reach the camera. */
@@ -378,7 +407,18 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
   /** This device needs an identity to show a code. That alone makes no nursery anybody meant to have. */
   let identifying: Promise<unknown> | null = null
   const identify = async (): Promise<void> => {
+    await discarding
     if (current()) return
+    if (spare) {
+      const undo = identity.beginUnfinished(spare.deviceId)
+      try {
+        await credentials.save(spare)
+        return
+      } catch (cause) {
+        undo()
+        throw cause
+      }
+    }
     // Cancelled and opened again while the first is still being made.
     identifying ??= family.initialize().then(made => { if (!made) identity.recheckUnfinished() }).finally(() => { identifying = null })
     await identifying
@@ -399,6 +439,8 @@ export const useNurserySetUp = ({ ready, enabled, setEnabled, publisher }: SetUp
     const left = (): boolean => disposed || mine !== visit
     try {
       await identify()
+      // It arrived after Cancel.
+      if (left() && !isOpen.value && !claim.value?.approvedHere && !maybeLinked) void discard()
       if (left()) return
       const found = await sync()
       if (left() || found === 'moved') return

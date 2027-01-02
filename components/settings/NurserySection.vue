@@ -6,6 +6,7 @@ import { useMonitorFamily } from '../../composables/useMonitorFamily'
 import { useMonitorCredential } from '../../composables/useMonitorCredential'
 import { useMonitorDevices } from '../../composables/useMonitorDevices'
 import { writeNurseryChoice, type NurseryChoice } from '../../composables/useNurseries'
+import { deviceHere } from '../../composables/useStartPage'
 import { useNurseryIdentity } from '../../composables/useNurseryIdentity'
 import { AlreadyInFamilyError } from '../../utils/alreadyInFamily'
 import { asksAgain } from '../../utils/capturePermission'
@@ -101,6 +102,10 @@ const toggle = async (event: Event): Promise<void> => {
 // own 401 counts, never a failed or unanswered request, and nothing is cleared
 // until someone here asks for it.
 const removed = ref(false)
+/** No monitor here, and none that somebody still counts on. */
+const isOnlyLight = computed(() => !isSetUp.value && mayBeNursery.value && !props.enabled && !removed.value)
+const watching = ref(false)
+const device = deviceHere()
 const settingUpAgain = ref(false)
 const setUpError = ref<string | null>(null)
 let latestCheck = 0
@@ -172,12 +177,30 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="settings-section">
-    <h3 class="settings-section__heading">Baby monitor</h3>
-    <p class="text-xs text-gray-500 mb-4">Secure live video and audio while RiseLight stays open in the nursery.</p>
+    <template v-if="isOnlyLight">
+      <p class="text-sm text-gray-300">An extra for your night light. See and hear the room from your iPhone.</p>
+      <button class="choice" :disabled="family.busy.value" @click="emit('set-up')">
+        <span class="choice__name">Set up this room</span>
+        <span class="choice__detail">This {{ device }} stays with your child. We’ll ask for the camera and microphone, then show a code for your phone.</span>
+      </button>
+      <button class="choice" :aria-expanded="watching" @click="watching = !watching">
+        <span class="choice__name">Watch a room on iPhone</span>
+        <span class="choice__detail">For the phone you keep with you.</span>
+      </button>
+      <div v-if="watching" class="mt-3 px-4 text-sm text-gray-300" data-testid="watch-steps">
+        <ol class="list-decimal space-y-2 pl-5">
+          <li>In your child’s room, tap <b>Set up this room</b> on the device that stays there.</li>
+          <li>Open the RiseLight app on your iPhone and choose <b>Watch a room</b>.</li>
+          <li>Scan the code from the room.</li>
+        </ol>
+        <NuxtLink to="/link/" class="watch-here">Watch on this {{ device }} instead</NuxtLink>
+      </div>
+    </template>
+    <p v-else class="text-xs text-gray-500 mb-4">Secure live video and audio while RiseLight stays open in the nursery.</p>
 
     <NurseryNameForm v-if="isSetUp && family.credential.value?.role === 'monitor' && !removed" />
 
-    <label class="flex items-center justify-between gap-4 cursor-pointer">
+    <label v-if="!isOnlyLight" class="flex items-center justify-between gap-4 cursor-pointer">
       <span class="min-w-0">
         <span class="block text-sm font-medium">Monitor</span>
         <span
@@ -197,7 +220,7 @@ onBeforeUnmount(() => {
       >
     </label>
 
-    <div v-if="!isSetUp && mayBeNursery && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="not-set-up">
+    <div v-if="!isOnlyLight && !isSetUp && mayBeNursery && !removed" class="rounded-2xl bg-gray-800/70 border border-gray-700/60 p-4 mt-4" data-testid="not-set-up">
       <p class="font-medium text-amber-300">Not set up in this {{ inApp ? 'app' : 'browser' }}</p>
       <p class="text-sm text-gray-300 mt-1">Nobody can watch through it. Each browser, and the app, needs its own setup. Your rooms and phones stay.</p>
       <button class="control-button set-up-primary mt-3" :disabled="family.busy.value" @click="emit('set-up')">Set up baby monitor</button>
@@ -272,6 +295,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.choice { @apply mt-3 block w-full rounded-2xl border border-gray-700/60 bg-gray-800/70 px-4 py-4 text-left transition-colors hover:bg-gray-700/70 disabled:opacity-60; }
+.choice__name { @apply block font-medium; }
+.choice__detail { @apply mt-1 block text-sm text-gray-300; }
+.watch-here { @apply mt-2 flex items-center text-blue-300 underline underline-offset-4; min-height: 44px; }
 .set-up-primary { @apply w-full px-4 bg-blue-600 hover:bg-blue-500 text-sm disabled:opacity-50; min-height: 48px; }
 /* Two lines kept for the status or an error, whichever is showing. */
 .monitor-status {

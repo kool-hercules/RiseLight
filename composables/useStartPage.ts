@@ -4,6 +4,7 @@ import type { RouteLocationNormalized } from 'vue-router'
 import { joinInviteFromHash, joinLinkNotice, offerJoinInvite } from '../utils/joinInvite'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { canReadStart, isPhoneDevice, readLightUsed, readMonitorOff, readMonitorOn, readOpensOn, START_PATHS, startPage, type StartPage } from '../utils/startPage'
+import { useFirstVisit } from './useFirstVisit'
 import { useMonitorCredential } from './useMonitorCredential'
 import { usePendingJoin } from './usePendingJoin'
 
@@ -35,6 +36,12 @@ const isLightVisit = (): boolean => {
 
 const where = (path: string): string => path.replace(/\/+$/, '') || '/'
 export const isPhoneHere = (): boolean => isPhoneDevice(navigator, screen)
+const isBrowser = (): boolean => !Capacitor.isNativePlatform()
+/** What to call this device. */
+export const deviceHere = (): 'phone' | 'iPad' | 'tablet' | 'computer' =>
+  isPhoneHere() ? 'phone'
+    : /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'iPad'
+      : /Android/.test(navigator.userAgent) ? 'tablet' : 'computer'
 
 const linkedAs = (): 'nursery' | 'parent' | 'unknown' | null => {
   const { credential, error, ready } = useMonitorCredential()
@@ -53,7 +60,8 @@ const look = async (): Promise<StartPage> => {
     opensOn: readOpensOn(storage),
     joining: waiting !== null && Date.parse(waiting.expiresAt) > Date.now(),
     lightUsed: readLightUsed(storage),
-    phone: isPhoneHere()
+    phone: isPhoneHere(),
+    browser: isBrowser()
   })
 }
 
@@ -69,11 +77,17 @@ const inTime = async (): Promise<StartPage | null> => {
   }
 }
 
-/** Not linked, and still no device to link when its rooms are opened: it was a nursery, somebody chose the light, or nobody can tell. */
+/**
+ * Not linked, and still no device to link when its rooms are opened: it was a
+ * nursery, or nobody can tell. The app's own start never asks for the rooms, so
+ * there the light somebody chose counts too; in a browser the address was typed.
+ */
 const isKeptOnLight = (): boolean => {
   const storage = getBrowserStorage()
-  return !canReadStart(storage) || readMonitorOn(storage) || readOpensOn(storage) === 'light'
+  return !canReadStart(storage) || readMonitorOn(storage) || (!isBrowser() && readOpensOn(storage) === 'light')
 }
+/** Nobody has said that this device is for watching. */
+const isUnknown = (start: StartPage): boolean => start === 'ask' || (isBrowser() && readOpensOn(getBrowserStorage()) !== 'rooms')
 
 /** Where a page load goes instead, or null to stay. */
 const onLoad = async (to: RouteLocationNormalized): Promise<string | null> => {
@@ -100,9 +114,14 @@ const onLoad = async (to: RouteLocationNormalized): Promise<string | null> => {
     if (role === 'unknown' || (role === null && start === 'light' && !invited && isKeptOnLight())) return '/'
     if (role === 'parent') setLightVisit(false)
     if (role === 'parent' || invited) return null
-    unknownDevice.value = start === 'ask'
+    unknownDevice.value = isUnknown(start)
     // Also one that has run out: the join screen says so.
     return usePendingJoin().pendingJoin.value ? '/join/' : '/link/'
+  }
+  // In a browser, the address for linking is one somebody asked for.
+  if (page === '/link' && isBrowser() && role === null && start !== null && start !== 'join' && !isKeptOnLight()) {
+    unknownDevice.value = isUnknown(start)
+    return null
   }
   const next = start === null || (page === '/' && (start === 'rooms' || start === 'ask') && isLightVisit()) ? 'light' : start
   return where(START_PATHS[next]) === page ? null : START_PATHS[next]
@@ -113,6 +132,8 @@ let loaded = false
 const guard = async (to: RouteLocationNormalized): Promise<string | null> => {
   if (!loaded) {
     loaded = true
+    // First of all: what follows leaves traces of its own.
+    useFirstVisit().look()
     const next = await onLoad(to)
     if (where(next ?? to.path) === '/monitor' && linkedAs() === 'parent') void keepWakeAlarms()
     return next

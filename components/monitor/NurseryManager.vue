@@ -182,7 +182,7 @@ useNurseriesRefresh(() => props.credential as DeviceCredential | null, () => pol
     <p v-if="removed?.stillOpen" class="text-amber-200 text-sm mt-2" role="alert" data-testid="nursery-still-open">
       {{ removed.name }} was removed, but it could not be disconnected yet. A phone already watching it may keep showing it for up to 15 minutes. To end it now, turn the monitor off on the device in that room.
     </p>
-    <p v-else-if="removed" class="text-white/70 text-sm mt-2" role="status">{{ removed.name }} was removed. To use its device again, open Settings &gt; Nurseries on it.</p>
+    <p v-else-if="removed" class="text-white/70 text-sm mt-2" role="status">{{ removed.name }} was removed. To use its device again, open Settings &gt; Baby monitor on it.</p>
     <p v-if="error" class="text-red-300 text-sm mt-2" role="alert">{{ error }}</p>
     <NurseryAdd ref="adding" :credential="credential" @see="room => emit('see', room)" @leave="next => emit('leave', next)" @allowed="emit('allowed')" />
   </section>
