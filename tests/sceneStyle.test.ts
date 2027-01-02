@@ -41,26 +41,31 @@ describe('picture style setting', () => {
 })
 
 describe('picture picker in Settings', () => {
-  const mountPanel = (patch: Partial<Settings>) => mount(SettingsPanel, {
-    props: { isOpen: true, settings: { ...createDefaultSettings(), ...patch }, previewMode: null },
-    global: { stubs: { MonitorSettings: true } }
-  })
-  const radios = (wrapper: ReturnType<typeof mountPanel>) =>
+  const mountPanel = async (patch: Partial<Settings>) => {
+    const wrapper = mount(SettingsPanel, {
+      props: { isOpen: true, settings: { ...createDefaultSettings(), ...patch }, previewMode: null },
+      global: { stubs: { MonitorSettings: true } }
+    })
+    // The picture is chosen on a page of its own.
+    await wrapper.get('[data-testid="appearance-link"]').trigger('click')
+    return wrapper
+  }
+  const radios = (wrapper: Awaited<ReturnType<typeof mountPanel>>) =>
     wrapper.findAll('[aria-labelledby="picture-label"] [role="radio"]')
 
-  it('offers bunny, line drawing and off, with the current choice checked', () => {
-    const wrapper = mountPanel({ sceneStyle: 'lines' })
+  it('offers bunny, line drawing and off, with the current choice checked', async () => {
+    const wrapper = await mountPanel({ sceneStyle: 'lines' })
     expect(radios(wrapper).map(radio => radio.text())).toEqual(['Bunny', 'Line drawing', 'Off'])
     expect(radios(wrapper).map(radio => radio.attributes('aria-checked'))).toEqual(['false', 'true', 'false'])
   })
 
-  it('shows off when the picture is hidden, whatever the saved style', () => {
-    const wrapper = mountPanel({ sceneEnabled: false, sceneStyle: 'lines' })
+  it('shows off when the picture is hidden, whatever the saved style', async () => {
+    const wrapper = await mountPanel({ sceneEnabled: false, sceneStyle: 'lines' })
     expect(radios(wrapper).map(radio => radio.attributes('aria-checked'))).toEqual(['false', 'false', 'true'])
   })
 
   it('emits the choice', async () => {
-    const wrapper = mountPanel({})
+    const wrapper = await mountPanel({})
     await radios(wrapper)[1].trigger('click')
     await radios(wrapper)[2].trigger('click')
     expect(wrapper.emitted('update-picture')).toEqual([['lines'], ['off']])

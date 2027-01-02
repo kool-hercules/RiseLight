@@ -32,13 +32,24 @@ describe('settings sections', () => {
     ]).map(item => item.id)).toEqual(['a', 'b'])
   })
 
+  it('names the night that is running, also just after midnight', () => {
+    // Weekend bedtime and get-up differ: at 12:20 AM on Monday it is still Sunday night.
+    const settings = createDefaultSettings()
+    settings.schedule = settings.schedule.map((day, index) => ({
+      bedtime: [5, 6].includes(index) ? '21:00' : '19:30', okayTime: [0, 6].includes(index) ? '08:00' : '06:30'
+    }))
+    const light = (now: Date) => sectionSummaries({ settings, now, monitorState: 'disabled', devices: [], pendingCount: 0 }).light
+    expect(light(new Date(2027, 0, 4, 0, 20))).toBe('Stay in bed 7:30 PM, up 6:30 AM')
+    expect(light(new Date(2027, 0, 3, 0, 20))).toBe('Stay in bed 9:00 PM, up 8:00 AM')
+  })
+
   it('summarises tonight, sound, monitor, people and lock', () => {
     const settings = { ...createDefaultSettings(), monitorEnabled: true, ambientSound: 'rain' as const, ambientVolume: 40, childLock: true }
     const now = new Date(2026, 11, 21, 18, 0)
     const tonight = settings.schedule[now.getDay()]
     const tomorrow = settings.schedule[(now.getDay() + 1) % 7]
     const summaries = sectionSummaries({ settings, now, monitorState: 'connected', devices: [device({ id: 'a' })], pendingCount: 0 })
-    expect(summaries.light).toBe(`Bedtime ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`)
+    expect(summaries.light).toBe(`Stay in bed ${formatHm(tonight.bedtime)}, up ${formatHm(tomorrow.okayTime)}`)
     expect(summaries.sound).toBe('Rain, 40%')
     expect(summaries.nurseries).toBe('On')
     expect(summaries.people).toBe('1 parent phone')

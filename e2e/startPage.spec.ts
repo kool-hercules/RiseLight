@@ -470,9 +470,13 @@ for (const [device, [width, height]] of Object.entries(SIZES)) {
     await help.getByRole('button', { name: 'Got it' }).click()
     await expect(help).toHaveCount(0)
     await first(page).getByRole('button', { name: /Set tonight/ }).click()
-    await page.getByLabel('Bedtime').fill('20:00')
-    await page.getByLabel('Okay to get up').fill('06:45')
-    await page.getByLabel('Story time before bed').fill('0')
+    const edit = (stage: string) => page.locator(`.tonight button[data-stage="${stage}"]`).click()
+    await edit('night')
+    await page.getByLabel('Bedtime', { exact: true }).fill('20:00')
+    await edit('awake')
+    await page.getByLabel('Start time').fill('06:45')
+    await edit('bedtime')
+    await page.getByRole('radio', { name: 'Off' }).check()
     await page.getByRole('button', { name: 'Save times' }).click()
     await expect(first(page)).toHaveCount(0)
     const controls = page.locator(PARENT_CONTROLS)
@@ -746,7 +750,8 @@ for (const [width, height] of [[320, 568], [568, 320], [390, 844], [844, 390], [
 const fits = async (page: Page, scroller: string, controls: string, size = '150%') => {
   await page.evaluate(size => { document.documentElement.style.fontSize = size }, size)
   for (const control of await page.locator(controls).all()) {
-    await control.scrollIntoViewIfNeeded()
+    // To the middle: at the very edge, a pixel of rounding counts against a small control.
+    await control.evaluate(element => element.scrollIntoView({ block: 'center' }))
     await expect(control).toBeInViewport({ ratio: 0.99 })
   }
   expect(await page.evaluate(scroller => document.querySelector(scroller)!.scrollWidth <= innerWidth, scroller)).toBe(true)

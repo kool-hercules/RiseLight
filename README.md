@@ -17,9 +17,10 @@ like the Hatch. Built with Vue 3 + Nuxt 3, installable as a PWA.
     time, then the screen goes quiet (near-black, dim clock) for the day.
   Every phase's colour can be changed in Settings.
 - **Weekly schedule**: bedtime and okay-to-get-up time per day, with "Same
-  every day", "Weekdays & weekends" and "Custom" presets. The editor shows
-  when each morning's sunrise starts; changing the wake-up window moves the
-  sunrise, never the okay-to-get-up time.
+  every day", "Weekdays & weekends" and "Custom" presets. Settings shows a
+  night as its four pictures, and a tap on one edits it. Nothing changes until
+  **Save changes**, and the screen says what that means for tonight. Changing
+  the length of Almost time moves its start, never the okay-to-get-up time.
 - **One-tap nap**: night → short sunrise → 15 minutes of okay to get up. A nap
   that runs into the evening routine hands straight back to it with no get-up
   light.
