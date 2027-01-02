@@ -39,6 +39,8 @@ import { nextAddition, nextConnection, noteConnectionSeen, noteSeen } from '../u
 import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `sign_in_${randomUUID().replace(/-/g, '')}`
 const SITE = 'https://riselight.test'
 let pool: pg.Pool
