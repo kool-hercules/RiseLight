@@ -647,11 +647,16 @@ several at once with a different `PORT` and `SIMULATOR` (name) for each. Run
 them after changing the alarm, or after updating LiveKit.
 
 CI's `ios-build` job (macOS) compiles the app for the simulator, unsigned, so a
-native break shows up before release. It runs on every push to main, and on PRs
-that touch `ios/`, the Capacitor config, `package.json`, the lockfile, `.npmrc`,
-`.nvmrc` or `ci.yml`; other PRs skip it (macOS runners are scarce). If the job
-starts depending on another file, add it to the `ios-changes` job in
-`.github/workflows/ci.yml`.
+native break shows up before release. macOS runners are scarce, so it runs only
+when the app wasn't yet built from the same native files in the last 30 days:
+`ios/`, the Capacitor and Nuxt configs, `package.json`, the lockfile, `.npmrc`,
+`.nvmrc` and `ci.yml`. If the job starts depending on another file, add it to
+`IOS_INPUTS` in `scripts/ci/passed-before.mjs`. The web pages are copied into the
+app as files; the `test` job checks that on every run.
+
+Before an app upload, run everything for `main` by hand, with the iPhone build:
+`gh workflow run CI --ref main`. `npm run release:ios` also builds the whole app
+itself, from the exact files it uploads.
 
 ## Notes
 
