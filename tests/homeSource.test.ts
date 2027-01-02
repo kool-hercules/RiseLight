@@ -650,16 +650,16 @@ describe('a room of a family without LiveKit', () => {
   let left: (() => void)[] = []
   afterEach(() => { for (const leave of left) leave(); left = []; vi.useRealTimers() })
 
-  const homeOnly = (options: { at?: number; playedBefore?: boolean } = {}) => {
+  const homeOnly = (options: { at?: number | null; playedBefore?: boolean; nurseryOff?: () => boolean } = {}) => {
     const outOfReach = vi.fn()
     const ask = vi.fn(async (): Promise<never> => { throw new HomeOnlyError() })
-    const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn(), outOfReach }
+    const events = { track: vi.fn(), trackGone: vi.fn(), reconnecting: vi.fn(), reconnected: vi.fn(), lost: vi.fn(), switching: vi.fn(), nurserySays: vi.fn(), someoneLeft: vi.fn(), renamed: vi.fn(), nursery: vi.fn(), outOfReach }
     const sent: string[] = []
     let hear: (message: never, sender: never) => void = () => undefined
     const source = createHomeSource({
       nurseryId: 'maya', signal: { send: ({ type }) => { sent.push(type); return true }, listen: heard => { hear = heard as never; return () => undefined }, open: () => true },
       identity: vi.fn(), grant: vi.fn(), trust: createTrust(), pictureWanted: () => true, liveKitNow: false, playing: vi.fn(), closed: vi.fn(), off: vi.fn(),
-      homeOnlyAt: options.at ?? performance.now(), playedBefore: options.playedBefore, liveKit: ask
+      homeOnlyAt: options.at === null ? undefined : options.at ?? performance.now(), playedBefore: options.playedBefore, nurseryOff: options.nurseryOff, liveKit: ask
     }, events)
     const joined = vi.fn()
     source.join().then(joined, () => undefined)
@@ -761,6 +761,50 @@ describe('a room of a family without LiveKit', () => {
     await pass(6_000)
     if (!playedBefore) expect(events.reconnected).toHaveBeenCalledTimes(1)
   }, 60_000)
+
+  it.each([[true], [false]])('a room that LiveKit played is lost, and never out of reach, once the family has lost LiveKit (sound came: %s)', async sounds => {
+    const { outOfReach, presence, ask, source } = homeOnly({ at: null })
+    presence(true)
+    let over: { lost: () => void } | null = null
+    let bytes = 0
+    ask.mockImplementationOnce((async (events: { lost: () => void }) => {
+      over = events
+      return { join: async () => undefined, leave: vi.fn(), startAudio: vi.fn(), setPictureWanted: vi.fn(), soundBytes: async () => sounds ? bytes += 100 : 0 }
+    }) as never)
+    await everyTry('unreachable', 20_000)
+    expect(source.direct!()).toBe(false)
+    over!.lost()
+    await everyTry('unreachable', 5 * 60_000)
+    if (sounds) expect(outOfReach).not.toHaveBeenCalled()
+    else expect(outOfReach.mock.calls).toEqual([['away']])
+  }, 30_000)
+
+  it.each([['the service', false], ['our list, where the service noticed nothing', true]])('a lost room whose iPad is off, as %s says, is no fault of this phone\'s connection', async (_, byList) => {
+    let off = false
+    const { presence, events, joined } = homeOnly({ nurseryOff: () => byList && off })
+    presence(true)
+    const link = directSound()
+    await pass(3_000)
+    link.sound = false
+    await pass(2_000)
+    expect(events.reconnecting).toHaveBeenCalledTimes(1)
+    off = true
+    if (!byList) presence(false)
+    await everyTry('unanswered', 10 * 60_000)
+    // Once, and not again at every try.
+    expect(events.reconnected).toHaveBeenCalledTimes(1)
+    expect(events.reconnecting).toHaveBeenCalledTimes(1)
+    off = false
+    presence(true)
+    await pass(1_000)
+    expect(events.reconnecting).toHaveBeenCalledTimes(2)
+    // Tried at once, not at the end of a wait.
+    expect(links.at(-1)!.closed).toBeFalsy()
+    directSound()
+    await pass(1_000)
+    expect(events.reconnected).toHaveBeenCalledTimes(2)
+    expect(joined).toHaveBeenCalledTimes(1)
+  }, 30_000)
 
   it('asks our server at the shared moment when its iPad is off, and at once again when the room comes and goes', async () => {
     vi.setSystemTime(new Date('2027-01-01T20:07:12Z'))

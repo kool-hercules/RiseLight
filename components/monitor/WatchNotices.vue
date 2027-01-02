@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
-import { LOCAL_NETWORK_OFF, NOTIFICATIONS_OFF, type NotificationsHere } from '../../utils/nativeMonitorAudio'
+import { useNurseries } from '../../composables/useNurseries'
+import { LOCAL_NETWORK_NEEDED, LOCAL_NETWORK_OFF, NOTIFICATIONS_OFF, type NotificationsHere } from '../../utils/nativeMonitorAudio'
 import LostSoundRing from './LostSoundRing.vue'
 
 // What a parent has to know before they rely on this page tonight, always in
@@ -32,6 +33,7 @@ defineProps<{
   rooms: readonly { id: string; name: string }[]
 }>()
 const { alertsNobody } = useLostSoundRing()
+const nurseries = useNurseries()
 </script>
 
 <template>
@@ -44,7 +46,7 @@ const { alertsNobody } = useLostSoundRing()
     <p v-if="notificationsOff && !(ringSetting && alertsNobody(notifications))" class="watch-notices__warning" data-testid="notifications-off" role="status">{{ NOTIFICATIONS_OFF }}</p>
     <LostSoundRing v-if="ringSetting" :in-app="inApp" :notifications="notifications" :local-network-off="localNetworkOff" :background-sound="backgroundSound" :no-ring-for="noRingFor" :tap-first="tapFirst" :interrupted="interrupted" :may-not-ring="mayNotRing" :listens-to-none="listensToNone" :rooms="rooms" />
     <p v-else-if="inApp && backgroundSound && !notListeningTo" class="watch-notices__line">Keeps playing, with its alarm, when you leave the app or lock your phone.</p>
-    <p v-if="localNetworkOff && !ringSetting" class="watch-notices__line">{{ LOCAL_NETWORK_OFF }}</p>
+    <p v-if="localNetworkOff && !ringSetting" class="watch-notices__line">{{ nurseries.list.value?.homeOnly ? LOCAL_NETWORK_NEEDED : LOCAL_NETWORK_OFF }}</p>
   </footer>
 </template>
 

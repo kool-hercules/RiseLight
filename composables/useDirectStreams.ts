@@ -29,7 +29,7 @@ export const useDirectStreams = (options: {
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
   control?: DirectNurseryOptions['control']
   /** What utils/connection/idleRest.ts and homeLine.ts need to know of the line. */
-  line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'> & Partial<Pick<NurserySignalEvents, 'welcome' | 'refused'>>
+  line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'> & Partial<Pick<NurserySignalEvents, 'welcome' | 'refused' | 'homeOnly'>>
   talk?: DirectSpeaker
   /** Our server said whether parents may still talk, while it was asked who may watch. */
   mayTalk?: (on: boolean) => void

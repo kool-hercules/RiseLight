@@ -72,7 +72,7 @@ export interface NativeMonitorAudioStatus {
   talks?: 'you' | 'someone'
   /** The sound comes straight from the iPad over the home Wi-Fi. Absent while it is LiveKit's. */
   direct?: boolean
-  /** iOS doesn't let RiseLight reach the iPad over the home Wi-Fi, so LiveKit plays. */
+  /** iOS doesn't let RiseLight reach the iPad over the home Wi-Fi, so LiveKit plays, where the family has it. */
   localNetworkBlocked?: boolean
 }
 
@@ -89,6 +89,8 @@ export const NOTIFICATIONS_OFF = "RiseLight's notifications are off, hidden from
 
 /** Everything still works, through the internet. */
 export const LOCAL_NETWORK_OFF = "This phone doesn't let RiseLight use your home Wi-Fi directly, so the nursery plays through the internet instead. To change that, turn on Local Network in Settings > Apps > RiseLight."
+/** The same for a family that has nothing else. */
+export const LOCAL_NETWORK_NEEDED = 'This phone doesn’t let RiseLight use your home Wi-Fi, so it can’t hear the nursery. Turn on Local Network in Settings > Apps > RiseLight.'
 
 export interface MonitorAudioPlugin {
   /** Joins the room audio-only. The credential is held in memory only; the plugin fetches its own media tokens. */

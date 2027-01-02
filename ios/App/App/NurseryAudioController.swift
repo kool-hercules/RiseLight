@@ -83,6 +83,7 @@ final class NurseryAudioController: NSObject {
     private var decodingExpectedFrom = -TimeInterval.infinity
     private let localNetwork = LocalNetworkCheck()
     private var isLocalNetworkBlocked = false
+    private var localNetworkQuestion: Task<Void, Never>?
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
     private var interruption = InterruptionTracker()
@@ -125,9 +126,35 @@ final class NurseryAudioController: NSObject {
             Task { @MainActor in self?.networkChanged(available: available, network: network) }
         }
         path.start(queue: .global(qos: .utility))
-        localNetwork.onAnswer = { [weak self] blocked in
-            self?.isLocalNetworkBlocked = blocked
-            self?.rooms.forEach { $0.setLocalNetworkBlocked(blocked) }
+        localNetwork.onAnswer = { [weak self] in self?.localNetworkAnswered(isBlocked: $0) }
+    }
+
+    /// A family without LiveKit has nothing else, so it isn't told of this, nor that the
+    /// iPad can't be reached, while iOS's question is still on the screen.
+    private func localNetworkAnswered(isBlocked: Bool) {
+        guard isBlocked, directMemory?.isHomeOnly == true, !isLocalNetworkBlocked else {
+            localNetworkQuestion?.cancel()
+            localNetworkQuestion = nil
+            return localNetworkIs(blocked: isBlocked)
+        }
+        guard localNetworkQuestion == nil else { return }
+        rooms.forEach { $0.localNetworkIs(.asking) }
+        localNetworkQuestion = Task { [weak self] in
+            // The app is inactive for as long as iOS asks. An answer that lets it in comes by itself.
+            repeat { try? await Task.sleep(nanoseconds: 1_000_000_000) } while !Task.isCancelled && UIApplication.shared.applicationState == .inactive
+            // One more second: that answer may still be on its way.
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.localNetworkQuestion = nil
+            self.localNetworkIs(blocked: true)
+        }
+    }
+
+    private func localNetworkIs(blocked: Bool) {
+        isLocalNetworkBlocked = blocked
+        rooms.forEach {
+            $0.setLocalNetworkBlocked(blocked)
+            $0.localNetworkIs(blocked ? .denied : .allowed)
         }
     }
 
@@ -1066,6 +1093,8 @@ final class NurseryAudioController: NSObject {
         rooms = []
         account = nil
         localNetwork.stop()
+        localNetworkQuestion?.cancel()
+        localNetworkQuestion = nil
         // Leaving takes a moment; none is heard meanwhile.
         let old = ended.compactMap { $0.end() }
         policy.stopped()
@@ -1121,7 +1150,10 @@ extension NurseryAudioController: RoomMonitorHost {
         setDirect(memory)
     }
 
-    func foundNursery(host: String, port: UInt16) { localNetwork.look(at: host, port: port) }
+    func foundNursery(host: String, port: UInt16) {
+        localNetwork.waitsForAnswer = directMemory?.isHomeOnly == true
+        localNetwork.look(at: host, port: port)
+    }
 
     private func setDirect(_ memory: DirectMemory?) {
         guard memory != directMemory else { return }
@@ -1207,6 +1239,8 @@ extension NurseryAudioController: RoomMonitorHost {
         guard rooms.contains(where: { $0 === room }) else { return }
         let last = room.status
         end(room, reports: false)
+        // It may be turned on before the next start, which finds out again.
+        if why == .notAllowed { isLocalNetworkBlocked = false }
         let stopped = RoomStatus(
             muted: last.muted, outOfReach: why, notificationsAllowed: last.notificationsAllowed,
             nurseryId: last.nurseryId, nurseryName: last.nurseryName, sound: room.isAlongside ? .init() : nil

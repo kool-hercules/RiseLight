@@ -148,6 +148,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   // Started once per visit; after that the video connection's own retries leave
   // it alone. If it stops, or fails to start, `restartNativeAudio` sees to it.
   let nativeStarted = false
+  /** Since this start it has answered. Before that, it may still repeat what became of the one before. */
+  let nativeAnswered = false
   // Set by a switch: whether the next native start begins muted. Unmuting before
   // that start would let the old room be heard for a moment.
   let nativeMuted: boolean | null = null
@@ -474,7 +476,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       nurseryRemoved(status.nurseryName ?? null)
     }
     // The next connection starts it again.
-    if (status.outOfReach && nativeStarted && !['disabled', 'error'].includes(state.value) &&
+    if (status.outOfReach && nativeStarted && nativeAnswered && !['disabled', 'error'].includes(state.value) &&
       (!target.value || status.nurseryId === target.value.id)) {
       nativeStarted = false
       stayOut(status.outOfReach)
@@ -496,6 +498,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   const startNativeAudio = async (credential: { deviceId: string; secret: string }): Promise<void> => {
     if (!nativeAudio || disposed || isRefused(credential.deviceId)) return
     nativeStarted = true
+    nativeAnswered = false
     nativeError.value = null
     // The room chosen now. If the server says meanwhile that it was removed,
     // native must hear that about this room, not open the home nursery instead.
@@ -529,6 +532,7 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
       if (current === nativeAttempt) {
         nativeMuted = null
         nativeReadmit = false
+        nativeAnswered = true
         nativeCantStart.value = started.state === 'stopped' && !started.accessRemoved && !started.nurseryRemoved
       }
       applyNativeStatus(started)
@@ -574,9 +578,10 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
   }
 
   const nurseryId = computed(() => removedNursery.value ? null : live.value?.id ?? target.value?.id ?? nurseries.list.value?.homeNurseryId ?? null)
+  const listed = () => nurseries.list.value?.nurseries.find(item => item.id === nurseryId.value)
   // The list is fresher than the connection after a rename.
   const nurseryName = computed(() => removedNursery.value ? removedNursery.value.name :
-    nurseries.list.value?.nurseries.find(item => item.id === nurseryId.value)?.displayName ??
+    listed()?.displayName ??
     live.value?.displayName ?? target.value?.displayName ?? null)
   // Families with one nursery never see room names.
   const severalNurseries = computed(() => Math.max(nurseryCount.value, nurseries.list.value?.nurseries.length ?? 0) > 1)
@@ -937,16 +942,9 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
         },
         // In the app only the picture moves.
         switching: () => { state.value = nativeAudio ? 'reconnecting' : 'switching' },
-        outOfReach: (why: OutOfReach) => {
-          if (stale()) return
-          // In the app only the picture didn't get here. The sound goes on, or
-          // rings for its loss, and says so itself when it has given up.
-          if (nativeStatus.value && nativeStatus.value.state !== 'stopped') {
-            source = null
-            return scheduleRetry()
-          }
-          stayOut(why)
-        }
+        outOfReach: (why: OutOfReach) => { if (!stale()) stayOut(why) },
+        // The list says so on the page, and since when.
+        nursery: (here: boolean) => { if (!stale() && listed()?.online === !here) recheckRoom() }
       }
       const room = media ? media.nursery : known
       if (room && (known || (media && isDirect(media)))) {
@@ -957,7 +955,11 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
           detailWanted,
           pictureOnly: nativeAudio,
           liveKitNow: media ? !media.homeOnly : remembered?.away === true,
-          ...(homeOnly.value && { homeOnlyAt, playedBefore: playedHere }),
+          ...(homeOnly.value && { homeOnlyAt }),
+          // In the app native decides that the room is out of reach, by its sound. A picture goes on being tried.
+          playedBefore: nativeAudio || playedHere,
+          nurseryOff: () => !nurseries.stale.value && listed()?.online === false,
+          homeOnly: () => homeOnly.value,
           refused: recheckRoom,
           liveKit: async events => {
             const token = media && !media.homeOnly ? media : await askForToken()

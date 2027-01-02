@@ -351,7 +351,7 @@ for (const viewport of PHONES) for (const both of [false, true]) for (const lett
     const out = { homeOnly: true, state: 'away', arriving: false, picture: 'none' } as const
     await openWatching(page, { both, letters, ring: 'on', facts: { [BLUE]: { ...out, outOfReach: 'away' }, [GREEN]: { ...out, outOfReach: 'full' } } })
     await page.clock.runFor(200_000)
-    for (const words of ['Not on the same Wi-Fi', 'Watching works when this phone is on the same Wi-Fi as the iPad in Blue room.', ...(both ? ['Two phones are already watching Green room'] : [])]) {
+    for (const words of ['Can’t reach the iPad in Blue room', 'Watching works when this phone is on the same Wi-Fi. A guest network doesn’t count.', ...(both ? ['Two phones are already watching Green room'] : [])]) {
       await page.getByText(words).filter({ visible: true }).first().scrollIntoViewIfNeeded()
       await expect(page.getByText(words).filter({ visible: true }).first()).toBeInViewport({ ratio: 1 })
     }

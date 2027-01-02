@@ -18,7 +18,7 @@ it('tells whoever shows the room that our server refused its line', () => {
   }, {} as never)
   const given = line.open.mock.calls[0] as unknown[]
   expect(refused).not.toHaveBeenCalled()
-  ;(given.at(-1) as () => void)()
+  ;(given[4] as () => void)()
   expect(refused).toHaveBeenCalledTimes(1)
   vi.unstubAllGlobals()
 })

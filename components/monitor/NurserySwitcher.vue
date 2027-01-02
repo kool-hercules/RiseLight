@@ -51,10 +51,12 @@ watch([() => props.currentId, visible], () => {
 const missing = computed(() => Boolean(props.currentId) && !props.unavailable && !rooms.value.some(isCurrent))
 // And while waiting for a picture, to say whether that nursery is even on.
 const waiting = computed(() => props.state === 'connected' && !props.videoAvailable)
-const polls = computed(() => !nurseries.list.value || visible.value || missing.value || waiting.value)
+/** Its iPad may be off, which the service notices late if it lost its power. */
+const lost = computed(() => nurseries.list.value?.homeOnly === true && props.state === 'reconnecting')
+const polls = computed(() => !nurseries.list.value || visible.value || missing.value || waiting.value || lost.value)
 const every = (): number | null => {
   if (!polls.value) return null
-  if (!nurseries.list.value?.homeOnly || missing.value || waiting.value) return REFRESH_MS
+  if (!nurseries.list.value?.homeOnly || missing.value || waiting.value || lost.value) return REFRESH_MS
   // With two on screen, TwoRooms.vue knows how they are and asks.
   return props.two === 'shown' ? null : props.live ? HOME_REFRESH_MS : REFRESH_MS
 }

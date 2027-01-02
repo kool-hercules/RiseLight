@@ -108,7 +108,7 @@ struct MonitorAccount: Equatable {
 
     /// `path`: connection-ticket or direct-grant.
     func directAnswer(_ path: String, _ body: [String: String]) async -> DirectAnswer {
-        guard let body = try? JSONSerialization.data(withJSONObject: body), let answer = try? await answer(to: path, body: body) else { return .failed }
+        guard let body = try? JSONSerialization.data(withJSONObject: body), let answer = try? await answer(to: path, body: body) else { return .unreachable }
         return DirectAnswer(status: answer.status, body: answer.body)
     }
 }
@@ -278,6 +278,7 @@ final class RoomMonitor {
     func setTest(_ test: AppleDetectorTest?) { meter.setTest(test) }
 
     func setLocalNetworkBlocked(_ blocked: Bool) { status.localNetworkBlocked = blocked }
+    func localNetworkIs(_ answer: HomePath.LocalNetwork) { source?.localNetworkIs(answer) }
 
     func setNotificationsAllowed(_ allowed: Bool) { status.notificationsAllowed = allowed }
 
@@ -622,6 +623,7 @@ final class RoomMonitor {
         let heard = present && !host.isInterrupted
         if heard {
             lastHeard = Date()
+            wasHeard = true
             host.remember(nurseryId)
             if let nurseryId = status.nurseryId { host.remember(nurseryId) }
         }

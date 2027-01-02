@@ -717,6 +717,110 @@ final class HomeOnlyPathTests: XCTestCase {
         }
     }
 
+    /// The family lost LiveKit while the phone was away.
+    func testARoomHeardOverLiveKitIsLostAndNeverOutOfReach() {
+        for hasSound in [true, false] {
+            var path = HomePath()
+            var said = path.start(liveKitNow: true, now: 0)
+            said += path.presence(nursery: true, direct: true, now: 0)
+            said += path.liveKitJoined(now: 1)
+            for tick in 1 ... 20 {
+                said += path.look(direct: nil, liveKit: hasSound ? UInt64(tick * 100) : 0, isLineOpen: true, now: 1 + Double(tick) / 4)
+            }
+            said += path.liveKitLost(now: 10)
+            var now: TimeInterval = 10
+            while now < 400 {
+                now += 1
+                let new = path.look(direct: nil, liveKit: nil, isLineOpen: true, now: now)
+                said += new
+                if new.contains(.joinLiveKit) { said += path.liveKitIsNotThere(now: now) }
+                if new.contains(.openDirect) || now == 11 { said += path.linkEnded(.unreachable, now: now) }
+            }
+            XCTAssertTrue(path.isHomeOnly)
+            XCTAssertEqual(said.contains(.outOfReach(.away)), !hasSound)
+        }
+    }
+
+    /// Settled, as with LiveKit: this phone is connected, and the nursery is missing.
+    func testALostRoomWhoseIPadIsOffIsNotThisPhonesConnection() {
+        hasSound = true
+        start()
+        take(path.presence(nursery: true, direct: true, now: now))
+        run(10)
+        hasSound = false
+        run(5, ending: .unreachable)
+        XCTAssertTrue(path.isMoving)
+        XCTAssertFalse(path.isNurseryGone)
+        take(path.presence(nursery: false, direct: false, now: now))
+        let before = actions.count
+        run(600, ending: .failed)
+        XCTAssertTrue(path.isNurseryGone)
+        XCTAssertFalse(path.isMoving)
+        // Once, and not again at every try.
+        XCTAssertEqual(actions.dropFirst(before).filter { $0 == .settled || $0 == .moving }, [.settled])
+        take(path.presence(nursery: true, direct: true, now: now))
+        run(2, ending: .unreachable)
+        XCTAssertTrue(path.isMoving)
+        hasSound = true
+        run(3)
+        XCTAssertEqual(path.playing, .direct)
+        XCTAssertFalse(path.isMoving || path.isNurseryGone)
+    }
+
+    func testWaitsForTheParentsAnswerAboutTheHomeNetwork() {
+        start()
+        take(path.presence(nursery: true, direct: true, now: now))
+        take(path.localNetworkIs(.asking, now: now))
+        run(120, ending: .unreachable)
+        XCTAssertEqual(reached, [])
+        let tries = opened
+        take(path.localNetworkIs(.allowed, now: now))
+        hasSound = true
+        run(3)
+        XCTAssertEqual(opened, tries + 1)
+        XCTAssertEqual(path.playing, .direct)
+    }
+
+    func testSaysThatItMayNotUseTheHomeNetwork() {
+        start()
+        take(path.presence(nursery: true, direct: true, now: now))
+        take(path.localNetworkIs(.asking, now: now))
+        run(20, ending: .unreachable)
+        take(path.localNetworkIs(.denied, now: now))
+        XCTAssertEqual(reached, [.notAllowed])
+
+        // A room that was heard is lost, whatever the reason.
+        setUp()
+        hasSound = true
+        start()
+        run(10)
+        hasSound = false
+        take(path.localNetworkIs(.denied, now: now))
+        run(600, ending: .unreachable)
+        XCTAssertEqual(reached, [])
+    }
+
+    /// An approved family whose direct streaming is switched off: nothing about LiveKit's own timing changes.
+    func testSwitchingDirectOffLeavesLiveKitsTimingAlone() {
+        var path = HomePath()
+        _ = path.start(liveKitNow: true, now: 0)
+        _ = path.liveKitFailed(now: 1)
+        _ = path.look(direct: nil, liveKit: nil, isLineOpen: true, now: 1.25)
+        let (before, after) = (path, path)
+        var (plain, off) = (before, after)
+        _ = off.linkEnded(.off, now: 1.5)
+        for quarter in 7 ... 400 {
+            let now = Double(quarter) / 4
+            let joins = { (said: [HomePath.Action]) in said.contains(.joinLiveKit) }
+            let asked = joins(plain.look(direct: nil, liveKit: nil, isLineOpen: true, now: now))
+            XCTAssertEqual(joins(off.look(direct: nil, liveKit: nil, isLineOpen: true, now: now)), asked)
+            if asked {
+                _ = plain.liveKitFailed(now: now)
+                _ = off.liveKitFailed(now: now)
+            }
+        }
+    }
+
     func testAsksOurServerAtTheSharedMomentWhenTheIPadIsOff() {
         start(homeOnlyAt: -.infinity)
         take(path.presence(nursery: false, direct: false, now: now))
@@ -766,8 +870,11 @@ final class HomeOnlyPathTests: XCTestCase {
     }
 
     func testSaysItInPlainWords() {
-        XCTAssertEqual(MonitorAlertText.outOfReach(room: nil, .away).title, "Not on the same Wi-Fi")
-        XCTAssertEqual(MonitorAlertText.outOfReach(room: "Maya", .away).title, "Maya: not on the same Wi-Fi")
-        XCTAssertTrue(MonitorAlertText.outOfReach(room: "Maya", .full).body.contains("not listening"))
+        XCTAssertEqual(MonitorAlertText.outOfReach(room: nil, .away).title, "Can’t reach the iPad in the nursery")
+        XCTAssertEqual(MonitorAlertText.outOfReach(room: "Maya", .away).title, "Can’t reach the iPad in Maya")
+        XCTAssertTrue(MonitorAlertText.outOfReach(room: "Maya", .notAllowed).body.contains("Turn on Local Network"))
+        for why in [HomePath.OutOfReach.away, .full, .notAllowed] {
+            XCTAssertTrue(MonitorAlertText.outOfReach(room: "Maya", why).body.contains("not listening"))
+        }
     }
 }

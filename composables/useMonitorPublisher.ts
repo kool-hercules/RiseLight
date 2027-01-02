@@ -246,6 +246,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       heard: (news, capture) => (homeOnly ? home : rest).heard(news, capture),
       lost: () => (homeOnly ? home.lost() : rest.lineLost()),
       welcome: () => { if (homeOnly) home.opened() },
+      homeOnly: () => homeOnly,
       // With a room, its end would say so. This asks, and hears why.
       refused: () => { if (homeOnly) void connect() }
     }

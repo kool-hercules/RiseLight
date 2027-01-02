@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ANSWER_LIMIT_MS, CHECK_LIMIT_MS, CLOSE, createConnection, LONGEST_RETRY_MS, PING_MS, type Connection, type Ticket } from '../utils/connection/socket'
+import { ANSWER_LIMIT_MS, CHECK_LIMIT_MS, CLOSE, createConnection, HOME_TICKET_MS, LONGEST_HOME_RETRY_MS, LONGEST_RETRY_MS, PING_MS, type Connection, type Ticket } from '../utils/connection/socket'
 import { createIdentity } from '../utils/direct/grant'
 import { openNurserySignal, openPhoneSignal } from '../utils/direct/signal'
 import { MonitorApiError } from '../utils/monitorApi'
@@ -101,6 +101,82 @@ describe('the line to the connection service', () => {
     window.dispatchEvent(new Event('online'))
     await pass(0)
     expect(FakeSocket.all).toHaveLength(before + 1)
+  })
+
+  describe('of a family without LiveKit', () => {
+    const line = (ticket: () => Promise<Ticket>, service: () => Promise<unknown> = async () => ({})) => {
+      const asked = vi.fn(ticket)
+      const knocks = vi.fn(async (..._given: unknown[]) => await service())
+      vi.stubGlobal('fetch', knocks)
+      open = createConnection({ ticket: asked, welcome: vi.fn(), message: vi.fn(), accessChanged: vi.fn(), refused: vi.fn(), homeOnly: () => true })
+      return { asked, knocks }
+    }
+    /** Every socket ends at once. */
+    const fail = async (ms: number) => {
+      for (let waited = 0; waited < ms; waited += 1_000) {
+        if (FakeSocket.last && FakeSocket.last.readyState !== 3) FakeSocket.last.end()
+        await pass(1_000)
+      }
+    }
+
+    it('is back within a minute or so after an outage, however long it was', async () => {
+      let isBack = false
+      const { asked, knocks } = line(async () => { if (isBack) return good; throw new TypeError('offline') })
+      await pass(8 * 60 * 60_000)
+      // None of them got as far as our server.
+      expect(asked.mock.calls.length).toBeGreaterThan(8 * 50)
+      expect(knocks).not.toHaveBeenCalled()
+      isBack = true
+      await pass(LONGEST_HOME_RETRY_MS + 100)
+      expect(FakeSocket.all).toHaveLength(1)
+    })
+
+    it('comes back at its own moment, not with everyone else', async () => {
+      vi.mocked(Math.random).mockRestore()
+      const { asked } = line(async () => { throw new TypeError('offline') })
+      const at: number[] = []
+      asked.mockImplementation(async () => { at.push(Date.now()); throw new TypeError('offline') })
+      await pass(60 * 60_000)
+      const waits = at.slice(8).map((time, index) => time - at[index + 7]!)
+      expect(Math.max(...waits) - Math.min(...waits)).toBeGreaterThan(15_000)
+      expect(Math.max(...waits)).toBeLessThanOrEqual(75_100)
+    })
+
+    it('while the service is down asks that, not our server, until it is back', async () => {
+      let isBack = false
+      const { asked, knocks } = line(async () => good, async () => { if (!isBack) throw new TypeError('down') })
+      await pass(0)
+      await fail(14 * 60_000)
+      expect(asked).toHaveBeenCalledTimes(3)
+      expect(knocks.mock.calls.length).toBeGreaterThan(10)
+      expect(knocks.mock.calls[0]).toEqual(['https://service.test', expect.objectContaining({ mode: 'no-cors' })])
+      isBack = true
+      const sockets = FakeSocket.all.length
+      for (let second = 0; second < 61 && FakeSocket.all.length === sockets; second++) await pass(1_000)
+      expect(asked).toHaveBeenCalledTimes(4)
+      FakeSocket.last.welcome()
+      await answered(5 * 60_000)
+      expect(asked).toHaveBeenCalledTimes(4)
+    })
+
+    it('still asks our server now and then if only that question never gets through', async () => {
+      const { asked } = line(async () => good, async () => { throw new TypeError('blocked') })
+      await pass(0)
+      await fail(2 * 60 * 60_000)
+      expect(asked.mock.calls.length).toBeGreaterThanOrEqual(3 + 7)
+      expect(asked.mock.calls.length).toBeLessThanOrEqual(3 + 8)
+    })
+
+    it.each([
+      ['the service answers and lets nobody in', async () => good],
+      ['our server answers with an error', async () => { throw new MonitorApiError(503, 'no') }]
+    ])('asks our server no more than every five minutes when %s', async (_, ticket) => {
+      const { asked } = line(ticket)
+      await pass(0)
+      await fail(2 * 60 * 60_000)
+      expect(asked.mock.calls.length).toBeLessThan(2 * 60 * 60_000 / HOME_TICKET_MS + 12)
+      expect(asked.mock.calls.length).toBeGreaterThan(20)
+    })
   })
 
   it('replaces a line from before the network went at once, and one in doubt within two seconds', async () => {

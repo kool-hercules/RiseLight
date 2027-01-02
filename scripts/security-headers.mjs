@@ -100,7 +100,8 @@ export const apiOrigins = apiBase => {
 
 /**
  * The connection service's origin (services/connection), which nursery iPads
- * and phones keep a WebSocket to; [] when CONNECTION_SERVICE_URL is unset.
+ * and phones keep a WebSocket to, and which they ask whether it is there when
+ * that fails (utils/connection/socket.ts); [] when CONNECTION_SERVICE_URL is unset.
  */
 export const connectionOrigins = serviceUrl => {
   if (!serviceUrl) return []
@@ -110,7 +111,7 @@ export const connectionOrigins = serviceUrl => {
   } catch {
     throw new Error(`CONNECTION_SERVICE_URL is not a valid URL: ${serviceUrl}`)
   }
-  return [url.origin.replace(/^http/, 'ws')]
+  return [url.origin, url.origin.replace(/^http/, 'ws')]
 }
 
 // Deploy previews and branch deploys get Netlify's review Drawer: its loader

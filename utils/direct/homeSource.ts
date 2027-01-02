@@ -21,6 +21,8 @@ export interface HomeSourceEvents extends RoomSourceEvents {
   switching(): void
   /** Without LiveKit: the iPad is there, but this phone never got to it. This source has ended. */
   outOfReach?(why: OutOfReach): void
+  /** Without LiveKit: the service says whether the iPad is there. */
+  nursery?(here: boolean): void
 }
 
 /** How long direct may take to bring sound before LiveKit is asked as well. */
@@ -86,6 +88,8 @@ export interface HomeSourceOptions {
   homeOnlyAt?: number
   /** The room was played before, by another source: from here on it can only be lost. */
   playedBefore?: boolean
+  /** Our server said last that the iPad is off. The service itself may take long to notice one that lost its power. */
+  nurseryOff?: () => boolean
   /** Told at each move which path plays now. */
   playing: (path: Path) => void
   /** Our server says direct streaming is switched off. It isn't tried again. */
@@ -150,6 +154,10 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
   let missed = 0
   /** Whether the iPad is connected to the service. Null: not known. */
   let iPadHere: boolean | null = null
+  /** Then it is why nothing plays, and no connection of this phone's: as with LiveKit, joined is joined. */
+  const iPadOff = (): boolean => noLiveKit && ((iPadHere === false && signal.open?.() === true) || options.nurseryOff?.() === true)
+  /** The page knows, and isn't told again at every try. */
+  let toldOff = false
   /** LiveKit ended for good and a new connection replaces it; this source goes on. */
   let rejoining = false
   let leaveOtherAt: number | null = null
@@ -275,7 +283,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (playing === 'direct' && !moving) events.moved?.()
   }
   const directStopped = (): void => {
-    if (moving) return
+    if (moving || (toldOff && iPadOff())) return
+    toldOff = false
     trust.failed()
     moving = true
     liveKitAgain()
@@ -311,11 +320,14 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     const before = iPadReady
     iPadReady = message.direct
     iPadHere = message.nursery
+    if (noLiveKit) events.nursery?.(message.nursery)
     if (noLiveKit && !heard && iPadHere && missed >= AWAY_AFTER) return outOfReach('away')
     // It is also the first word on a new line to the service: with the old one
     // gone, no offer arrived, so a long wait since then means nothing.
     if (iPadReady && (!before || playing === 'livekit')) online()
     else if (!iPadReady && !playing) needLiveKit()
+    // Nothing else can play meanwhile.
+    else if (iPadReady && noLiveKit && !link) retryAt = now()
   })
   let stopSeen: (() => void) | null = null
   // While the page was away nothing was looked at: look first, then judge.
@@ -481,6 +493,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     const at = now()
     if (from === link) arrival.record(at, direct)
     if (over === liveKit) liveKitArrival.record(at, bytes === null ? null : { packets: bytes, samples: null })
+    // The family may lose LiveKit while the phone is away: this room is lost then, too.
+    if (playing === 'livekit' && liveKitArrival.fresh(at)) heard = true
     decide(at)
   }
 
@@ -502,8 +516,14 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
       retryIn = FIRST_RETRY_MS
       trust.settle(at)
     } else if (playing === 'direct') {
+      if (directFresh) toldOff = false
       if (!directFresh) {
         if (at >= graceUntil && !unseen()) directStopped()
+        if (moving && iPadOff()) {
+          moving = false
+          toldOff = true
+          events.reconnected()
+        }
       } else if (moving && !liveKitArrival.fresh(at)) {
         // Back before LiveKit was there. LiveKit still comes, and stays ready
         // until direct has been steady for a while.
@@ -534,7 +554,7 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
     if (!playing && at - startedAt >= DIRECT_FIRST_MS) {
       needLiveKit()
       // As with LiveKit, joined is joined: the iPad may be off.
-      if (noLiveKit && iPadHere === false) joined()
+      if (iPadOff()) joined()
     }
     if (liveKitWanted) needLiveKit()
 

@@ -29,7 +29,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>RiseLight adds the nursery pictures you choose to save to your Photos. It can’t see the photos you have.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>At home, RiseLight plays the nursery straight from its iPad over your Wi-Fi. Without this, it uses the internet instead.</string>
+	<string>At home, RiseLight plays the nursery straight from its iPad over your Wi-Fi. Without this, you may not hear it.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

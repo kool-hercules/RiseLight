@@ -3,7 +3,7 @@ import type { DeviceCredential, Nursery, NurseryList, PresenceField, PresenceUpd
 import { getNurseries, getNurseryPresence, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
 import type { Staleness } from '../utils/nurseryStatus'
 import { createCallGate } from '../utils/callGate'
-import { untilSharedMoment } from '../utils/sharedMinute'
+import { QUARTER_MS, untilSharedMoment } from '../utils/sharedMinute'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { isPageSeen, onPageSeen } from '../utils/pictureWindow'
 
@@ -41,8 +41,11 @@ export const REFRESH_MS = 60_000
  * list then only tells of rooms that aren't on screen.
  */
 export const HOME_REFRESH_MS = 5 * 60_000
-/** Likewise, with all of its rooms on screen: nothing to tell but a new name. Just after the full hour (sharedMinute.ts). */
-export const ALL_PLAYING_MS = 60 * 60_000
+/**
+ * Likewise, with all of its rooms on screen: nothing to tell but a new name, or that another device
+ * joined the family, which mustn't wait for long. Half a minute after each quarter of an hour (sharedMinute.ts).
+ */
+export const ALL_PLAYING_MS = QUARTER_MS
 /** An answer older than this is no longer shown as how things are, at the usual pace. */
 export const FRESH_FOR_MS = 90_000
 /** After a failed look, ask again this soon, once. If that fails too, it is back to the usual pace. */
@@ -358,12 +361,14 @@ const look = (onTimer = false, brief = false): void => {
   void askSoon(credentialOf(), brief).catch(() => undefined)
 }
 
-/** From the last look to the shared moment after it, or to the one after that if it was just before. */
-const untilTheHour = (now: number): number => {
-  // Something is wrong: don't leave it at that for an hour.
+/** A timer may be this early. */
+const EARLY_MS = 5_000
+/** From the last look to the shared moment after it. */
+const untilTheQuarter = (now: number): number => {
+  // Something is wrong: don't leave it at that for so long.
   if (failures) return HOME_REFRESH_MS
-  const first = (now - lookedAt + untilSharedMoment()) % ALL_PLAYING_MS
-  return first < ALL_PLAYING_MS / 4 ? first + ALL_PLAYING_MS : first
+  const first = (now - lookedAt + untilSharedMoment(ALL_PLAYING_MS)) % ALL_PLAYING_MS
+  return first < EARLY_MS ? first + ALL_PLAYING_MS : first
 }
 
 const schedule = (): void => {
@@ -372,7 +377,7 @@ const schedule = (): void => {
   const every = pace()
   if (every === null || !credentialOf() || !isVisible()) return
   const now = Date.now()
-  const usual = every >= ALL_PLAYING_MS ? untilTheHour(now) : every
+  const usual = every >= ALL_PLAYING_MS ? untilTheQuarter(now) : every
   // The last look has failed, and none has started since.
   const retry = failures === 1 && failedAt >= lookedAt
   const next = retry ? Math.min(lookedAt + usual, failedAt + RETRY_MS)

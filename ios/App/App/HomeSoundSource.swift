@@ -86,6 +86,7 @@ final class HomeSoundSource: RoomSoundSource {
             if case let .presence(nursery, direct) = message { self.take { $0.presence(nursery: nursery, direct: direct, now: $1) } }
             self.link?.heard(message)
         }
+        line.isHomeOnly = { [weak self] in self?.path.isHomeOnly == true }
         line.onAccessChanged = { room.identity.outdated() }
         line.onOff = { [weak self] in self?.switchOff() }
     }
@@ -136,7 +137,7 @@ final class HomeSoundSource: RoomSoundSource {
         case .liveKit: return liveKit?.reading ?? SoundReading()
         case .direct:
             return SoundReading(
-                nurseryPresent: true, microphonePublished: true, microphoneSubscribed: true,
+                nurseryPresent: !path.isNurseryGone, microphonePublished: true, microphoneSubscribed: true,
                 // Moving to the other path is what helps, which this does by itself.
                 canArrive: false,
                 talk: link?.talk ?? .nobody,
@@ -178,6 +179,7 @@ final class HomeSoundSource: RoomSoundSource {
     }
 
     func networkChanged() { take { $0.networkChanged(now: $1) } }
+    func localNetworkIs(_ answer: HomePath.LocalNetwork) { take { $0.localNetworkIs(answer, now: $1) } }
 
     /// Our server says so, with a ticket or a media token.
     func switchOff() {

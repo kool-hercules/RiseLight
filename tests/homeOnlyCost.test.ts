@@ -205,15 +205,15 @@ describe('what a family without LiveKit costs', () => {
     expect(counted()).toEqual(['phone /connection-ticket: 1', 'phone /family-invites: 1', 'phone /media-token: 1', 'phone /nurseries: 3'])
   })
 
-  it('a phone with both rooms playing: one look an hour, when every device asks', async () => {
+  it('a phone with both rooms playing: one look every quarter of an hour, when every device asks', async () => {
     family = [maya, leo]
     const page = await open()
     await both(page)
     expect(page.text()).toContain('Hearing Maya and Leo')
     calls = []
     await pass(3 * HOUR)
-    expect(counted()).toEqual(['phone /nurseries: 3'])
-    expect(calls.filter(({ path }) => path === '/nurseries').map(({ at }) => new Date(at).toISOString().slice(14, 19))).toEqual(Array(3).fill('00:30'))
+    expect(counted()).toEqual(['phone /nurseries: 12'])
+    expect(calls.filter(({ path }) => path === '/nurseries').map(({ at }) => new Date(at).toISOString().slice(14, 19))).toEqual(Array(3).fill(['15:30', '30:30', '45:30', '00:30']).flat())
   })
 
   it('a phone that plays one of two rooms, and says of the other whether it is off', async () => {

@@ -31,11 +31,13 @@ export type RoomTalks = 'someone' | 'you'
 /** In place of Live: nobody hears the room then. */
 export const TALKS: Record<RoomTalks, string> = { someone: 'Someone’s talking', you: 'You’re talking' }
 
-/** A family that watches on the home Wi-Fi alone, from a phone that never got to the room. */
+/** A phone that never got to the room, of a family that watches on the home Wi-Fi alone. */
 export const OUT_OF_REACH = 'Not monitoring'
-export const outOfReachWords = (why: OutOfReach, name: string): { title: string; detail: string } => why === 'full'
-  ? { title: `Two phones are already watching ${name}`, detail: 'Stop one of them, then try again.' }
-  : { title: 'Not on the same Wi-Fi', detail: `Watching works when this phone is on the same Wi-Fi as the iPad in ${name}.` }
+export const outOfReachWords = (why: OutOfReach, name: string): { title: string; detail: string } => ({
+  full: { title: `Two phones are already watching ${name}`, detail: 'Stop one of them, then try again.' },
+  notAllowed: { title: 'RiseLight can’t use your Wi-Fi', detail: 'Turn on Local Network in Settings > Apps > RiseLight, then try again.' },
+  away: { title: `Can’t reach the iPad in ${name}`, detail: 'Watching works when this phone is on the same Wi-Fi. A guest network doesn’t count.' }
+})[why]
 
 export interface RoomStatus {
   label: string

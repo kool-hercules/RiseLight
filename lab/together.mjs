@@ -627,7 +627,7 @@ if (!home) await step('the second phone vanishes while its parent talks, and the
 if (home) await step('a phone away from home is told where watching works: no ring, and no trying on', async () => {
   await two.context.close()
   two = await openPhone(dad, web, { away: true, ring: true })
-  await until('it says so', 60, async () => /Watching works when this phone is on the same Wi-Fi as the iPad in Maya/.test(await text(two)))
+  await until('it says so', 60, async () => /Can’t reach the iPad in Maya/.test(await text(two)))
   const took = Date.now() - two.at
   await two.page.screenshot({ path: join(shots, 'away.png') })
   const tries = await two.page.evaluate(() => window.lab.peers.length)

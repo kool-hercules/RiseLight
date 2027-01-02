@@ -38,7 +38,12 @@ public struct HomePath {
         case away
         /// Two phones watch the room already.
         case full
+        /// iOS keeps the app from the home network.
+        case notAllowed
     }
+
+    /// What iOS says about the home network, which it asks the parent about.
+    public enum LocalNetwork { case allowed, asking, denied }
 
     /// How long direct may take to bring sound before LiveKit is asked as well.
     static let directFirst: TimeInterval = 2.5
@@ -119,6 +124,9 @@ public struct HomePath {
     private var missed = 0
     /// Nil: not known.
     private var isNurseryHere: Bool?
+    private var localNetwork = LocalNetwork.allowed
+    /// The iPad is known to be gone, which is why nothing plays. The room was told.
+    public private(set) var isNurseryGone = false
     private var hasSettled = false
     private var hasEnded = false
 
@@ -178,18 +186,25 @@ public struct HomePath {
             if why == .off {
                 $0.isOff = true
                 // Then it may have LiveKit again: our server knows.
-                $0.isHomeOnly = false
-                $0.tryLiveKitSoon()
+                if $0.isHomeOnly {
+                    $0.isHomeOnly = false
+                    $0.tryLiveKitSoon()
+                }
             }
             guard $0.isLinkOpen else { return }
             if why == .oldNursery { $0.oldNurseryAt = now }
             $0.forgetLink()
             $0.waitToRetry(from: now + min($0.retryIn, $0.longestWait))
             if $0.isHomeOnly {
-                if why == .unreachable { $0.missed += 1 } else if why != .full { $0.missed = 0 }
+                if why == .unreachable {
+                    // While iOS asks, no try can work.
+                    if $0.localNetwork != .asking { $0.missed += 1 }
+                } else if why != .full {
+                    $0.missed = 0
+                }
                 if !$0.wasHeard, $0.isNurseryHere == true {
                     if why == .full { return $0.end(.full) }
-                    if $0.missed >= Self.awayAfter { return $0.end(.away) }
+                    if $0.missed >= Self.awayAfter { return $0.end($0.localNetwork == .denied ? .notAllowed : .away) }
                 }
                 // The iPad has nothing to answer with, or says why not.
                 if why != .unreachable { $0.settle() }
@@ -238,7 +253,7 @@ public struct HomePath {
     }
 
     private mutating func directStopped(_ now: TimeInterval) {
-        guard !isMoving else { return }
+        guard !isMoving, !isNurseryGone else { return }
         trust.failed()
         isMoving = true
         tryLiveKitSoon()
@@ -275,7 +290,7 @@ public struct HomePath {
             let before = $0.isNurseryReady
             $0.isNurseryReady = direct
             $0.isNurseryHere = nursery
-            if $0.isHomeOnly, !$0.wasHeard, nursery == true, $0.missed >= Self.awayAfter { return $0.end(.away) }
+            if $0.isHomeOnly, !$0.wasHeard, nursery == true, $0.missed >= Self.awayAfter { return $0.end($0.localNetwork == .denied ? .notAllowed : .away) }
             // Also the first word on a new line to the service: with the old one
             // gone no offer arrived, so a long wait since then means nothing.
             if direct, !before || $0.playing == .liveKit {
@@ -283,7 +298,24 @@ public struct HomePath {
                 $0.hurry(now)
             } else if !direct, $0.playing == nil {
                 $0.needLiveKit(now)
+            } else if direct, $0.isHomeOnly, !$0.isLinkOpen {
+                // Nothing else can play meanwhile.
+                $0.retryAt = now
             }
+        }
+    }
+
+    /// Matters only without LiveKit, which would play instead.
+    public mutating func localNetworkIs(_ said: LocalNetwork, now: TimeInterval) -> [Action] {
+        answer {
+            let before = $0.localNetwork
+            $0.localNetwork = said
+            guard $0.isHomeOnly, before != said else { return }
+            if said == .denied, !$0.wasHeard { return $0.end(.notAllowed) }
+            guard said == .allowed else { return }
+            $0.missed = 0
+            $0.retryIn = Self.firstRetry
+            $0.hurry(now)
         }
     }
 
@@ -413,6 +445,7 @@ public struct HomePath {
             trust.started(now: now)
             wasHeard = true
             missed = 0
+            isNurseryGone = false
         }
         guard isMoving || isOther else { return }
         isMoving = false
@@ -436,6 +469,9 @@ public struct HomePath {
         let isDirectFresh = arrival.isFresh(now: now)
         let isLiveKitFresh = liveKitArrival.isFresh(now: now)
         let hasWaited = liveKit == .joined && now - liveKitSince >= Self.silentLiveKit
+        // The family may lose LiveKit while the phone is away: this room is lost then, too.
+        if playing == .liveKit, isLiveKitFresh { wasHeard = true }
+        if isDirectFresh || !isHomeOnly || !isLineOpen || isNurseryHere != false { isNurseryGone = false }
         if isDirectFresh, arrival.steady(now: now) >= trust.hold {
             if playing != .direct || isMoving {
                 play(.direct, now)
@@ -447,6 +483,12 @@ public struct HomePath {
         } else if playing == .direct {
             if !isDirectFresh {
                 directStopped(now)
+                // As with LiveKit, joined is joined: the iPad is off, and not this phone's connection.
+                if isHomeOnly, isMoving, isLineOpen, isNurseryHere == false {
+                    isMoving = false
+                    isNurseryGone = true
+                    actions.append(.settled)
+                }
             } else if isMoving, !isLiveKitFresh {
                 // Back before LiveKit was there. LiveKit still comes, and stays
                 // ready until direct has been steady for a while.

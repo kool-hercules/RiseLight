@@ -77,6 +77,8 @@ public enum DirectAnswer: Equatable {
     /// 401, 403, 404, 410. What it means is for /media-token to say.
     case refused
     case failed
+    /// No answer at all.
+    case unreachable
 
     public init(status: Int, body: Data) {
         struct Payload: Decodable {

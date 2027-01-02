@@ -63,12 +63,15 @@ protocol RoomSoundSource: AnyObject {
     func rejoin() -> Bool
     /// Another network, or the app was opened.
     func networkChanged()
+    /// What iOS says about the home network, for a family that has nothing else.
+    func localNetworkIs(_ answer: HomePath.LocalNetwork)
 }
 
 extension RoomSoundSource {
     var isPlaying: Bool? { nil }
     func rejoin() -> Bool { false }
     func networkChanged() {}
+    func localNetworkIs(_: HomePath.LocalNetwork) {}
 }
 
 /// A nursery's room on a LiveKit server.

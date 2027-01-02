@@ -165,4 +165,35 @@ final class LineBackoffTests: XCTestCase {
         XCTAssertFalse(backoff.wait(after: .closed(4001)).mayHurry)
         XCTAssertEqual(backoff.wait(after: .off).seconds, 3600)
     }
+
+    func testIsBackWithinAMinuteWhereThereIsNoLiveKit() {
+        var backoff = LineBackoff()
+        XCTAssertEqual((0 ..< 9).map { _ in backoff.wait(after: .failed, homeOnly: true).seconds }, [1, 2, 4, 8, 16, 32, 60, 60, 60])
+        XCTAssertEqual(backoff.wait(after: .noTicket, homeOnly: true).seconds, 300)
+        XCTAssertEqual(backoff.wait(after: .noTicket).seconds, 900)
+    }
+
+    func testAsksOurServerOnlyOnceTheServiceAnswers() {
+        var backoff = LineBackoff()
+        for _ in 0 ..< 3 {
+            XCTAssertFalse(backoff.asksServiceFirst)
+            backoff.askedForTicket(now: 0)
+            backoff.gotTicket()
+        }
+        XCTAssertTrue(backoff.asksServiceFirst)
+        XCTAssertFalse(backoff.service(answers: false, now: 60))
+        XCTAssertFalse(backoff.service(answers: false, now: 120))
+        // It is back.
+        XCTAssertTrue(backoff.service(answers: true, now: 180))
+        // It answers and lets nobody in.
+        for _ in 0 ..< 9 { backoff.gotTicket() }
+        backoff.askedForTicket(now: 200)
+        XCTAssertFalse(backoff.service(answers: true, now: 260))
+        XCTAssertTrue(backoff.service(answers: true, now: 500))
+        // Something keeps only this question from it.
+        XCTAssertFalse(backoff.service(answers: false, now: 1_000))
+        XCTAssertTrue(backoff.service(answers: false, now: 1_101))
+        backoff.opened()
+        XCTAssertFalse(backoff.asksServiceFirst)
+    }
 }

@@ -76,13 +76,18 @@ public struct MonitorAlertText: Equatable {
         switch why {
         case .away:
             return MonitorAlertText(
-                title: "\(room.map { "\($0): not" } ?? "Not") on the same Wi-Fi",
-                body: "This phone is not listening. Open RiseLight when it is on the same Wi-Fi as the iPad in \(room ?? "the nursery")."
+                title: "Can’t reach the iPad in \(room ?? "the nursery")",
+                body: "This phone is not listening. Open RiseLight when it is on the same Wi-Fi. A guest network doesn’t count."
             )
         case .full:
             return MonitorAlertText(
                 title: "Two phones are already watching \(room ?? "the nursery")",
                 body: "This phone is not listening. Stop one of them, then open RiseLight again."
+            )
+        case .notAllowed:
+            return MonitorAlertText(
+                title: "RiseLight can’t use your Wi-Fi",
+                body: "This phone is not listening to \(room ?? "the nursery"). Turn on Local Network in Settings > Apps > RiseLight, then open RiseLight."
             )
         }
     }

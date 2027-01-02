@@ -85,13 +85,16 @@ export const openHomeRoom = (options: {
   /** As in HomeSourceOptions. */
   homeOnlyAt?: number
   playedBefore?: boolean
+  nurseryOff?: () => boolean
+  /** Whether this family has no LiveKit, as far as is known by now. */
+  homeOnly?: () => boolean
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
   /** Our server turned this phone away from the room: whoever shows it finds out why. */
   refused: () => void
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
-  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.refused)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.refused, options.homeOnly)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,
@@ -104,6 +107,7 @@ export const openHomeRoom = (options: {
     liveKitNow: options.liveKitNow,
     homeOnlyAt: options.homeOnlyAt,
     playedBefore: options.playedBefore,
+    nurseryOff: options.nurseryOff,
     liveKit: options.liveKit,
     playing: path => rememberAway(options.credential.deviceId, path === 'livekit'),
     off: () => rememberDirect(options.credential.deviceId, false),
