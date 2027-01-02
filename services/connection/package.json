@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "wrangler": "node node_modules/wrangler/bin/wrangler.js",
+    "deploy:test": "node node_modules/wrangler/bin/wrangler.js deploy --name riselight-connection-test",
     "keys": "node scripts/keys.mjs",
     "send-keys": "node scripts/send-keys.mjs",
     "test": "vitest run",

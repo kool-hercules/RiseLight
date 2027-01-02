@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 
 // Whatever changes what GET /nurseries tells, or who may ask it, has to call
 // familyChanges() (netlify/functions/_lib/familyMark.ts), or other phones show
-// the old state for up to 15 minutes. Nothing else would notice that it is
+// the old state for up to an hour. Nothing else would notice that it is
 // missing, so this finds everything that writes to the database.
 //
 // It fails for you? Call familyChanges() before the new write. Only if no list

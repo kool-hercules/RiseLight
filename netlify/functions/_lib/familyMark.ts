@@ -15,7 +15,12 @@ import { before } from './rooms'
 //
 // A mark that is missing, or can't be read in time, also means the database.
 // If it can't be written it is tried again after the response; only if that
-// fails too does the end of the pass, 15 minutes at most, make up for it.
+// fails too does the end of the pass, an hour at most, make up for it. Until then
+// a removed phone goes on hearing how the iPads are: on or off, camera and last
+// seen, but no stream, token or name. Other parents' open pages miss the change
+// too: a new device isn't told of, and a replaced iPad shows as off, until a tap
+// or opening the page again. Where an iPad was in LiveKit and removing somebody
+// moved its room, the next look notices.
 
 /** Twice as long as Netlify lets a function run: by then the change is saved, or never will be. */
 export const SETTLED_AFTER_MS = 2 * 60_000
