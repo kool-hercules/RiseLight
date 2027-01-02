@@ -1,6 +1,6 @@
 import type { DeviceCredential } from '../../types/monitor'
 import type { NurseryChoice } from '../../composables/useNurseries'
-import { getDirectGrant } from '../monitorApi'
+import { getDirectGrant, type OpenTicket } from '../monitorApi'
 import { usesNativeMonitorAudio } from '../nativeMonitorAudio'
 import { getBrowserStorage, safeGetItem, safeRemoveItem, safeSetItem } from '../safeStorage'
 import type { RoomSource, RoomSourceEvents } from '../roomSource'
@@ -22,14 +22,14 @@ const storageKey = (): string => usesNativeMonitorAudio() ? DIRECT_APP_STORAGE_K
  * for this family. Kept, so the next visit can try direct before asking for a
  * token, which would wake the iPad's LiveKit connection for nothing.
  */
-export const rememberDirect = (deviceId: string, on: boolean, home?: NurseryChoice): void => {
+export const rememberDirect = (deviceId: string, on: boolean, home?: NurseryChoice, homeOnly = false): void => {
   const storage = getBrowserStorage()
   if (!on) {
     if (safeGetItem(storage, storageKey()) !== null) safeRemoveItem(storage, storageKey())
     return
   }
   const before = directRemembered(deviceId)
-  safeSetItem(storage, storageKey(), JSON.stringify({ deviceId, home: home ?? before?.home ?? null, away: before?.away ?? false }))
+  safeSetItem(storage, storageKey(), JSON.stringify({ deviceId, home: home ?? before?.home ?? null, away: !homeOnly && (before?.away ?? false), ...(homeOnly && { homeOnly }) }))
 }
 
 /** Away from home, the next visit shouldn't wait for direct first. */
@@ -40,15 +40,15 @@ const rememberAway = (deviceId: string, away: boolean): void => {
 
 /**
  * Null if it is off. `home` is the room this phone opens when none is chosen,
- * once known. `away`: it last played through LiveKit.
+ * once known. `away`: it last played through LiveKit. `homeOnly`: this family had no LiveKit.
  */
-export const directRemembered = (deviceId: string): { home: NurseryChoice | null; away: boolean } | null => {
+export const directRemembered = (deviceId: string): { home: NurseryChoice | null; away: boolean; homeOnly?: true } | null => {
   try {
     const stored = JSON.parse(safeGetItem(getBrowserStorage(), storageKey()) ?? 'null') as
-      { deviceId?: unknown; home?: Partial<NurseryChoice> | null; away?: unknown } | null
+      { deviceId?: unknown; home?: Partial<NurseryChoice> | null; away?: unknown; homeOnly?: unknown } | null
     if (stored?.deviceId !== deviceId) return null
     const { id, displayName } = stored.home ?? {}
-    return { home: typeof id === 'string' && typeof displayName === 'string' ? { id, displayName } : null, away: stored.away === true }
+    return { home: typeof id === 'string' && typeof displayName === 'string' ? { id, displayName } : null, away: stored.away === true, ...(stored.homeOnly === true && { homeOnly: true }) }
   } catch {
     return null
   }
@@ -82,13 +82,21 @@ export const openHomeRoom = (options: {
   pictureOnly?: boolean
   /** Join LiveKit right away rather than wait for direct: its token is here already, or direct didn't work last time. */
   liveKitNow: boolean
+  /** As in HomeSourceOptions. */
+  homeOnlyAt?: number
+  playedBefore?: boolean
+  nurseryOff?: () => boolean
+  /** Whether this family has no LiveKit, as far as is known by now. */
+  homeOnly?: () => boolean
   liveKit: (events: RoomSourceEvents) => Promise<RoomSource>
+  /** Each ticket for the connection service, which also says what this family has. */
+  ticket?: (ticket: OpenTicket) => void
   /** Our server turned this phone away from the room: whoever shows it finds out why. */
   refused: () => void
 }, events: HomeSourceEvents): RoomSource | null => {
   if (typeof RTCPeerConnection === 'undefined' || !('generateCertificate' in RTCPeerConnection)) return null
   const { trust, identity } = memoryOf(options.credential, options.nurseryId)
-  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.refused)
+  const signal = openPhoneSignal(options.credential, options.nurseryId, identity.with, identity.outdated, options.refused, options.ticket, options.homeOnly)
   const source = createHomeSource({
     nurseryId: options.nurseryId,
     signal,
@@ -99,6 +107,9 @@ export const openHomeRoom = (options: {
     detailWanted: options.detailWanted,
     pictureOnly: options.pictureOnly,
     liveKitNow: options.liveKitNow,
+    homeOnlyAt: options.homeOnlyAt,
+    playedBefore: options.playedBefore,
+    nurseryOff: options.nurseryOff,
     liveKit: options.liveKit,
     playing: path => rememberAway(options.credential.deviceId, path === 'livekit'),
     off: () => rememberDirect(options.credential.deviceId, false),

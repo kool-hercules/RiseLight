@@ -91,7 +91,7 @@ const notice = vi.hoisted(() => ({ used: { audio: null, video: null } as Record<
 vi.mock('../utils/roomNotice/roomNotice', () => ({
   createRoomNotice: () => ({
     use: (kind: string, track: { facing?: string; readyState: string } | null) => { notice.used[kind] = track; if (kind === 'video') notice.seen.push(track?.facing ?? null) },
-    relearn: vi.fn(), lookAfresh: () => { notice.forgot++; notice.seen.push('forgotten') }, stop: vi.fn()
+    relearn: vi.fn(), backOnline: vi.fn(), lookAfresh: () => { notice.forgot++; notice.seen.push('forgotten') }, stop: vi.fn()
   })
 }))
 vi.mock('../utils/monitorApi', async original => ({

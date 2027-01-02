@@ -34,6 +34,7 @@ final class NurseryAudioController: NSObject {
     /// The room was removed from the family: monitoring stopped until the
     /// parent chooses another.
     private static let nurseryRemovedNotificationId = "riselight-monitor-nursery-removed"
+    private static let outOfReachNotificationId = "riselight-monitor-out-of-reach"
     /// The dead man's switch (StopWatchdog): fires only if the app dies.
     private nonisolated static let stoppedNotificationId = "riselight-monitor-stopped"
 
@@ -82,6 +83,8 @@ final class NurseryAudioController: NSObject {
     private var decodingExpectedFrom = -TimeInterval.infinity
     private let localNetwork = LocalNetworkCheck()
     private var isLocalNetworkBlocked = false
+    private var localNetworkQuestion: Task<Void, Never>?
+    private static let localNetworkAnswerSeconds = 4
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
     private var interruption = InterruptionTracker()
@@ -124,9 +127,39 @@ final class NurseryAudioController: NSObject {
             Task { @MainActor in self?.networkChanged(available: available, network: network) }
         }
         path.start(queue: .global(qos: .utility))
-        localNetwork.onAnswer = { [weak self] blocked in
-            self?.isLocalNetworkBlocked = blocked
-            self?.rooms.forEach { $0.setLocalNetworkBlocked(blocked) }
+        localNetwork.onAnswer = { [weak self] in self?.localNetworkAnswered(isBlocked: $0) }
+    }
+
+    /// A family without LiveKit has nothing else, so it isn't told of this, nor that the
+    /// iPad can't be reached, while iOS's question is still on the screen.
+    private func localNetworkAnswered(isBlocked: Bool) {
+        guard isBlocked, directMemory?.isHomeOnly == true, !isLocalNetworkBlocked else {
+            localNetworkQuestion?.cancel()
+            localNetworkQuestion = nil
+            return localNetworkIs(blocked: isBlocked)
+        }
+        guard localNetworkQuestion == nil else { return }
+        rooms.forEach { $0.localNetworkIs(.asking) }
+        localNetworkQuestion = Task { [weak self] in
+            // The app is inactive for as long as iOS asks. An answer that lets it in comes by
+            // itself, but can take a few seconds after the parent's tap.
+            var left = Self.localNetworkAnswerSeconds
+            while left > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                left = UIApplication.shared.applicationState == .inactive ? Self.localNetworkAnswerSeconds : left - 1
+            }
+            guard let self else { return }
+            self.localNetworkQuestion = nil
+            self.localNetworkIs(blocked: true)
+        }
+    }
+
+    private func localNetworkIs(blocked: Bool) {
+        isLocalNetworkBlocked = blocked
+        rooms.forEach {
+            $0.setLocalNetworkBlocked(blocked)
+            $0.localNetworkIs(blocked ? .denied : .allowed)
         }
     }
 
@@ -232,7 +265,7 @@ final class NurseryAudioController: NSObject {
         rooms.append(room)
         applyBoosts()
         // Its warnings from an earlier run no longer apply.
-        removeNotifications([Self.dropNotificationId, Self.nurseryRemovedNotificationId].map { notificationId($0, for: room) })
+        removeNotifications([Self.dropNotificationId, Self.nurseryRemovedNotificationId, Self.outOfReachNotificationId].map { notificationId($0, for: room) })
         var startAction: BackgroundPolicy.Action?
         if rooms.count == 1 { startAction = begin(account) }
         armIfKnown(room)
@@ -259,7 +292,7 @@ final class NurseryAudioController: NSObject {
         playoutRestarts.reset()
         // A warning from an earlier run (the app was killed, or this device was
         // removed and re-paired) no longer applies.
-        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId, Self.nurseryRemovedNotificationId])
+        removeNotifications([Self.stoppedNotificationId, Self.removedNotificationId, Self.nurseryRemovedNotificationId, Self.outOfReachNotificationId])
 
         // We own the session: LiveKit's automatic handling would deactivate it
         // whenever the room drops, which suspends the app before the alarm.
@@ -1065,6 +1098,8 @@ final class NurseryAudioController: NSObject {
         rooms = []
         account = nil
         localNetwork.stop()
+        localNetworkQuestion?.cancel()
+        localNetworkQuestion = nil
         // Leaving takes a moment; none is heard meanwhile.
         let old = ended.compactMap { $0.end() }
         policy.stopped()
@@ -1097,18 +1132,20 @@ extension NurseryAudioController: RoomMonitorHost {
     var isPlayoutRunning: Bool { playout.isRunning }
     var isDecodingExpected: Bool { !isInterrupted && ProcessInfo.processInfo.systemUptime >= decodingExpectedFrom }
 
-    func direct(for nurseryId: String?) -> (room: DirectMemory.Home, with: DirectRoom, isAway: Bool)? {
+    func direct(for nurseryId: String?) -> DirectWay? {
         guard let account, let directMemory, let home = directMemory.room(for: nurseryId) else { return nil }
         let key = "\(account.deviceId)/\(home.id)"
         let room = directRooms[key] ?? DirectRoom(identity: DirectIdentity(account: account, nurseryId: home.id))
         directRooms[key] = room
-        return (home, room, directMemory.isAway)
+        return (home, room, directMemory.isAway, directMemory.isHomeOnly == true)
     }
 
-    func directIs(on: Bool, home: DirectMemory.Home?) {
+    func directIs(on: Bool, home: DirectMemory.Home?, homeOnly: Bool) {
         guard on, let account else { return setDirect(nil) }
         var memory = directMemory ?? DirectMemory(deviceId: account.deviceId)
         memory.home = home ?? memory.home
+        memory.isHomeOnly = homeOnly ? true : nil
+        if homeOnly { memory.isAway = false }
         setDirect(memory)
     }
 
@@ -1118,13 +1155,20 @@ extension NurseryAudioController: RoomMonitorHost {
         setDirect(memory)
     }
 
-    func foundNursery(host: String, port: UInt16) { localNetwork.look(at: host, port: port) }
+    var localNetworkNow: HomePath.LocalNetwork { localNetworkQuestion != nil ? .asking : isLocalNetworkBlocked ? .denied : .allowed }
+
+    func foundNursery(host: String, port: UInt16) {
+        localNetwork.waitsForAnswer = directMemory?.isHomeOnly == true
+        localNetwork.look(at: host, port: port)
+    }
 
     private func setDirect(_ memory: DirectMemory?) {
         guard memory != directMemory else { return }
         directMemory = memory
         if memory == nil {
             localNetwork.stop()
+            localNetworkQuestion?.cancel()
+            localNetworkQuestion = nil
             isLocalNetworkBlocked = false
             rooms.forEach { $0.setLocalNetworkBlocked(false) }
         }
@@ -1195,6 +1239,24 @@ extension NurseryAudioController: RoomMonitorHost {
             id: notificationId(Self.nurseryRemovedNotificationId, for: room),
             text: .nurseryRemoved(room: name, stillListening: roomNames)
         )
+    }
+
+    /// No alarm: nothing was lost, this phone never got there. The page says so,
+    /// and starts it again when asked to, or when the phone may be home. With the app
+    /// not in front the parent may be relying on it: never stop silently.
+    func outOfReach(_ room: RoomMonitor, _ why: HomePath.OutOfReach) {
+        guard rooms.contains(where: { $0 === room }) else { return }
+        let last = room.status
+        end(room, reports: false)
+        // It may be turned on before the next start, which finds out again.
+        if why == .notAllowed { isLocalNetworkBlocked = false }
+        let stopped = RoomStatus(
+            muted: last.muted, outOfReach: why, notificationsAllowed: last.notificationsAllowed,
+            nurseryId: last.nurseryId, nurseryName: last.nurseryName, sound: room.isAlongside ? .init() : nil
+        )
+        if room.isAlongside { onStatus?(stopped) } else { setIdle(stopped) }
+        guard UIApplication.shared.applicationState != .active else { return }
+        postAlert(id: notificationId(Self.outOfReachNotificationId, for: room), text: .outOfReach(room: room.name, why))
     }
 }
 

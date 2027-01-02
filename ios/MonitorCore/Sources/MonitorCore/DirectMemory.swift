@@ -21,6 +21,8 @@ public struct DirectMemory: Codable, Equatable {
     public var home: Home?
     /// It last played through LiveKit: don't wait for direct first.
     public var isAway = false
+    /// This family had no LiveKit: direct is all there is. Nil in what older builds stored.
+    public var isHomeOnly: Bool?
 
     public init(deviceId: String, home: Home? = nil) {
         self.deviceId = deviceId

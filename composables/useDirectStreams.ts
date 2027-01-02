@@ -8,6 +8,9 @@ import type { CaptureReport } from '../utils/nurseryStatus'
 import type { DirectSpeaker } from './useRoomSpeaker'
 import { getDirectAccess, getDirectGrant } from '../utils/monitorApi'
 
+/** Whether this browser can at all. */
+export const canStreamDirectly = (): boolean => typeof RTCPeerConnection !== 'undefined' && 'generateCertificate' in RTCPeerConnection
+
 /**
  * The nursery's streams to phones on the home Wi-Fi, beside LiveKit's.
  * useMonitorPublisher owns the camera and microphone and lends them out; this
@@ -25,9 +28,11 @@ export const useDirectStreams = (options: {
   openMedia: (kind: CaptureKind, gone: () => void) => Promise<Copy>
   mayAskAgain: (kind: CaptureKind) => Promise<boolean>
   control?: DirectNurseryOptions['control']
-  /** What utils/connection/idleRest.ts needs to know of the line. */
-  line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'>
+  /** What utils/connection/idleRest.ts and homeLine.ts need to know of the line. */
+  line?: Pick<NurserySignalEvents, 'pass' | 'heard' | 'lost'> & Partial<Pick<NurserySignalEvents, 'welcome' | 'refused' | 'homeOnly'>>
   talk?: DirectSpeaker
+  /** The line to the connection service is open, the first time or again. */
+  lineOpened?: () => void
   /** Our server said whether parents may still talk, while it was asked who may watch. */
   mayTalk?: (on: boolean) => void
 }) => {
@@ -74,7 +79,7 @@ export const useDirectStreams = (options: {
   /** The line alone, for an iPad that isn't streamed from directly. */
   const startLine = (credential: DeviceCredential, nurseryId: string): void => {
     const signal = openNurserySignal(credential, request => request(), {
-      ...options.line, allowed: () => undefined, welcome: () => undefined, refused: () => undefined, inLiveKit: options.inLiveKit
+      ...options.line, allowed: () => undefined, welcome: () => options.lineOpened?.(), refused: () => undefined, inLiveKit: options.inLiveKit
     })
     running = { nurseryId, deviceId: credential.deviceId, direct: false, nursery: null, signal, sayReady: () => undefined }
   }
@@ -83,7 +88,7 @@ export const useDirectStreams = (options: {
   const start = (credential: DeviceCredential, nurseryId: string, { direct: wanted = true, idle = false, sharper: sharp = false } = {}): void => {
     sharper = sharp
     // Without WebRTC certificates (or the connection service), LiveKit alone.
-    const direct = wanted && typeof RTCPeerConnection !== 'undefined' && 'generateCertificate' in RTCPeerConnection
+    const direct = wanted && canStreamDirectly()
     if (running?.nurseryId === nurseryId && running.deviceId === credential.deviceId && running.direct === direct) return
     stop()
     if (!direct) {
@@ -107,8 +112,15 @@ export const useDirectStreams = (options: {
         if (devices) nursery?.allow(devices)
         else nursery?.recheck()
       },
-      welcome: () => sayReady(true),
-      refused: () => nursery?.recheck(),
+      welcome: () => {
+        sayReady(true)
+        options.line?.welcome?.()
+        options.lineOpened?.()
+      },
+      refused: () => {
+        nursery?.recheck()
+        options.line?.refused?.()
+      },
       inLiveKit: options.inLiveKit
     })
     if (!signal) return

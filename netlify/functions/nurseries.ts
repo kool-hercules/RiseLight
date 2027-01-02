@@ -4,6 +4,7 @@ import { closeRooms, tellNursery } from './_lib/rooms'
 import { authenticate, databaseRule, enforceRateLimit, isUuid, validName, type AuthContext } from './_lib/server'
 import { accessChanged, idleService, wakeNursery } from './_lib/connection'
 import { familyChanges, settledMark } from './_lib/familyMark'
+import { isHomeOnly } from './_lib/liveKitAccess'
 import { accessibleNurseries, requireNursery } from './_lib/nurseries'
 import { can } from './_lib/permissions'
 import { answerFromPass, nurseriesPass } from './_lib/nurseryPass'
@@ -67,6 +68,8 @@ const LOOK_AGAIN_MS = 500
 const identify = async (auth: AuthContext, nurseryId: string): Promise<IdentifiedNursery> => {
   await enforceRateLimit(`nursery-identify:${auth.device.id}`, 20, 300)
   const nursery = await requireNursery(auth, nurseryId)
+  // Only LiveKit carries this word to an iPad.
+  if (isHomeOnly(auth.device.household_id)) return { shown: false, reason: 'unknown' }
   const look = async () => (await nurseryPresence(auth.device.household_id, [nursery])).get(nursery.id)
   let presence = await look()
   if (presence?.asleep) {
@@ -140,9 +143,10 @@ export default endpoint(async (request, context) => {
     // The device and anyone watching hear it now. If this fails, they get the
     // name with their next connection or list.
     const nursery = (await accessibleNurseries(auth)).find(item => item.id === nurseryId.toLowerCase())
-    const told = nursery && await tellNursery(nursery.room_name, { displayName })
-    // An iPad out of LiveKit hears its name when it comes back.
-    if (nursery && !told && !own && await idleService(auth.device.household_id)) await wakeNursery(auth.device.household_id, nursery.id, context)
+    const homeOnly = isHomeOnly(auth.device.household_id)
+    const told = nursery && !homeOnly && await tellNursery(nursery.room_name, { displayName })
+    // An iPad out of LiveKit hears its name when it comes back, or asks us again.
+    if (nursery && !told && !own && (homeOnly || await idleService(auth.device.household_id))) await wakeNursery(auth.device.household_id, nursery.id, context)
     return json({ nursery: { id: nurseryId, displayName } })
   }
 
@@ -200,6 +204,7 @@ export default endpoint(async (request, context) => {
     homeNurseryId: nurseries.find(nursery => nursery.home)?.id ?? null,
     canManage: can(auth.actor, 'nursery.manage'),
     ...(controlIsOn(auth.device.household_id) && can(auth.actor, 'room.control') && { canControl: true }),
+    ...(isHomeOnly(auth.device.household_id) && { homeOnly: true }),
     ...account,
     ...(connections?.length && { newConnections: connections }),
     ...(additions?.length && { newAdditions: additions }),

@@ -5,6 +5,7 @@ import type { NurserySetUp } from '../composables/useNurserySetUp'
 import { asksAgain, hasSafariSteps, shouldUseHomeScreen } from '../utils/capturePermission'
 import type { CaptureCheck } from '../utils/nurseryStatus'
 import SafariAllowSteps from './SafariAllowSteps.vue'
+import ScrollMore from './ScrollMore.vue'
 
 // Sets this device up as a nursery, over its light: one thing at a time, with
 // at most one main button. What happens is in useNurserySetUp.ts.
@@ -66,6 +67,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true))
 
 <template>
   <div ref="panel" class="set-up" role="dialog" aria-modal="true" aria-labelledby="set-up-title" data-testid="nursery-set-up" :data-step="step" @pointerdown.capture="setUp.touch()">
+    <ScrollMore />
     <div class="set-up__card">
       <template v-if="step === 'camera'">
         <h2 id="set-up-title" class="set-up__title" tabindex="-1">Allow the camera and microphone</h2>
@@ -180,6 +182,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true))
   inset: 0;
   z-index: 50;
   display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
   background: rgba(3, 7, 18, 0.96);

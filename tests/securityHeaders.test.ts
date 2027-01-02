@@ -149,7 +149,7 @@ describe('writeSecurityHeaders', () => {
 
   it('lets pages reach the connection service only where one is set', () => withBuild(dir => {
     writeSecurityHeaders(dir, { CONNECTION_SERVICE_URL: 'https://service.example.com/' })
-    expect(readFileSync(join(dir, '_headers'), 'utf8')).toContain("connect-src 'self' https://*.livekit.cloud wss://*.livekit.cloud wss://service.example.com;")
+    expect(readFileSync(join(dir, '_headers'), 'utf8')).toContain("connect-src 'self' https://*.livekit.cloud wss://*.livekit.cloud https://service.example.com wss://service.example.com;")
     expect(() => writeSecurityHeaders(dir, { CONNECTION_SERVICE_URL: 'service' })).toThrow('CONNECTION_SERVICE_URL')
   }))
 

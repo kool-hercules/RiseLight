@@ -92,7 +92,12 @@ for (const viewport of PHONES) {
         })
 
         for (const ring of ['off', 'on'] as const) {
-          test(`shows a loss from its first second, with the ring ${ring}`, async ({ page }) => {
+          test(`shows a loss from its first second, with the ring ${ring}`, async ({ page, browserName }) => {
+            // A round of the ring takes a while, and sounds the same at every size.
+            const listens = viewport === PHONES[0] && letters === 1
+            // Real time it can't do without: Playwright's clock waits for the browser after each of the page's
+            // 1,500 or so timers, slowest in WebKit, and a ring that is on is heard out before and after Stop.
+            if (listens && both && (ring === 'on' || browserName === 'webkit')) test.setTimeout(60_000)
             await openWatching(page, { ...scene, ring })
             await page.getByTestId('room-name').first().click()
             await page.getByTestId('room-name').first().click()
@@ -116,8 +121,6 @@ for (const viewport of PHONES) {
             await page.clock.runFor(100_000)
             await seen(page, `No sound from ${name} since 10:07 PM`)
             await expect(stop).toHaveCount(ring === 'on' ? 1 : 0)
-            // A round of the ring takes a while, and sounds the same at every size.
-            const listens = viewport === PHONES[0] && letters === 1
             if (ring === 'off') {
               if (listens) expect(await loudness(page)).toBe(0)
             } else {
@@ -342,6 +345,27 @@ for (const both of [false, true]) {
       await expect(stop(page)).toHaveCount(0)
       expect(await losses(page)).toEqual([])
     })
+  })
+}
+
+for (const viewport of PHONES) for (const both of [false, true]) for (const letters of [1, 1.4]) {
+  test(`without LiveKit: says where watching works, and never looks like a quiet room, ${viewport.width}x${viewport.height}, ${both ? 'both rooms' : 'one room'}${letters > 1 ? ', larger letters' : ''}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const out = { homeOnly: true, state: 'away', arriving: false, picture: 'none' } as const
+    await openWatching(page, { both, letters, ring: 'on', facts: { [BLUE]: { ...out, outOfReach: 'away' }, [GREEN]: { ...out, outOfReach: 'full' } } })
+    await page.clock.runFor(200_000)
+    for (const words of ['Can’t reach the iPad in Blue room', 'Watching works when this phone is on the same Wi-Fi. A guest network doesn’t count.', ...(both ? ['Two phones are already watching Green room'] : [])]) {
+      await page.getByText(words).filter({ visible: true }).first().scrollIntoViewIfNeeded()
+      // Scrolling stops at whole pixels, up to one short of the last line's end.
+      await expect(page.getByText(words).filter({ visible: true }).first()).toBeInViewport({ ratio: .97 })
+    }
+    await expect(page.getByText('Not monitoring').filter({ visible: true }).first()).toBeVisible()
+    await expect(live(page)).toHaveCount(0)
+    await expect(page.locator('.room-alarm, [data-testid=room-alert]')).toHaveCount(0)
+    expect(await loudness(page)).toBe(0)
+    await page.getByRole('button', { name: /^Try (again|Blue room again)$/ }).first().click()
+    await page.clock.runFor(3_000)
+    await expect(live(page).first()).toBeVisible()
   })
 }
 

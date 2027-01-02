@@ -89,6 +89,11 @@ An iPad that sleeps all day and night therefore costs about 22,000 calls in 30
 days, nearly all of them checks. The limit on Netlify's free plan is 125,000 for
 the whole site.
 
+After a failure a device tries again after 1 second, then twice as long each time, up to
+15 minutes. Where the family has no LiveKit that is a minute at most, as nothing else can
+bring the room back. While the service itself is down, it asks whether that is there, and
+our server for a ticket only once it is (`utils/connection/socket.ts`).
+
 ## Working on it
 
 Needs Node 22.19 or later, or 24, but not 23, where Wrangler fails to start (the

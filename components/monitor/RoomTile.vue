@@ -98,14 +98,17 @@ const status = computed(() => roomStatus({
 // every retry. Never in the iPhone app, whose sound is LiveKit's and whose alarm is native.
 const alarmOn = ref(false)
 watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, () => props.chosen, roomWatch.everReceived], ([home, state, sound, held, chosen, received]) => {
-  if (!viewer.nativeAudio && (home || ((received || (state === 'connected' && sound)) && (!held || !chosen)))) alarmOn.value = true
+  if (state === 'away') alarmOn.value = false
+  else if (!viewer.nativeAudio && (home || ((received || (state === 'connected' && sound)) && (!held || !chosen)))) alarmOn.value = true
 }, { immediate: true })
-const ended = computed(() => gone.value || viewer.error.value === viewer.accessRemovedMessage)
+/** It never got to the room, says so, and has stopped trying. */
+const away = computed(() => viewer.state.value === 'away')
+const ended = computed(() => gone.value || away.value || viewer.error.value === viewer.accessRemovedMessage)
 const alarm = useRoomAlarm({ on: alarmOn, lostSince: roomWatch.lostSince, goneSince: roomWatch.goneSince, everReal: roomWatch.everReal, ended, silentHere: roomWatch.silentHere, place: props.place })
 const alarmReport = computed(() => ended.value || alarm.quiet.value ? 'off' : !alarmOn.value ? viewer.audioBlocked.value && props.chosen ? 'blocked' : 'waiting' : alarm.unable.value ? 'unable' : alarm.blocked.value ? 'blocked' : 'ready')
 /** In a browser: no sound since a moment ago, too short for the alarm. */
 const quiet = computed(() => alarmOn.value && !ended.value && !stopped.value && !roomWatch.lostSince.value ? roomWatch.quietFor.value : null)
-const warning = computed(() => stopped.value ? `${name.value}: not listening${leavingFamily.value ? '' : '. Starting it again…'}` : roomWatch.lostSince.value && (!gone.value || alarm.ringing.value)
+const warning = computed(() => stopped.value ? `${name.value}: not listening${leavingFamily.value ? '' : '. Starting it again…'}` : roomWatch.lostSince.value && ((!gone.value && !away.value) || alarm.ringing.value)
   ? `${roomWatch.everReceived.value ? 'No sound' : 'Nothing heard'} from ${name.value} since ${formatClockTime(roomWatch.lostSince.value as Date)}`
   : quiet.value !== null
     ? `No sound from ${name.value}`
@@ -119,12 +122,12 @@ const noPicture = useNoPictureReason(viewer, {
 
 // Heard means it: chosen, not held back by the browser, really arriving, and
 // from a microphone known to work.
-const blocked = computed(() => stopped.value || (props.chosen && viewer.audioBlocked.value))
+const blocked = computed(() => stopped.value || (!away.value && props.chosen && viewer.audioBlocked.value))
 const playing = computed(() => props.chosen && !viewer.audioBlocked.value && arriving.value)
 const checked = computed(() => roomWatch.microphone.value === 'live')
 /** For its mute switch, which stays once its sound has started here: nothing may move under a finger while it is lost. */
 const muted = computed(() => {
-  if (gone.value || stopped.value) return null
+  if (gone.value || stopped.value || away.value) return null
   if (!props.chosen) return true
   if (blocked.value && !viewer.soundHold.value) return null
   return playing.value || roomWatch.everReceived.value ? false : null
@@ -168,7 +171,7 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
 </script>
 
 <template>
-  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone || viewer.picture.value === 'frozen' }]" :aria-label="name">
+  <section class="room-tile" :class="[`room-tile--${size}`, { 'room-tile--warning': warning || gone || away || viewer.picture.value === 'frozen' }]" :aria-label="name">
     <audio :ref="element => viewer.setAudioElement(element as HTMLAudioElement | null)" autoplay />
     <Teleport :to="alerts ?? 'body'" :disabled="!alerts">
       <!-- Stop is part of the alert, so that the start of the ring is announced. -->
@@ -202,11 +205,12 @@ const picture = ref<InstanceType<typeof RoomPicture> | null>(null)
         <template v-if="noPicture">
           <p class="room-tile__reason-title">{{ noPicture.title }}</p>
           <p>{{ noPicture.detail }}</p>
+          <button v-if="noPicture.tryAgain" class="room-tile__button" :aria-label="`Try ${name} again`" @click="viewer.tryAgain()">Try again</button>
           <button v-if="noPicture.reconnect && canAdd" class="room-tile__button" :aria-label="`Reconnect the iPad of ${name}`" @click="reconnectIPad(noPicture.reconnect)">Reconnect its iPad</button>
         </template>
       </div>
-      <TalkButton :viewer="viewer" :name="name" />
-      <RoomControl :viewer="viewer" :name="name" />
+      <TalkButton v-if="!away" :viewer="viewer" :name="name" />
+      <RoomControl v-if="!away" :viewer="viewer" :name="name" />
     </template>
   </section>
 </template>

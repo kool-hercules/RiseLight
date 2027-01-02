@@ -1,6 +1,7 @@
 import { endpoint, HttpError, json, only, readJson, routeId } from './_lib/http'
 import { query, type Statement } from './_lib/db'
 import { checkWait, letInWait, unlessWaiting } from './_lib/newDevices'
+import { hasNoPlace, NO_PLACE } from './_lib/homeFamilies'
 import { familyChanges } from './_lib/familyMark'
 import { authenticate, clientApiLevel, credentialHashes, databaseRule, enforceRateLimit, isSecret, isUuid, type AuthContext } from './_lib/server'
 import { APPROVAL_CODE_TRIES, countApprovalTry, requiredCode } from './_lib/invites'
@@ -115,6 +116,8 @@ export default endpoint(async (request, context) => {
   if (body.action !== 'approve' && body.action !== 'reject') throw new HttpError(400, 'Approve or reject action required')
   // Before a code is tried: it would use up a try for nothing.
   if (body.action === 'approve' && auth.device.kind === 'nursery') await checkWait(letInWait(auth.device.id, requestId))
+  // Many may have asked while there was still a place. The request goes on waiting.
+  if (body.action === 'approve' && await hasNoPlace(auth.device.household_id)) throw new HttpError(409, NO_PLACE)
   await familyChanges(auth.device.household_id, context)
   if (body.action === 'approve') await checkTypedCode(request, requestId, auth, body.code)
 

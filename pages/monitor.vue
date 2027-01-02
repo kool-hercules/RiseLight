@@ -15,6 +15,7 @@ import { useLoudAlerts } from '../composables/useLoudAlerts'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
 import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { isMadeUpName, nurseryNameIn } from '../utils/nurseryNames'
+import { refreshAddress, stopLeftoverAlerts, useNoticesOffered } from '../composables/useNoticeSettings'
 import { useNoPictureReason } from '../composables/useNoPictureReason'
 import { useFamilyInvites, useFamilyInvitesPolling } from '../composables/useFamilyInvites'
 import { useFamilyRooms } from '../composables/useFamilyRooms'
@@ -22,9 +23,10 @@ import { useMonitorCredential } from '../composables/useMonitorCredential'
 import { usePendingJoin } from '../composables/usePendingJoin'
 import { tappedRoom } from '../utils/roomNotice/tappedRoom'
 import { addNurseryWanted, ipadCodeUnused, offerJoinInvite, reconnectIPad, roomToReconnect } from '../utils/joinInvite'
-import type { DeviceCredential } from '../types/monitor'
+import type { DeviceCredential, MonitorConnectionState } from '../types/monitor'
 import { scannerProblem } from '../utils/capturePermission'
 import { readCode } from '../utils/riseLightCode'
+import FamilyCode from '../components/family/FamilyCode.vue'
 import FamilyInvites from '../components/family/FamilyInvites.vue'
 import FamilyPeople from '../components/family/FamilyPeople.vue'
 import AccountCard from '../components/family/AccountCard.vue'
@@ -38,8 +40,9 @@ import { readOpensOn, writeOpensOn } from '../utils/startPage'
 import { NIGHT_VIEW_CURVES, nightViewFilterId, useNightView } from '../composables/useNightView'
 import { LOCKED_WORDS, lockedPhone } from '../utils/lockedPhone'
 import { notificationsHere } from '../utils/nativeMonitorAudio'
-import { loudLabel, TALKS } from '../utils/roomStatus'
+import { loudLabel, OUT_OF_REACH, TALKS } from '../utils/roomStatus'
 import NurserySwitcher from '../components/monitor/NurserySwitcher.vue'
+import NoticeSettings from '../components/monitor/NoticeSettings.vue'
 import NameRoom from '../components/monitor/NameRoom.vue'
 import NurseryAdd from '../components/monitor/NurseryAdd.vue'
 import NurseryManager from '../components/monitor/NurseryManager.vue'
@@ -87,6 +90,8 @@ const inviteText = ref('')
 // else would ask for the tap it needs. It stays through every
 // retry, until the parent stops watching. The iPhone app has its own.
 const alarmOn = ref(false)
+/** Nothing of a room is on, or about to be. */
+const NOT_WATCHING: readonly MonitorConnectionState[] = ['disabled', 'error', 'away']
 /** What RoomAlarm last said of the sound: a moving picture alone is not Live. */
 const lastHeard = ref<Heard>('none')
 /** It looks once a second; a track or connection that ends counts at once. */
@@ -96,7 +101,7 @@ const alarmBlocked = ref(false)
 const roomAlarm = ref<InstanceType<typeof RoomAlarm> | null>(null)
 watch(alarmOn, on => { if (!on) alarmBlocked.value = false })
 // From the moment the room is opened, through every retry, tapped or not.
-const watchesSound = computed(() => !viewer.nativeAudio && !['disabled', 'error'].includes(viewer.state.value))
+const watchesSound = computed(() => !viewer.nativeAudio && !NOT_WATCHING.includes(viewer.state.value))
 /** Counts the rooms opened. Learning which one the first is doesn't start its watch over. */
 const visit = ref(0)
 let known = false
@@ -127,7 +132,7 @@ const { ring: ringOn, quiet: noRing } = useLostSoundRing()
 /** The ring is turned on here, and could not sound before a tap. */
 const tapToRing = computed(() => alarmBlocked.value || (!viewer.nativeAudio && soundBlocked.value && !isDeaf(viewer.soundHold.value) && noRing.value === null))
 const mayNotRing = computed(() => soundBlocked.value && isDeaf(viewer.soundHold.value) && noRing.value === null)
-const mustTap = computed(() => !viewer.nativeAudio && viewer.state.value !== 'error' && viewer.state.value !== 'disabled' && (soundBlocked.value || alarmBlocked.value))
+const mustTap = computed(() => !viewer.nativeAudio && !NOT_WATCHING.includes(viewer.state.value) && (soundBlocked.value || alarmBlocked.value))
 // Straight from the tap, while the browser still counts it as one.
 const tapToListen = (): void => {
   roomAlarm.value?.unlock()
@@ -137,7 +142,8 @@ const tapToListen = (): void => {
 watch(viewer.nurseryId, () => { lastHeard.value = 'none'; if (!viewer.homeStreaming.value) alarmOn.value = false })
 watch([viewer.homeStreaming, viewer.state, viewer.soundAvailable, viewer.audioBlocked, viewer.muted, heardBefore], ([home, state, sound, blocked, muted, before]) => {
   // Let go of, as for two rooms at once: nothing said before it counts when it is opened again.
-  if (state === 'disabled') { alarmOn.value = heardBefore.value = false; lastHeard.value = 'none' }
+  // Nor is anything lost in a room this phone never got to, which the page says.
+  if (state === 'disabled' || state === 'away') { alarmOn.value = heardBefore.value = false; lastHeard.value = 'none' }
   else if (!viewer.nativeAudio && (home || ((before || (state === 'connected' && sound)) && (!blocked || muted)))) alarmOn.value = true
 })
 // For the list of lost sounds: from when this page has watched this room. Once,
@@ -148,7 +154,7 @@ let watchingSince: number | null = null
 let heardOrLeft = (): void => undefined
 watch([viewer.nurseryId, viewer.state], ([room, state]) => {
   if (viewer.nativeAudio) return
-  const watching = state !== 'disabled' && state !== 'error'
+  const watching = !NOT_WATCHING.includes(state)
   const watched = watching ? room : null
   if (!watching) watchingSince = null
   else if (!watchingSince || (noted && watched !== noted)) watchingSince = Date.now()
@@ -216,6 +222,14 @@ const savable = ({ id, name }: { id: symbol; name: string }) => {
 /** This person's account, once the list has said so. */
 const signsInWith = computed(() => nurseries.list.value?.signsInWith ?? null)
 const showFamily = ref<'rooms' | 'people' | 'account' | null>(null)
+/** Alerts from rooms nobody watches: only where our server says this phone may choose them. */
+const showNotices = ref(false)
+const noticesOffered = useNoticesOffered(() => viewer.credential.value)
+watch(noticesOffered, offers => { if (offers && viewer.credential.value) void refreshAddress(viewer.credential.value as DeviceCredential) }, { immediate: true })
+const openNotices = (): void => {
+  showMore.value = false
+  showNotices.value = true
+}
 // Set when this page was opened from an invitation link or QR code.
 const linkInvite = ref<string | null>(null)
 // Which nursery that invitation says it is from. Null from an older nursery.
@@ -467,6 +481,7 @@ const statusLabel = computed(() => {
     }[sounding.value]
   }
   if (askingForTapped.value && viewer.state.value === 'disabled') return 'Connecting'
+  if (viewer.state.value === 'away') return OUT_OF_REACH
   const { state } = viewer
   return state.value === 'connected' ? 'Live' : state.value.charAt(0).toUpperCase() + state.value.slice(1)
 })
@@ -479,7 +494,7 @@ const loudNow = computed(() => {
 const { on: loudAlerts, silent: onIPad } = useLoudAlerts()
 const statusTone = computed(() => {
   if (statusLabel.value === 'Live') return 'good'
-  if (['error', 'offline', 'reconnecting'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent' || (sounding.value === 'blocked' && viewer.soundHold.value)) return 'bad'
+  if (['error', 'offline', 'reconnecting', 'away'].includes(viewer.state.value) || pictureStuck.value || sounding.value === 'silent' || (sounding.value === 'blocked' && viewer.soundHold.value)) return 'bad'
   return heardBefore.value && sounding.value === 'none' ? 'bad' : 'waiting'
 })
 const lockedHere = computed(() => {
@@ -490,14 +505,14 @@ const lockedHere = computed(() => {
 /** Two rooms say it for themselves. */
 const night = computed(() => twoRooms.rooms.value
   ? twoRoomsView.value?.night ?? { status: 'Connecting', well: false, gone: false, locked: 'unsure' as const }
-  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${loudLabel(statusLabel.value, loudNow.value)}`, well: statusLabel.value === 'Live' && !loudNow.value, gone: viewer.nurseryUnavailable.value || viewer.state.value === 'error', locked: lockedHere.value })
+  : { status: `${viewer.nurseryName.value ?? 'Nursery'}: ${loudLabel(statusLabel.value, loudNow.value)}`, well: statusLabel.value === 'Live' && !loudNow.value, gone: viewer.nurseryUnavailable.value || ['error', 'away'].includes(viewer.state.value), locked: lockedHere.value })
 /** What a lost sound would do if the phone is locked instead. */
 const locked = computed(() => viewer.nativeAudio && viewer.backgroundSound.value ? night.value.locked : 'stops')
 // A room that is over has no alert at the top, so its words have to be seen: never dark with one.
 watch(() => dimmed.value && night.value.gone, hides => { if (hides) dimmed.value = false }, { flush: 'sync' })
 /** For the mute switch, which stays once this room's sound has started here: nothing may move under a finger while it is lost. */
 const muteSwitch = computed(() => {
-  if (viewer.nurseryUnavailable.value || viewer.state.value === 'error' || viewer.nativeAudioStopped.value) return null
+  if (viewer.nurseryUnavailable.value || ['error', 'away'].includes(viewer.state.value) || viewer.nativeAudioStopped.value) return null
   if (viewer.muted.value) return true
   if (sounding.value === 'blocked' && !viewer.soundHold.value) return null
   return heardBefore.value || sounding.value === 'live' || (sounding.value === 'unknown' && (viewer.nativeAudio || heard.value !== 'none')) ? false : null
@@ -829,7 +844,7 @@ const canOpen = async (room: NurseryChoice, credential: DeviceCredential): Promi
   }
 }
 /** Also while it reconnects: the sound and alarm of the iPhone app may still be going. */
-const somethingOn = (): boolean => twoRooms.rooms.value !== null || !['disabled', 'error'].includes(viewer.state.value)
+const somethingOn = (): boolean => twoRooms.rooms.value !== null || !NOT_WATCHING.includes(viewer.state.value)
 let taps = 0
 /**
  * From a notification of sound or motion. What is on goes on until it is known
@@ -842,7 +857,7 @@ const openTapped = async (): Promise<boolean> => {
   const credential = viewer.credential.value
   if (!room || !credential) return false
   const tap = ++taps
-  showMore.value = false
+  showMore.value = showNotices.value = false
   closeAdding()
   showFamily.value = null
   notOpened.value = null
@@ -865,7 +880,7 @@ const openTapped = async (): Promise<boolean> => {
     await seeRoom(room)
     return true
   }
-  notOpened.value = opens === null ? `Couldn’t check ${room.displayName}. What was on stays on.` : `This phone can’t open ${room.displayName} any more.`
+  notOpened.value = opens === null ? `Couldn’t open ${room.displayName}. Check your connection.` : `This phone can’t open ${room.displayName} any more.`
   return false
 }
 // The one that opened the app waits until its rooms are open.
@@ -876,6 +891,7 @@ watch(tappedRoom, async room => {
 })
 
 onMounted(async () => {
+  void stopLeftoverAlerts()
   const url = new URL(window.location.href)
   const invited = url.searchParams.get('invite')
   const claimed = url.searchParams.has('claim')
@@ -1076,14 +1092,15 @@ onBeforeUnmount(() => {
             <template v-if="waitingReason">
               <p class="text-xl font-semibold text-amber-300" role="alert">{{ waitingReason.title }}</p>
               <p>{{ waitingReason.detail }}</p>
+              <button v-if="waitingReason.tryAgain" class="monitor-round-button monitor-round-button--primary" @click="viewer.tryAgain()">Try again</button>
               <button v-if="waitingReason.reconnect && familyRooms.canAdd.value" class="monitor-round-button monitor-round-button--primary" @click="reconnectIPad(waitingReason.reconnect)">Reconnect its iPad</button>
             </template>
             <SignedOut v-if="viewer.error.value === viewer.accessRemovedMessage" :credential="viewer.credential.value" :leave="leaveFamily" @allowed="viewer.readmit" />
             <p v-else-if="viewer.error.value" class="text-sm text-red-300" role="alert">{{ viewer.error.value }}</p>
             <p v-if="leaveError && !confirmingLeave" class="text-sm text-red-300" role="alert">{{ leaveError }}</p>
           </div>
-          <TalkButton v-if="!viewer.nurseryUnavailable.value && viewer.state.value !== 'error'" class="watch__talk" :viewer="viewer" :name="viewer.nurseryName.value ?? 'Nursery'" />
-          <RoomControl v-if="!viewer.nurseryUnavailable.value && viewer.error.value !== viewer.accessRemovedMessage" class="watch__control" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" />
+          <TalkButton v-if="!viewer.nurseryUnavailable.value && !['error', 'away'].includes(viewer.state.value)" class="watch__talk" :viewer="viewer" :name="viewer.nurseryName.value ?? 'Nursery'" />
+          <RoomControl v-if="!viewer.nurseryUnavailable.value && viewer.state.value !== 'away' && viewer.error.value !== viewer.accessRemovedMessage" class="watch__control" :viewer="viewer" :name="viewer.nurseryName.value ?? 'the nursery'" />
           <WatchNotices
             class="watch__notices"
             :in-app="viewer.nativeAudio"
@@ -1130,6 +1147,7 @@ onBeforeUnmount(() => {
           <p class="more__note">On: keeps playing when you leave the app or lock your phone, alongside other apps. Off: plays only while RiseLight is open.</p>
         </template>
         <button v-if="ringOffered || twoRooms.rooms.value" class="more__row" @click="openLostSound"><span>{{ loudAlerts === null ? 'If the sound is lost' : `Alerts on this ${onIPad ? 'iPad' : 'phone'}` }}</span> <span>Ring {{ ringOn ? 'on' : 'off' }} ›</span></button>
+        <button v-if="noticesOffered" class="more__row" data-testid="open-notices" @click="openNotices"><span>Alerts when nobody’s watching</span> <span>›</span></button>
         <button v-if="canFill" class="more__row" @click="fillScreen"><span>Full screen</span></button>
         <h3 class="more__heading">Family</h3>
         <template v-if="credentialRole === 'owner'">
@@ -1141,6 +1159,10 @@ onBeforeUnmount(() => {
         <h3 class="more__heading">This phone</h3>
         <NuxtLink to="/" class="more__row"><span>Use as a night light</span> <span>›</span></NuxtLink>
         <button class="more__row more__row--leave" @click="askToLeave">{{ signsInWith ? 'Sign out this phone' : 'Leave this family' }}</button>
+      </WatchSheet>
+
+      <WatchSheet v-if="showNotices" title="Alerts when nobody’s watching" :opener="more" @close="showNotices = false">
+        <NoticeSettings :credential="viewer.credential.value" />
       </WatchSheet>
 
       <Transition name="dim" @after-leave="afterDark">
@@ -1191,6 +1213,7 @@ onBeforeUnmount(() => {
           <h3 v-if="family.devices.value.length" class="text-sm font-medium mt-6">Who has access</h3>
           <FamilyPeople v-if="family.devices.value.length" class="mt-2" aria-label="Who has access" />
           <p v-if="family.error.value" class="text-red-300 text-sm mt-3" role="alert">{{ family.error.value }}</p>
+          <FamilyCode v-if="nurseries.list.value?.homeOnly && nurseries.list.value.canManage && viewer.credential.value" :code="viewer.credential.value.householdId" />
         </template>
       </aside>
       <div v-if="firstTouch" class="watch__first-touch" aria-hidden="true" data-testid="first-touch" @pointerdown="touchBegins" @click="endFirstTouch" />

@@ -48,7 +48,7 @@ describe('monitor API client', () => {
     expect(String(url)).not.toContain(credential.secret)
     expect(new Headers(options.headers).get('authorization')).toBe(`Device ${credential.deviceId}.${credential.secret}`)
     // Lets the server tell when clients that predate family access are gone.
-    expect(new Headers(options.headers).get('x-riselight-client')).toBe('riselight-web; api=2')
+    expect(new Headers(options.headers).get('x-riselight-client')).toBe('riselight-web; api=3')
   })
 
   it('uses role-scoped token and revocation endpoints', async () => {
@@ -73,7 +73,7 @@ describe('monitor API client', () => {
     await getMediaToken(nursery)
     await sendRoomNotice(nursery, { id: 'one', notice: 'sound' }, new AbortController().signal)
     const [asked, told] = (fetchMock.mock.calls as unknown as [string, { body: string }][]).map(([path, { body }]) => [path, JSON.parse(body)])
-    expect(asked).toEqual(['/media-token', { purpose: 'video', reportsTrouble: true }])
+    expect(asked).toEqual(['/media-token', { purpose: 'video', followsChoices: true }])
     expect(told).toEqual(['/room-notice', { nurseryId: nursery.monitorId, id: 'one', notice: 'sound' }])
   })
 

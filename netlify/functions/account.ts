@@ -5,6 +5,7 @@ import { noteAddition } from './_lib/additions'
 import { ME, ownAccountWait, personWait, phoneFrom, unlessWaiting } from './_lib/newDevices'
 import { confirmConnection, undoConnection } from './_lib/accountNotices'
 import { accessChanged, nurseriesOf, sendAccess } from './_lib/connection'
+import { accessEnded } from './_lib/notices'
 import { familyChanges } from './_lib/familyMark'
 import { accessibleNurseries } from './_lib/nurseries'
 import { before, closeRooms, PRESENCE_LIMIT_MS } from './_lib/rooms'
@@ -46,7 +47,7 @@ const stateOf = async ({ device, actor }: AuthContext, providers: SignInProvider
 }
 
 /** Ends this device's access and no other's: everyone else keeps watching. */
-const signOut = async (auth: AuthContext): Promise<void> => {
+const signOut = async (auth: AuthContext, context: Context): Promise<void> => {
   // Before its access goes, and with it the list.
   const rooms = await accessibleNurseries(auth)
   await query('select sign_out_device($1)', [auth.device.id])
@@ -56,7 +57,8 @@ const signOut = async (auth: AuthContext): Promise<void> => {
   await Promise.all([
     ...rooms.flatMap(({ room_name }) => identities.map(identity =>
       before(deadline, roomService().removeParticipant(room_name, identity)).catch(() => undefined))),
-    sendAccess(auth.device.household_id).catch(() => undefined)
+    sendAccess(auth.device.household_id).catch(() => undefined),
+    accessEnded(auth.device.household_id, context)
   ])
 }
 
@@ -73,7 +75,8 @@ const undo = async (auth: AuthContext, eventId: number, nurseryIds: string[], co
     closeRooms(previousRooms, context),
     previousRooms.length ? accessChanged({
       households: [household], nurseries: async () => [...await nurseriesOf(household), ...removedNurseryIds]
-    }, context) : true
+    }, context) : true,
+    accessEnded(household, context).then(() => true)
   ])
   return { disconnected: closed.every(Boolean), ...left }
 }
@@ -100,7 +103,7 @@ export default endpoint(async (request, context) => {
     switch (body.action) {
       case 'sign_out':
         if (auth.device.kind !== 'member') throw RULES['not authorized']
-        await signOut(auth)
+        await signOut(auth, context)
         return json({ done: true })
       case 'disconnect': {
         const memberId = body.memberId ?? auth.device.member_id
@@ -108,6 +111,7 @@ export default endpoint(async (request, context) => {
         const wait = memberId === auth.device.member_id ? ownAccountWait(auth.device.id) : personWait(auth.device.id, memberId)
         const [{ result }] = await unlessWaiting<{ result: { accountDeleted: boolean | null } }>(wait, [
           `${forgettingSignInsOf('$2::uuid')} select disconnect_account($1, $2) as result`, [auth.device.id, memberId]])
+        await accessEnded(auth.device.household_id, context)
         return json({ done: true, ...result })
       }
       case 'undo':

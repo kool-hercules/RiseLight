@@ -66,6 +66,22 @@ it('gives somebody who follows steps in Safari two minutes, and only while they 
   expect(isSettingsOpen.value).toBe(false)
 })
 
+describe('useParentLayer idle', () => {
+  it('counts a value changing in a field, as from an iPhone time wheel, as activity', async () => {
+    const { isSettingsOpen } = mountLayer()
+    isSettingsOpen.value = true
+    await nextTick()
+    for (const type of ['input', 'change']) {
+      vi.advanceTimersByTime(PANEL_IDLE_MS - 1)
+      document.dispatchEvent(new Event(type))
+    }
+    vi.advanceTimersByTime(PANEL_IDLE_MS - 1)
+    expect(isSettingsOpen.value).toBe(true)
+    vi.advanceTimersByTime(1)
+    expect(isSettingsOpen.value).toBe(false)
+  })
+})
+
 describe('useParentLayer keyboard', () => {
   it('Space does nothing while the layer is closed', () => {
     const { toggleLight } = mountLayer()

@@ -123,6 +123,8 @@ final class DirectLine {
     var onAccessChanged: (() -> Void)?
     /// Our server says that direct streaming is off.
     var onOff: (() -> Void)?
+    /// This family has no LiveKit, as far as is known by now.
+    var isHomeOnly: () -> Bool = { false }
     /// Stays true for up to half a minute after reception is lost.
     private(set) var isOpen = false
     /// The last `probe` was answered quickly, so the network worked at that moment.
@@ -130,6 +132,8 @@ final class DirectLine {
     private var probedAt = -TimeInterval.infinity
 
     private let ticket: () async -> DirectAnswer
+    /// Where the last ticket was for.
+    private var service: URL?
     private var socket: URLSessionWebSocketTask?
     private var backoff = LineBackoff()
     /// Raised for each attempt, so an old one that finishes late changes nothing.
@@ -144,6 +148,20 @@ final class DirectLine {
 
     init(ticket: @escaping () async -> DirectAnswer) { self.ticket = ticket }
 
+    /// Whether the service is there at all, which costs our server nothing.
+    private static func answers(_ service: URL) async -> Bool {
+        let request = URLRequest(url: service, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: answerLimit)
+        return (try? await URLSession.shared.data(for: request)) != nil
+    }
+
+    private static func origin(of socket: URL) -> URL? {
+        var parts = URLComponents(url: socket, resolvingAgainstBaseURL: false)
+        parts?.scheme = socket.scheme == "ws" ? "http" : "https"
+        parts?.path = "/"
+        parts?.query = nil
+        return parts?.url
+    }
+
     func open() {
         guard !isClosed else { return }
         retry?.cancel()
@@ -151,16 +169,24 @@ final class DirectLine {
         let current = attempt
         mayHurry = false
         Task {
+            if isHomeOnly(), backoff.asksServiceFirst, let service {
+                let answers = await Self.answers(service)
+                guard current == attempt, !isClosed else { return }
+                guard backoff.service(answers: answers, now: ProcessInfo.processInfo.systemUptime) else { return again(after: .failed) }
+            }
+            backoff.askedForTicket(now: ProcessInfo.processInfo.systemUptime)
             let answer = await ticket()
             guard current == attempt, !isClosed else { return }
             guard case let .ticket(url, ticket, _, _) = answer else {
                 // Refused: whether this phone or its room is gone is for the media token to say.
-                again(after: answer == .off ? .off : .failed)
+                again(after: answer == .off ? .off : answer == .unreachable ? .failed : .noTicket)
                 if answer == .off { onOff?() }
                 return
             }
             let socket = URLSession.shared.webSocketTask(with: url, protocols: ["riselight.v1", "ticket.\(ticket)"])
             self.socket = socket
+            backoff.gotTicket()
+            service = Self.origin(of: url)
             socket.resume()
             expectAnswer(within: Self.answerLimit)
             receive(on: socket)
@@ -183,6 +209,9 @@ final class DirectLine {
         if socket != nil { return doubt(within: Self.checkLimit) }
         if mayHurry { open() }
     }
+
+    /// Another network, or the same one back. `check` does the rest.
+    func networkChanged() { backoff.networkChanged() }
 
     /// Only asks. What becomes of a line that doesn't answer is for `check` and the pings.
     func probe() {
@@ -211,7 +240,7 @@ final class DirectLine {
     private func again(after end: LineBackoff.End) {
         drop()
         guard !isClosed else { return }
-        let wait = backoff.wait(after: end)
+        let wait = backoff.wait(after: end, homeOnly: isHomeOnly())
         mayHurry = wait.mayHurry
         retry = Task { [weak self] in
             // Spread out, so a restarted service isn't met by everyone at once.

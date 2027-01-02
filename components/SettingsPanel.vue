@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { AmbientSoundId, DaySchedule, LightMode, PictureChoice, Settings } from '../types'
 import type { MonitorConnectionState } from '../types/monitor'
 import type { CaptureCheck, NurseryStatus } from '../utils/nurseryStatus'
@@ -12,6 +12,10 @@ import PeopleSection from './settings/PeopleSection.vue'
 import DevicesSection from './settings/DevicesSection.vue'
 import AccountSection from './settings/AccountSection.vue'
 import { MODE_PRESENTATION } from '../utils/modes'
+import { resolvePhase, type Override } from '../utils/routine'
+import { noteUnsaved, takeUnsaved } from '../utils/unsavedNote'
+import { useScheduleDraft } from '../composables/useScheduleDraft'
+import type { AppearancePlace } from './settings/AppearancePage.vue'
 
 interface Props {
   isOpen: boolean
@@ -30,6 +34,12 @@ interface Props {
   captureFailed?: boolean
   captureCheck?: CaptureCheck | null
   captureHelp?: string | null
+  /** The light's own clock and override, so the schedule says what really happens. */
+  currentTime?: Date
+  override?: Override | null
+  settingsUnread?: boolean
+  /** Writes the settings at once. */
+  persist?: () => boolean
 }
 
 const props = defineProps<Props>()
@@ -69,7 +79,140 @@ const emit = defineEmits<{
 const section = defineModel<SettingsSectionId | null>('section', { default: null })
 watch(() => props.isOpen, open => {
   if (!open) section.value = null
+  leaving.value = null
+  place.previewed = false
 })
+
+const now = computed(() => props.currentTime ?? new Date())
+// The schedule's unsaved changes. Kept here, above the sections and the preview.
+const plan = useScheduleDraft({
+  isOpen: () => props.isOpen,
+  settings: () => props.settings,
+  now: () => now.value,
+  override: () => props.override ?? null,
+  saveFailed: () => Boolean(props.saveFailed),
+  commits: {
+    updateDay: (day, patch) => emit('update-day', day, patch),
+    updateWindDown: minutes => emit('update-wind-down', minutes),
+    updateWake: minutes => emit('update-wake-duration', minutes),
+    updateHold: minutes => emit('update-awake-hold', minutes),
+    updateAuto: enabled => emit('update-toggle', 'autoSchedule', enabled),
+    persist: () => props.persist?.() ?? true
+  }
+})
+const place = reactive<AppearancePlace>({ stage: 'bedtime', previewed: false })
+const openAppearance = (): void => {
+  const state = props.previewMode ?? resolvePhase(now.value, props.settings, props.override ?? null).state
+  place.stage = state === 'inactive' ? 'bedtime' : state
+  plan.selected = null
+  plan.page = 'appearance'
+}
+const closeAppearance = async (): Promise<void> => {
+  plan.page = 'schedule'
+  await nextTick()
+  document.querySelector<HTMLElement>('[data-testid="appearance-link"]')?.focus()
+}
+
+// Leaving with unsaved changes asks first, and goes on once they are decided.
+const leaving = ref<(() => void) | null>(null)
+let leftFrom: HTMLElement | null = null
+const leave = (go: () => void): void => {
+  if (!plan.dirty) return go()
+  leftFrom = document.activeElement as HTMLElement | null
+  leaving.value = go
+}
+const stay = async (): Promise<void> => {
+  leaving.value = null
+  await nextTick()
+  leftFrom?.focus()
+}
+const discard = (): void => {
+  const go = leaving.value
+  leaving.value = null
+  plan.cancel()
+  go?.()
+}
+const saveAndGo = async (): Promise<void> => {
+  const go = leaving.value
+  leaving.value = null
+  if (await plan.save()) go?.()
+}
+const close = (): void => leave(() => emit('close'))
+const openSection = (next: SettingsSectionId | null): void => leave(() => {
+  plan.page = 'schedule'
+  plan.selected = null
+  section.value = next
+})
+const toAppearance = (): void => leave(openAppearance)
+
+// Esc closes the nearest thing first. It is caught before the page's own Esc,
+// which closes Settings, and only where there is something nearer.
+const onEscape = (event: KeyboardEvent): void => {
+  if (event.key !== 'Escape' || !props.isOpen) return
+  const onLight = (section.value ?? 'light') === 'light'
+  if (props.previewMode) emit('stop-preview')
+  else if (leaving.value) void stay()
+  else if (onLight && plan.selected) {
+    const key = plan.selected
+    plan.selected = null
+    void nextTick(() => document.querySelector<HTMLElement>(`.settings-shell [data-stage="${key}"]`)?.focus())
+  } else if (onLight && plan.page === 'appearance') void closeAppearance()
+  else if (plan.dirty) close()
+  else return
+  event.stopPropagation()
+  event.preventDefault()
+}
+onMounted(() => window.addEventListener('keydown', onEscape, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onEscape, true))
+
+// Leaving the page, such as by the browser's Back or a reload, drops the draft.
+const onPageHide = (): void => { if (props.isOpen && plan.dirty) noteUnsaved() }
+// Back again with the page as it was: nothing is lost after all.
+const onPageShow = (event: PageTransitionEvent): void => { if (event.persisted && props.isOpen && plan.dirty) takeUnsaved() }
+onMounted(() => {
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
+})
+onBeforeUnmount(() => {
+  onPageHide()
+  window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('pageshow', onPageShow)
+})
+
+// Done and Undo take Save's place: the second tap of a double tap isn't meant for them.
+const SECOND_TAP_MS = 500
+let savedAt = -SECOND_TAP_MS
+const secondTap = (event: MouseEvent): boolean => event.detail > 0 && performance.now() - savedAt < SECOND_TAP_MS
+const save = (): Promise<void> => {
+  savedAt = performance.now()
+  return then(plan.save())
+}
+const done = (event: MouseEvent): void => { if (!secondTap(event)) close() }
+const undo = (event: MouseEvent): void => { if (!secondTap(event)) void then(plan.undo()) }
+
+// A button in the footer goes away once used: the keyboard goes to what says why.
+const footer = ref<HTMLElement | null>(null)
+const then = async (done: void | Promise<unknown>): Promise<void> => {
+  await done
+  await nextTick()
+  if (document.activeElement && document.activeElement !== document.body) return
+  const target = footer.value?.querySelector<HTMLElement>('[tabindex="-1"]') ?? footer.value?.parentElement?.querySelector<HTMLElement>('.footer__primary')
+  target?.focus({ preventScroll: true })
+}
+
+const keep = ref<HTMLButtonElement | null>(null)
+watch(keep, button => button?.focus())
+
+const reload = (): void => window.location.reload()
+
+const STATUS = {
+  'saved-off': 'Saved. Automatic nights are off.',
+  'saved-tonight': 'Saved. Applies tonight.',
+  'saved-later': 'Saved. Tonight stays the same.',
+  unsaved: 'Applied now, but this device could not save them. They may be lost after a reload.',
+  undone: 'Change undone.',
+  'undo-refused': 'These times changed elsewhere. Open them to edit again.'
+} as const
 
 // Move focus into the preview dock when it opens so keyboard users land on its
 // controls instead of being stranded behind the full-screen preview.
@@ -162,24 +305,28 @@ const updatePreviewColor = (event: Event) => {
     <!-- Full settings: sidebar on wide screens, one page at a time on phones -->
     <SettingsShell
       v-else
-      v-model:section="section"
+      :section="section"
       :settings="settings"
+      :now="now"
       :monitor-state="monitorState"
       :monitor-status="monitorStatus"
       :save-failed="saveFailed"
       :newer-settings-stored="newerSettingsStored"
-      @close="emit('close')"
+      :subpage="plan.page === 'appearance' ? 'Picture, colors & brightness' : null"
+      :modal="leaving !== null"
+      @update:section="openSection"
+      @back="closeAppearance"
+      @close="close"
     >
       <template #default="{ id }">
         <LightSection
           v-if="id === 'light'"
           :settings="settings"
-          @update-schedule="schedule => emit('update-schedule', schedule)"
-          @update-day="(day, patch) => emit('update-day', day, patch)"
-          @update-wake-duration="minutes => emit('update-wake-duration', minutes)"
-          @update-wind-down="minutes => emit('update-wind-down', minutes)"
-          @update-awake-hold="minutes => emit('update-awake-hold', minutes)"
-          @update-toggle="(key, enabled) => emit('update-toggle', key, enabled)"
+          :plan="plan"
+          :place="place"
+          :now="now"
+          :override="override ?? null"
+          @appearance="toAppearance"
           @update-picture="choice => emit('update-picture', choice)"
           @update-brightness="(state, value) => emit('update-brightness', state, value)"
           @update-color="(state, color) => emit('update-color', state, color)"
@@ -234,6 +381,51 @@ const updatePreviewColor = (event: Event) => {
           @reset-settings="emit('reset-settings')"
         />
       </template>
+
+      <template #footer>
+        <template v-if="plan.page === 'appearance'">
+          <p class="footer__status">Changes apply now.</p>
+          <button type="button" class="footer__primary" @click="closeAppearance">Done</button>
+        </template>
+        <template v-else>
+          <div ref="footer" class="footer__status">
+            <p v-if="newerSettingsStored">Reload to change the times.</p>
+            <p v-else-if="settingsUnread && !plan.status">This device cannot read its saved settings yet.</p>
+            <template v-if="plan.dirty">
+              <p>Unsaved changes{{ plan.footerScope ? ` · ${plan.footerScope}` : '' }}</p>
+              <p v-if="plan.changed.some(path => path === 'windDownMinutes' || path === 'wakeDuration' || path === 'awakeHoldMinutes')">Includes every-night durations.</p>
+              <p v-if="plan.blocked" class="footer__blocked" role="status">{{ plan.blocked }}</p>
+            </template>
+            <p v-else-if="plan.status" :role="plan.status === 'unsaved' ? 'alert' : 'status'" tabindex="-1">{{ STATUS[plan.status] }}{{ plan.savedFrom && ` ${plan.savedFrom}` }}</p>
+          </div>
+          <div class="footer__actions">
+            <button v-if="newerSettingsStored" type="button" class="footer__other" @click="reload">Reload RiseLight</button>
+            <template v-if="plan.dirty">
+              <button type="button" class="footer__other" @click="then(plan.cancel())">Cancel</button>
+              <button type="button" class="footer__primary" :disabled="plan.invalid || plan.conflicts.length > 0 || newerSettingsStored" @click="save">Save changes</button>
+            </template>
+            <template v-else>
+              <button v-if="plan.status === 'unsaved'" type="button" class="footer__other" @click="then(plan.retry())">Retry save</button>
+              <button v-if="plan.canUndo" type="button" class="footer__other" @click="undo">Undo</button>
+              <button type="button" class="footer__primary" @click="done">Done</button>
+            </template>
+          </div>
+        </template>
+      </template>
+
+      <template #modal>
+        <div v-if="leaving" class="ask">
+          <div class="ask__card" role="alertdialog" aria-modal="true" aria-labelledby="ask-title">
+            <h3 id="ask-title">Save your changes?</h3>
+            <p v-if="plan.blocked" class="ask__blocked">{{ plan.blocked }}</p>
+            <div class="footer__actions">
+              <button ref="keep" type="button" class="footer__other" @click="stay">Keep editing</button>
+              <button type="button" class="footer__other" @click="discard">Discard changes</button>
+              <button type="button" class="footer__primary" :disabled="plan.invalid || plan.conflicts.length > 0 || newerSettingsStored" @click="saveAndGo">Save changes</button>
+            </div>
+          </div>
+        </div>
+      </template>
     </SettingsShell>
   </template>
 </template>
@@ -258,4 +450,17 @@ const updatePreviewColor = (event: Event) => {
 input[type="range"] {
   touch-action: manipulation;
 }
+
+.footer__status { flex: 1 1 12rem; min-width: 0; font-size: 0.875rem; color: #b9bfcb; }
+.footer__blocked, .ask__blocked { color: #f5c77e; }
+.ask__blocked { margin-bottom: 1rem; }
+.footer__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-left: auto; }
+.footer__primary, .footer__other { min-height: 48px; min-width: 44px; padding: 0 1rem; font-weight: 600; border: 1px solid #404957; border-radius: 12px; }
+.footer__primary { color: #211910; background: #d8b898; border-color: #d8b898; }
+.footer__other { color: #fff3e2; background: #1b2432; }
+.footer__primary:disabled { opacity: 0.5; }
+.footer__primary:focus-visible, .footer__other:focus-visible { outline: 3px solid #c5a783; outline-offset: 3px; }
+.ask { position: absolute; inset: 0; z-index: 5; display: flex; overflow-y: auto; padding: 1rem; background: rgb(5 7 13 / .85); }
+.ask__card { margin: auto; max-width: 28rem; padding: 1.25rem; color: #fff3e2; background: #101722; border: 1px solid #404957; border-radius: 16px; }
+.ask__card h3 { margin-bottom: 1rem; font-size: 1.25rem; font-weight: 700; }
 </style>

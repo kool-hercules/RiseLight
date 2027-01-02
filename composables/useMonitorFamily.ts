@@ -10,6 +10,8 @@ import { useMonitorCredential } from './useMonitorCredential'
 import { useNurseryIdentity } from './useNurseryIdentity'
 
 const devices = ref<FamilyDevice[]>([])
+/** Whether the family has a phone, as far as this device has heard. */
+export const hasPhone = computed(() => devices.value.some(device => device.role !== 'monitor' && !device.revokedAt))
 /** The list above is the server's, not just empty. */
 const loaded = ref(false)
 /** The family it is certain for. Null from the moment a phone is let in until the list is there again. */

@@ -3,6 +3,7 @@ import type { DeviceCredential, Nursery, NurseryList, PresenceField, PresenceUpd
 import { getNurseries, getNurseryPresence, MonitorApiError, removeNursery, renameNursery } from '../utils/monitorApi'
 import type { Staleness } from '../utils/nurseryStatus'
 import { createCallGate } from '../utils/callGate'
+import { QUARTER_MS, untilSharedMoment } from '../utils/sharedMinute'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { isPageSeen, onPageSeen } from '../utils/pictureWindow'
 
@@ -23,6 +24,8 @@ const stale = ref<Staleness>(false)
 /** The server refused this device twice in a row. A new object each time. Its viewers act on it (useMonitorViewer). */
 const refusal = shallowRef<{ readonly deviceId: string } | null>(null)
 let latestRefresh = 0
+/** The look that the list is from. They are counted as they begin. */
+const answeredLook = ref(0)
 // Bumped by forget(), so that nothing is asked, or believed, for a family this phone has left.
 let generation = 0
 /** Every look at the list goes through this, whoever wants it. */
@@ -34,7 +37,18 @@ const gate = createCallGate(20)
  * night would otherwise keep awake. A tap, coming back to the page or a room that changes always asks for everything.
  */
 export const REFRESH_MS = 60_000
-/** An answer older than this is no longer shown as how things are. */
+/**
+ * For a family on the home Wi-Fi alone, of which there may be many: while what is on
+ * screen plays, straight from its iPad, and so says by itself when it is lost. The
+ * list then only tells of rooms that aren't on screen.
+ */
+export const HOME_REFRESH_MS = 5 * 60_000
+/**
+ * Likewise, with all of its rooms on screen: nothing to tell but a new name, or that another device
+ * joined the family, which mustn't wait for long. Half a minute after each quarter of an hour (sharedMinute.ts).
+ */
+export const ALL_PLAYING_MS = QUARTER_MS
+/** An answer older than this is no longer shown as how things are, at the usual pace. */
 export const FRESH_FOR_MS = 90_000
 /** After a failed look, ask again this soon, once. If that fails too, it is back to the usual pace. */
 export const RETRY_MS = 30_000
@@ -78,11 +92,15 @@ const heardList = (next: Pick<NurseryList, 'accessEndsInSeconds'>): void => {
   stopSlowLook()
   stale.value = false
   if (aging) clearTimeout(aging)
-  aging = setTimeout(() => {
+  const age = (): void => {
     if (stale.value === 'checking') return
-    if (watchers.size && lookedAt > answeredAt) cannotCheck()
+    // The next look is further away than usual.
+    const left = answeredAt + freshFor() - Date.now()
+    if (left > 0) aging = setTimeout(age, left)
+    else if (watchers.size && lookedAt > answeredAt) cannotCheck()
     else stale.value = true
-  }, FRESH_FOR_MS)
+  }
+  aging = setTimeout(age, FRESH_FOR_MS)
   accessEndsAt = typeof next.accessEndsInSeconds === 'number' ? answeredAt + Math.max(1, next.accessEndsInSeconds) * 1000 : null
   schedule()
 }
@@ -140,7 +158,7 @@ let confirming: { timer: ReturnType<typeof setTimeout>; done: Promise<void>; end
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && cause.status === 401
 
 /** All of them, or this doesn't compile: one that is missing in a short answer, like `asleep`, is over. */
-const PRESENCE: Record<PresenceField, undefined> = { online: undefined, lastSeenAt: undefined, capture: undefined, asleep: undefined, returning: undefined }
+const PRESENCE: Record<PresenceField, undefined> = { online: undefined, lastSeenAt: undefined, capture: undefined, asleep: undefined, returning: undefined, arriving: undefined, notices: undefined }
 const isPresence = (field: string): boolean => field in PRESENCE
 /** A short answer replaces only those fields, by name. Everything else, also what is added later, stays as it was. */
 const withPresence = (known: NurseryList, { presence }: PresenceUpdate): NurseryList => ({
@@ -160,10 +178,13 @@ const ask = async (credential: DeviceCredential, current: number, brief: boolean
   heardList(next)
   if ('presence' in next) {
     if (list.value) list.value = withPresence(list.value, next)
+    answeredLook.value = current
     return
   }
   // A server from before nurseries answers with something else entirely.
-  if (Array.isArray(next.nurseries)) list.value = next
+  if (!Array.isArray(next.nurseries)) return
+  list.value = next
+  answeredLook.value = current
 }
 
 /** `confirms`: the second look after a refusal, which is not a failure of its own. `brief`: how the iPads are will do. */
@@ -309,7 +330,7 @@ const forget = (moved = false): void => {
   }
 }
 
-export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), refresh, refreshNow, checkAccess, rename, remove, forget })
+export const useNurseries = () => ({ list: readonly(list), stale: readonly(stale), refusal: readonly(refusal), answeredLook: readonly(answeredLook), looks: () => latestRefresh, refresh, refreshNow, checkAccess, rename, remove, forget })
 
 // One timer for every component that shows the list, however many are on screen.
 interface Watcher {
@@ -322,12 +343,22 @@ let stopSeen: (() => void) | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let lookedAt = 0
 
+/** How often somebody on screen needs the list now, or null while nobody does. */
+const pace = (): number | null => {
+  const wanted = [...watchers].map(watcher => watcher.every()).filter(every => every !== null)
+  return wanted.length ? Math.min(...wanted) : null
+}
+const freshFor = (): number => {
+  const every = Math.max(REFRESH_MS, pace() ?? 0)
+  return (every >= ALL_PLAYING_MS ? every * 5 / 4 : every) + FRESH_FOR_MS - REFRESH_MS
+}
+
 const credentialOf = (): DeviceCredential | null => [...watchers].map(watcher => watcher.credential()).find(Boolean) ?? null
 
 /** `brief`: nothing but time has passed. */
 const look = (onTimer = false, brief = false): void => {
   // Timers stand still while a phone sleeps, so the answer may have aged unnoticed.
-  if (list.value && Date.now() - answeredAt >= FRESH_FOR_MS) {
+  if (list.value && Date.now() - answeredAt >= freshFor()) {
     if (onTimer && lookedAt > answeredAt) cannotCheck()
     else checkingAgain()
   }
@@ -335,13 +366,23 @@ const look = (onTimer = false, brief = false): void => {
   void askSoon(credentialOf(), brief).catch(() => undefined)
 }
 
+/** A timer may be this early. */
+const EARLY_MS = 5_000
+/** From the last look to the shared moment after it. */
+const untilTheQuarter = (now: number): number => {
+  // Something is wrong: don't leave it at that for so long.
+  if (failures) return HOME_REFRESH_MS
+  const first = (now - lookedAt + untilSharedMoment(ALL_PLAYING_MS)) % ALL_PLAYING_MS
+  return first < EARLY_MS ? first + ALL_PLAYING_MS : first
+}
+
 const schedule = (): void => {
   if (timer) clearTimeout(timer)
   timer = null
-  const wanted = [...watchers].map(watcher => watcher.every()).filter(every => every !== null)
-  if (!wanted.length || !credentialOf() || !isVisible()) return
-  const usual = Math.min(...wanted)
+  const every = pace()
+  if (every === null || !credentialOf() || !isVisible()) return
   const now = Date.now()
+  const usual = every >= ALL_PLAYING_MS ? untilTheQuarter(now) : every
   // The last look has failed, and none has started since.
   const retry = failures === 1 && failedAt >= lookedAt
   const next = retry ? Math.min(lookedAt + usual, failedAt + RETRY_MS)

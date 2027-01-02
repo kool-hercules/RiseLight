@@ -16,7 +16,7 @@ vi.mock('../composables/useMonitorViewer', () => ({
       credential: ref({ deviceId: 'v', secret: 's', role: 'viewer', monitorId: 'm', householdId: 'h', displayName: 'Parent' }),
       credentialReady: ref(true), nurseryId: ref('m'), nurseryName: ref('Maya'), severalNurseries: ref(false),
       nurseryUnavailable: ref(false), nurseryRemoved: ref(false), state: room.state, error: ref(null), muted: room.muted,
-      audioBlocked: room.blocked, talkLine: () => null, hush: () => undefined, talks: ref(null), soundHold: room.hold, soundLevel: async () => .01, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, picture: ref('moving'),
+      audioBlocked: room.blocked, talkLine: () => null, hush: () => undefined, talks: ref(null), soundHold: room.hold, soundLevel: async () => .01, nurseryCapture: room.capture, videoAvailable: room.video, soundAvailable: room.sound, homeStreaming: room.home, homeOnly: ref(false), picture: ref('moving'),
       nativeAudio: room.nativeAudio, nativeStatus: room.native, nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true),
       accessRemovedMessage: 'removed',
       switchNursery: nothing(), resumePicture: nothing(), loadCredential: nothing(), connect: nothing(), disconnect: nothing(), tellRoom: nothing(), listenToRoom: nothing(), setVideoElement: nothing(),

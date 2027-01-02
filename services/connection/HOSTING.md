@@ -177,6 +177,124 @@ keeps the page it has open until it is reloaded.
    marked serious, switch the family off. One part is
    [still to be done](#follow-up-home-wi-fi-without-internet-on-real-devices).
 
+## Who may use LiveKit
+
+LiveKit costs money for every connected minute. `LIVEKIT_HOUSEHOLDS` names the families that
+may use it. Everybody else watches for free on the home Wi-Fi: the iPad and the phones find
+each other through this service, picture and sound go straight between them, and our server
+never gives them a LiveKit token.
+
+- **Approved** is a family in `LIVEKIT_HOUSEHOLDS` **or** in `CONNECTION_HOUSEHOLDS`. A slip in
+  one list is made up for by the other.
+- A family that is only in `LIVEKIT_HOUSEHOLDS` needs no other list: it streams directly at
+  home, uses LiveKit elsewhere, and its iPads leave LiveKit while nobody watches.
+- **While the setting is missing, empty or has no valid ID in it, everybody may use LiveKit,**
+  as before there was this rule. A slip never leaves a monitor dark, but it does cost
+  LiveKit minutes. Once a day, at 9:00 UTC, the log of the `expire-sitters` function says
+  which it is.
+- **An ID that is no family of ours is an error in that log, once an hour:** `WRONG ID: 1 of the
+  2 listed ... are no family here`. The family it was meant for has no LiveKit then, unless it
+  is right in the other list. What the log can't know is a family missing from both lists: so
+  compare its number of approved families with yours.
+
+### Not before these two are fixed
+
+- [ ] **A free family's phone whose direct line keeps dropping keeps the database awake.** Each
+  drop lets it ask for LiveKit again 5 minutes after it last did, instead of at the moment all
+  devices share (`directStopped` in `utils/direct/homeSource.ts` and in the app's `HomePath.swift`).
+- [ ] **Alerts are sent by the list alone.** `tellPhones` in `netlify/functions/_lib/notices.ts`
+  looks at `NOTICE_HOUSEHOLDS` only. It should ask `noticesOn`, which also knows that a family
+  without LiveKit gets no alerts.
+
+### Switching the rule on, in this order
+
+1. Merge and deploy with `LIVEKIT_HOUSEHOLDS` unset. Nothing changes for anybody.
+2. Reload RiseLight on every iPad and phone of your own family, and check picture and sound.
+3. **Take the live settings away from deploy previews and branch deploys**, above all
+   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`: see [the live site's part](../../docs/test-site.md#the-live-sites-part).
+   Previews from before the live and test settings were kept apart use the real database and give
+   every family a token. They keep their keys until step 8.
+4. Check that your family is in `CONNECTION_HOUSEHOLDS`. Put its ID in `LIVEKIT_HOUSEHOLDS`
+   too, for **Production only**.
+5. In the daytime, with nobody asleep, start a production deploy. Then check your own family at
+   home **and** on mobile data with Wi-Fi off.
+   - **If it doesn't play away from home:** remove the setting, deploy again, then reload the
+     iPads, then the phones. An iPad also comes back to LiveKit by itself once a phone of
+     its family that had been told "home Wi-Fi only" opens the room.
+   - **A page that stays open may learn of the change up to an hour later**, just after the next
+     full hour: until then its list of rooms needs no database. That is only about what the page
+     says and how often it asks. Who gets LiveKit follows the setting at once, with every new
+     token. To see it all at once, reload the page.
+6. Within an hour or so, look at the log of `expire-sitters`. There must be no `WRONG ID` and no
+   `WRONG ENTRY`. After 9:00 UTC, `LiveKit is limited to N approved families` must name the
+   number you expect.
+7. Link a phone to an iPad that was never used before. It should watch at home, and say where
+   watching works when its Wi-Fi is off.
+8. Deploys from before the rule still give tokens to everybody, as they have the key. So once all
+   has worked for a few days, change the key:
+   1. Make a new LiveKit API key. Keep the old one for now.
+   2. Set the new one on Netlify, for Production only, and deploy.
+   3. Check your own family on mobile data with Wi-Fi off, with the new key. Reload the page
+      first, so that it asks for a new token.
+   4. Only then delete the old key on LiveKit, in the daytime, after reloading the iPads too.
+
+**After step 8 no deploy from before the new key can be gone back to**, not only those from before
+the rule: each deploy keeps the key it was made with, and LiveKit refuses the deleted one. At home
+your family would go on, away from home nothing would play. What is left as a way back:
+
+- To give everybody LiveKit again: remove `LIVEKIT_HOUSEHOLDS` and make a **new** deploy.
+- To go back to older code: revert it on `main`, which makes a new deploy with the new key.
+- If the new key itself doesn't work: make another one, set it and deploy.
+
+Families that were connected through LiveKit before are moved off it within the hour. Their
+iPads and phones need a page or app at least as new as the rule. An older page says "Reload this
+page to go on watching", an older app "Update RiseLight to go on watching", and a room that was
+playing rings as lost. After 30 tries in a day, about a quarter of an hour, an older phone is made
+to stop, as it would ask for ever: it then says that it was signed out, the app with a notification
+too. Its link stays good, and a reload or an update is all it needs. An older iPad page stops at
+once and says so.
+
+### Approving a family
+
+1. Its owner opens **•••**, **People and invitations** on their phone and taps **Copy** beside
+   **Family code**, and sends it to you. Only families without LiveKit see it. The code opens
+   nothing by itself, but don't post it anywhere public.
+2. Add it to `LIVEKIT_HOUSEHOLDS` on Netlify, after a comma, for **Production only**.
+3. Start a production deploy. Changed settings do nothing before that. Several families can
+   wait for one deploy, as each uses build minutes.
+4. They reload RiseLight on the iPad, then on the phones.
+
+To end it, take the code out again and deploy. Their rooms in LiveKit are closed within the
+hour.
+
+Not built, as it needs a change to the database: a button that asks for it, and a page where
+the owner taps Approve. It would need one table with the family, who asked and when, and when it
+was approved and by whom. Our server would then look there as well as in the setting, and no
+deploy would be needed. The setting should stay as it is for the owner's own family.
+
+### How many may watch for free
+
+`HOME_FAMILIES_LIMIT`, **10** while it is missing or not a number. They all share the free plans with
+your own monitor, and when one of those runs out every family's monitor stops. Counted are
+families that aren't approved and whose iPad and phone were both used in the last 30 days.
+
+- At the limit a **new** family can't link its first phone. The phone says so kindly, and the
+  invitation stays good. Whoever has linked a phone before goes on as always, and approved
+  families are never stopped.
+- It is checked when a phone uses an invitation, and again when the iPad approves it. Until
+  a new family has a phone or there is a place, its iPad gets no line to the connection service.
+- Once a day, at 9:00 UTC, the log of `expire-sitters` says `Free families in the last 30 days:
+  4 of 10, 1 of them new this week`. With 3 places or fewer left it is a warning: `NEARLY FULL: 3
+  left`, then `FULL`.
+- **Somebody could fill the places with made-up families**, as linking needs no account. It looks
+  like many new ones in one week. Nobody who watches is stopped by it. To undo it, set
+  `HOME_FAMILIES_LIMIT` higher by that many and deploy. They stop counting 30 days after they were
+  last used, and then the old number can come back.
+- The first to run out is Neon's free plan, at about 10 families by estimate. Look at its
+  hours, and at Netlify's function calls, before raising the limit.
+- The plain night light asks our server nothing once it is loaded, so the limit never
+  touches it.
+
 ## Follow-up: home Wi-Fi without internet, on real devices
 
 Skipped in the device test of December 28, 2026. Still to do:
@@ -274,7 +392,9 @@ tells phones so:
 1. Update this service first, then the site. Then reload RiseLight on every iPad of the
    family, and only then list it in `NOTICE_HOUSEHOLDS` and let its phones choose. A page
    from before iPads could report trouble says nothing of it, and our server never asks
-   such a page to listen: until its reload, that room sends no alerts.
+   such a page to listen: until its reload, that room sends no alerts. Reload the iPads
+   once more after listing the family, while nobody watches: a page that connected before
+   that has to connect again for the first choice, and waits with it while somebody watches.
 2. Before the **site** goes back to a version from before iPads could report trouble,
    switch off [leaving LiveKit](#letting-its-ipads-leave-livekit) and wait until the
    iPads are back in LiveKit. An iPad with the newer page and this service would go on
@@ -282,8 +402,22 @@ tells phones so:
    that can't be heard. In LiveKit even an older site reads it.
 3. The **service** may go back alone: an iPad with trouble then goes back to LiveKit.
 
-To switch it off, take the family out of `NOTICE_HOUSEHOLDS`, start a production deploy,
-and once it is live reload RiseLight on its iPads: until then they go on listening.
+Before a family relies on it, try on a real iPad, with an iPhone that has chosen alerts:
+
+- **A talk, then crying.** Talk to the room from a phone for half a minute and close the
+  room there. No alert may come of the voice. Then play crying beside the iPad: the alert
+  has to come, though the room's sound is learned afresh for about ten seconds first.
+- **A volume change during crying.** While crying plays, turn the iPad's own sound up from
+  a phone and close the room there. The alert has to come for the crying. Then stop the
+  crying and turn the sound up again: no alert may come of the iPad's own sound.
+- **Crying that goes on.** With nobody watching, alerts come at once, after 5 and 10
+  minutes, and then every 15.
+
+To switch it off, choose **Off** for every room on the family's phones first. Their iPads
+stop listening within moments; check that the sign is gone. Then take the family out of
+`NOTICE_HOUSEHOLDS` and start a production deploy. Where that isn't possible, reload
+RiseLight on its iPads once the deploy is live: until then they go on listening, for up
+to a day.
 
 ## Switching a family off
 

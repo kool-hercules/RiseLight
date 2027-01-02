@@ -21,6 +21,7 @@ test('a parent can switch to the line drawing, turn the picture off, and back', 
   await page.mouse.click(200, 400)
   await expect(page.locator(PARENT_CONTROLS)).toBeVisible()
   await page.getByRole('button', { name: 'Open settings' }).click()
+  await page.getByTestId('appearance-link').click()
   const picture = page.getByRole('radiogroup', { name: 'Picture' })
 
   await picture.getByRole('radio', { name: 'Line drawing' }).click()

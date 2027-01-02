@@ -8,6 +8,8 @@ import Network
 final class LocalNetworkCheck {
     /// Only once iOS has said either.
     var onAnswer: ((_ isBlocked: Bool) -> Void)?
+    /// Keeps the question open until iOS has an answer, for a family that has no other way.
+    var waitsForAnswer = false
     private var connection: NWConnection?
     private var giveUp: Task<Void, Never>?
 
@@ -28,6 +30,7 @@ final class LocalNetworkCheck {
                         self.onAnswer?(false)
                         self.stop()
                     case .waiting where isDenied:
+                        if self.waitsForAnswer { self.giveUp?.cancel() }
                         self.onAnswer?(true)
                     default:
                         break

@@ -1,6 +1,7 @@
 import { endpoint, json, only, readJson, clientIp } from './_lib/http'
 import { query } from './_lib/db'
 import { consumeRateLimit, credentialHash, credentialHashes, enforceRateLimit, fingerprint, isSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName } from './_lib/server'
+import { isFull, NO_PLACE } from './_lib/homeFamilies'
 import { inviteCodeHashes, INVITER_STILL_ALLOWED, MEMBER_REQUEST_LIFETIME_SECONDS } from './_lib/invites'
 import { normalizeInviteCode } from '../../utils/inviteCode'
 import type { InviteProblem, InvitePurpose } from '../../types/monitor'
@@ -67,6 +68,9 @@ export default endpoint(async (request, context) => {
   if (!isSecret(body.deviceSecret)) return json({ error: 'Invalid device credential' }, 400)
   const displayName = validName(body.deviceName)
   const deviceSecretHash = credentialHash(body.deviceSecret)
+
+  // Before the invitation is spent. Without a `reason`, every version of the app shows the words as they are.
+  if (await isFull(column, givenHashes)) return json({ error: NO_PLACE }, 403)
 
   const requestId = crypto.randomUUID()
 

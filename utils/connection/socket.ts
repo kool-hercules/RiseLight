@@ -1,5 +1,6 @@
 import { CLOSE, PING, PONG, SOCKET_PROTOCOL, TICKET_PROTOCOL_PREFIX } from '../connectionProtocol'
 import { MonitorApiError } from '../monitorApi'
+import { inLimit } from '../inLimit'
 import { isPageSeen, onPageSeen } from '../pictureWindow'
 
 // One device's line to the connection service (services/connection): opened
@@ -17,6 +18,16 @@ export const CHECK_LIMIT_MS = 2_000
 const FIRST_RETRY_MS = 1_000
 /** Each try asks our server for a ticket, which wakes its database and counts towards the site's monthly calls. */
 export const LONGEST_RETRY_MS = 15 * 60_000
+/**
+ * Where there is no LiveKit, nothing can be watched without this line: it is tried at least this often.
+ * That mostly costs nothing, as the home's internet is what fails. When it is the service, that is
+ * asked first, and our server only once it answers.
+ */
+export const LONGEST_HOME_RETRY_MS = 60_000
+/** But our server no more often than this if it answers with an error, or the service answers and still lets nobody in, or not for long. */
+export const HOME_TICKET_MS = 5 * 60_000
+/** So many tickets in a row that brought no good line: perhaps the service is down. */
+const DOUBTFUL_AFTER = 3
 /** Open this long, a connection counts as good, and the next failure starts from the shortest wait. */
 const GOOD_AFTER_MS = 30_000
 /** Another page of this device took over. Taking it back at once would go on for ever; each time waits longer. */
@@ -38,6 +49,8 @@ export interface ConnectionOptions {
   lost?: () => void
   /** Our server refuses this device. Nothing more is tried. */
   refused: () => void
+  /** This device's family has no LiveKit. */
+  homeOnly?: () => boolean
 }
 
 export interface Connection {
@@ -51,6 +64,13 @@ export interface Connection {
 }
 
 const isRefusal = (cause: unknown): boolean => cause instanceof MonitorApiError && [401, 403, 404, 410].includes(cause.status)
+
+/** Whether the service can be reached at all. It costs our server nothing, and the answer can't be read from here. */
+const answers = async (service: string): Promise<boolean> => {
+  const asking = new AbortController()
+  return inLimit(fetch(service, { mode: 'no-cors', cache: 'no-store', signal: asking.signal }), ANSWER_LIMIT_MS, () => asking.abort())
+    .then(() => true, () => false)
+}
 
 export const createConnection = (options: ConnectionOptions): Connection => {
   let closed = false
@@ -71,7 +91,20 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     // Spread out, so a restarted service isn't met by everyone at once.
     if (!closed) retry = setTimeout(() => { void open() }, wait * (0.75 + Math.random() / 2))
   }
-  const backoff = (): number => Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** failures++)
+  const isHomeOnly = (): boolean => options.homeOnly?.() === true
+  const backoff = (longest = isHomeOnly() ? LONGEST_HOME_RETRY_MS : LONGEST_RETRY_MS): number => Math.min(longest, FIRST_RETRY_MS * 2 ** failures++)
+  /** Where the last ticket was for, when it was asked for, and how many in a row brought no good line. */
+  let service = ''
+  let askedAt = -Infinity
+  let wasted = 0
+  let wasDown = false
+  const worthATicket = async (): Promise<boolean> => {
+    const was = wasDown
+    wasDown = !await answers(service)
+    const waited = performance.now() - askedAt
+    // In the end also if it can't be reached this way: something may keep only this question from it.
+    return wasDown ? waited >= LONGEST_RETRY_MS : was || waited >= Math.min(HOME_TICKET_MS, FIRST_RETRY_MS * 2 ** wasted)
+  }
 
   /** Lets go of the socket without waiting for the network to agree. */
   const drop = (): void => {
@@ -118,7 +151,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     if (typeof message?.type !== 'string') return
     if (message.type !== 'welcome') return options.message(message)
     welcomed = true
-    good = setTimeout(() => { failures = 0 }, GOOD_AFTER_MS)
+    good = setTimeout(() => { failures = wasted = 0 }, GOOD_AFTER_MS)
     options.welcome(message)
   }
 
@@ -127,9 +160,17 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     drop()
     const current = attempt
     try {
+      if (isHomeOnly() && wasted >= DOUBTFUL_AFTER) {
+        const worth = await worthATicket()
+        if (closed || current !== attempt) return
+        if (!worth) return again(backoff())
+      }
+      askedAt = performance.now()
       const ticket = await options.ticket()
       if (closed || current !== attempt) return
       if (!ticket.enabled) return again(DISABLED_RETRY_MS, false)
+      wasted++
+      service = new URL(ticket.url).origin.replace(/^ws/, 'http')
       const opening = socket = new WebSocket(ticket.url, [SOCKET_PROTOCOL, `${TICKET_PROTOCOL_PREFIX}${ticket.ticket}`])
       opening.onmessage = ({ data }) => heard(data)
       opening.onclose = ({ code }) => ended(code)
@@ -140,7 +181,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
         close()
         return options.refused()
       }
-      again(backoff())
+      again(isHomeOnly() && cause instanceof MonitorApiError ? backoff(HOME_TICKET_MS) : backoff())
     }
   }
 
@@ -162,6 +203,8 @@ export const createConnection = (options: ConnectionOptions): Connection => {
   let wentOffline = false
   const offline = (): void => { wentOffline = true }
   const online = (): void => {
+    // What the network ended says nothing about the service.
+    if (wentOffline) wasted = 0
     if (wentOffline && socket) void open()
     else hurry()
     wentOffline = false

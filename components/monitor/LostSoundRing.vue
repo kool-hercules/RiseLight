@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useLoudAlerts } from '../../composables/useLoudAlerts'
 import { useLostSoundRing } from '../../composables/useLostSoundRing'
+import { useNurseries } from '../../composables/useNurseries'
 import { useSoundLosses } from '../../composables/useSoundLosses'
 import { useWatchPlaces } from '../../composables/useWatchPlaces'
-import { LOCAL_NETWORK_OFF, MonitorAudio, type NotificationsHere } from '../../utils/nativeMonitorAudio'
+import { LOCAL_NETWORK_NEEDED, LOCAL_NETWORK_OFF, MonitorAudio, type NotificationsHere } from '../../utils/nativeMonitorAudio'
 import type { SoundLoss } from '../../utils/soundLosses'
 import DetectorTest from './DetectorTest.vue'
 import WatchSheet from './WatchSheet.vue'
@@ -35,6 +36,7 @@ const props = defineProps<{
   rooms?: readonly { id: string; name: string }[]
 }>()
 const { lostSoundOpen: open } = useWatchPlaces()
+const nurseries = useNurseries()
 onBeforeUnmount(() => { open.value = false })
 /** iOS usually answers at once. */
 const ANSWER_MS = 10_000
@@ -147,7 +149,7 @@ const tell = ({ kind, from, until }: SoundLoss): string => {
         <p v-if="said" role="status" class="font-semibold">{{ said }}</p>
         <p v-if="!kept" role="alert" class="text-amber-300">This browser couldn’t save that, so it holds only until you close this page.</p>
         <p class="text-white/75">If you’ll be asleep, turn the ring on. {{ inApp ? 'It plays test beeps once.' : 'It plays three test beeps, and rings only while this page is open on your screen.' }}</p>
-        <p v-if="localNetworkOff" class="text-white/75">{{ LOCAL_NETWORK_OFF }}</p>
+        <p v-if="localNetworkOff" class="text-white/75">{{ nurseries.list.value?.homeOnly ? LOCAL_NETWORK_NEEDED : LOCAL_NETWORK_OFF }}</p>
         <section v-for="room in all" :key="room.id">
           <h3 class="lost-ring__heading">Last 24 hours in {{ room.name }}</h3>
           <ul class="lost-ring__losses"><li v-for="entry in room.losses" :key="`${entry.kind}${entry.from}`">{{ tell(entry) }}</li></ul>

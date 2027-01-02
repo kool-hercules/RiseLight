@@ -3,7 +3,7 @@
 // only when MONITOR_TEST_DATABASE_URL points at a disposable database.
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('livekit-server-sdk', async original => ({
   ...await original<typeof import('livekit-server-sdk')>(),
@@ -16,6 +16,7 @@ vi.mock('livekit-server-sdk', async original => ({
 }))
 
 import { useQueryForTests } from '../netlify/functions/_lib/db'
+import { useMarksForTests } from '../netlify/functions/_lib/familyMark'
 import { useStartForTests } from '../netlify/functions/_lib/newDevices'
 import { credentialHash, fingerprint } from '../netlify/functions/_lib/server'
 import type { MemberRole } from '../netlify/functions/_lib/permissions'
@@ -28,8 +29,11 @@ import { migrate } from '../scripts/lib/migrations.mjs'
 import { TOO_NEW } from '../types/monitor'
 import { randomSecret } from '../utils/monitorSecurity'
 import { transactionsOn } from './helpers/transactionsOn'
+import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `new_devices_${randomUUID().replace(/-/g, '')}`
 const LONG_AGO = '2020-01-01T00:00:00Z'
 const DAY = 86_400_000
@@ -41,9 +45,12 @@ interface Home { householdId: string; monitorId: string }
 
 const sql = async <T = Record<string, any>>(text: string, params: unknown[] = []): Promise<T[]> => (await pool.query(text, params)).rows as T[]
 const daysAgo = (days: number): Date => new Date(Date.now() - days * DAY)
+/** The same by the database's clock, which also dates what happens in the family: this computer's can be some milliseconds ahead. */
+const joinedAgo = async (days: number): Promise<Date> =>
+  (await sql("select date_trunc('milliseconds', clock_timestamp() - make_interval(secs => $1)) as at", [days * DAY / 1000]))[0].at
 const addDevice = async ({ householdId, monitorId }: Home, memberId: string | null, days: number, name = 'Phone'): Promise<Device> => {
   const secret = randomSecret()
-  const joined = daysAgo(days)
+  const joined = await joinedAgo(days)
   const [{ id }] = await sql(
     'insert into devices (household_id, monitor_id, member_id, display_name, kind, credential_hash, created_at) values ($1, $2, $3, $4, $5, $6, $7) returning id',
     [householdId, monitorId, memberId, name, memberId ? 'member' : 'nursery', credentialHash(secret), joined])
@@ -55,13 +62,13 @@ const addRoom = async (householdId: string, name: string): Promise<Home> => {
 }
 const newHome = async (): Promise<Home> => addRoom((await sql('insert into households default values returning id'))[0].id, 'Nursery')
 const addPerson = async (home: Home, role: MemberRole, days: number, name: string = role): Promise<Person> => {
-  const [{ id }] = await sql('insert into members (household_id, display_name, access_role, created_at) values ($1, $2, $3, $4) returning id', [home.householdId, name, role, daysAgo(days)])
+  const [{ id }] = await sql('insert into members (household_id, display_name, access_role, created_at) values ($1, $2, $3, $4) returning id', [home.householdId, name, role, await joinedAgo(days)])
   return { memberId: id, ...await addDevice(home, id, days, `${name}'s phone`) }
 }
 /** A nursery device that joined the family with a claim: its own row is older. */
 const addIpad = async (home: Home, by: Person, days: number, kind = 'nursery_added'): Promise<Device> => {
   const device = await addDevice(home, null, 400)
-  const joined = daysAgo(days)
+  const joined = await joinedAgo(days)
   await sql(`insert into family_events (household_id, at, actor_member_id, actor_device_id, kind, subject_device_id, detail) values ($1, $2, $3, $4, $5, $6, $7)`,
     [home.householdId, joined, by.memberId, by.deviceId, kind, device.deviceId, { nurseryId: home.monitorId, name: 'x' }])
   return { ...device, joined: joined.getTime() }
@@ -300,6 +307,45 @@ describe.skipIf(!url)('a device that has just joined a family', () => {
       expect((await removePerson(nanas, admin.memberId)).status).toBe(403)
       expect((await revoke(nanas, admin)).status).toBe(403)
       expect((await call(account, '/account', phone, { action: 'sign_out' })).status).toBe(200)
+    })
+  })
+
+  describe('on a page left open, which mostly asks without the database', () => {
+    beforeEach(() => useMarksForTests(fakeMarks()))
+    afterEach(() => {
+      useMarksForTests(null)
+      vi.restoreAllMocks()
+    })
+    const look = async (device: Device, pass?: string) => (await nurseries(new Request('https://riselight.test/nurseries', {
+      headers: { authorization: `Device ${device.deviceId}.${device.secret}`, ...(pass && { 'x-riselight-pass': pass }) }
+    }), { ip: '10.4.0.1' } as never)).json() as Promise<any>
+    /** Ten past the next full hour. */
+    const start = () => vi.spyOn(Date, 'now').mockReturnValue((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000 + 600_000)
+
+    it('is told of at the next look, also late in the hour', async () => {
+      const clock = start()
+      const { home, owner, admin } = await oldFamily()
+      const { pass } = await look(admin)
+      clock.mockReturnValue(Date.now() + 40 * 60_000)
+      const before = await look(admin, pass)
+      expect([before.presence !== undefined, before.nurseries]).toEqual([true, undefined])
+      expect((await approve(owner, await asks(home, owner, 'member', { role: 'caregiver' }))).status).toBe(200)
+      expect((await look(admin, before.pass)).newAdditions).toMatchObject([{ kind: 'member_joined', name: 'New phone' }])
+    })
+
+    it('waits its 7 days whatever pass it has, and no longer', async () => {
+      start()
+      const { home, owner } = await oldFamily()
+      const attic = await addRoom(home.householdId, 'Attic')
+      await addIpad(attic, owner, 30)
+      const phone = await addDevice(home, owner.memberId, 6.9)
+      const list = await look(phone)
+      // The page itself knows from this when the wait is over.
+      expect(Date.parse(list.nurseries.find((room: any) => room.id === attic.monitorId).removableFrom)).toBe(phone.joined + 7 * DAY)
+      expect((await look(phone, list.pass)).presence).toBeDefined()
+      expect(await removeRoom(phone, attic)).toEqual(waits(phone))
+      await sql("update devices set created_at = now() - interval '7 days 1 minute' where id = $1", [phone.deviceId])
+      expect((await removeRoom(phone, attic)).status).toBe(200)
     })
   })
 

@@ -18,9 +18,10 @@ export const createHearing = () => {
   const pace = createPace(MOMENT_MS)
   let heardAt: number | null = null
   return {
-    hear: (moments: readonly SoundMoment[], now: number): void => {
+    /** `ownVoice`: a parent talks through this iPad. The microphone works, but what it hears is no news of the room. */
+    hear: (moments: readonly SoundMoment[], now: number, ownVoice = false): void => {
       pace.came(moments.length, now)
-      rule.hear(moments)
+      if (!ownVoice) rule.hear(moments)
     },
     /** Once a second: what is loud, and whether that can be told at all. */
     look: (now: number): { hears: boolean; sound: LoudSound | null } => {

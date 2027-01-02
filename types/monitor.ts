@@ -1,7 +1,11 @@
+import type { NoticesReport } from '../utils/roomNotice/noticeReport'
+
 export type MonitorDeviceRole = 'monitor' | 'owner' | 'viewer'
-/** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called.
- * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
-export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'asleep' | 'switching' | 'reconnecting' | 'offline' | 'error'
+/** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called. Also one that
+ * is never in it (`homeOnly`), while its phones can reach it.
+ * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct).
+ * `away`: a phone of a `homeOnly` family never got to this room from here, and has stopped trying. */
+export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'asleep' | 'away' | 'switching' | 'reconnecting' | 'offline' | 'error'
 
 export interface DeviceCredential {
   deviceId: string
@@ -135,10 +139,25 @@ export interface PairingInvite {
   expiresInSeconds?: number
 }
 
-export interface MediaTokenResponse {
+export interface MediaTokenResponse extends MediaAnswerBase {
+  homeOnly?: undefined
   token: string
   wsUrl: string
   roomName: string
+}
+
+/** This family has no LiveKit: it watches on the home Wi-Fi alone, and there is no token. Only for clients of API level 3. */
+export interface HomeOnlyResponse extends MediaAnswerBase {
+  homeOnly: true
+  nursery: { id: string; displayName: string }
+  /** For an iPad that never had a phone, while there is no place for new families: nothing to connect to yet. */
+  waitsForPhone?: true
+}
+
+/** What POST /media-token answers. */
+export type MediaAnswer = MediaTokenResponse | HomeOnlyResponse
+
+interface MediaAnswerBase {
   role: MonitorDeviceRole
   purpose: 'audio' | 'video' | 'talk'
   /** The room this token opens. Absent from servers before multiple nurseries. */
@@ -155,6 +174,11 @@ export interface MediaTokenResponse {
   sharper?: true
   /** This iPad may tell phones of sound or movement while nobody watches: what they want between them. Absent when none does. */
   notices?: 'sound' | 'sound and movement'
+  /** Alerts can be chosen on this phone. Only the iPhone app is told. */
+  alerts?: true
+  /** And how soon the iPad must ask again (utils/roomNotice/askChoices.ts). */
+  noticesAskInMs?: number
+  noticesUnknown?: true
   /** Parents of this family may talk to the room from their phones. Absent when that is off. */
   talk?: true
 }
@@ -172,6 +196,10 @@ export interface Nursery {
   asleep?: boolean
   /** It is still out of LiveKit, but on its way there. */
   returning?: boolean
+  /** It has only just connected, and may not have said yet. */
+  arriving?: boolean
+  /** What its device says of alerts there. Absent where the family has none, or the device's page is from before them. */
+  notices?: NoticesReport
   /** When this phone may remove it or replace its device, while it still has to wait for that (TOO_NEW). */
   removableFrom?: string
 }
@@ -190,6 +218,8 @@ export interface NurseryList {
   canManage: boolean
   /** This phone may change these rooms' light. Absent where it may not, or where that is off. */
   canControl?: true
+  /** This family watches on the home Wi-Fi alone. Absent where it may use LiveKit. */
+  homeOnly?: true
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
   /** This person's account, if they connected one and signing in is offered. */
@@ -211,7 +241,7 @@ export interface NurseryList {
  * Any other field of a room or of the list needs nothing: the page keeps it as
  * the last whole list had it, and whatever changes it calls familyChanges().
  */
-export type PresenceField = 'online' | 'lastSeenAt' | 'capture' | 'asleep' | 'returning'
+export type PresenceField = 'online' | 'lastSeenAt' | 'capture' | 'asleep' | 'returning' | 'arriving' | 'notices'
 /** GET /nurseries with a pass, while nothing else can have changed: only how the iPads are, by nursery ID. */
 export interface PresenceUpdate extends Pick<NurseryList, 'accessEndsInSeconds' | 'pass'> {
   presence: Record<string, Pick<Nursery, PresenceField>>

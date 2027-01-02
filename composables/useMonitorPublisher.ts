@@ -1,10 +1,11 @@
 import { computed, onBeforeUnmount, readonly, ref, shallowReactive, watch, type Ref } from 'vue'
 import type { LocalAudioTrack, LocalVideoTrack, Room } from 'livekit-client'
 import type { Settings } from '../types'
-import type { MonitorConnectionState } from '../types/monitor'
+import type { DeviceCredential, MonitorConnectionState } from '../types/monitor'
+import { createHomeLine } from '../utils/connection/homeLine'
 import { createIdleRest } from '../utils/connection/idleRest'
 import { inLimit, ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
-import { checkConnection, getDirectAccess, getMediaToken, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
+import { checkConnection, getDirectAccess, getMediaToken, getNoticeChoice, MonitorApiError, sendRoomNotice } from '../utils/monitorApi'
 import { deviceIdFromIdentity, uniqueDeviceCount } from '../utils/monitorIdentity'
 import { setNativeAudioMode } from '../utils/nativeMonitorAudio'
 import { borrowForLiveKit, createNurseryCapture, type CaptureKind, type Copy } from '../utils/nurseryCapture'
@@ -12,16 +13,19 @@ import { holdNursery } from '../utils/nurseryHere'
 import { CONTROL_TOPIC, decodeControl, encodeControl } from '../utils/roomControl/messages'
 import type { Facing, Refusal } from '../utils/roomControl/messages'
 import type { PhoneLine } from '../utils/roomControl/nursery'
+import { createChoiceAsk, hasAlerts } from '../utils/roomNotice/askChoices'
+import { encodeNotices, NOTICES_ATTRIBUTE, withNotices } from '../utils/roomNotice/noticeReport'
 import { noticeTrouble } from '../utils/roomNotice/noticeSign'
 import { createNoticeSender } from '../utils/roomNotice/sendNotice'
 import { isSilent } from '../utils/silentSound'
-import { TALK_BACK_MS } from '../utils/talk/talkMessages'
+import { isBusy, TALK_BACK_MS } from '../utils/talk/talkMessages'
 import { parseNurseryNews } from '../utils/nurseryNews'
 import { CAPTURE_ATTRIBUTE, CAPTURE_TOPIC, encodeCapture, type CaptureCheck, type CapturePermission, type CaptureReport } from '../utils/nurseryStatus'
 import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captureRefused, captureWaitInterrupted, captureWorked, lookAtCheck, willAsk } from '../utils/capturePermission'
-import { useDirectStreams } from './useDirectStreams'
+import { canStreamDirectly, useDirectStreams } from './useDirectStreams'
 import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
+import { hasPhone } from './useMonitorFamily'
 import { useMonitorDevices } from './useMonitorDevices'
 import { useNurseryIdentity } from './useNurseryIdentity'
 import { useRoomNotices } from './useRoomNotices'
@@ -49,6 +53,8 @@ const RECHECK_SETTING_MS = 10_000
 // How long the camera or microphone may take to open, for us or for LiveKit
 // sending them again after a reconnect.
 const OPEN_LIMIT_MS = 10_000
+/** Nobody has watched for this long: a phone that only changed paths is back by then. */
+const START_OVER_AFTER_MS = 10_000
 /** Browsers may keep a camera silent for a moment at the start. */
 const PICTURE_LIMIT_MS = 3_000
 /** An iPad called back to LiveKit is there well within this. */
@@ -164,8 +170,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   // that room even after `room` has moved on.
   let publishedTo: Room | null = null
 
-  // Direct streaming on the home Wi-Fi is on for this family, or a phone wants to
-  // be told of sound here. LiveKit then sends copies of the camera and
+  // Direct streaming on the home Wi-Fi is on for this family, or alerts are, which
+  // a phone may choose at any moment. LiveKit then sends copies of the camera and
   // microphone; otherwise it opens and owns them.
   let shared = false
   // Every camera and microphone that is sent anywhere is opened by openFresh().
@@ -232,9 +238,23 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     wanted: () => wantsDirect(),
     openMedia: (kind, gone) => openForDirect(kind, gone),
     mayAskAgain: kind => canOpenQuietly(kind),
-    inLiveKit: () => room?.state === 'connected',
+    // Without LiveKit, it is where a phone looks for it as long as it is here.
+    inLiveKit: () => homeOnly || room?.state === 'connected',
     control: (line, message) => heardPhone(line, message),
-    line: { pass: pass => rest.pass(pass), heard: (news, capture) => rest.heard(news, capture), lost: () => rest.lineLost() }
+    lineOpened: () => notices.backOnline(),
+    line: {
+      pass: pass => {
+        rest.pass(pass)
+        // Our server no longer gives this family the service, which was all it had.
+        if (homeOnly && pass === null) scheduleReconnect()
+      },
+      heard: (news, capture) => (homeOnly ? home : rest).heard(news, capture),
+      lost: () => (homeOnly ? home.lost() : rest.lineLost()),
+      welcome: () => { if (homeOnly) home.opened() },
+      homeOnly: () => homeOnly,
+      // With a room, its end would say so. This asks, and hears why.
+      refused: () => { if (homeOnly) void connect() }
+    }
   })
   // Everyone watching, once each: a phone changing paths is briefly on both.
   const watching = computed(() => {
@@ -272,7 +292,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return copy
     },
     watched: () => watching.value > 0,
-    tell: notice => void phones.tell(notice)
+    // Until phones have the microphone back, however the voice comes.
+    ownVoice: () => isBusy(talk.direct.state()),
+    tell: notice => phones.tell(notice)
   })
   const phones = createNoticeSender({
     to: () => credentials.credential.value,
@@ -282,8 +304,61 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       return watching.value === 0 && from?.role === 'monitor' && now?.monitorId === from.monitorId && now.householdId === from.householdId &&
         (notice === 'motion' ? notices.choice.value === 'sound and movement' : notices.choice.value !== 'off')
     },
-    send: async (from, notice, signal) => { if (from) await sendRoomNotice(from, notice, signal) }
+    send: async (from, notice, signal) => {
+      if (!from) return false
+      const answered = choices.begin()
+      const { taken, ...answer } = await sendRoomNotice(from, notice, signal)
+      if (isStill(from)) {
+        notices.passedOn(taken)
+        answered(answer)
+      }
+      return taken
+    }
   })
+  // The internet is back. Out of LiveKit, the line to the connection service says so (`lineOpened`).
+  watch(state, now => { if (now === 'connected') notices.backOnline() })
+  /** This is still the same room. */
+  const isStill = (from: DeviceCredential): boolean => {
+    const now = credentials.credential.value
+    return now?.role === 'monitor' && now.deviceId === from.deviceId && now.monitorId === from.monitorId && now.householdId === from.householdId
+  }
+  /** This family has alerts at all. Only then does this iPad say anything of them. */
+  const alertsHere = ref(false)
+  const choices = createChoiceAsk({
+    ask: async signal => {
+      const from = credentials.credential.value
+      if (from?.role !== 'monitor') throw new Error('Not set up')
+      return getNoticeChoice(from, signal)
+    },
+    heard: answer => {
+      const own = credentials.credential.value?.role === 'monitor'
+      alertsHere.value = own && hasAlerts(answer)
+      // What LiveKit opened for itself would be in the way: it starts over with copies.
+      // Not under somebody who watches, and nobody is told meanwhile anyway.
+      if (!answer.noticesUnknown) startsOver = Boolean(own && answer.notices && !shared)
+      if (startsOver) return startOver()
+      if (!own || !answer.noticesUnknown) notices.choose(own ? answer.notices ?? 'off' : 'off')
+    },
+    lapsed: notices.lapse
+  })
+  let startsOver = false
+  let startingOver: ReturnType<typeof setTimeout> | undefined
+  const startOver = (): void => {
+    clearTimeout(startingOver)
+    if (startsOver && watching.value === 0) void connect()
+  }
+  // A phone that changes paths, or loses its connection for a moment, comes straight back.
+  watch(watching, count => {
+    clearTimeout(startingOver)
+    if (count === 0 && startsOver) startingOver = setTimeout(startOver, START_OVER_AFTER_MS)
+  })
+  onBeforeUnmount(() => clearTimeout(startingOver))
+  /** What phones chose was for another room, or nobody may be told any more. */
+  const endNotices = (): void => {
+    startsOver = false
+    choices.stop()
+    notices.choose('off')
+  }
   watch(notices.choice, choice => {
     if (choice !== 'off') return
     for (const kind of onlyForNotices) for (const trouble of [failures, refused, silenced]) trouble.delete(kind)
@@ -304,7 +379,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     inLiveKit: () => room?.state === 'connected',
     lineOpen: streams.lineOpen,
     say: streams.say,
-    trouble: () => reported.value === 'ready' ? null : reported.value,
+    trouble: () => alertsHere.value ? withNotices(reported.value, notices.report.value) : reported.value === 'ready' ? null : reported.value,
     check: checkConnection,
     leave: () => {
       const closing = room
@@ -314,6 +389,29 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       closing?.disconnect()
     },
     join: () => { void connect() }
+  })
+  /** This family watches on the home Wi-Fi alone: there is no room to be in (utils/connection/homeLine.ts). */
+  let homeOnly = false
+  const home = createHomeLine({
+    say: streams.say,
+    lineOpen: streams.lineOpen,
+    trouble: () => reported.value === 'ready' ? null : reported.value,
+    reachable: now => {
+      if (!homeOnly || disposed || !settings.value.monitorEnabled) return
+      if (now) error.value = null
+      state.value = now ? 'asleep' : navigator.onLine ? 'reconnecting' : 'offline'
+    },
+    askAgain: () => { void connect() }
+  })
+  /** No phone was ever linked, and there is no place for new families now: nothing could find this iPad, so it needs no line. */
+  let waitsForPhone = false
+  const leaveHome = (): void => {
+    home.stop()
+    homeOnly = waitsForPhone = false
+  }
+  // Only this iPad can approve the first one, so it knows at once.
+  watch(hasPhone, linked => {
+    if (linked && waitsForPhone) void connect()
   })
   watch(watching, count => {
     if (count === 0) return
@@ -723,6 +821,15 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => [...prompts.values()].some(kind => kind !== 'video'), asks => streams.asking(asks))
   watch(asking, asks => { if (asks && watching.value > 0) tellWatching() })
   watch([reported, state], announceCapture)
+  watch(reported, () => home.changed())
+  let announced = false
+  const announceNotices = (): void => {
+    if (room?.state !== 'connected' || (!alertsHere.value && !announced)) return
+    announced = alertsHere.value
+    // An empty one takes it away.
+    void room.localParticipant.setAttributes?.({ [NOTICES_ATTRIBUTE]: alertsHere.value ? encodeNotices(notices.report.value) : '' }).catch(() => undefined)
+  }
+  watch([() => encodeNotices(notices.report.value), alertsHere, state], announceNotices)
 
   const unpublish = async (from: Room, tracks: (Track | null)[]): Promise<void> => {
     for (const track of tracks) {
@@ -973,9 +1080,10 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     closing?.disconnect()
     forgetRequests()
     rest.stop()
+    leaveHome()
     streams.stop()
     talk.off()
-    notices.choose('off')
+    endNotices()
     // Whoever still has a copy, or is about to get one.
     owner.closeAll()
     released()
@@ -994,6 +1102,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     const credential = credentials.credential.value
     awaitingSetUp = current() && !credential
     if (!current() || !credential || credential.role !== 'monitor') return
+    startsOver = false
     if (room) {
       // A reconnect replaces the room: its tracks stop with it.
       const previous = room
@@ -1005,8 +1114,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     rest.joining()
     // Coming back when called takes a moment. This screen is a night light, so
     // it says something only if that takes long, or fails.
-    if (state.value === 'asleep') setTimeout(() => { if (state.value === 'asleep' && current()) state.value = 'connecting' }, SLOW_RETURN_MS)
-    else state.value = 'connecting'
+    if (state.value === 'asleep') setTimeout(() => { if (state.value === 'asleep' && current() && !homeOnly) state.value = 'connecting' }, SLOW_RETURN_MS)
+    else if (!homeOnly) state.value = 'connecting'
     error.value = null
     let nextRoom: Room | null = null
     // Leaves without a trace: closes the room this attempt opened, if it is
@@ -1023,18 +1132,44 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       const { DisconnectReason, Room, RoomEvent } = await liveKit()
       if (!current()) return abandon()
       const asking = new AbortController()
+      const answered = choices.begin()
       const media = await inLimit(getMediaToken(credential, 'video', undefined, asking.signal), TOKEN_LIMIT_MS, () => asking.abort())
       if (!current()) return abandon()
+      if (media.homeOnly) {
+        const line = { direct: true, ...(media.sharper && { sharper: true }) }
+        homeOnly = shared = true
+        rest.stop()
+        reconnectAttempt = 0
+        talk.permit(media.talk === true)
+        endNotices()
+        identity.heard(media.nursery)
+        if (!canStreamDirectly()) {
+          leaveHome()
+          error.value = 'This browser can’t send to phones on the home Wi-Fi. Update it, or use another one.'
+          state.value = 'error'
+          return
+        }
+        waitsForPhone = media.waitsForPhone === true
+        if (waitsForPhone) {
+          home.stop()
+          streams.stop()
+          state.value = 'asleep'
+          return
+        }
+        streams.start(credential, media.nursery.id, line)
+        home.start()
+        return
+      }
+      leaveHome()
       const direct = media.direct === true
-      const choice = (media.nursery && media.notices) ?? 'off'
-      shared = direct || choice !== 'off'
+      shared = direct || Boolean(media.nursery && hasAlerts(media))
       const idle = media.idle === true
       talk.permit(media.talk === true)
       if ((direct || idle) && media.nursery) streams.start(credential, media.nursery.id, { direct, idle, ...(media.sharper && { sharper: true }) })
       else streams.stop()
       // Its setup may have been cleared while our server answered. Before what
       // follows: trouble that only alerts had is over with them.
-      notices.choose(credentials.credential.value?.role === 'monitor' ? choice : 'off')
+      answered(media.nursery ? media : {})
       if (!shared || !media.nursery) {
         // Switched off for this family: LiveKit opens its own from here on, and what
         // `owner` found out is kept here.
@@ -1059,7 +1194,9 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       }))
       opened.on(RoomEvent.RoomMetadataChanged, own((metadata: string) => {
         const news = parseNurseryNews(metadata)
-        if (news) identity.announced(news)
+        if (!news) return
+        identity.announced(news)
+        choices.news(news.notices)
       }))
       opened.on(RoomEvent.DataReceived, own((payload, phone, _kind, topic) => {
         // Our server put the device's ID in the token, so nobody can send as another.
@@ -1118,6 +1255,8 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       if (!current()) return abandon()
       reconnectAttempt = 0
       state.value = 'connected'
+      // Something may have changed since our server answered, before this iPad was there to hear it.
+      choices.news(parseNurseryNews(opened.metadata)?.notices)
       streams.arrived()
       streams.online()
       talk.joined()
@@ -1131,17 +1270,28 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
       // A revoked or unknown device will never succeed; stop retrying.
       if (cause instanceof MonitorApiError && (cause.status === 401 || cause.status === 403)) {
         rest.stop()
+        leaveHome()
         streams.stop()
         talk.off()
-        notices.choose('off')
+        endNotices()
         error.value = 'This device no longer has access to the monitor'
         state.value = 'error'
+        return
+      }
+      // It was only asked whether anything had changed. Phones go on finding this iPad meanwhile.
+      if (homeOnly && streams.lineOpen()) {
+        error.value = null
         return
       }
       scheduleReconnect()
     }
   }
 
+  // At once: the microphone may be on for the family this iPad was in. Set up no longer, nobody may be told of this room.
+  watch(() => {
+    const { role, householdId, monitorId } = credentials.credential.value ?? {}
+    return role === 'monitor' && `${householdId}/${monitorId}`
+  }, (_, previous) => { if (previous) endNotices() }, { flush: 'sync' })
   // Joining another family (useNurserySetUp.ts) keeps this device's ID but gives
   // it another room. Move there now rather than trusting the server to close
   // the old one, or parents would pick a room its camera never entered.
@@ -1166,8 +1316,6 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
   watch(() => credentials.credential.value?.role === 'monitor', nursery => {
     letGo?.()
     letGo = nursery ? holdNursery() : null
-    // Set up no longer: nobody may be told of this room, and nothing stays on for it.
-    if (!nursery) notices.choose('off')
     // The iPhone app rings by itself, and has to know at once.
     void useLostSoundRing().recheck().catch(() => undefined)
   }, { immediate: true })
@@ -1515,6 +1663,7 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     turnNotices: notices.turnHere,
     /** This iPad's own sound started, stopped or changed. */
     ownSoundChanged: notices.relearn,
+    ownLightChanged: notices.lookAfresh,
     /** What phones ask to change here goes to this one listener. */
     listenToPhones: (heard: typeof heardPhone): void => { heardPhone = heard },
     connect,
