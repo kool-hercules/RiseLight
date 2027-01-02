@@ -46,6 +46,7 @@ const setPhone = (next: PhoneSound | null): void => {
 // The volume the player has now, which may be on its way.
 let level = 50
 let gliding: ReturnType<typeof setInterval> | null = null
+const isGliding = ref(false)
 /** Without telling the player. */
 const arriveAt = (to: number): void => {
   if (gliding) {
@@ -53,6 +54,7 @@ const arriveAt = (to: number): void => {
     keepLevel(null)
   }
   gliding = null
+  isGliding.value = false
   level = to
 }
 const setLevel = (to: number): void => {
@@ -64,6 +66,7 @@ const glide = (to: number): void => {
   // A page that is loaded again on the way starts from the lower of the two.
   keepLevel(level)
   const step = GLIDE_PER_SECOND * GLIDE_STEP_MS / 1_000
+  isGliding.value = true
   gliding = setInterval(() => {
     if (Math.abs(to - level) <= step) arriveAt(to)
     else level += Math.sign(to - level) * step
@@ -382,6 +385,8 @@ export const useAmbient = () => {
     prime,
     /** What counts now, of 100: a phone's, or the saved one. */
     volume: computed(() => phone.value?.volume ?? settings.settings.value.ambientVolume),
+    /** On its way to `volume`. */
+    isGliding: readonly(isGliding),
     fromPhone: readonly(phone),
     endPhone,
     playFromPhone,

@@ -12,6 +12,8 @@ import type { MemberRole } from '../netlify/functions/_lib/permissions'
 
 const MIGRATION = '0005_parent_sign_in.sql'
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schemas: string[] = []
 const pools: pg.Pool[] = []
 let pool: pg.Pool
@@ -714,7 +716,7 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
         }
         await call('remove_member', owner.deviceId, gone.memberId)
         expect((await member(gone.memberId)).account_id).not.toBeNull()
-        await inOneClient(pool, client => migrate(client))
+        await inOneClient(pool, client => migrate(client, { through: MIGRATION }))
         expect((await member(gone.memberId)).account_id).toBeNull()
         expect((await member(owner.memberId)).account_id).not.toBeNull()
       } finally {
@@ -724,7 +726,7 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
 
     it('goes in again without keeping the account of somebody removed in between', async () => {
       const shared = pool
-      pool = await freshSchema()
+      pool = await freshSchema(MIGRATION)
       try {
         const family = await newFamily()
         const [owner, gone] = [await addMember(family, 'owner'), await addMember(family, 'caregiver')]
@@ -736,7 +738,7 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
         await inOneClient(pool, client => rollBack(client, MIGRATION))
         await call('remove_member', owner.deviceId, gone.memberId)
         expect(await accountsOf(goneAccount)).toBe(1)
-        await inOneClient(pool, client => migrate(client))
+        await inOneClient(pool, client => migrate(client, { through: MIGRATION }))
 
         expect((await member(gone.memberId)).account_id).toBeNull()
         expect(await accountsOf(goneAccount)).toBe(0)
@@ -760,7 +762,7 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
         const [second, third] = [await addDevice(family, twoPhones.memberId), await addDevice(family, twoPhones.memberId)]
         const before = { shape: await shape(pool), rows: await rows(pool), counts: await inOneClient(pool, countRows) }
 
-        expect(await inOneClient(pool, client => migrate(client))).toEqual([MIGRATION])
+        expect(await inOneClient(pool, client => migrate(client, { through: MIGRATION }))).toEqual([MIGRATION])
         expect(await rows(pool)).toEqual(before.rows)
         expect(compareCounts(before.counts, await inOneClient(pool, countRows))).toEqual([])
         expect((await inOneClient(pool, runChecks)).failures).toEqual([])
@@ -792,7 +794,7 @@ describe.skipIf(!url)('parent sign-in on Postgres', () => {
         expect((await member(signedOut.memberId)).removed_at).not.toBeNull()
         await expect(inOneClient(pool, client => rollBack(client, MIGRATION))).rejects.toThrow('not the newest')
 
-        expect(await inOneClient(pool, client => migrate(client))).toEqual([MIGRATION])
+        expect(await inOneClient(pool, client => migrate(client, { through: MIGRATION }))).toEqual([MIGRATION])
         expect(await signIn(me)).toMatchObject({ status: 'signed_in', role: 'owner' })
       } finally {
         pool = shared

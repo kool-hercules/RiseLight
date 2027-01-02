@@ -638,7 +638,7 @@ QA tips:
 ## Testing
 
 Three layers, all run in CI (`.github/workflows/ci.yml`; the browser tests are
-shared out over three machines, which together run each of them once):
+dealt out over 14 machines, which together run each of them once):
 
 - **Engine tests** (`tests/*.test.ts`, node): the routine, settings, audio
   engines, service worker and the e2e static server, with `TZ` pinned to
@@ -681,15 +681,25 @@ Anywhere but on the live site, the functions refuse to run with settings that ar
 plainly test values. A hosted copy to try a change on, with made-up families, and one
 command that checks it: [docs/test-site.md](docs/test-site.md).
 
+**Before publishing**, look at the `passed` job of the run for the newest commit
+of `main`. It is green only when every check passed for exactly those files. When
+the PR was already tested with the same files, main's run points to that run
+(`same-tree`) instead of repeating it. A newer push to `main` stops the run of an
+older one. `gh workflow run CI --ref main` runs everything, the iPhone build too.
+
+Updating Playwright means changing the image in `ci.yml` along with
+`package-lock.json`; `tests/ciScripts.test.ts` fails when they differ.
+
 Notes: the audio spec runs against Chromium's real autoplay policy. Playwright
 grants the page a user activation whenever it runs script there (evaluate,
 locator and `expect` queries, trace DOM snapshots), so that spec reads the
 badge through console messages and taps with raw touchscreen input until the
 tap has happened. Press-and-hold specs step the page's timers with
 `page.clock` rather than waiting in real time. In CI a spec that only passes
-on retry fails the run. A change to anything under `pages/`, `components/`,
-`composables/`, `utils/` or `public/sw.js` needs `npm run generate` before
-re-running a single spec; with no build at all the server refuses to start.
+on retry fails the run. To run what one machine of CI ran:
+`node scripts/ci/deal-browser-tests.mjs 3/14` (after `npm run generate`). A change to
+anything under `pages/`, `components/`, `composables/`, `utils/` or
+`public/sw.js` needs `npm run generate` before re-running a single spec; with no build at all the server refuses to start.
 
 ## Technical details
 

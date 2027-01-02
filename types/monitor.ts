@@ -1,3 +1,5 @@
+import type { NoticesReport } from '../utils/roomNotice/noticeReport'
+
 export type MonitorDeviceRole = 'monitor' | 'owner' | 'viewer'
 /** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called.
  * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
@@ -155,6 +157,11 @@ export interface MediaTokenResponse {
   sharper?: true
   /** This iPad may tell phones of sound or movement while nobody watches: what they want between them. Absent when none does. */
   notices?: 'sound' | 'sound and movement'
+  /** Alerts can be chosen on this phone. Only the iPhone app is told. */
+  alerts?: true
+  /** And how soon the iPad must ask again (utils/roomNotice/askChoices.ts). */
+  noticesAskInMs?: number
+  noticesUnknown?: true
   /** Parents of this family may talk to the room from their phones. Absent when that is off. */
   talk?: true
 }
@@ -172,6 +179,10 @@ export interface Nursery {
   asleep?: boolean
   /** It is still out of LiveKit, but on its way there. */
   returning?: boolean
+  /** It has only just connected, and may not have said yet. */
+  arriving?: boolean
+  /** What its device says of alerts there. Absent where the family has none, or the device's page is from before them. */
+  notices?: NoticesReport
   /** When this phone may remove it or replace its device, while it still has to wait for that (TOO_NEW). */
   removableFrom?: string
 }
@@ -211,7 +222,7 @@ export interface NurseryList {
  * Any other field of a room or of the list needs nothing: the page keeps it as
  * the last whole list had it, and whatever changes it calls familyChanges().
  */
-export type PresenceField = 'online' | 'lastSeenAt' | 'capture' | 'asleep' | 'returning'
+export type PresenceField = 'online' | 'lastSeenAt' | 'capture' | 'asleep' | 'returning' | 'arriving' | 'notices'
 /** GET /nurseries with a pass, while nothing else can have changed: only how the iPads are, by nursery ID. */
 export interface PresenceUpdate extends Pick<NurseryList, 'accessEndsInSeconds' | 'pass'> {
   presence: Record<string, Pick<Nursery, PresenceField>>

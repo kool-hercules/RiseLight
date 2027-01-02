@@ -43,6 +43,10 @@ const NEEDS_NONE: Record<string, { writes: string[]; why: string }> = {
     writes: ['disconnect_account', 'insert family_events', 'remove_member', 'remove_nursery', 'revoke_device', 'rotate_nursery_rooms', 'update devices', 'update pairing_invites', 'update pairing_requests'],
     why: 'Undoing and confirming a connection: account.ts marks the family before it calls either.'
   },
+  '_lib/notices.ts': {
+    writes: ['delete notice_choices', 'delete push_addresses', 'forget_old_notices', 'forget_phones', 'insert notice_choices', 'save_push_address', 'take_room_notice', 'update room_notices'],
+    why: 'What a phone chose and where it is told are on no list. What an iPad says of alerts is, and comes with every answer.'
+  },
   '_lib/additions.ts': { writes: ['insert family_events'], why: 'That somebody knows a new device: account.ts marks the family before it.' },
   '_lib/presence.ts': { writes: ['update devices'], why: 'Only when an iPad was last seen, which comes with every answer.' },
   '_lib/server.ts': { writes: ['consume_monitor_rate_limit', 'update devices'], why: 'Only when a device last asked and with which version, and the counts for the limits.' }

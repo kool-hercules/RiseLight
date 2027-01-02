@@ -79,6 +79,16 @@
   status = 200
 
 [[redirects]]
+  from = "/room-notice"
+  to = "/.netlify/functions/room-notice"
+  status = 200
+
+[[redirects]]
+  from = "/notice-settings"
+  to = "/.netlify/functions/notice-settings"
+  status = 200
+
+[[redirects]]
   from = "/nurseries"
   to = "/.netlify/functions/nurseries"
   status = 200

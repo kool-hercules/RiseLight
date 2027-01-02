@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DeviceCredential } from '../types/monitor'
+import { forgetNoticeSettings, getNoticeChoice, getNoticeSettings, saveNoticeSetting, sendRoomNotice } from '../utils/monitorApi'
 import { isMonitorApiPath } from '../utils/monitorCache'
 import { build, loadServiceWorker, response } from './helpers/swHarness'
 
@@ -12,6 +14,8 @@ const apiPaths = (): string[] => {
     .map(from => from.replace(':id', '0f8a2c1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b').replace(':provider', 'google'))
   return [...routes, '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
 }
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('service worker', () => {
   it('never replaces the cached app shell with an error or redirected page', async () => {
@@ -142,7 +146,33 @@ describe('service worker', () => {
         expect((await sw.request(path, { 'x-pairing-device-secret': 'pairing-secret' })).handled, path).toBe(false)
         // With no secret header too: the route alone decides.
         expect((await sw.request(path)).handled, path).toBe(false)
+        expect(await sw.navigate(path), path).toBeUndefined()
         expect(sw.cached(path), path).toBe(false)
+      }
+    })
+
+    it('lets every request about alerts go, which also carries its secret header', async () => {
+      const sent: { path: string; headers: Headers }[] = []
+      vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+        sent.push({ path, headers: new Headers(init.headers) })
+        return Response.json({ taken: true, offered: true, forgotten: true })
+      })
+      const phone = { deviceId: 'id', secret: 'secret', monitorId: 'room' } as DeviceCredential
+      const { signal } = new AbortController()
+      await sendRoomNotice(phone, { id: 'one', notice: 'sound' }, signal)
+      await getNoticeChoice(phone, signal)
+      await getNoticeSettings(phone, signal)
+      await saveNoticeSetting(phone, { nurseryId: 'room', choice: 'sound' }, signal)
+      await forgetNoticeSettings(phone, signal)
+      expect(sent.map(({ path }) => path)).toEqual(['/room-notice', '/room-notice', '/notice-settings', '/notice-settings', '/notice-settings'])
+
+      const sw = loadServiceWorker(async () => response('private'), {
+        'riselight-v5': Object.fromEntries(sent.map(({ path }) => [path, response('stale')]))
+      })
+      for (const { path, headers } of sent) {
+        expect(headers.get('authorization'), path).toBe('Device id.secret')
+        // The worker sees each as a GET here, the only kind it ever looks at.
+        expect((await sw.request(path, Object.fromEntries(headers))).handled, path).toBe(false)
       }
     })
 

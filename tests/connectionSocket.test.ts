@@ -168,6 +168,18 @@ describe('direct streaming over that line', () => {
   const credential = { deviceId: 'one', secret: 's' } as never
   const offer = (session: string) => ({ type: 'offer' as const, session, sdp: 'v=0', grant: 'g' })
 
+  it('passes on what a phone’s ticket says of its family, and nothing where there is none', async () => {
+    const heard = vi.fn()
+    api.ticket.mockResolvedValueOnce({ enabled: false })
+    openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined, heard).close()
+    await pass(0)
+    expect(heard).not.toHaveBeenCalled()
+    api.ticket.mockResolvedValueOnce({ enabled: true, url: 'wss://service.test', ticket: 't', alerts: true })
+    open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined, heard)
+    await pass(0)
+    expect(heard.mock.calls).toEqual([[expect.objectContaining({ alerts: true })]])
+  })
+
   it("holds a phone's newest offer until the line is open", async () => {
     const signal = open = openPhoneSignal(credential, 'maya', request => request(), () => undefined, () => undefined)
     await pass(0)

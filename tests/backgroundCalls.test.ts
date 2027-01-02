@@ -130,7 +130,7 @@ describe('the list of nurseries', () => {
 
 describe('the list from a server that gives passes', () => {
   const room = { online: true, lastSeenAt: null, capture: 'ready' as const }
-  const { list: known, stale, refusal, refresh, refreshNow } = useNurseries()
+  const { list: known, stale, refusal, answeredLook, looks, refresh, refreshNow } = useNurseries()
   const names = () => known.value!.nurseries.map(({ displayName, online }) => [displayName, online])
   let given = 0
   const counts = () => [api.getNurseries.mock.calls.length, api.getNurseryPresence.mock.calls.length]
@@ -150,6 +150,7 @@ describe('the list from a server that gives passes', () => {
 
   it('needs the whole list only once while nothing but time passes, and shows each newest answer', async () => {
     expect(await during(() => pass(HOUR))).toEqual([0, 60])
+    expect(answeredLook.value).toBe(looks())
     // Each with the pass of the answer before.
     expect(api.getNurseryPresence.mock.calls.slice(0, 2).map(([, text]) => text)).toEqual(['pass 1', 'pass 2'])
     expect(stale.value).toBe(false)
@@ -181,7 +182,7 @@ describe('the list from a server that gives passes', () => {
 
   it('keeps nothing an iPad was before, like asleep, once the server no longer says so', async () => {
     api.getNurseries.mockImplementation(async () => ({
-      ...list({ pass: 'asleep' }), nurseries: [{ id: 'maya', displayName: 'Maya', ...room, asleep: true }, { id: 'leo', displayName: 'Leo', ...room, returning: true }]
+      ...list({ pass: 'asleep' }), nurseries: [{ id: 'maya', displayName: 'Maya', ...room, asleep: true, notices: { hears: true, sees: null } }, { id: 'leo', displayName: 'Leo', ...room, returning: true, arriving: true }]
     }))
     await refreshNow(phone)
     expect(known.value!.nurseries[0].asleep).toBe(true)

@@ -12,7 +12,8 @@ const home = vi.hoisted(() => ({
   /** Whether the browser says it played sound through the element; null where it says nothing. */
   energy: null as 'grows' | 'stands' | null, played: 0, direct: true, canLeave: true, left: 0, stays: 0,
   /** Whether the browser lets the element play without a tap. */
-  allowed: true
+  allowed: true,
+  ticket: (_ticket: object): void => undefined
 }))
 vi.mock('livekit-client', () => ({ Room: class {}, RoomEvent: {}, DisconnectReason: {}, Track: { Kind: {} } }))
 vi.mock('../composables/useMonitorCredential', () => ({
@@ -25,8 +26,9 @@ vi.mock('../utils/monitorApi', async original => ({
 vi.mock('../utils/direct/homeRoom', () => ({
   directRemembered: () => ({ home: { id: 'm', displayName: 'Maya' }, away: false }),
   rememberDirect: () => undefined,
-  openHomeRoom: (_options: unknown, events: RoomSourceEvents) => {
+  openHomeRoom: (options: { ticket: (ticket: object) => void }, events: RoomSourceEvents) => {
     home.events = events
+    home.ticket = options.ticket
     return {
       join: async () => undefined, leave: () => undefined, startAudio: async () => undefined, setPictureWanted: () => undefined,
       soundBytes: async () => home.bytes += 100, microphoneLevel: () => home.direct ? home.said : null, direct: () => home.direct,
@@ -37,6 +39,8 @@ vi.mock('../utils/direct/homeRoom', () => ({
 }))
 
 const web = { loudness: 0, graphs: 0, state: 'running' }
+vi.mock('../utils/pushAddress', async original => ({ ...await original<typeof import('../utils/pushAddress')>(), canHavePush: () => true }))
+
 class Context {
   get state() { return web.state }
   destination = {}
@@ -56,6 +60,7 @@ class Context {
 
 import TapToListen from '../components/monitor/TapToListen.vue'
 import { useMonitorViewer } from '../composables/useMonitorViewer'
+import { useNoticesOffered } from '../composables/useNoticeSettings'
 import { useRoomWatch } from '../composables/useRoomWatch'
 
 enableAutoUnmount(afterEach)
@@ -92,6 +97,16 @@ const listen = async () => {
   }
   return { viewer, watch, element, pass, unmount: () => page.unmount() }
 }
+
+it('learns from its ticket whether alerts are offered, as at home it may never ask for a token', async () => {
+  await listen()
+  const offered = useNoticesOffered(() => ({ deviceId: 'phone' }))
+  expect(offered.value).toBe(false)
+  home.ticket({ enabled: true, alerts: true })
+  expect(offered.value).toBe(true)
+  home.ticket({ enabled: true })
+  expect(offered.value).toBe(false)
+})
 
 it('mends it without a tap, and calls nothing heard until there is sound', async () => {
   const { viewer, pass } = await listen()

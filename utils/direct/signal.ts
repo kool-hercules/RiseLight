@@ -1,6 +1,6 @@
 import type { DeviceCredential } from '../../types/monitor'
 import { createConnection, type ServiceMessage } from '../connection/socket'
-import { getConnectionTicket, type ConnectionTicket } from '../monitorApi'
+import { getConnectionTicket, type ConnectionTicket, type OpenTicket } from '../monitorApi'
 import type { NurseryMessage, PhoneMessage, Presence, Signal } from './messages'
 
 // How the two ends find each other: messages.ts carried by the connection
@@ -104,13 +104,18 @@ export const openNurserySignal = (
 
 /** A phone's line to one nursery. */
 export const openPhoneSignal = (
-  credential: DeviceCredential, nurseryId: string, withGrant: WithGrant, accessChanged: () => void, refused: () => void
+  credential: DeviceCredential, nurseryId: string, withGrant: WithGrant, accessChanged: () => void, refused: () => void,
+  answered?: (ticket: OpenTicket) => void
 ): OpenSignal<PhoneMessage, NurseryMessage | Presence> => {
   const { tell, listen } = audience<NurseryMessage | Presence>()
   // The first offer is usually ready before the line is, and then goes out with it.
   const waiting = new Map<string, PhoneMessage>()
   const connection = createConnection({
-    ticket: () => withGrant(fingerprint => getConnectionTicket(credential, nurseryId, fingerprint)),
+    ticket: async () => {
+      const ticket = await withGrant(fingerprint => getConnectionTicket(credential, nurseryId, fingerprint))
+      if (ticket.enabled) answered?.(ticket)
+      return ticket
+    },
     welcome: () => {
       for (const message of waiting.values()) connection.send(message)
       waiting.clear()

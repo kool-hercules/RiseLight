@@ -25,7 +25,7 @@ export interface Service { url: string; key: CryptoKey }
 /** Netlify's: lets work go on after the response. A scheduled function has none. */
 export type Later = Partial<Pick<Context, 'waitUntil'>>
 
-const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
+export const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
 export const isListed = (households: string | undefined, householdId: string): boolean =>
   Boolean(households) && listed(households).includes(householdId.toLowerCase())
 

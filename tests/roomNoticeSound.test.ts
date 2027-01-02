@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createLoudRule, isCryLike, soundMoment, type LoudSound, type SoundMoment } from '../utils/roomNotice/loudRule'
 import { createHearing } from '../utils/roomNotice/hearing'
+import { MOST_PER_HOUR } from '../netlify/functions/_lib/notices'
+import { createAllowance, forgetAllowanceForTests, MOST_NOISE } from '../utils/roomNotice/allowance'
 import { createNoticeLimits, type Notice } from '../utils/roomNotice/noticeLimits'
 import { createSound, seeded } from './helpers/roomSounds'
 
@@ -78,6 +80,22 @@ describe('a loud room', () => {
     between(loudAfter(60, () => sound.steady(-30)), 30, 33)
     for (let second = 0; second < 60; second++) rule.hear(sound.steady(-30))
     expect(loudAfter(1800, () => sound.steady(-30))).toBeNull()
+  })
+
+  it('takes a volume that a phone turns up slowly for noise, unless it gets to know the room again once that is done', () => {
+    for (const again of [false, true]) {
+      const hearing = createHearing()
+      let at = 0
+      const second = (level: number): LoudSound | null => {
+        hearing.hear(sound.steady(level), at += 1_000)
+        return hearing.look(at).sound
+      }
+      const heard = Array.from({ length: 20 }, (_, done) => second(-65 + done * 2))
+      if (again) hearing.relearn()
+      for (let after = 0; after < 120; after++) heard.push(second(-25))
+      expect(heard.includes('noise')).toBe(!again)
+      expect(heard).not.toContain('crying')
+    }
   })
 
   it('tells of a heater that comes and goes only the first time, and never of a fan that was already on', () => {
@@ -202,9 +220,11 @@ describe('whether the room is heard', () => {
 
 describe('how often a parent is told', () => {
   const told = (until: number, heard: (now: number) => LoudSound | null, moves: (now: number) => boolean = () => false): Record<number, Notice> => {
-    const limits = createNoticeLimits()
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
     const found: Record<number, Notice> = {}
-    for (let now = 0; now < until; now++) {
+    for (; now < until; now++) {
       const notice = limits.look(heard(now), moves(now), now)
       if (notice) found[now] = notice
     }
@@ -215,8 +235,11 @@ describe('how often a parent is told', () => {
   it('noise: once, and once more after five minutes', () => {
     expect(at(told(7200, now => now >= 10 ? 'noise' : null))).toEqual([10, 310])
   })
-  it('crying that never stops: also every half hour', () => {
-    expect(at(told(4000, now => now >= 10 ? 'crying' : null))).toEqual([10, 310, 2110, 3910])
+  it('crying that never stops: after 5 and 10 minutes, and then every 15', () => {
+    expect(at(told(4000, now => now >= 10 ? 'crying' : null))).toEqual([10, 310, 610, 1510, 2410, 3310])
+  })
+  it('crying that pauses for less than five minutes goes on', () => {
+    expect(at(told(4200, now => now % 600 < 360 ? 'crying' : null)).map(time => time / 60)).toEqual([0, 5, 10, 25, 40, 55])
   })
   it('crying is told whatever noise was told before', () => {
     expect(at(told(600, now => now < 400 ? 'noise' : now >= 420 ? 'crying' : null))).toEqual([0, 300, 420])
@@ -224,7 +247,7 @@ describe('how often a parent is told', () => {
   })
   it('again after five calm minutes, and not before', () => {
     expect(at(told(1000, now => now < 20 || now >= 319 ? 'noise' : null))).toEqual([0, 319, 619])
-    expect(at(told(1800, now => now % 200 < 20 ? 'crying' : null))).toEqual([0, 400])
+    expect(at(told(1800, now => now % 200 < 20 ? 'crying' : null))).toEqual([0, 400, 800])
   })
   it('movement at most every half hour, and not right after a sound', () => {
     expect(at(told(7200, () => null, () => true))).toEqual([0, 1800, 3600, 5400])
@@ -233,10 +256,115 @@ describe('how often a parent is told', () => {
   it('movement never holds up a sound', () => {
     expect(told(100, now => now >= 10 ? 'crying' : null, () => true)).toEqual({ 0: 'motion', 10: 'sound' })
   })
+  it('other noise that comes and goes: three times within an hour, so that crying is still told', () => {
+    // A new one every six minutes, and crying after 40.
+    const found = told(7200, now => now >= 2400 && now < 2420 ? 'crying' : now % 360 < 20 ? 'noise' : null)
+    expect(at(found)).toEqual([0, 360, 720, 2400, 3960, 4320, 4680, 7200].filter(time => time < 7200))
+  })
+  it('crying that starts anew is told at once, however often within an hour', () => {
+    expect(at(told(3600, now => now % 400 < 20 ? 'crying' : null))).toEqual([0, 400, 800, 1200, 1600, 2000, 2400, 2800, 3200])
+    // Also after every alert that other noise may have.
+    expect(at(told(3600, now => now >= 3000 && now < 3020 ? 'crying' : now < 2500 && now % 400 < 20 ? 'noise' : null))).toEqual([0, 400, 800, 3000])
+  })
+  it('never more than our server passes on, whatever the room does', () => {
+    // The most there can be: told, reminded, calm for five minutes, and again.
+    const most = at(told(7200, now => now % 600 < 301 ? 'crying' : null))
+    for (const from of most) expect(most.filter(time => time >= from && time <= from + 3600).length + MOST_NOISE).toBeLessThanOrEqual(MOST_PER_HOUR.sound)
+  })
+  it('a parent’s short look doesn’t start crying’s five minutes again, nor does a reload', () => {
+    let now = 0
+    forgetAllowanceForTests()
+    const make = () => createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    for (const again of ['look', 'reload']) {
+      now += 7200
+      const from = now
+      let limits = make()
+      const found: number[] = []
+      for (; now < from + 1200; now++) {
+        if (limits.look('crying', false, now)) found.push(now - from)
+        if ((now - from) % 100 !== 50) continue
+        if (again === 'look') limits.startAfresh()
+        else limits = make()
+      }
+      expect(found, again).toEqual([0, 300, 600, 900])
+    }
+  })
+  /** What is told while the first `fails` reach nobody, in minutes. */
+  const reaching = (sound: LoudSound, fails: number, until: number): number[] => {
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    const found: number[] = []
+    for (; now < until * 60; now++) {
+      if (!limits.look(sound, false, now)) continue
+      found.push(now / 60)
+      if (found.length <= fails) limits.untold()
+    }
+    return found
+  }
+  it('tries again after a minute when nobody could be told, three times, and then as if they had been', () => {
+    expect(reaching('crying', 1, 32)).toEqual([0, 1, 6, 11, 26])
+    expect(reaching('crying', 3, 20)).toEqual([0, 1, 2, 3, 8, 13])
+    expect(reaching('crying', Infinity, 45)).toEqual([0, 1, 2, 3, 8, 13, 28, 43])
+    expect(reaching('noise', 1, 60)).toEqual([0, 1, 6])
+    expect(reaching('noise', Infinity, 60)).toEqual([0, 1, 2, 3, 8])
+  })
+  it('tries as often again for a later one', () => {
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    const found: number[] = []
+    for (; now < 1200; now++) {
+      if (!limits.look('crying', false, now)) continue
+      found.push(now / 60)
+      if (![3, 8].includes(now / 60)) limits.untold()
+    }
+    expect(found).toEqual([0, 1, 2, 3, 8, 13, 14, 15, 16])
+  })
+  it.each([['as soon as the internet is back, where that kept it from our server', true, 20, [0, 1, 2, 3, 8, 13, 20, 35]], ['no sooner where our server answered', false, 20, [0, 1, 2, 3, 8, 13, 28, 43]], ['only what still goes on', true, 50, [0, 1, 2, 3, 8, 13, 28, 43]]])('tries again %s', (_what, noAnswer, back, expected) => {
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    const found: number[] = []
+    for (; now < 50 * 60; now++) {
+      if (now === back * 60) limits.backOnline()
+      if (!limits.look(back === 50 && now >= 45 * 60 ? null : 'crying', false, now)) continue
+      found.push(now / 60)
+      if (now < back * 60) limits.untold(noAnswer)
+    }
+    expect(found).toEqual(expected)
+  })
+  it.each([['ends without an answer', true, 13, [0, 1, 2, 3, 8, 13, 14, 15, 16, 17, 32]], ['ends with our server’s no', false, 13, [0, 1, 2, 3, 8, 13, 28, 43]], ['is the first, and ends with our server’s no', false, 0, [0, 1, 2, 3, 8, 13, 28, 43]]])('doesn’t miss that the internet came back while a try was still going on, if that %s', (_what, noAnswer, during, expected) => {
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    const found: number[] = []
+    for (; now < 45 * 60; now++) {
+      if (limits.look('crying', false, now)) found.push(now / 60)
+      // Each try takes 30 seconds, and only during the one from that minute does it come back.
+      if (now === during * 60 + 28) limits.backOnline()
+      if (now === found.at(-1)! * 60 + 30) limits.untold(noAnswer)
+    }
+    expect(found).toEqual(expected)
+  })
+  it('doesn’t try again for a parent who has looked meanwhile', () => {
+    let now = 0
+    forgetAllowanceForTests()
+    const limits = createNoticeLimits(createAllowance(() => now * 1_000, () => now * 1_000))
+    expect(limits.look('crying', false, now)).toBe('sound')
+    limits.startAfresh()
+    limits.untold()
+    for (now = 1; now < 300; now++) expect(limits.look('crying', false, now)).toBeNull()
+    expect(limits.look('crying', false, now)).toBe('sound')
+  })
+  it('noise never takes the place of crying, also where the crying came first', () => {
+    const found = told(3600, now => now < 20 || (now >= 400 && now < 420) ? 'crying' : now >= 3000 && now < 3020 ? 'crying' : now >= 800 && now % 400 < 20 ? 'noise' : null)
+    expect(at(found)).toEqual([0, 400, 800, 1200, 1600, 3000])
+  })
   it('nothing comes in a pile, whatever happens all night', () => {
     const random = seeded(7)
     const night = told(12 * 3600, () => random() < 0.1 ? 'crying' : random() < 0.3 ? 'noise' : null, () => random() < 0.5)
-    expect(at(night).length).toBeLessThanOrEqual(2 + 24 + 24)
+    expect(at(night).length).toBeLessThanOrEqual(3 + 48 + 24)
     const times = at(night).filter(time => night[time] === 'sound')
     for (let index = 1; index < times.length; index++) expect(times[index] - times[index - 1]).toBeGreaterThanOrEqual(60)
   })
