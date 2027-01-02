@@ -186,6 +186,15 @@ describe.skipIf(!url)('direct streaming on Postgres', () => {
     expect(await token('riselight-web; api=2')).not.toHaveProperty('directInApp')
     expect(await ticket(owner, app)).toMatchObject({ enabled: true, grant: expect.any(String) })
     expect(await grant(app)).toMatchObject({ enabled: true })
+    // At home it may ask for nothing else, so this says too whether there are alerts.
+    expect(await ticket(owner, app)).not.toHaveProperty('alerts')
+    vi.stubEnv('NOTICE_HOUSEHOLDS', household)
+    vi.stubEnv('APPLE_PUSH_KEY', generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'pem', type: 'pkcs8' }).toString())
+    vi.stubEnv('APPLE_PUSH_KEY_ID', 'ABCDE12345')
+    expect(await ticket(owner, app)).toHaveProperty('alerts', true)
+    expect(await ticket(owner, 'riselight-web; api=2')).not.toHaveProperty('alerts')
+    expect(await ticket(ipad, app)).not.toHaveProperty('alerts')
+    vi.stubEnv('NOTICE_HOUSEHOLDS', '')
     // It does nothing by itself.
     vi.stubEnv('DIRECT_HOUSEHOLDS', '')
     expect(await token(app)).not.toHaveProperty('directInApp')

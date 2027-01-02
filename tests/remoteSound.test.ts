@@ -118,6 +118,16 @@ describe('the sound, changed from a phone', () => {
     expect(player.play).toHaveBeenCalledTimes(1)
   })
 
+  it('says while the volume is on its way', async () => {
+    const room = await load(at(16, 22))
+    expect(room.ambient.isGliding.value).toBe(false)
+    await room.change({ volume: 60 })
+    await vi.advanceTimersByTimeAsync(1_800)
+    expect(room.ambient.isGliding.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(room.ambient.isGliding.value).toBe(false)
+  })
+
   it('gives way to the plan: silent until the next start, then the saved sound at the saved volume', async () => {
     const room = await load(at(16, 21))
     await room.change({ volume: 40 })

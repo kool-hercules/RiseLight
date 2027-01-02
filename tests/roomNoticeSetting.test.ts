@@ -6,8 +6,8 @@ import { noticeLine, type PhoneToTell, type RoomToTellOf } from '../utils/roomNo
 
 enableAutoUnmount(afterEach)
 
-const room: RoomToTellOf = { id: 'a', displayName: 'Blue room', online: true, capture: 'ready', choice: 'sound', gives: { hears: true, sees: null } }
-const both: RoomToTellOf = { ...room, choice: 'sound and movement', gives: { hears: true, sees: true } }
+const room: RoomToTellOf = { id: 'a', displayName: 'Blue room', online: true, capture: 'ready', choice: 'sound', notices: { hears: true, sees: null } }
+const both: RoomToTellOf = { ...room, choice: 'sound and movement', notices: { hears: true, sees: true } }
 const words = (change: Partial<RoomToTellOf>, phone: PhoneToTell = 'ready', stale: Parameters<typeof noticeLine>[2] = false) => noticeLine({ ...room, ...change }, phone, stale)
 
 describe('what a phone says of alerts from a room', () => {
@@ -22,8 +22,8 @@ describe('what a phone says of alerts from a room', () => {
   })
 
   it('is "Off on the iPad" where somebody turned them off there, for whatever was chosen', () => {
-    expect(words({ offOnIPad: true })).toEqual({ tone: 'problem', text: 'Off on the iPad. Turn alerts on there to get them.' })
-    expect(words({ offOnIPad: true, choice: 'off' })).toEqual({ tone: 'plain', text: 'Off on the iPad.' })
+    expect(words({ notices: 'off' })).toEqual({ tone: 'problem', text: 'Off on the iPad. Turn alerts on there to get them.' })
+    expect(words({ notices: 'off', choice: 'off' })).toEqual({ tone: 'plain', text: 'Off on the iPad.' })
   })
 
   it.each<[string, Partial<RoomToTellOf>, PhoneToTell?, Parameters<typeof noticeLine>[2]?]>([
@@ -31,13 +31,17 @@ describe('what a phone says of alerts from a room', () => {
     ['a choice that wasn’t saved', { save: 'failed' }],
     ['a phone without permission', {}, 'blocked'],
     ['a phone our server has no address of', {}, 'unknown'],
-    ['an iPad whose page is too old for alerts', { gives: undefined }],
-    ['an iPad that is starting', { gives: { hears: null, sees: null } }],
-    ['an iPad that hears nothing', { gives: { hears: false, sees: true } }],
+    ['an iPad whose page is too old for alerts', { notices: undefined }],
+    ['an iPad that is starting', { notices: { hears: null, sees: null } }],
+    ['an iPad that hears nothing', { notices: { hears: false, sees: true } }],
     ['an iPad that is off', { online: false }],
     ['an iPad that couldn’t be checked', { online: null }],
     ['old news of the iPad', {}, 'ready', true],
     ['news on its way', {}, 'ready', 'checking'],
+    ['news from a while ago', {}, 'ready', 'old'],
+    ['a phone that isn’t checked yet', {}, 'checking'],
+    ['an iPad that waits for somebody to allow it', { notices: 'waits' }],
+    ['an iPad that is on its way', { notices: undefined, capture: null, returning: true }],
     ['an iPad that says nothing', { capture: null }],
     ['an iPad from before it said anything', { capture: undefined }],
     ...(['unsure', 'ask', 'blocked', 'failed'] as const).map((capture): [string, Partial<RoomToTellOf>] => [`an iPad that says ${capture}`, { capture }])
@@ -50,25 +54,31 @@ describe('what a phone says of alerts from a room', () => {
   })
 
   it('counts a broken camera only where motion was chosen', () => {
-    for (const change of [{ capture: 'camera' }, { capture: 'camera-blocked' }, { gives: { hears: true, sees: false } }] as const) {
+    for (const change of [{ capture: 'camera' }, { capture: 'camera-blocked' }, { notices: { hears: true, sees: false } }] as const) {
       expect(noticeLine({ ...both, ...change }, 'ready')?.text).toBe('Sound alerts only. The iPad’s camera isn’t working.')
       expect(noticeLine({ ...room, ...change }, 'ready')?.tone).toBe('on')
     }
   })
 
   it.each<[string, Partial<RoomToTellOf>]>([
-    ['Too dark to see motion, so sound alerts only.', { gives: { hears: true, sees: 'dark' } }],
-    ['Alerts are starting up on the iPad…', { gives: { hears: true, sees: null } }],
-    ['Motion alerts only. The iPad can’t hear the room.', { gives: { hears: false, sees: true }, capture: 'failed' }],
-    ['The iPad can’t hear the room right now. Alerts may not come.', { gives: { hears: false, sees: 'dark' }, capture: 'failed' }],
-    ['Sound alerts only. Somebody has to allow the camera on the iPad.', { gives: { hears: true, sees: false }, capture: 'ask' }],
-    ['No alerts until somebody allows the microphone on the iPad.', { gives: { hears: false, sees: false }, capture: 'ask' }]
+    ['Too dark to see motion, so sound alerts only.', { notices: { hears: true, sees: 'dark' } }],
+    ['Alerts are starting up on the iPad…', { notices: { hears: true, sees: null } }],
+    ['Alerts stopped. The iPad couldn’t reach RiseLight.', { notices: 'stopped' }],
+    ['No more alerts for now. There were too many within an hour.', { notices: 'full' }],
+    ['Motion alerts only. The iPad can’t hear the room.', { notices: { hears: false, sees: true }, capture: 'failed' }],
+    ['The iPad can’t hear the room right now. Alerts may not come.', { notices: { hears: false, sees: 'dark' }, capture: 'failed' }],
+    ['Sound alerts only. Somebody has to allow the camera on the iPad.', { notices: { hears: true, sees: false }, capture: 'ask' }],
+    ['No alerts until somebody allows the microphone on the iPad.', { notices: { hears: false, sees: false }, capture: 'ask' }]
   ])('is, for sound and motion: %s', (text, change) => {
     expect(noticeLine({ ...both, ...change }, 'ready')?.text).toBe(text)
   })
 
+  it('asks nobody to reload an iPad that is only on its way', () => {
+    for (const change of [{ returning: true }, { arriving: true }]) expect(words({ notices: undefined, capture: null, ...change })?.text).toBe('Alerts are starting up on the iPad…')
+  })
+
   it('doesn’t mind the dark where only sound was chosen', () => {
-    expect(words({ gives: { hears: true, sees: 'dark' } })?.tone).toBe('on')
+    expect(words({ notices: { hears: true, sees: 'dark' } })?.tone).toBe('on')
   })
 })
 
@@ -117,12 +127,17 @@ describe('the setting', () => {
     expect(document.activeElement).toBe(sheet.findAll('input')[1].element)
   })
 
-  it('takes no other choice while one is on its way', async () => {
+  it('passes on a tap while another choice is on its way: whoever uses it sends the last one', async () => {
     const sheet = open({ rooms: [{ ...room, save: 'saving' }] })
-    expect(sheet.findAll('input').every(input => input.attributes('aria-disabled') === 'true')).toBe(true)
-    await tap(sheet, 2)
-    expect(sheet.emitted('choose')).toBeUndefined()
-    expect(state(sheet)).toEqual([[false, false], [true, true], [false, false]])
+    await tap(sheet, 0)
+    expect(sheet.emitted('choose')).toEqual([[room.id, 'off']])
+  })
+
+  it('offers to check again for an iPad that stays without alerts, also while the list is new', async () => {
+    const sheet = open({ rooms: [{ ...room, notices: null }] })
+    expect(sheet.text()).not.toContain('Check again')
+    await sheet.setProps({ stuck: true })
+    expect(sheet.findAll('button').map(button => button.text())).toContain('Check again')
   })
 
   it.each<[string, Parameters<typeof open>[0]]>([

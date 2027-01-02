@@ -1,8 +1,9 @@
 import type { Config, Context } from '@netlify/functions'
 import { query } from './_lib/db'
 import { familyChanges } from './_lib/familyMark'
-import { accessChanged, sendAccess, wakeWaiting } from './_lib/connection'
+import { accessChanged, sendAccess, wakeWaiting, type Later } from './_lib/connection'
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
+import { accessEnded, forgetOldNotices } from './_lib/notices'
 import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
 import { refuseWrongSettings } from './_lib/settingsGuard'
@@ -97,7 +98,7 @@ const RETIRE_EXPIRED = `
     insert into family_events (household_id, kind, subject_member_id, detail)
     select household_id, 'sitter_expired', id, '{}' from expired
   )
-  select count(*)::int as expired from expired`
+  select count(*)::int as expired, array(select distinct household_id from expired) as families from expired`
 
 // Rooms to close, among those with someone in them: rooms that are no longer a
 // nursery's, and rooms holding someone who may not be in that one. Devices this database
@@ -139,11 +140,16 @@ const ROTATE_IF_CURRENT = `
 
 const isDaily = (now: Date): boolean => now.getUTCHours() === DAILY_SWEEP_HOUR_UTC && now.getUTCMinutes() < EVERY_MINUTES
 
+const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
+  console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
+})
+
 export const expireSitters = async (now = new Date()): Promise<{ expired: number; closed: number }> => {
   const daily = isDaily(now)
   const startedAt = Date.now()
   /** What others go on with after their response; here it is waited for, as long as there is time. */
   const goingOn: Promise<unknown>[] = []
+  const later: Later = { waitUntil: work => { goingOn.push(work) } }
   let connected: Participant[] = []
   try {
     connected = await connectedParticipants()
@@ -154,12 +160,25 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   }
   if (!daily && !needsChecking(connected, now)) return { expired: 0, closed: 0 }
 
-  const [{ expired }] = await query<{ expired: number }>(RETIRE_EXPIRED)
+  const [{ expired, families }] = await query<{ expired: number; families: string[] }>(RETIRE_EXPIRED)
+  // Beside the rest, which may take all the time there is. Not before or beside the above: both may
+  // delete the same rows, and ending access must neither wait for this nor fail with it.
+  const tidied = daily ? logged('Forgetting old notices', forgetOldNotices()) : undefined
+  try {
+    return { expired, closed: await closeWrongRooms(connected, later) }
+  } finally {
+    // Only now: ending live views comes first, and LiveKit may take its time here too.
+    await before(startedAt + GO_ON_UNTIL_MS, Promise.all(families.map(family => accessEnded(family))).then(() => Promise.all(goingOn))).catch(() => undefined)
+    await tidied
+  }
+}
 
+/** How many it closed. Fails if one may still be open. */
+const closeWrongRooms = async (connected: Participant[], later: Later): Promise<number> => {
   const phones = connected
     .map(({ room, identity }) => ({ room, deviceId: deviceIdFromIdentity(identity) }))
     .filter(({ deviceId }) => isUuid(deviceId))
-  if (!phones.length) return { expired, closed: 0 }
+  if (!phones.length) return 0
   const wrong = await query<{ room: string; nursery_id: string | null; household_id: string | null }>(
     WRONG_ROOMS,
     [phones.map(({ room }) => room), phones.map(({ deviceId }) => deviceId)]
@@ -171,7 +190,7 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
   if (current.length) await Promise.all([
     query(ROTATE_IF_CURRENT, [current.map(({ nursery_id }) => nursery_id), current.map(({ room }) => room)]),
     // Beside it, as there is no time to spare: either way a pass from before no longer counts.
-    ...[...new Set(current.map(({ household_id }) => household_id!))].map(id => familyChanges(id, { waitUntil: work => { goingOn.push(work) } }))
+    ...[...new Set(current.map(({ household_id }) => household_id!))].map(id => familyChanges(id, later))
   ])
   // Their connections to the connection service end too. That is not checked:
   // sendAccess() repeats it.
@@ -184,14 +203,9 @@ export const expireSitters = async (now = new Date()): Promise<{ expired: number
       console.error('Waking nurseries failed', error instanceof Error ? error.message : 'Unknown error')
     })
   ])
-  await before(startedAt + GO_ON_UNTIL_MS, Promise.all(goingOn)).catch(() => undefined)
   if (!closed) throw new Error('A room that should be closed is still open; trying again next run')
-  return { expired, closed: closing.size }
+  return closing.size
 }
-
-const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.catch(error => {
-  console.error(`${what} failed`, error instanceof Error ? error.message : 'Unknown error')
-})
 
 /** No part waits for another, or fails with it. */
 export const runScheduled = async (now = new Date()): Promise<void> => {

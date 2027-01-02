@@ -409,7 +409,7 @@ with it open; both land on the join screen, once.
 ## The phone's side of sound and motion notifications
 
 - `utils/pushAddress.ts` asks for permission and gets this phone's push address from
-  Apple. **Nothing calls it yet**, so no phone is asked anything.
+  Apple. Only a family in `NOTICE_HOUSEHOLDS` is ever asked, when somebody first chooses alerts.
 - `plugins/roomNoticeTap.client.ts` opens the room a tapped notification is about.
 - `App.entitlements` has `aps-environment`, and `release:ios` refuses an archive signed
   without it. **Before the next TestFlight build**, the owner switches on Push

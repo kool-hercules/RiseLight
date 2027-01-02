@@ -94,6 +94,9 @@ vi.mock('../composables/useMonitorCredential', () => ({
   })
 }))
 
+const notices = vi.hoisted(() => ({ forget: vi.fn(async (): Promise<void> => undefined), unregister: vi.fn(async () => undefined), clear: vi.fn(async () => undefined), save: vi.fn(async () => true) }))
+vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: { removeAllDeliveredNotifications: notices.clear } }))
+vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: { unregister: notices.unregister } }))
 const api = vi.hoisted(() => ({
   getMediaToken: vi.fn(async () => ({ token: 'jwt', wsUrl: 'wss://test', roomName: 'room', role: 'owner', purpose: 'video' })),
   getNurseries: vi.fn(async (): Promise<unknown> => ({}))
@@ -102,9 +105,13 @@ vi.mock('../utils/monitorApi', async original => ({
   ...await original<typeof import('../utils/monitorApi')>(),
   getMediaToken: api.getMediaToken,
   getNurseries: api.getNurseries,
+  forgetNoticeSettings: notices.forget,
+  saveNoticeSetting: notices.save,
   monitorApiBase: () => 'https://riselight.test'
 }))
 
+import type { DeviceCredential } from '../types/monitor'
+import { USED_STORAGE_KEY, useNoticeSettings } from '../composables/useNoticeSettings'
 import { BACKGROUND_SOUND_STORAGE_KEY, forgetRefusedDevicesForTests, useMonitorViewer } from '../composables/useMonitorViewer'
 import { CONFIRM_REFUSAL_MS, useNurseries } from '../composables/useNurseries'
 import { ROOM_LIMIT_MS } from '../utils/inLimit'
@@ -560,6 +567,39 @@ describe('parent viewer on native iOS', () => {
     }
   })
 
+  it('has our server forget its alerts while it still knows this phone, and leaves also when that fails', async () => {
+    // It has chosen some.
+    onTestFinished(() => localStorage.clear())
+    for (const fails of [false, true]) {
+      credential.value = { ...original }
+      localStorage.setItem(USED_STORAGE_KEY, original.deviceId)
+      storage.clear.mockClear()
+      notices.forget.mockReset().mockImplementation(async () => { if (fails) throw new MonitorApiError(503, 'no table yet') })
+      const { viewer } = mountViewer()
+      await viewer.connect()
+      await viewer.leave()
+      expect(notices.forget.mock.calls).toEqual([[original, expect.anything()]])
+      expect(notices.forget.mock.invocationCallOrder[0]).toBeLessThan(storage.clear.mock.invocationCallOrder[0])
+      expect(viewer.credential.value).toBeNull()
+    }
+    expect(notices.unregister).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes its notifications off the lock screen once it has left, and not if that fails', async () => {
+    onTestFinished(() => localStorage.clear())
+    localStorage.setItem(USED_STORAGE_KEY, original.deviceId)
+    notices.clear.mockClear()
+    const { viewer } = mountViewer()
+    await viewer.connect()
+    storage.clear.mockImplementationOnce(() => { throw new Error('storage locked') })
+    await expect(viewer.leave()).rejects.toThrow('storage locked')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    // One of lost sound may still be true.
+    expect(notices.clear).not.toHaveBeenCalled()
+    await viewer.leave()
+    await vi.waitFor(() => expect(notices.clear).toHaveBeenCalledTimes(1))
+  })
+
   it('starts native audio again for a new family after leaving', async () => {
     const { viewer } = mountViewer()
     await viewer.connect()
@@ -582,6 +622,8 @@ describe('parent viewer on native iOS', () => {
     expect(liveKit.FakeRoom.last!.connect).toHaveBeenCalled()
     // Native audio, stopped for the leave, starts again too.
     await vi.waitFor(() => expect(plugin.start).toHaveBeenCalledTimes(2))
+    // And it may choose alerts again.
+    expect(await useNoticeSettings(() => original as DeviceCredential).choose('a', 'off')).toBe(true)
   })
 
   it('leave from the access-removed state clears the credential and resets state', async () => {

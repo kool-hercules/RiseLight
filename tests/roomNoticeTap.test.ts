@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { ref } from 'vue'
 
 const phone = vi.hoisted(() => ({ platform: 'ios', tap: null as null | ((event: object) => Promise<void>), fails: false }))
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => phone.platform !== 'web', getPlatform: () => phone.platform }, registerPlugin: () => ({}) }))
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => phone.platform !== 'web', isPluginAvailable: () => false, getPlatform: () => phone.platform }, registerPlugin: () => ({}) }))
 vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: {
   addListener: async (_name: string, tap: typeof phone.tap) => {
     if (phone.fails) throw new Error('not implemented')
@@ -37,6 +37,7 @@ vi.stubGlobal('defineNuxtPlugin', (setup: unknown) => setup)
 vi.stubGlobal('useRouter', () => router)
 vi.stubGlobal('navigateTo', vi.fn(async () => undefined))
 
+import { noteNoticesOffered } from '../composables/useNoticeSettings'
 import { useNurseries } from '../composables/useNurseries'
 import { TWO_ROOMS_STORAGE_KEY } from '../composables/useTwoRooms'
 import Monitor from '../pages/monitor.vue'
@@ -227,7 +228,7 @@ describe('the page of the rooms', () => {
     expect(viewer.switchNursery).not.toHaveBeenCalled()
     expect(viewer.connect).not.toHaveBeenCalled()
     expect(two()).toBe(on === 'two rooms')
-    expect(said().text()).toBe('Couldn’t check Blue room. What was on stays on.')
+    expect(said().text()).toBe('Couldn’t open Blue room. Check your connection.')
   })
 
   it('asks nothing about the room that is on', async () => {
@@ -295,6 +296,23 @@ describe('the page of the rooms', () => {
     await flushPromises()
     expect(viewer.switchNursery.mock.calls).toEqual([[BLUE]])
     expect(viewer.connect).not.toHaveBeenCalled()
+  })
+
+  it('has the alerts row under ••• only where our server offers them, and its sheet closes for a tapped alert', async () => {
+    onTestFinished(() => noteNoticesOffered({ deviceId: 'p' }, false))
+    phone.platform = 'ios'
+    await open()
+    const row = () => page.find('[data-testid="open-notices"]')
+    await page.get('.watch__more').trigger('click')
+    expect(row().exists()).toBe(false)
+    noteNoticesOffered({ deviceId: 'p' }, true)
+    await flushPromises()
+    await row().trigger('click')
+    expect(page.find('[data-testid="notice-settings"]').exists()).toBe(true)
+    expect(row().exists()).toBe(false)
+    tappedRoom.value = BLUE
+    await flushPromises()
+    expect(page.find('[data-testid="notice-settings"]').exists()).toBe(false)
   })
 
   it('goes by the last of two that are tapped quickly', async () => {
