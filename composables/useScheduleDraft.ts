@@ -2,9 +2,9 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { DaySchedule, LightMode, Settings } from '../types'
 import type { Override } from '../utils/routine'
 import {
-  DAY_NAMES, FIELD_NAMES, changedPaths, checkLine, convertSchedule, copyNight, dayPath, draftOf, groupOf, impactLine, isValidTime,
+  DAY_NAMES, FIELD_NAMES, appliesFrom, changedPaths, checkLine, convertSchedule, copyNight, dayPath, draftOf, firstNight, groupOf, impactLine, isValidTime,
   lengthProblem, nightsOf, savedEffect, setAt, setNightTime, tonightOf, valueAt,
-  type Draft, type DraftPath, type Group
+  type Draft, type DraftPath, type FirstNight, type Group
 } from '../utils/scheduleEditor'
 import { detectSchedulePreset, type SchedulePreset } from '../utils/settings'
 import { noteUnsaved } from '../utils/unsavedNote'
@@ -52,6 +52,8 @@ export const useScheduleDraft = (options: {
   const conflicts = ref<DraftPath[]>([])
   const replaced = ref(false)
   const status = ref<Status>(null)
+  /** Of the last save that left tonight as it was. */
+  const seenFrom = ref<FirstNight | null>(null)
   const undoable = ref<{ path: DraftPath; from: Value; to: Value }[]>([])
 
   const merged = (values: Draft): Settings => ({ ...options.settings(), ...values })
@@ -186,6 +188,7 @@ export const useScheduleDraft = (options: {
     if (!paths.length) return true
     stored = `saved-${savedEffect({ now: options.now(), saved: options.settings(), next: merged(values), override: options.override() })}`
     const steps = paths.map(path => ({ path, from: valueAt(baseline.value, path), to: valueAt(values, path) }))
+    seenFrom.value = firstNight(options.now(), options.settings(), merged(values), paths)
     commit(values, paths)
     baseline.value = saved()
     draft.value = saved()
@@ -245,6 +248,7 @@ export const useScheduleDraft = (options: {
   return reactive({
     baseline, draft, typed, preset, group, day, selected, page, conflicts, replaced, status,
     tonight, nights, scopeTitle, fields, invalid, blocked, changed, dirty, footerScope, impact,
+    savedFrom: computed(() => status.value === 'saved-later' && seenFrom.value ? appliesFrom(options.now(), seenFrom.value) : ''),
     canUndo: computed(() => undoable.value.length > 0),
     reset, cancel, pickPreset, setTime, setWake, setWakeText, set, copy, save, undo, retry, useSaved, keepMine
   })
