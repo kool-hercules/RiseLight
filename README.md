@@ -198,8 +198,8 @@ and in the iPhone app there are only codes for now.
   account is deleted once no family uses it.
 - Before the first use, apply the migrations. `/privacy/` says what is stored.
 
-On the nursery device, tap the light, then **Set up baby monitor** (also in
-Settings > Nurseries). It asks for the camera and microphone, then shows one
+The monitor is an extra, kept in Settings > Baby monitor. On the nursery device
+choose **Set up this room** there. It asks for the camera and microphone, then shows one
 code. A phone that already watches a room puts the device in one of its rooms.
 A phone that watches none starts a new family with it, and becomes its owner.
 Either way somebody at the nursery approves, if both screens show the same
@@ -207,6 +207,9 @@ number. The code renews itself every five minutes; untouched for 15 minutes, the
 light comes back. Unless a phone finished it, the monitor is then as it was
 before, also after a reload in between: one that was on, on a device that lost its
 setup, goes on warning that nobody can watch until it is set up or switched off.
+A new device that is cancelled keeps no nursery identity. A nursery in a browser
+that no phone is linked to says so in its controls, with two ways out: **Set up
+baby monitor**, or **Just a night light**.
 More phones are invited in Settings > People & invites.
 
 ### What a device opens on
@@ -220,12 +223,23 @@ The plain address, a bookmark and the app follow one rule (`utils/startPage.ts`)
 | An iPad or computer linked as a parent's | Its rooms if it was linked since this rule, or **Open on my rooms** is on (Settings > Devices). Otherwise the light: it may stand in a child's room |
 | Storage can't be read, or doesn't answer in 2 seconds | The light. The nursery's setup and settings are looked for again every few seconds, and nothing is saved over them until they are read |
 | A request to join that still waits, no link | The join screen, also if this device's monitor was left on |
-| Night light settings, no link | The light. A phone whose monitor is off asks "What is this device for?", until somebody has chosen the light |
+| Night light settings, no link | The light. In the app, a phone whose monitor is off asks "What is this device for?", until somebody has chosen the light |
 | **Watch a room** chosen on a phone, no link yet | "Link this phone", where **Use as a night light instead** leads to the light for good |
-| Nothing | The question "What is this device for?" |
+| Nothing, in a browser | The light, with the first screen described below. `/monitor/` and `/link/` lead to "Link this phone" |
+| Nothing, in the app | The question "What is this device for?" |
 
-Nobody may be there to answer that question (an iPad can lose its storage at
-night), so two minutes without a touch bring the light on. Once somebody has begun
+**The first screen** (`composables/useFirstVisit.ts`) is for somebody who opens
+RiseLight in a browser for the first time: story time's picture, lit at any time
+of day, silent and unlocked, with **Set tonight's times**, **How it works** and
+**Turn off**. It comes once. It never comes in the app or from a Home Screen
+icon, nor where storage can't be read or anything of RiseLight is left (a key in
+storage, the offline worker): such a device may be in a child's room. Untouched
+for 10 minutes it goes dark. A browser that lost all of that can't be told
+from a new one. Where the light stays dark because nobody can tell what the
+device is, or no phone is linked to its monitor, a **Turn on** button lights it.
+
+Nobody may be there to answer the app's question, or to link a device (an iPad
+can lose its storage at night), so two minutes without a touch bring the light on. Once somebody has begun
 to link it, that takes 20 minutes, as the code is on another phone. A light that is on
 never changes to the rooms by itself, also not through a reload.
 
@@ -235,7 +249,7 @@ also when it opens on the rooms, if the light was used on that phone.
 An iPhone's or iPad's Home Screen icon has storage of its own, apart from
 Safari's, so it is linked once like another phone.
 
-A nursery device names itself (**Rename** in Settings > Nurseries) and shows its
+A nursery device names itself (**Rename** in Settings > Baby monitor) and shows its
 name and state on the light: ready, streaming, or what needs attention. The
 camera and microphone stay off until a parent opens the live view. If they can't
 start, both the light and the waiting phone say so.
@@ -275,7 +289,7 @@ A browser that can't report its permissions never says Ready.
 
 A family can have several nurseries, each with its own device:
 
-- **Add one.** On the new device, **Set up baby monitor** shows its code. On an
+- **Add one.** On the new device, Settings > Baby monitor > **Set up this room** shows its code. On an
   owner's or admin's phone, open the monitor, tap **•••** > **Scan an iPad's
   code**, scan it, choose **A new room** and name it.
   Approve on the nursery device if both show the same number, then confirm on
@@ -297,7 +311,7 @@ A family can have several nurseries, each with its own device:
   **Reconnect its iPad** in the picture's place. No room is chosen beforehand,
   those that are off come first, and one that works, or can't be checked, is
   replaced only after one more question. The room keeps its name and viewers,
-  and the old device is signed out: its Settings > Nurseries says that it no
+  and the old device is signed out: its Settings > Baby monitor says that it no
   longer sends the room, and **Use this one instead** there shows a code, which
   a phone has to scan and confirm like any other. If the phone warns
   that the old device could not be disconnected yet, turn its monitor off and
@@ -455,8 +469,8 @@ A family can have several nurseries, each with its own device:
   open. If the browser
   refuses, for example in Low Power Mode, the page says so.
 - **Remove one.** An owner or admin taps **Remove** next to the room, under
-  **•••** > **Rooms** or in Settings > Nurseries on their phone, and confirms. Its device
-  loses access, its camera and microphone stop, and its Settings > Nurseries
+  **•••** > **Rooms** or in Settings > Baby monitor on their phone, and confirms. Its device
+  loses access, its camera and microphone stop, and its Settings > Baby monitor
   says so and can set it up again. The room disappears for everyone, and its name can be used
   again. Anyone watching or listening is told it was removed and picks another
   room themselves; the app never picks one for them. Someone who could only
@@ -499,12 +513,45 @@ the room is different: there you compare the code on both screens.
 
 The nursery device can approve any request, admins included, because being in
 the room is the original proof of trust. It can revoke any phone, but only a
-phone can remove a person. Older nursery builds don't show remote requests;
+phone can remove a person. A device that has just joined waits before some of
+this, see below. Older nursery builds don't show remote requests;
 approve those on a phone. Older phone builds show them but can't send a code, so
 the server refuses and says to update.
 
 **Who has access** lists people, with their phones under them. Revoke ends one
 phone and leaves the person's others; **Remove person** ends all of them.
+
+For its first 7 days in a family, a phone or nursery device can't remove the
+owner, an admin, or any device that was linked before it, can't put another
+device in such a nursery's room, and a nursery device can't let in an owner or
+an admin. Everything else works at once, and the app says from when the rest does
+(`_lib/newDevices.ts`). Connecting and disconnecting one's own account waits too,
+while that person has an older phone. So does undoing a connected account, if
+that would remove anything older than the device that asks. For a phone that
+became another person's by joining two entries, the 7 days start then.
+
+A device only waits while another linked one, past its own 7 days or there before
+it, could do it instead. A family's first phone and first nursery device never
+wait, nor does a device linked before this rule. If all older devices are gone
+but still linked, such as a phone and an iPad stolen together, a new phone does
+wait, up to 7 days. The way out is another phone that has been there longer, or a
+new family: first **•••**, **Leave this family** (**Sign out this phone**, with
+an account connected), then start one with an iPad that isn't linked to the old
+family; a linked iPad gives no code for it. Scanning a code without leaving first
+would add that iPad to the old family, where the stolen phone can watch.
+
+The rule trusts whichever device joined first. If a phone nobody knows is
+already linked and a parent changes phones that week, the new phone can't remove
+the unknown one, but the nursery iPad can. So remove an unknown phone before
+changing devices, on a phone you have had longer or on the iPad. The notice says
+so too.
+
+The owner and every admin are told of each phone and nursery device that joins,
+and of each phone that becomes another person's by joining two entries, on the
+watching page, until they answer. An answer on the phone that let it in, on one
+that joined later, or on one that is still waiting, counts for that phone only.
+Admins are also told when the owner connects an account (`_lib/additions.ts`).
+It comes with the list of nurseries, so nothing more is asked of the server.
 
 An invitation works once and gives nothing until someone approves it. The
 server stores only hashes of the link's token and the code, so they can't be
@@ -586,7 +633,8 @@ QA tips:
 - `?clock=2026-10-17T05:50` starts at a full local date and time, to test a
   specific weekday's schedule row (e.g. a Saturday wake-up).
 - `?clock=2026-10-16T19:05&rate=240` walks a whole evening: story time → night.
-- Fresh `localStorage` shows the first-run parent controls pinned open; left
+- Fresh `localStorage` and `sessionStorage`, without the service worker, show the
+  first screen. In the app the first-run parent controls are pinned open; left
   untouched they hand back to the kid screen after two minutes.
 - `npm test` pins `TZ=America/New_York` so the DST cases really cross DST.
 

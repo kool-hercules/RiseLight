@@ -47,6 +47,9 @@ export const decodeCapture = (payload: Uint8Array): CaptureReport | null => {
 export const watchingPhones = (devices: readonly FamilyDevice[], name: string | null): FamilyDevice[] =>
   devices.filter(device => device.role !== 'monitor' && !device.revokedAt &&
     (!device.nurseryNames || name === null || device.nurseryNames.includes(name)))
+/** Every phone in the family, whichever rooms it may watch. */
+export const linkedPhones = (devices: readonly FamilyDevice[]): FamilyDevice[] =>
+  devices.filter(device => device.role !== 'monitor' && !device.revokedAt)
 export const phonesWatching = (devices: readonly FamilyDevice[], name: string | null): number => watchingPhones(devices, name).length
 
 export interface NurseryStatusInput {
@@ -128,7 +131,7 @@ const streamStatus = (input: NurseryStatusInput): NurseryStatus => {
     return attention('Camera or microphone failed', `${viewerCount > 0 ? 'A parent may have no picture or sound. ' : ''}Tap, then tap Try camera and microphone.`)
   }
   if (!input.direct) {
-    if (connection === 'error') return attention('Not working', input.error ?? 'Nobody can watch. Open Settings > Nurseries.')
+    if (connection === 'error') return attention('Not working', input.error ?? 'Nobody can watch. Open Settings > Baby monitor.')
     if (connection === 'reconnecting') return attention('Reconnecting…', 'Nobody can watch until it is back.')
     if (connection !== 'connected') return attention('Connecting…', 'Nobody can watch yet.')
   }

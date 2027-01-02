@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { useAccountSignIn } from '../../composables/useAccountSignIn'
 import type { SignInProvider } from '../../types/monitor'
+import { deviceHere } from '../../composables/useStartPage'
 import { offerJoinInvite, parseJoinPayload } from '../../utils/joinInvite'
 import { getBrowserStorage } from '../../utils/safeStorage'
 import { writeOpensOn } from '../../utils/startPage'
@@ -41,7 +42,7 @@ const useAsLight = (): void => {
 
 <template>
   <div class="join-card" data-testid="link-phone">
-    <h1 class="join-title">{{ homeScreenIcon ? 'Link this icon once' : 'Link this phone' }}</h1>
+    <h1 class="join-title">{{ homeScreenIcon ? 'Link this icon once' : `Link this ${deviceHere()}` }}</h1>
     <template v-if="homeScreenIcon">
       <p class="join-text">The icon keeps its own sign-in, apart from Safari’s.</p>
       <ol class="link-steps">
@@ -70,9 +71,9 @@ const useAsLight = (): void => {
       <button class="join-secondary" :aria-expanded="firstIPad" @click="firstIPad = !firstIPad">I’m setting up our first iPad</button>
       <div v-if="firstIPad" class="link-first">
         <ol class="link-steps">
-          <li>On the iPad, open RiseLight and choose <b>Put it in a child’s room</b>.</li>
-          <li>Tap the light, then <b>Set up baby monitor</b>. If that isn’t there, open <b>Nurseries</b> in its Settings.</li>
-          <li>Scan the code it shows with this phone.</li>
+          <li>On the iPad, open RiseLight and tap the light. In the app, first choose <b>Put it in a child’s room</b>.</li>
+          <li>Tap the gear, <b>Baby monitor</b>, then <b>Set up this room</b>.</li>
+          <li>Scan the code it shows with this {{ deviceHere() }}.</li>
         </ol>
         <NuxtLink to="/monitor/" class="join-primary">Scan the iPad’s code</NuxtLink>
       </div>

@@ -14,7 +14,8 @@ const shown = vi.hoisted(() => ({ codes: [] as string[] }))
 vi.mock('qrcode', () => ({ default: { toDataURL: async (code: string) => { shown.codes.push(code); return 'data:image/png;base64,x' } } }))
 const credential = ref<DeviceCredential | null>(null)
 const save = vi.fn(async (value: DeviceCredential) => { credential.value = value })
-vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, save, recheck: async () => credential.value !== null }) }))
+const clear = vi.fn(async () => { credential.value = null })
+vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, save, clear, recheck: async () => credential.value !== null }) }))
 
 import NurserySetUp from '../components/NurserySetUp.vue'
 import { SET_UP_IDLE_MS, useNurserySetUp } from '../composables/useNurserySetUp'
@@ -73,6 +74,7 @@ beforeEach(() => {
   publisher.capture.value = 'ask'
   publisher.allowCapture.mockImplementation(async () => { publisher.capture.value = 'unsure' })
   save.mockImplementation(async value => { credential.value = value })
+  clear.mockImplementation(async () => { credential.value = null })
   api.bootstrapMonitor.mockResolvedValue({ credential: nursery, monitor: { id: 'temp', displayName: 'Fox nursery' } })
   api.getNurseryClaimState.mockResolvedValue(before)
   api.createNurseryClaim.mockResolvedValue({ claim, qrPayload: `https://riselight.test/monitor/?claim=${claim}`, expiresAt: '', expiresInSeconds: 300 })
@@ -204,7 +206,7 @@ describe('the code', () => {
     expect(enabled.value).toBe(true)
   })
 
-  it('is no nursery when its identity arrives after Cancel', async () => {
+  it('leaves no identity behind when it arrives after Cancel', async () => {
     let arrive!: () => void
     api.bootstrapMonitor.mockReturnValue(new Promise(resolve => { arrive = () => resolve({ credential: nursery, monitor: { id: 'temp', displayName: 'Fox nursery' } }) }))
     // What anybody sees the moment it is stored (pages/index.vue).
@@ -216,8 +218,10 @@ describe('the code', () => {
     expect(enabled.value).toBe(false)
     arrive()
     await pass(10)
-    expect(credential.value).not.toBeNull()
-    expect(seen).toEqual([true])
+    expect(credential.value).toBeNull()
+    expect(useNurseryIdentity().unfinished.value).toBe(false)
+    // Never seen as a finished nursery on the way either.
+    expect(seen).not.toContain(false)
     expect(enabled.value).toBe(false)
   })
 
@@ -763,4 +767,48 @@ it('does nothing on a parent’s phone', async () => {
   await open()
   expect(text()).toBe('light')
   expect(publisher.allowCapture).not.toHaveBeenCalled()
+})
+
+describe('a set-up that is cancelled', () => {
+  it.each([['Cancel', () => press('Cancel')], ['15 minutes', () => pass(SET_UP_IDLE_MS)]])('leaves no nursery identity behind: %s', async (_what, leave) => {
+    await open()
+    expect(credential.value).toEqual(nursery)
+    await leave()
+    await pass(10)
+    expect(credential.value).toBeNull()
+    expect(localStorage.getItem('riselight-nursery-unfinished-v1')).toBeNull()
+    expect(enabled.value).toBe(false)
+    // The next try doesn't cost the server another family.
+    const made = api.bootstrapMonitor.mock.calls.length
+    await open()
+    expect(text()).toContain('Scan this with the phone you watch on')
+    expect(api.bootstrapMonitor).toHaveBeenCalledTimes(made)
+    expect(useNurseryIdentity().unfinished.value).toBe(true)
+  })
+
+  it('clears one left behind by an older version, once the server says that no phone is linked', async () => {
+    credential.value = nursery
+    useNurseryIdentity().setUnfinished(true)
+    api.getNurseryClaimState.mockRejectedValue(lost)
+    await reload()
+    await pass(5_000)
+    expect(credential.value).toEqual(nursery)
+    api.getNurseryClaimState.mockResolvedValue(before)
+    await pass(5_000)
+    expect(credential.value).toBeNull()
+  })
+
+  it('keeps one that a phone is linked to, and any nursery that was finished', async () => {
+    credential.value = nursery
+    useNurseryIdentity().setUnfinished(true)
+    api.getFamilyDevices.mockResolvedValue({ devices: [ipad, phone], pending: [] })
+    await reload()
+    await pass(5_000)
+    expect(credential.value).toEqual(nursery)
+    await open()
+    await press('Cancel')
+    await pass(1_000)
+    expect(credential.value).toEqual(nursery)
+    expect(clear).not.toHaveBeenCalled()
+  })
 })

@@ -136,7 +136,7 @@ test.describe('blocked on purpose', () => {
     await page.goto('http://embed.example/')
     // Chromium swaps a refused frame for its own error page.
     await expect.poll(() => page.frames().find(frame => frame !== page.mainFrame())?.url()).toBe('chrome-error://chromewebdata/')
-    await expect(page.frameLocator('iframe').getByRole('heading', { name: 'Link this phone' })).toHaveCount(0)
+    await expect(page.frameLocator('iframe').getByRole('heading', { name: /^Link this/ })).toHaveCount(0)
   })
 
   test('the page cannot send data to an origin outside connect-src', async ({ page, cspViolations }) => {

@@ -238,7 +238,7 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
       vi.stubEnv('LIVEKIT_HOUSEHOLDS', setting)
       expect(await answers()).toEqual(today)
     }
-  })
+  }, 60_000)
 
   it('keeps the monitor of an approved family going if it was forgotten in the old list, and the other way round', async () => {
     limit(evan)

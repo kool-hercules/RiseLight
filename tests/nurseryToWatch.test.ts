@@ -234,3 +234,37 @@ describe('an invitation opened on a phone that is set up as a nursery', () => {
     expect(wrapper.findAll('button')).toHaveLength(1)
   })
 })
+
+describe('a nursery in a browser that nobody can watch', () => {
+  const stop = async () => {
+    const { useNurseryToWatch } = await import('../composables/useNurseryToWatch')
+    const result = useNurseryToWatch().stopIfUnwatched().catch((cause: Error) => cause.name)
+    await vi.advanceTimersByTimeAsync(30_000)
+    return result
+  }
+
+  it('becomes just a night light: nothing of the nursery stays, and it opens on its light', async () => {
+    const { settings } = await open({ on: true })
+    expect(await stop()).toBe('done')
+    expect(store.items.has(KEY)).toBe(false)
+    expect(settings.value.monitorEnabled).toBe(false)
+    expect(localStorage.getItem('riselight-opens-on-v1')).toBe('light')
+  })
+
+  it('stays a nursery when any phone is in its family, also one listed for another room', async () => {
+    const { settings } = await open({ on: true })
+    api.getFamilyDevices.mockResolvedValue({ devices: [{ ...phone, nurseryNames: ['Another room'] }], pending: [] })
+    expect(await stop()).toBe('linked')
+    expect(store.items.get(KEY)).toEqual(nursery)
+    expect(settings.value.monitorEnabled).toBe(true)
+  })
+
+  it('stays one without an answer, and while another tab has it open', async () => {
+    await open({ on: true })
+    api.getFamilyDevices.mockRejectedValue(new Error('offline'))
+    expect(await stop()).toBe('unreachable')
+    tabs = ['me', 'other']
+    expect(await stop()).toBe('OtherTabError')
+    expect(store.items.get(KEY)).toEqual(nursery)
+  })
+})

@@ -2,8 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import type { ConnectionChange, DeviceCredential, LetIn, LetInNursery } from '../../types/monitor'
 import { useNurseries } from '../../composables/useNurseries'
-import { confirmConnection, undoConnection } from '../../utils/monitorApi'
-import { nextConnection, noteSeen } from '../../utils/newConnections'
+import { confirmConnection, MonitorApiError, undoConnection } from '../../utils/monitorApi'
+import { nextConnection, noteConnectionSeen } from '../../utils/newConnections'
 import { PROVIDER_LABEL } from '../../utils/signIn'
 
 // Said to a person, and to who manages them, when an account was connected: it
@@ -80,7 +80,7 @@ const show = async (): Promise<void> => {
 }
 const fine = (): void => {
   if (notice.value) {
-    noteSeen(notice.value.id)
+    noteConnectionSeen(notice.value.id, nurseries.list.value?.newAdditions)
     // For their other devices. If it fails, they are told there too, as before.
     confirmConnection(notice.value.id, props.credential as DeviceCredential).catch(() => undefined)
   }
@@ -108,7 +108,11 @@ const undo = async (): Promise<void> => {
       open.value = false
     }
     await look()
-  } catch {
+  } catch (cause) {
+    if (cause instanceof MonitorApiError && cause.reason === 'too_new') {
+      error.value = cause.message
+      return
+    }
     // Whatever went wrong, only the list knows who still has access.
     error.value = await look()
       ? 'That didn’t work. This is who still has access. Try again.'

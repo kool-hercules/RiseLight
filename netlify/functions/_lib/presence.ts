@@ -4,8 +4,7 @@ import { CAPTURE_ATTRIBUTE, captureReport, type CaptureReport } from '../../../u
 import { outsideLiveKit } from './connection'
 import { query } from './db'
 import { isHomeOnly } from './liveKitAccess'
-import { before, PRESENCE_LIMIT_MS } from './rooms'
-import { roomService } from './server'
+import { participantsIn, PRESENCE_LIMIT_MS } from './rooms'
 
 export interface NurseryPresence {
   /** Null when it couldn't be checked: unknown, never "off". */
@@ -65,7 +64,7 @@ export const presenceOf = async (householdId: string, nurseries: readonly SeenNu
     const { camera } = nursery
     const seen = camera?.seen ?? null
     try {
-      const participants = await before(deadline, roomService().listParticipants(nursery.room_name))
+      const participants = await participantsIn(nursery.room_name, deadline)
       const device = participants.find(participant => deviceIdFromIdentity(participant.identity) === camera?.id)
       if (!device) {
         const away = await outside

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { computed, ref, type DefineComponent, type Ref } from 'vue'
+import { computed, nextTick, ref, type DefineComponent, type Ref } from 'vue'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { MonitorConnectionState } from '../types/monitor'
 import type { NoticesHere } from '../utils/roomNotice/noticeSign'
@@ -18,6 +18,7 @@ const no = ref(false)
 const direct = ref(false)
 const capture = ref('ready')
 const phones = ref<object[]>([])
+const certainFor = ref<string | null>('h')
 let say: (line: PhoneLine, message: unknown) => void = () => undefined
 const failed = ref(false)
 const noticeSwitch = ref<'on' | 'off' | 'unread' | null>(null)
@@ -28,9 +29,9 @@ vi.mock('../composables/useMonitorPublisher', () => ({ useMonitorPublisher: () =
   listenToPhones: (heard: typeof say) => { say = heard }
 }) }))
 const credential = ref({ deviceId: 'ipad', secret: 's', role: 'monitor', monitorId: 'm', householdId: 'h', displayName: 'Blue room' })
-vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true) }) }))
+vi.mock('../composables/useMonitorCredential', () => ({ useMonitorCredential: () => ({ credential, ready: ref(true), error: ref(null) }) }))
 vi.mock('../composables/useMonitorFamily', () => ({ useMonitorFamily: () => ({
-  loaded: ref(true), devices: phones, refresh: async () => undefined, forget: () => undefined
+  loaded: ref(true), certainFor, devices: phones, refresh: async () => undefined, forget: () => undefined
 }) }))
 vi.mock('../composables/useNurserySetUp', () => ({ useNurserySetUp: () => ({ isOpen: computed(() => false), open: async () => undefined }) }))
 

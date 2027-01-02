@@ -3,7 +3,7 @@ import { useStartPage } from '../composables/useStartPage'
 import { getBrowserStorage } from '../utils/safeStorage'
 import { writeOpensOn } from '../utils/startPage'
 
-// Asked once, on a device that has nothing stored. Left alone, it goes to the
+// Asked once, in the app (a browser opens on the light), on a device that has nothing stored. Left alone, it goes to the
 // light (components/LeftAlone.vue).
 
 const router = useRouter()

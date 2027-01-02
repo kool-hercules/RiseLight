@@ -20,10 +20,14 @@ vi.mock('livekit-server-sdk', async original => ({
     deleteRoom = liveKit.deleteRoom
     updateRoomMetadata = liveKit.updateRoomMetadata
     listRooms = async () => [...liveKit.rooms.keys()].map(name => ({ name }))
-    listParticipants = async (room: string) =>
-      (liveKit.rooms.get(room) ?? []).map(([identity, role, capture, since]) => ({
+    listParticipants = async (room: string) => {
+      const inside = liveKit.rooms.get(room)
+      // As LiveKit Cloud does once everybody has left.
+      if (!inside) throw Object.assign(new Error('requested room does not exist'), { status: 404, code: 'not_found' })
+      return inside.map(([identity, role, capture, since]) => ({
         identity, metadata: JSON.stringify({ role }), ...(capture && { attributes: { capture } }), ...(since && { joinedAt: BigInt(since.getTime() / 1000) })
       }))
+    }
   }
 }))
 
@@ -43,6 +47,7 @@ import { credentialHash } from '../netlify/functions/_lib/server'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { GRANT_LIFETIME_MS, importPublicKey, readStatement } from '../utils/connectionProtocol'
 import { randomSecret } from '../utils/monitorSecurity'
+import { transactionsOn } from './helpers/transactionsOn'
 import { fakeMarks } from './helpers/fakeMarks'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
@@ -129,7 +134,7 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
     useQueryForTests((async (text: string, params?: unknown[]) => {
       queries(text)
       return (await pool.query(text, params)).rows
-    }) as Query)
+    }) as Query, transactionsOn(pool, queries))
   })
 
   afterAll(async () => {
@@ -882,10 +887,10 @@ describe.skipIf(!databaseUrl)('connection service, from our server', () => {
         expect((await remove(`/family-devices/${phone.id}`, owner)).body).toEqual({ revoked: true, disconnected: true })
         return queries.mock.calls.length
       }
-      // Signed in, removed.
-      expect(await removing()).toBe(2)
+      // Signed in; locked, checked and removed in one go.
+      expect(await removing()).toBe(4)
       switchOn((await newNursery()).household)
-      expect(await removing()).toBe(2)
+      expect(await removing()).toBe(4)
       expect(service).not.toHaveBeenCalled()
       expect(afterwards).toEqual([])
     })
