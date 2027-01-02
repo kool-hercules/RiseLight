@@ -146,9 +146,13 @@ export const useParentLayer = (options: {
     armPanelIdle()
   }
 
+  // Also what changes a field with no touch or key the page sees, such as an
+  // iPhone's time wheel.
+  const EDIT_EVENTS = ['input', 'change'] as const
+
   onMounted(() => {
     document.addEventListener('keydown', handleKeyDown)
-    for (const type of AUDIO_UNLOCK_EVENTS) {
+    for (const type of [...AUDIO_UNLOCK_EVENTS, ...EDIT_EVENTS]) {
       document.addEventListener(type, handleActivity, true)
     }
   })
@@ -156,7 +160,7 @@ export const useParentLayer = (options: {
   onBeforeUnmount(() => {
     clearPanelIdle()
     document.removeEventListener('keydown', handleKeyDown)
-    for (const type of AUDIO_UNLOCK_EVENTS) {
+    for (const type of [...AUDIO_UNLOCK_EVENTS, ...EDIT_EVENTS]) {
       document.removeEventListener(type, handleActivity, true)
     }
   })

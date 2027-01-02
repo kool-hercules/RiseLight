@@ -42,7 +42,7 @@ export default defineConfig({
     },
     // The engine of every browser on an iPhone, and of the app: the watching page, the nursery's own and its listening, and what a device opens on.
     // Without the service worker: in WebKit its requests get past page.route. e2e/offlineUpdate.spec.ts, which is about the worker, switches it on.
-    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones|startPage|scanIPad|firstPhone|nursery|roomNotice|offlineUpdate)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
+    { name: 'webkit', testMatch: /(watching|twoRooms|smallPhones|startPage|scanIPad|firstPhone|nursery|roomNotice|schedule|offlineUpdate)\.spec\.ts/, use: { ...devices['Desktop Safari'], serviceWorkers: 'block' } }
   ],
   webServer: {
     command: 'node e2e/serve.mjs .output/public',

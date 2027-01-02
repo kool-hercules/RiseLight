@@ -57,6 +57,7 @@
       :monitor="monitorLine"
       :current="currentState === 'inactive' ? null : currentState"
       :unwatched="unwatched"
+      :unsaved-note="unsavedNote"
       @set-up="openSetUp"
       @change-times="changeTimes"
       @turn-alerts="monitorPublisher.turnNotices"
@@ -91,6 +92,10 @@
       :capture-failed="monitorPublisher.failed.value"
       :capture-check="captureCheck"
       :capture-help="captureHelp"
+      :current-time="currentTime"
+      :override="runtime.override.value"
+      :settings-unread="settingsUnread"
+      :persist="saveSettings"
       @allow-capture="monitorPublisher.allowCapture"
       @check-capture="monitorPublisher.checkCapture"
       @capture-steps="open => { settingsShowSteps = open }"
@@ -135,6 +140,8 @@
     <FirstVisit
       v-if="isFirstVisit"
       :settings="settings"
+      :current-time="currentTime"
+      :override="runtime.override.value"
       @save="saveFirstTimes"
       @help="showHelp = true"
       @off="turnOffFirstVisit"
@@ -165,6 +172,7 @@ import { describePhase, isSleepPhase, stateIcon } from '../utils/modes'
 import type { SettingsSectionId } from '../utils/settingsSections'
 import { formatClockTime } from '../utils/time'
 import { buildSameSchedule } from '../utils/settings'
+import { takeUnsaved } from '../utils/unsavedNote'
 import { stagesOf, type Night } from '../utils/stages'
 import { AMBIENT_SOUNDS } from '../utils/ambient'
 import { useRemoteLight } from '../composables/useRemoteLight'
@@ -211,7 +219,8 @@ const {
   updateChimeEnabled,
   updateLastNapMinutes,
   switchMonitor,
-  resetSettings
+  resetSettings,
+  saveSettings
 } = useSettings()
 
 // Read after useSettings() has loaded (and possibly reset) the stored lock.
@@ -492,6 +501,10 @@ const {
   toggleLight: handleToggleNightLight
 })
 
+// Said in the parent controls only, never on the light: changes that were dropped.
+const unsavedNote = ref(false)
+watch(() => parentVisible.value && !isFirstVisit.value, visible => { unsavedNote.value = visible && takeUnsaved() }, { immediate: true })
+
 // Setting this device up as a nursery, on a screen of its own.
 const nurserySetUp = useNurserySetUp({
   ready: computed(() => credentialReady.value && !settingsUnread.value),
@@ -540,9 +553,22 @@ const turnOffFirstVisit = (): void => {
   openParent()
 }
 const changeTimes = (): void => {
+  openedBy = 'Change times'
   handleToggleSettings()
   settingsSection.value = 'light'
 }
+
+// Closing Settings puts the keyboard back on what opened it. The controls are
+// drawn anew by then, so the button is found again by its name.
+let openedBy = 'Open settings'
+watch(isSettingsOpen, async open => {
+  if (open) return
+  const name = openedBy
+  openedBy = 'Open settings'
+  await nextTick()
+  ;[...document.querySelectorAll<HTMLButtonElement>('.parent-layer button')]
+    .find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === name)?.focus()
+})
 
 const openSetUp = (): void => {
   closeSettings()

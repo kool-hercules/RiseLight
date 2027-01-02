@@ -47,8 +47,9 @@ const showMore = (): void => {
 onMounted(() => {
   scroller = root.value?.parentElement ?? null
   if (!scroller) return
-  // What the keyboard goes to ends above it.
-  scroller.style.scrollPaddingBottom = '5rem'
+  // What the keyboard goes to ends above it. Not in rem: larger text would
+  // reserve half of a low screen, and what is scrolled to would not fit.
+  scroller.style.scrollPaddingBottom = `${LEAST + 4}px`
   scroller.addEventListener('scroll', moved, { passive: true })
   const resized = new ResizeObserver(measure)
   // Two deep: a part that is as tall as the screen keeps its size when what is in it grows.

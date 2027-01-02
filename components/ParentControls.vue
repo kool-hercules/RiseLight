@@ -60,6 +60,8 @@ const props = defineProps<{
   current?: LightMode | null
   /** A nursery no phone is linked to. */
   unwatched?: boolean
+  /** Changes in Settings were dropped without anybody choosing to. */
+  unsavedNote?: boolean
   soundIcon?: SoundIconName | null // the playing sound's glyph, shown by the volume slider
 }>()
 
@@ -155,6 +157,8 @@ onBeforeUnmount(() => {
         <p v-if="monitor || unwatched" class="eyebrow">Night light</p>
         <div class="text-3xl font-semibold mb-1">{{ headline }}</div>
         <div class="text-sm text-white/80 mb-6 min-h-[1.25rem]">{{ detail }}</div>
+
+        <div v-if="unsavedNote" class="screen-warning mb-5" role="status">Your changes weren’t saved.</div>
 
         <div v-if="screenMaySleep" class="screen-warning mb-5" role="alert">
           Keep RiseLight open, on screen and plugged in. This browser may let the screen sleep.
