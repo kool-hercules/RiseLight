@@ -13,6 +13,7 @@ import { useStartPage } from '../composables/useStartPage'
 import type { CaptureCheck } from '../utils/nurseryStatus'
 import UnwatchedNursery from './UnwatchedNursery.vue'
 import StagePictures from './StagePictures.vue'
+import ScrollMore from './ScrollMore.vue'
 import type { Stage } from '../utils/stages'
 import { parentIdleMs } from '../utils/parentLayer'
 
@@ -148,6 +149,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="parent-layer">
     <div class="parent-scroll" @click.self="!pinned && emit('close')">
+      <ScrollMore />
       <div ref="panelRef" class="parent-center legible outline-none" role="region" aria-label="Parent controls" tabindex="-1">
         <ModeIcon :name="icon" class="w-12 h-12 mx-auto mb-3 text-white/90" />
         <p v-if="monitor || unwatched" class="eyebrow">Night light</p>
@@ -314,6 +316,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .parent-layer {
+  container: room / size;
   position: absolute;
   inset: 0;
   z-index: 20;
@@ -327,7 +330,8 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
   overflow-y: auto;
   padding: max(1.5rem, env(safe-area-inset-top, 0px)) max(1.5rem, env(safe-area-inset-right, 0px))
     0 max(1.5rem, env(safe-area-inset-left, 0px));
@@ -339,10 +343,31 @@ onBeforeUnmount(() => {
   max-width: 60rem;
   /* In the middle, but never above the top, where nothing could scroll to it. */
   margin-block: auto;
+  flex: none;
 }
 
 /* Only the four pictures need the width. */
 .parent-center > :not(.plan) { max-width: 24rem; margin-inline: auto; }
+
+/* Everything fits on a short, wide screen: first the pictures give way, then the gaps. */
+@container room (min-width: 50rem) {
+  .parent-center { display: flex; flex-direction: column; max-height: 100%; }
+  .parent-center > * { flex: none; }
+  .parent-center > :not(.plan, svg) { width: 100%; }
+  .parent-center > .plan { display: flex; flex-direction: column; align-items: center; flex: 0 1 auto; min-height: 14.75rem; }
+  .plan > :deep(.stages) { width: 100%; }
+  .plan > :not(.stages) { flex: none; }
+}
+@container room (min-width: 50rem) and (max-height: 48rem) {
+  .parent-scroll { padding-top: max(0.5rem, env(safe-area-inset-top, 0px)); }
+  .parent-center > svg { width: 2rem; height: 2rem; margin-bottom: 0.25rem; }
+  .parent-center > * { margin-bottom: 0.25rem; }
+  .parent-center > .quick-adjust { margin-top: 0.25rem; }
+  .quick-adjust > * { margin-top: 0; }
+  .parent-center > .plan { margin-top: 0.25rem; }
+  .plan > * { margin-block: 0 0.5rem; }
+  .plan > button { margin-bottom: 0; }
+}
 
 .eyebrow { @apply text-xs uppercase tracking-wide text-white/70 mb-1; }
 .monitor-line { @apply rounded-xl bg-black/40 px-4 py-3; }
