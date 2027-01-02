@@ -197,6 +197,15 @@ never gives them a LiveKit token.
   is right in the other list. What the log can't know is a family missing from both lists: so
   compare its number of approved families with yours.
 
+### Not before these two are fixed
+
+- [ ] **A free family's phone whose direct line keeps dropping keeps the database awake.** Each
+  drop lets it ask for LiveKit again 5 minutes after it last did, instead of at the moment all
+  devices share (`directStopped` in `utils/direct/homeSource.ts` and in the app's `HomePath.swift`).
+- [ ] **Alerts are sent by the list alone.** `tellPhones` in `netlify/functions/_lib/notices.ts`
+  looks at `NOTICE_HOUSEHOLDS` only. It should ask `noticesOn`, which also knows that a family
+  without LiveKit gets no alerts.
+
 ### Switching the rule on, in this order
 
 1. Merge and deploy with `LIVEKIT_HOUSEHOLDS` unset. Nothing changes for anybody.
