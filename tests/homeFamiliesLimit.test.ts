@@ -1,6 +1,6 @@
 // The limit to how many families watch for free, on a real Postgres. Runs only when
 // MONITOR_TEST_DATABASE_URL points at a disposable database.
-import { randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useQueryForTests } from '../netlify/functions/_lib/db'
@@ -10,8 +10,12 @@ import { credentialHash } from '../netlify/functions/_lib/server'
 import bootstrap from '../netlify/functions/monitor-bootstrap'
 import pairingInvites from '../netlify/functions/pairing-invites'
 import redeem from '../netlify/functions/pairing-redeem'
+import pairingRequests from '../netlify/functions/pairing-requests'
+import mediaToken from '../netlify/functions/media-token'
+import connectionTicket from '../netlify/functions/connection-ticket'
 import { migrate } from '../scripts/lib/migrations.mjs'
 import { randomSecret } from '../utils/monitorSecurity'
+import { transactionsOn } from './helpers/transactionsOn'
 
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -19,12 +23,12 @@ it('is logged once a day, with the numbers alone', async () => {
   vi.stubEnv('LIVEKIT_HOUSEHOLDS', randomUUID())
   vi.stubEnv('HOME_FAMILIES_LIMIT', '10')
   const said = ['log', 'warn', 'error'].map(level => vi.spyOn(console, level as 'log').mockImplementation(() => undefined))
-  useQueryForTests((async (text: string) => text.includes('as active') ? [{ active: 8 }] : [{ expired: 0 }]) as never)
+  useQueryForTests((async (text: string) => text.includes('as active') ? [{ active: 8, recent: 3 }] : text.includes('as real') ? [{ real: 1 }] : text.includes('from monitors') ? [] : [{ expired: 0 }]) as never)
   await runScheduled(new Date('2027-01-02T09:00:10Z'))
   await runScheduled(new Date('2027-01-02T10:00:10Z'))
   useQueryForTests(null)
   expect(said[0]!.mock.calls).toEqual([['LiveKit is limited to 1 approved families']])
-  expect(said[1]!.mock.calls).toEqual([['Free families in the last 30 days: 8 of 10. NEARLY FULL: 2 left']])
+  expect(said[1]!.mock.calls).toEqual([['Free families in the last 30 days: 8 of 10, 3 of them new this week. NEARLY FULL: 2 left']])
   vi.restoreAllMocks()
 })
 
@@ -84,7 +88,7 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
     await migrate(admin)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` })
-    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows)
+    useQueryForTests(async (text, params) => (await pool.query(text, params)).rows, transactionsOn(pool))
   })
   afterAll(async () => {
     useQueryForTests(null)
@@ -128,7 +132,7 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
     vi.stubEnv('HOME_FAMILIES_LIMIT', '0')
     expect((await join(approved)).status).toBe(202)
     expect((await join(ours)).status).toBe(202)
-    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 0 of 0. FULL: new ones are turned away', warn: true })
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 0 of 0, 0 of them new this week. FULL: new ones are turned away', warn: true })
   })
 
   it('counts only families that use it', async () => {
@@ -137,11 +141,41 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
     expect((await join(await newIpad())).status).toBe(202)
     await family('29 days')
     expect((await join(await newIpad())).status).toBe(403)
-    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 1. FULL: new ones are turned away', warn: true })
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 1, 1 of them new this week. FULL: new ones are turned away', warn: true })
     vi.stubEnv('HOME_FAMILIES_LIMIT', '4')
-    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 4. NEARLY FULL: 3 left', warn: true })
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 4, 1 of them new this week. NEARLY FULL: 3 left', warn: true })
     vi.stubEnv('HOME_FAMILIES_LIMIT', undefined)
-    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 10', warn: false })
+    expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 1 of 10, 1 of them new this week', warn: false })
+  })
+
+  it('counts a phone from when it was linked, also before it was ever used', async () => {
+    const ipad = await family()
+    await sql(`update devices set last_seen_at = null where household_id = $1`, [ipad.household])
+    expect((await join(await newIpad())).status).toBe(403)
+    await sql(`update devices set created_at = now() - interval '31 days' where household_id = $1`, [ipad.household])
+    expect((await join(await newIpad())).status).toBe(202)
+  })
+
+  it('looks again when the phone is approved, for all who asked while there was a place', async () => {
+    const [one, two] = [await newIpad(), await newIpad()]
+    const [first, second] = [await join(one), await join(two)]
+    const approve = (ipad: Ipad, { body }: typeof first) => post(pairingRequests as never, `/pairing-requests/${body.requestId}`, { action: 'approve' }, ipad.ipad)
+    expect((await approve(one, first)).body).toMatchObject({ status: 'approved' })
+    expect(await approve(two, second)).toEqual({ status: 409, body: { error: expect.stringMatching(/can’t take new families/) } })
+    vi.stubEnv('HOME_FAMILIES_LIMIT', '2')
+    expect((await approve(two, second)).body).toMatchObject({ status: 'approved' })
+  })
+
+  it('gives an iPad its line once there is a place or a phone, and not before', async () => {
+    vi.stubEnv('CONNECTION_SIGNING_KEY', generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'))
+    vi.stubEnv('CONNECTION_SERVICE_URL', 'http://127.0.0.1:9')
+    const ipad = await newIpad()
+    const asked = async () => [(await post(mediaToken as never, '/media-token', {}, ipad.ipad)).body.waitsForPhone ?? false, (await post(connectionTicket as never, '/connection-ticket', {}, ipad.ipad)).body.enabled]
+    expect(await asked()).toEqual([false, true])
+    vi.stubEnv('HOME_FAMILIES_LIMIT', '0')
+    expect(await asked()).toEqual([true, false])
+    await linkPhone(ipad)
+    expect(await asked()).toEqual([false, true])
   })
 
   it('changes nothing while LiveKit is open to all', async () => {

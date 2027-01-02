@@ -148,6 +148,8 @@ export interface MediaTokenResponse extends MediaAnswerBase {
 export interface HomeOnlyResponse extends MediaAnswerBase {
   homeOnly: true
   nursery: { id: string; displayName: string }
+  /** For an iPad that never had a phone, while there is no place for new families: nothing to connect to yet. */
+  waitsForPhone?: true
 }
 
 /** What POST /media-token answers. */

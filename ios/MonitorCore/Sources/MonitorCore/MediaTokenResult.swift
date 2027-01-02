@@ -95,10 +95,12 @@ public struct TokenNursery: Equatable {
 }
 
 /// The /media-token request body. Without a nursery the server uses the
-/// device's home one.
-public func mediaTokenRequestBody(nurseryId: String?) -> Data {
-    var body = ["purpose": "audio"]
+/// device's home one. `wasHomeOnly`: the family had no LiveKit, as far as this phone
+/// knows. If it has now, the server tells its iPad too.
+public func mediaTokenRequestBody(nurseryId: String?, wasHomeOnly: Bool = false) -> Data {
+    var body: [String: Any] = ["purpose": "audio"]
     body["nurseryId"] = nurseryId
+    if wasHomeOnly { body["wasHomeOnly"] = true }
     return (try? JSONSerialization.data(withJSONObject: body, options: .sortedKeys)) ?? Data(#"{"purpose":"audio"}"#.utf8)
 }
 

@@ -4,6 +4,7 @@ import type { NurseryMessage, PhoneMessage, Presence, Signal } from './messages'
 import type { RoomSource, RoomSourceEvents, RoomTrack } from '../roomSource'
 import { createArrival, type Trust } from './soundPath'
 import { isPageSeen, onPageSeen } from '../pictureWindow'
+import { QUARTER_MS, untilSharedMoment } from '../sharedMinute'
 import { HomeOnlyError, type OutOfReach } from './homeOnly'
 
 // One room's picture and sound, from the iPad directly while that works and
@@ -47,7 +48,11 @@ const GOOD_LIVEKIT_MS = 30_000
 export const LONGEST_HOME_RETRY_MS = 60_000
 /** So many tries in a row that the iPad answered, without a way between the two: another network. */
 const AWAY_AFTER = 2
-/** A family that had no LiveKit may have been given it since. Asked when it is missed, at most this often. */
+/**
+ * A family that had no LiveKit may have been given it since. Asked when it is missed, at
+ * most this often, and then every quarter of an hour, when our server's database is awake
+ * anyway. Nothing waits for that answer: direct goes on being tried, and the alarm with it.
+ */
 export const HOME_ASK_MS = 5 * 60_000
 /** The iPad says once a second that it sends no picture, so a pause shorter than this means nothing. */
 const PICTURE_STALE_MS = 3_000
@@ -420,7 +425,8 @@ export const createHomeSource = (options: HomeSourceOptions, events: HomeSourceE
         // An answer, and no failure: direct is all there is, and goes on being tried.
         noLiveKit = true
         homeOnlyAt = now()
-        liveKitAgain()
+        liveKitFailures = 0
+        liveKitAt = now() + untilSharedMoment(QUARTER_MS)
         retryAt = Math.min(retryAt, now() + longestRetry())
         return
       }

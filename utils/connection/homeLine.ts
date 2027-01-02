@@ -40,7 +40,10 @@ export const createHomeLine = (options: HomeLineOptions) => {
     asked = { trouble }
     limit = setTimeout(tell, ANSWER_LIMIT_MS)
   }
+  let soon: ReturnType<typeof setTimeout> | undefined
   const askAgain = (): void => {
+    clearTimeout(soon)
+    soon = undefined
     askedAt = performance.now()
     options.askAgain()
   }
@@ -59,7 +62,8 @@ export const createHomeLine = (options: HomeLineOptions) => {
       on = false
       clearTimeout(limit)
       clearTimeout(slow)
-      slow = undefined
+      clearTimeout(soon)
+      slow = soon = undefined
       options.say({ type: 'awake' })
     },
     /** Connected to the service, the first time or again: it knows nothing yet. */
@@ -77,7 +81,9 @@ export const createHomeLine = (options: HomeLineOptions) => {
       if (news === 'wake') {
         // Answered already (signal.ts), which also ended what it was told before.
         tell()
-        if (performance.now() - askedAt >= ASK_EVERY_MS) askAgain()
+        const wait = askedAt + ASK_EVERY_MS - performance.now()
+        if (wait <= 0) askAgain()
+        else soon ??= setTimeout(askAgain, wait)
         return
       }
       if (!asked) return

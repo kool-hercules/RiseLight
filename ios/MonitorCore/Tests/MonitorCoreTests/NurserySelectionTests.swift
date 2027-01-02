@@ -9,6 +9,7 @@ final class NurserySelectionTests: XCTestCase {
     func testRequestNamesTheNurseryOnlyWhenOneWasChosen() {
         XCTAssertEqual(String(decoding: mediaTokenRequestBody(nurseryId: nil), as: UTF8.self), #"{"purpose":"audio"}"#)
         XCTAssertEqual(String(decoding: mediaTokenRequestBody(nurseryId: "leo"), as: UTF8.self), #"{"nurseryId":"leo","purpose":"audio"}"#)
+        XCTAssertEqual(String(decoding: mediaTokenRequestBody(nurseryId: "leo", wasHomeOnly: true), as: UTF8.self), #"{"nurseryId":"leo","purpose":"audio","wasHomeOnly":true}"#)
     }
 
     func testReadsWhichRoomTheTokenOpens() {

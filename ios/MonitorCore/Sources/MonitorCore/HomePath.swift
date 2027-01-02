@@ -61,8 +61,16 @@ public struct HomePath {
     static let longestHomeRetry: TimeInterval = 60
     /// So many tries in a row that the iPad answered, without a way between the two.
     static let awayAfter = 2
-    /// A family that had no LiveKit may have been given it since.
+    /// A family that had no LiveKit may have been given it since. Asked when it is
+    /// missed, at most this often, and then at the next of the moments when our
+    /// server's database is awake anyway (utils/sharedMinute.ts). Nothing waits for it.
     static let askAgain: TimeInterval = 5 * 60
+    /// Half a minute after each quarter of an hour.
+    public static func untilSharedMoment(_ date: Date = Date()) -> TimeInterval {
+        let quarter: TimeInterval = 15 * 60
+        return quarter - (date.timeIntervalSince1970 - 30).truncatingRemainder(dividingBy: quarter)
+    }
+    private let untilShared: () -> TimeInterval
     /// While our server answers; without reception the waits are shorter (`ReconnectBackoff`).
     /// Both unlike homeSource.ts, which waits up to a minute: a locked phone has nobody to try again.
     static let longestLiveKitRetry: TimeInterval = 30
@@ -120,7 +128,10 @@ public struct HomePath {
     private var hurriedAt = -TimeInterval.infinity
     private var actions: [Action] = []
 
-    public init(trust: DirectTrust = DirectTrust()) { self.trust = trust }
+    public init(trust: DirectTrust = DirectTrust(), untilShared: @escaping () -> TimeInterval = { HomePath.untilSharedMoment() }) {
+        self.trust = trust
+        self.untilShared = untilShared
+    }
 
     private mutating func answer(_ work: (inout HomePath) -> Void) -> [Action] {
         guard !hasEnded else { return [] }
@@ -347,7 +358,8 @@ public struct HomePath {
             // An answer, and no failure: direct is all there is, and goes on being tried.
             $0.isHomeOnly = true
             $0.homeOnlyAt = now
-            $0.tryLiveKitSoon()
+            $0.liveKitAt = now + $0.untilShared()
+            $0.forgetLiveKitFailures()
             $0.retryAt = min($0.retryAt, now + Self.longestHomeRetry)
         }
     }

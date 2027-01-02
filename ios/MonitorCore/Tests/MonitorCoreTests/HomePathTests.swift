@@ -596,7 +596,8 @@ final class HomeOnlyPathTests: XCTestCase {
     private var opened = 0
 
     override func setUp() {
-        path = HomePath()
+        // The clock here starts at the full hour.
+        path = HomePath(untilShared: { [unowned self] in HomePath.untilSharedMoment(Date(timeIntervalSince1970: now)) })
         now = 100
         actions = []
         isLinkOpen = false
@@ -707,13 +708,28 @@ final class HomeOnlyPathTests: XCTestCase {
             run(60 * 60, ending: .unreachable)
             XCTAssertEqual(reached, [])
             XCTAssertGreaterThanOrEqual(opened - from, 50)
-            XCTAssertLessThanOrEqual(actions.dropFirst(asked).filter { $0 == .joinLiveKit }.count, 13)
+            XCTAssertLessThanOrEqual(actions.dropFirst(asked).filter { $0 == .joinLiveKit }.count, 5)
             XCTAssertFalse(actions.contains(.callNursery))
             hasSound = true
             run(70)
             XCTAssertEqual(path.playing, .direct)
             XCTAssertFalse(path.isMoving)
         }
+    }
+
+    func testAsksOurServerAtTheSharedMomentWhenTheIPadIsOff() {
+        start(homeOnlyAt: -.infinity)
+        take(path.presence(nursery: false, direct: false, now: now))
+        run(5, ending: .failed)
+        XCTAssertEqual(actions.filter { $0 == .joinLiveKit }.count, 1)
+        var asked: [Int] = []
+        for _ in 0 ..< 60 * 60 {
+            let before = actions.count
+            run(1, ending: .failed)
+            if actions.dropFirst(before).contains(.joinLiveKit) { asked.append(Int(now)) }
+        }
+        XCTAssertEqual(asked.count, 4)
+        for at in asked { XCTAssertLessThanOrEqual(abs(at % 900 - 30), 1) }
     }
 
     func testAsksOnceWhetherWhatWasSaidAtAnEarlierLaunchStillHolds() {

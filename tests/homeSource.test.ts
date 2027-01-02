@@ -751,15 +751,30 @@ describe('a room of a family without LiveKit', () => {
     const tries = await everyTry('unreachable', 60 * 60_000)
     expect(outOfReach).not.toHaveBeenCalled()
     expect(events.lost).not.toHaveBeenCalled()
-    // At least once a minute, and our server at most every five.
+    // At least once a minute, and our server every quarter of an hour.
     expect(tries).toBeGreaterThanOrEqual(50)
-    expect(ask.mock.calls.length).toBeLessThanOrEqual(13)
-    expect(ask.mock.calls.length).toBeGreaterThanOrEqual(10)
+    expect(ask.mock.calls.length).toBeLessThanOrEqual(5)
+    expect(ask.mock.calls.length).toBeGreaterThanOrEqual(4)
     // The next try, a minute away at most.
     for (let second = 0; second < 61 && links.at(-1)!.closed; second++) await pass(1_000)
     directSound()
     await pass(6_000)
     if (!playedBefore) expect(events.reconnected).toHaveBeenCalledTimes(1)
+  }, 60_000)
+
+  it('asks our server at the shared moment when its iPad is off, and at once again when the room comes and goes', async () => {
+    vi.setSystemTime(new Date('2027-01-01T20:07:12Z'))
+    const { ask, presence } = homeOnly({ at: -Infinity })
+    const asked: string[] = []
+    ask.mockImplementation(async () => { asked.push(new Date().toISOString().slice(14, 19)); throw new HomeOnlyError() })
+    presence(false)
+    await everyTry('unanswered', 60 * 60_000)
+    expect(asked.slice(1)).toEqual(['15:30', '30:30', '45:30', '00:30'])
+    asked.length = 0
+    // Six minutes after the last answer: nobody waits for the next quarter.
+    window.dispatchEvent(new Event('online'))
+    await pass(1_000)
+    expect(asked).toHaveLength(1)
   }, 60_000)
 
   it('asks once whether that still holds when it was said at an earlier visit', async () => {

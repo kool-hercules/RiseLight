@@ -101,8 +101,8 @@ struct MonitorAccount: Equatable {
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
-    func mediaToken(for nurseryId: String?) async -> MediaTokenResult {
-        guard let answer = try? await answer(to: "media-token", body: mediaTokenRequestBody(nurseryId: nurseryId)) else { return .unreachable }
+    func mediaToken(for nurseryId: String?, wasHomeOnly: Bool) async -> MediaTokenResult {
+        guard let answer = try? await answer(to: "media-token", body: mediaTokenRequestBody(nurseryId: nurseryId, wasHomeOnly: wasHomeOnly)) else { return .unreachable }
         return MediaTokenResult(status: answer.status, body: answer.body, expecting: nurseryId)
     }
 
@@ -200,6 +200,8 @@ final class RoomMonitor {
     private var cover = TalkCover()
     /// Since it was started, or the app was opened again: from here on it can only be lost.
     private var wasHeard = false
+    /// The family had no LiveKit, as far as is known here.
+    private var wasHomeOnly = false
     /// Listening boost: watches the nursery's level and picks a gain that
     /// stays under clipping. Held strongly here; LiveKit keeps renderers weakly.
     private let meter = BoostMeter()
@@ -343,6 +345,7 @@ final class RoomMonitor {
             name = name ?? direct.room.name
             status.nurseryId = direct.room.id
             status.nurseryName = name
+            wasHomeOnly = direct.isHomeOnly
             return play(makeHomeSource(direct, token: nil, homeOnlyAt: direct.isHomeOnly ? -.infinity : nil), attempt)
         }
         Task { @MainActor in
@@ -411,7 +414,7 @@ final class RoomMonitor {
     /// Throws `NoToken` if there is none now, or none any more, which it has then seen to.
     private func askForToken() async throws -> Access {
         let attempt = generation
-        let result = await confirmingRefusal { await account.mediaToken(for: nurseryId) }
+        let result = await confirmingRefusal { await account.mediaToken(for: nurseryId, wasHomeOnly: wasHomeOnly) }
         // A refusal counts even if a newer attempt has started: it must not
         // be hidden by that attempt.
         guard !hasEnded else { throw NoToken(isAnswer: true) }
@@ -428,11 +431,13 @@ final class RoomMonitor {
             throw NoToken(isAnswer: false)
         case let .token(token, wsUrl, nursery, directInApp):
             guard attempt == generation else { throw NoToken(isAnswer: true) }
+            wasHomeOnly = false
             if let nursery { opens(nursery) }
             host?.directIs(on: directInApp, home: nurseryId == nil ? nursery.map { .init(id: $0.id, name: name) } : nil, homeOnly: false)
             return .liveKit(Token(token: token, wsUrl: wsUrl, nursery: nursery))
         case let .homeOnly(nursery, directInApp):
             guard attempt == generation else { throw NoToken(isAnswer: true) }
+            wasHomeOnly = true
             opens(nursery)
             host?.directIs(on: directInApp, home: nurseryId == nil ? .init(id: nursery.id, name: name) : nil, homeOnly: true)
             return .homeOnly(nursery)

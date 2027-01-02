@@ -190,28 +190,56 @@ never gives them a LiveKit token.
   home, uses LiveKit elsewhere, and its iPads leave LiveKit while nobody watches.
 - **While the setting is missing, empty or has no valid ID in it, everybody may use LiveKit,**
   as before there was this rule. A slip never leaves a monitor dark, but it does cost
-  LiveKit minutes. Once a day the log of the `expire-sitters` function says which it is.
+  LiveKit minutes. Once a day, at 9:00 UTC, the log of the `expire-sitters` function says
+  which it is.
+- **An ID that is no family of ours is an error in that log, once an hour:** `WRONG ID: 1 of the
+  2 listed ... are no family here`. The family it was meant for has no LiveKit then, unless it
+  is right in the other list. What the log can't know is a family missing from both lists: so
+  compare its number of approved families with yours.
 
 ### Switching the rule on, in this order
 
 1. Merge and deploy with `LIVEKIT_HOUSEHOLDS` unset. Nothing changes for anybody.
 2. Reload RiseLight on every iPad and phone of your own family, and check picture and sound.
-3. Check that your family is in `CONNECTION_HOUSEHOLDS`. Put its ID in `LIVEKIT_HOUSEHOLDS`
-   too, for **Production only**. Deploy previews use the real database: they need the same
-   setting, or no LiveKit keys.
-4. Start a production deploy. Then check your own family at home **and** on mobile data with
-   Wi-Fi off. If it doesn't play away from home, remove the setting and deploy again.
-5. Look at the function log: `LiveKit is limited to N approved families` must name the right
-   number, and no "entries that are not IDs".
-6. Link a phone to an iPad that was never used before. It should watch at home, and say where
+3. **Take the LiveKit keys away from deploy previews**, and from branch deploys: on Netlify,
+   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` for Production only. Previews use the real
+   database, and would give every family a token. Previews made before this keep their keys until
+   step 8.
+4. Check that your family is in `CONNECTION_HOUSEHOLDS`. Put its ID in `LIVEKIT_HOUSEHOLDS`
+   too, for **Production only**.
+5. In the daytime, with nobody asleep, start a production deploy. Then check your own family at
+   home **and** on mobile data with Wi-Fi off.
+   - **If it doesn't play away from home:** remove the setting, deploy again, then reload the
+     iPads, then the phones. An iPad also comes back to LiveKit by itself once a phone of
+     its family that had been told "home Wi-Fi only" opens the room.
+6. Within an hour or so, look at the log of `expire-sitters`. There must be no `WRONG ID` and no
+   `WRONG ENTRY`. After 9:00 UTC, `LiveKit is limited to N approved families` must name the
+   number you expect.
+7. Link a phone to an iPad that was never used before. It should watch at home, and say where
    watching works when its Wi-Fi is off.
-7. Deploys from before the rule still give tokens to everybody, as they have the key. Once all
-   works, make a new LiveKit API key, set it, deploy, and delete the old one. From then on don't
-   go back to a deploy from before the rule.
+8. Deploys from before the rule still give tokens to everybody, as they have the key. So once all
+   has worked for a few days, change the key:
+   1. Make a new LiveKit API key. Keep the old one for now.
+   2. Set the new one on Netlify, for Production only, and deploy.
+   3. Check your own family on mobile data with Wi-Fi off, with the new key. Reload the page
+      first, so that it asks for a new token.
+   4. Only then delete the old key on LiveKit.
+
+**After step 8 no deploy from before the new key can be gone back to**, not only those from before
+the rule: each deploy keeps the key it was made with, and LiveKit refuses the deleted one. At home
+your family would go on, away from home nothing would play. What is left as a way back:
+
+- To give everybody LiveKit again: remove `LIVEKIT_HOUSEHOLDS` and make a **new** deploy.
+- To go back to older code: revert it on `main`, which makes a new deploy with the new key.
+- If the new key itself doesn't work: make another one, set it and deploy.
 
 Families that were connected through LiveKit before are moved off it within the hour. Their
 iPads and phones need a page or app at least as new as the rule. An older page says "Reload this
-page to go on watching", an older app "Update RiseLight to go on watching".
+page to go on watching", an older app "Update RiseLight to go on watching", and a room that was
+playing rings as lost. After 30 tries in a day, about a quarter of an hour, an older phone is made
+to stop, as it would ask for ever: it then says that it was signed out, the app with a notification
+too. Its link stays good, and a reload or an update is all it needs. An older iPad page stops at
+once and says so.
 
 ### Approving a family
 
@@ -240,8 +268,15 @@ families that aren't approved and whose iPad and phone were both used in the las
 - At the limit a **new** family can't link its first phone. The phone says so kindly, and the
   invitation stays good. Whoever has linked a phone before goes on as always, and approved
   families are never stopped.
+- It is checked when a phone uses an invitation, and again when the iPad approves it. Until
+  a new family has a phone or there is a place, its iPad gets no line to the connection service.
 - Once a day, at 9:00 UTC, the log of `expire-sitters` says `Free families in the last 30 days:
-  4 of 10`. With 3 places or fewer left it is a warning: `NEARLY FULL: 3 left`, then `FULL`.
+  4 of 10, 1 of them new this week`. With 3 places or fewer left it is a warning: `NEARLY FULL: 3
+  left`, then `FULL`.
+- **Somebody could fill the places with made-up families**, as linking needs no account. It looks
+  like many new ones in one week. Nobody who watches is stopped by it. To undo it, set
+  `HOME_FAMILIES_LIMIT` higher by that many and deploy. They stop counting 30 days after they were
+  last used, and then the old number can come back.
 - The first to run out is Neon's free plan, at about 10 families by estimate. Look at its
   hours, and at Netlify's function calls, before raising the limit.
 - The plain night light asks our server nothing once it is loaded, so the limit never

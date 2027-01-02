@@ -251,10 +251,12 @@ export const getMediaToken = (
   /** Which room to open; omitted means the device's home nursery. */
   nurseryId?: string,
   /** For whoever gives up by itself; otherwise it fails without an answer in time. */
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** A phone whose family had no LiveKit, as far as it knows: if it has now, its iPad has to hear of it too. */
+  wasHomeOnly = false
 ): Promise<MediaAnswer> => {
   // An iPad's page from before it could report trouble is never asked to listen for phones.
-  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { reportsTrouble: true }) })
+  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { reportsTrouble: true }), ...(wasHomeOnly && { wasHomeOnly }) })
   const options = { method: 'POST', body }
   return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential, nurseryId)
 }

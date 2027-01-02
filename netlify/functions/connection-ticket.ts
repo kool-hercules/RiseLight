@@ -2,6 +2,7 @@ import { endpoint, HttpError, json, only, clientIp, readJson } from './_lib/http
 import { authenticate, enforceRateLimit, isUuid } from './_lib/server'
 import { requireNursery } from './_lib/nurseries'
 import { connectionService, directServiceFor, nurseryTicket, phonesAllowed, phoneTicket, streamGrant } from './_lib/connection'
+import { hasNoPlace } from './_lib/homeFamilies'
 import { talkIsOn } from './_lib/talk'
 import { isFingerprint } from './_lib/direct'
 import { isMediaPurpose } from '../../utils/monitorIdentity'
@@ -29,6 +30,7 @@ export default endpoint(async (request, context) => {
   if (fingerprint !== undefined && !isFingerprint(fingerprint)) throw new HttpError(400, 'fingerprint must be a SHA-256 certificate fingerprint')
   await enforceRateLimit(`connection:${device.id}:${clientIp(request, context)}`, 30, 60)
   const nursery = await requireNursery(auth, nurseryId)
+  if (device.kind === 'nursery' && await hasNoPlace(device.household_id)) return json({ enabled: false })
 
   const asking = { householdId: device.household_id, nurseryId: nursery.id, deviceId: device.id, at, accessEndsAt: member?.access_expires_at ?? null }
   const [ticket, grant, devices] = await Promise.all([

@@ -26,12 +26,13 @@ vi.mock('livekit-server-sdk', async original => ({
 }))
 
 import { useQueryForTests } from '../netlify/functions/_lib/db'
+import { sendAccess } from '../netlify/functions/_lib/connection'
 import { describeLiveKitRule, liveKitFamilies, liveKitIsLimited, standingOf } from '../netlify/functions/_lib/liveKitAccess'
 import { credentialHash } from '../netlify/functions/_lib/server'
 import connectionTicket from '../netlify/functions/connection-ticket'
 import directAccess from '../netlify/functions/direct-access'
 import directGrant from '../netlify/functions/direct-grant'
-import { expireSitters } from '../netlify/functions/expire-sitters'
+import { expireSitters, runScheduled } from '../netlify/functions/expire-sitters'
 import mediaToken from '../netlify/functions/media-token'
 import nurseries from '../netlify/functions/nurseries'
 import { migrate } from '../scripts/lib/migrations.mjs'
@@ -41,12 +42,12 @@ const [mine, theirs, other] = ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb
 afterEach(() => { vi.unstubAllEnvs() })
 
 describe('who may use LiveKit', () => {
-  it.each([undefined, '', '  ,, ', 'yes', 'aaaaaaaa-1111', `"${mine}"`])('leaves everything as it was while the setting is %j', value => {
+  it.each([undefined, '', '  ,, ', 'yes', 'aaaaaaaa-1111', `"${mine}"`])('leaves everything as it was while the setting is %j', async value => {
     vi.stubEnv('LIVEKIT_HOUSEHOLDS', value)
     vi.stubEnv('CONNECTION_HOUSEHOLDS', mine)
     expect(liveKitIsLimited()).toBe(false)
     for (const family of [mine, theirs]) expect(standingOf(family)).toBe('byHand')
-    expect(describeLiveKitRule()).toMatch(/open to every family/)
+    expect(await describeLiveKitRule()).toEqual({ text: expect.stringMatching(/open to every family/), warn: Boolean(value?.replace(/[\s,]/g, '')) })
   })
 
   it('takes either list as approval, however it is written', () => {
@@ -56,11 +57,6 @@ describe('who may use LiveKit', () => {
     expect(liveKitFamilies().sort()).toEqual([mine, theirs])
   })
 
-  it('logs numbers, never a family', () => {
-    vi.stubEnv('LIVEKIT_HOUSEHOLDS', `${theirs} nonsense`)
-    vi.stubEnv('CONNECTION_HOUSEHOLDS', mine)
-    expect(describeLiveKitRule()).toBe('LiveKit is limited to 2 approved families. LIVEKIT_HOUSEHOLDS has 1 entries that are not IDs')
-  })
 })
 
 describe('the ways to LiveKit in the code', () => {
@@ -208,6 +204,84 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
     expect(await ask(stranger.owner, 'riselight-ios; api=2')).toEqual([426, 'Update RiseLight to go on watching.'])
     expect(await ask(stranger.owner, 'riselight-web; api=2')).toEqual([426, 'Reload this page to go on watching.'])
     expect(await ask(stranger.ipad, 'riselight-web; api=2')).toEqual([403, 'Reload this page to go on monitoring.'])
+  })
+
+  // A 403 is the only answer after which pages and apps from before ask for nothing any more.
+  it.each([['riselight-web; api=2', 403, 'Reload this page to go on watching.'], ['', 403, 'Reload this page to go on watching.'], ['riselight-ios; api=2', 403, 'Update RiseLight to go on watching.']])('ends the asking of an old client ("%s") after 30 tries a day, each phone for itself', async (client, status, words) => {
+    limit(ours)
+    const ask = async (device: Device, as = client) => (await call(mediaToken, '/media-token', device, { purpose: 'video' }, as))
+    for (let tries = 0; tries < 30; tries++) {
+      // Not what is being tried here.
+      if (tries % 20 === 19) await pool.query("delete from api_rate_limits where key like 'media:%'")
+      expect((await ask(stranger.owner)).status).toBe(426)
+    }
+    for (let more = 0; more < 3; more++) expect(await ask(stranger.owner)).toMatchObject({ status, body: { error: words } })
+    expect((await ask(stranger.sitter)).status).toBe(426)
+    // Reloaded, it goes on at once.
+    expect((await ask(stranger.owner, WEB)).body).toMatchObject({ homeOnly: true })
+  }, 30_000)
+
+  it('never ends it for a family set up by hand, or an approved one', async () => {
+    limit(friend)
+    for (let tries = 0; tries < 35; tries++) {
+      if (tries % 20 === 19) await pool.query("delete from api_rate_limits where key like 'media:%'")
+      for (const { owner, ipad } of [ours, friend]) for (const device of [owner, ipad]) expect((await call(mediaToken, '/media-token', device, {}, 'riselight-web; api=2')).status).toBe(200)
+    }
+  }, 30_000)
+
+  it('logs how many of the listed families there are, never which, and loudly if one is not there', async () => {
+    limit(ours, friend)
+    expect(await describeLiveKitRule()).toEqual({ text: 'LiveKit is limited to 2 approved families', warn: false })
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', `${friend.id} ${theirs} nonsense`)
+    expect(await describeLiveKitRule()).toEqual({
+      text: 'LiveKit is limited to 2 approved families. WRONG ID: 1 of the 3 listed in LIVEKIT_HOUSEHOLDS and CONNECTION_HOUSEHOLDS are no family here. WRONG ENTRY: 1 in LIVEKIT_HOUSEHOLDS are not IDs', warn: true
+    })
+    const said = { log: vi.spyOn(console, 'log').mockImplementation(() => undefined), error: vi.mocked(console.error) }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+    await runScheduled(new Date('2027-01-02T14:00:10Z'))
+    expect(said.error.mock.calls).toEqual([[expect.stringContaining('WRONG ID: 1 of the 3')]])
+    await runScheduled(new Date('2027-01-02T14:05:10Z'))
+    expect(said.error).toHaveBeenCalledTimes(1)
+    limit(ours)
+    await runScheduled(new Date('2027-01-02T15:00:10Z'))
+    expect(said.log).not.toHaveBeenCalled()
+    await runScheduled(new Date('2027-01-02T09:00:10Z'))
+    expect(said.log).toHaveBeenCalledWith('LiveKit is limited to 1 approved families')
+  })
+
+  const called = (): { action: string; nursery: string; devices?: string[] }[] => vi.mocked(fetch).mock.calls.map(([address, { headers }]: any) => {
+    const [, nursery, action] = /nurseries\/([^/]+)\/?(.*)$/.exec(String(address))!
+    return { nursery: nursery!, action: action!, devices: JSON.parse(Buffer.from(headers.authorization.slice(7).split('.')[0], 'base64url').toString()).devices }
+  })
+
+  it('calls the iPad back to LiveKit when a phone says that it had none, whatever the lists say by then', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+    // The setting was taken away, and this family is in no list.
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', '')
+    expect((await call(mediaToken, '/media-token', stranger.owner, {})).body).toMatchObject({ token: expect.any(String) })
+    expect(fetch).not.toHaveBeenCalled()
+    expect((await call(mediaToken, '/media-token', stranger.owner, { wasHomeOnly: true })).body).toMatchObject({ token: expect.any(String) })
+    expect(called()).toMatchObject([{ nursery: stranger.room, action: 'wake' }])
+    limit(ours)
+    vi.mocked(fetch).mockClear()
+    expect((await call(mediaToken, '/media-token', stranger.owner, { wasHomeOnly: true })).body).toMatchObject({ homeOnly: true })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('tells the connection service every hour who may watch, for free families that use it too', async () => {
+    await pool.query('truncate households cascade')
+    ;[ours, friend, stranger] = [await family(), await family(), await family()]
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', ours.id)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+    const told = async () => { vi.mocked(fetch).mockClear(); await sendAccess(); return called().map(({ nursery }) => nursery).sort() }
+    expect(await told()).toEqual([ours.room])
+    limit(ours)
+    expect(await told()).toEqual([ours.room, friend.room, stranger.room].sort())
+    await pool.query(`update devices set revoked_at = now() where id = $1`, [stranger.sitter.id])
+    await told()
+    expect(called().find(({ nursery }) => nursery === stranger.room)!.devices!.sort()).toEqual([stranger.ipad.id, stranger.owner.id].sort())
+    await pool.query(`update devices set created_at = now() - interval '40 days', last_seen_at = now() - interval '31 days' where household_id = $1`, [friend.id])
+    expect(await told()).toEqual([ours.room, stranger.room].sort())
   })
 
   it('has nothing to give where the connection service isn’t set up, rather than a token', async () => {

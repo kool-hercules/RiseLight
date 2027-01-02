@@ -57,7 +57,7 @@ vi.mock('../composables/useMonitorCredential', () => ({
 vi.mock('../composables/useMonitorDevices', () => ({
   useMonitorDevices: () => ({ cameras: ref([]), cameraId: ref(null), microphoneId: ref(null), refresh: async () => undefined, selectCamera: vi.fn() })
 }))
-const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.fn(), checkConnection: vi.fn(), sendRoomNotice: vi.fn() }))
+const api = vi.hoisted(() => ({ getMediaToken: vi.fn(), getConnectionTicket: vi.fn(), checkConnection: vi.fn(), sendRoomNotice: vi.fn(), decidePairing: vi.fn(), getFamilyDevices: vi.fn() }))
 vi.mock('../utils/monitorApi', async original => ({ ...await original<typeof import('../utils/monitorApi')>(), ...api }))
 
 // The direct streams themselves are tested in directNursery.test.ts.
@@ -90,6 +90,7 @@ vi.mock('../utils/roomNotice/roomNotice', () => ({
 }))
 vi.mock('../utils/silentSound', () => ({ isSilent: async () => false }))
 
+import { useMonitorFamily } from '../composables/useMonitorFamily'
 import { SLOW_RETURN_MS, useMonitorPublisher } from '../composables/useMonitorPublisher'
 import { OFF_HERE_STORAGE_KEY } from '../composables/useRoomNotices'
 import { ROOM_LIMIT_MS, TOKEN_LIMIT_MS } from '../utils/inLimit'
@@ -1124,6 +1125,37 @@ describe('an iPad whose family has no LiveKit', () => {
     expect(liveKit.FakeRoom.all).toHaveLength(1)
     expect(publisher.state.value).toBe('connected')
   })
+
+  it('asks a little later when it is called right after it was told otherwise', async () => {
+    const { publisher } = await atHome()
+    api.getMediaToken.mockResolvedValue({ token: 'jwt', wsUrl: 'wss://test', nursery: { id: 'm', displayName: 'Maya' } })
+    Service.last.tell({ type: 'wake', wakeId: 'w' })
+    await pass(10_000)
+    expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+    await pass(51_000)
+    expect(api.getMediaToken).toHaveBeenCalledTimes(2)
+    expect(publisher.state.value).toBe('connected')
+  })
+
+  it('has no line while there is no place for new families, and opens it as soon as it approved a phone', async () => {
+    vi.stubGlobal('RTCPeerConnection', class { static generateCertificate = async () => ({}) })
+    const lines = Service.all.length
+    api.getMediaToken.mockResolvedValue({ ...homeOnly, waitsForPhone: true })
+    api.getConnectionTicket.mockResolvedValue({ enabled: true, url: 'wss://service.test', ticket: 't', pass: 'p', devices: ['phone'] })
+    let publisher!: ReturnType<typeof useMonitorPublisher>
+    mount(defineComponent({ setup() { publisher = useMonitorPublisher(ref({ monitorEnabled: true }) as never); return () => null } }))
+    await pass(24 * 60 * 60_000)
+    expect(publisher.state.value).toBe('asleep')
+    expect(Service.all).toHaveLength(lines)
+    expect(api.getMediaToken).toHaveBeenCalledTimes(1)
+    expect(api.getConnectionTicket).not.toHaveBeenCalled()
+    api.getMediaToken.mockResolvedValue(homeOnly)
+    api.getFamilyDevices.mockResolvedValue({ devices: [{ id: 'phone', role: 'owner', revokedAt: null }], pending: [] })
+    await useMonitorFamily().decide('request', 'approve')
+    await pass(1_000)
+    expect(Service.all.length).toBeGreaterThan(lines)
+    expect(publisher.state.value).toBe('asleep')
+  }, 60_000)
 
   it('goes on as it is when it is called and our server doesn’t answer', async () => {
     const { light, publisher } = await atHome()

@@ -1,3 +1,4 @@
+import { query } from './db'
 import { isUuid } from './server'
 
 // Who may use LiveKit, which costs money for every connected minute. Every other
@@ -33,10 +34,20 @@ export const isHomeOnly = (householdId: string): boolean => standingOf(household
 export const liveKitFamilies = (): string[] =>
   [...new Set([process.env.LIVEKIT_HOUSEHOLDS, process.env.CONNECTION_HOUSEHOLDS].flatMap(listedFamilies))]
 
-/** For the daily log: what the setting comes to, never whom it names. */
-export const describeLiveKitRule = (): string => {
+/**
+ * For the log: what the settings come to, in numbers, never whom they name. `warn`: one of
+ * them is wrong. An ID that is no family of ours looks right otherwise, and the family it
+ * was meant for has no LiveKit.
+ */
+export const describeLiveKitRule = async (): Promise<{ text: string; warn: boolean }> => {
   const given = listed(process.env.LIVEKIT_HOUSEHOLDS)
   const wrong = given.length - listedFamilies(process.env.LIVEKIT_HOUSEHOLDS).length
-  if (!liveKitIsLimited()) return `LiveKit is open to every family: LIVEKIT_HOUSEHOLDS ${given.length ? 'has no valid ID in it' : 'is not set'}`
-  return `LiveKit is limited to ${liveKitFamilies().length} approved families${wrong ? `. LIVEKIT_HOUSEHOLDS has ${wrong} entries that are not IDs` : ''}`
+  if (!liveKitIsLimited()) return { text: `LiveKit is open to every family: LIVEKIT_HOUSEHOLDS ${given.length ? 'has no valid ID in it' : 'is not set'}`, warn: given.length > 0 }
+  const ids = liveKitFamilies()
+  const [{ real }] = await query<{ real: number }>('select count(*)::int as real from households where id = any($1::uuid[]) and deleted_at is null', [ids])
+  const unknown = ids.length - real
+  return {
+    text: `LiveKit is limited to ${real} approved families${unknown ? `. WRONG ID: ${unknown} of the ${ids.length} listed in LIVEKIT_HOUSEHOLDS and CONNECTION_HOUSEHOLDS are no family here` : ''}${wrong ? `. WRONG ENTRY: ${wrong} in LIVEKIT_HOUSEHOLDS are not IDs` : ''}`,
+    warn: unknown > 0 || wrong > 0
+  }
 }

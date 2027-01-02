@@ -1,7 +1,7 @@
 import { endpoint, json, only, readJson, clientIp } from './_lib/http'
 import { query } from './_lib/db'
 import { consumeRateLimit, credentialHash, enforceRateLimit, fingerprint, isSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName } from './_lib/server'
-import { isFull } from './_lib/homeFamilies'
+import { isFull, NO_PLACE } from './_lib/homeFamilies'
 import { inviteCodeHash, INVITER_STILL_ALLOWED, MEMBER_REQUEST_LIFETIME_SECONDS } from './_lib/invites'
 import { normalizeInviteCode } from '../../utils/inviteCode'
 import type { InviteProblem, InvitePurpose } from '../../types/monitor'
@@ -15,7 +15,6 @@ const PROBLEMS: Record<InviteProblem, string> = {
   unknown: 'Invitation is expired or already used'
 }
 
-const FULL = 'RiseLight can’t take new families right now, so this phone can’t be linked yet. The night light works as always. Please try again in a few days.'
 const USE_THE_LINK = 'Codes can’t be used right now. Open the invitation link instead, or ask for its QR code.'
 
 interface JoinRequestRow {
@@ -71,7 +70,7 @@ export default endpoint(async (request, context) => {
   const deviceSecretHash = credentialHash(body.deviceSecret)
 
   // Before the invitation is spent. Without a `reason`, every version of the app shows the words as they are.
-  if (await isFull(column, givenHash)) return json({ error: FULL }, 403)
+  if (await isFull(column, givenHash)) return json({ error: NO_PLACE }, 403)
 
   const requestId = crypto.randomUUID()
 

@@ -23,6 +23,7 @@ import { canOpenQuietly, captureClosed, captureOpened, capturePermission, captur
 import { canStreamDirectly, useDirectStreams } from './useDirectStreams'
 import { useLostSoundRing } from './useLostSoundRing'
 import { useMonitorCredential } from './useMonitorCredential'
+import { hasPhone } from './useMonitorFamily'
 import { useMonitorDevices } from './useMonitorDevices'
 import { useNurseryIdentity } from './useNurseryIdentity'
 import { useRoomNotices } from './useRoomNotices'
@@ -341,10 +342,16 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
     },
     askAgain: () => { void connect() }
   })
+  /** No phone was ever linked, and there is no place for new families now: nothing could find this iPad, so it needs no line. */
+  let waitsForPhone = false
   const leaveHome = (): void => {
     home.stop()
-    homeOnly = false
+    homeOnly = waitsForPhone = false
   }
+  // Only this iPad can approve the first one, so it knows at once.
+  watch(hasPhone, linked => {
+    if (linked && waitsForPhone) void connect()
+  })
   watch(watching, count => {
     if (count === 0) return
     rest.stirred()
@@ -1069,6 +1076,13 @@ export const useMonitorPublisher = (settings: Readonly<Ref<Settings>>) => {
           leaveHome()
           error.value = 'This browser can’t send to phones on the home Wi-Fi. Update it, or use another one.'
           state.value = 'error'
+          return
+        }
+        waitsForPhone = media.waitsForPhone === true
+        if (waitsForPhone) {
+          home.stop()
+          streams.stop()
+          state.value = 'asleep'
           return
         }
         streams.start(credential, media.nursery.id, line)

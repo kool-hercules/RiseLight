@@ -202,10 +202,13 @@ const logged = (what: string, work: Promise<unknown>): Promise<unknown> => work.
 
 /** No part waits for another, or fails with it. */
 export const runScheduled = async (now = new Date()): Promise<void> => {
-  // So that a setting that went missing is noticed.
-  if (isDaily(now)) console.log(describeLiveKitRule())
   await Promise.all([
     logged('Expiring sitters', expireSitters(now)),
+    // So that a setting that is wrong, or went missing, is noticed: within the hour if it is wrong.
+    isHourly(now) ? logged('Checking who may use LiveKit', describeLiveKitRule().then(({ text, warn }) => {
+      if (warn) console.error(text)
+      else if (isDaily(now)) console.log(text)
+    })) : undefined,
     isDaily(now) && liveKitIsLimited() ? logged('Counting families', describeHomeFamilies().then(({ text, warn }) => warn ? console.warn(text) : console.log(text))) : undefined,
     isHourly(now) ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.

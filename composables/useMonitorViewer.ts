@@ -887,7 +887,8 @@ export const useMonitorViewer = ({ nursery: fixed, pixelDensity }: MonitorViewer
     try {
       const isDirect = (media: MediaAnswer): boolean => (nativeAudio ? media.directInApp : media.direct) === true
       const askForToken = async (): Promise<MediaAnswer> => {
-        const media = await (wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
+        const media = await (homeOnly.value ? getMediaToken(credential, 'video', wanted, undefined, true)
+          : wanted ? getMediaToken(credential, 'video', wanted) : getMediaToken(credential, 'video'))
         refusedOnce = null
         if (stale()) return media
         // A server that ignores the choice (rolled back to before nurseries)

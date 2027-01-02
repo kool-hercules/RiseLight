@@ -41,9 +41,11 @@ const report = (what: string, error: unknown): void =>
   console.error(`Connection service: ${what} failed`, error instanceof Error ? error.message : 'Unknown error')
 
 /** The service, if it is set up and on for this family. Settings that can't be read count as off, so the iPad stays in LiveKit. */
-export const connectionService = async (householdId: string): Promise<Service | null> => {
-  const { CONNECTION_SERVICE_URL: url, CONNECTION_SIGNING_KEY: signingKey, CONNECTION_HOUSEHOLDS: households } = process.env
-  if (!url || !signingKey || !isOn(households, householdId)) return null
+export const connectionService = async (householdId: string): Promise<Service | null> =>
+  isOn(process.env.CONNECTION_HOUSEHOLDS, householdId) ? setUpService() : null
+const setUpService = async (): Promise<Service | null> => {
+  const { CONNECTION_SERVICE_URL: url, CONNECTION_SIGNING_KEY: signingKey } = process.env
+  if (!url || !signingKey) return null
   try {
     return { url: new URL(url).origin, key: await importSigningKey(signingKey) }
   } catch {
@@ -182,11 +184,13 @@ export const keepTrying = async (work: () => Promise<unknown>, forMs = RETRY_FOR
 /**
  * Calls the family's iPad back to LiveKit, if it left. Takes two seconds at
  * most and never throws. The service remembers a wake until it is answered, so
- * getting through once is enough.
+ * getting through once is enough. `wasHomeOnly`: a phone says that the family had no
+ * LiveKit until now. Its iPad is then still on the service, even if the family is in none
+ * of our lists, and asks our server again once it is called.
  */
-export const wakeNursery = async (householdId: string, nurseryId: string, later: Later = {}): Promise<void> => {
+export const wakeNursery = async (householdId: string, nurseryId: string, later: Later = {}, wasHomeOnly = false): Promise<void> => {
   try {
-    const service = await connectionService(householdId)
+    const service = await (wasHomeOnly ? setUpService() : connectionService(householdId))
     if (service && !await call(service, nurseryId, 'wake')) later.waitUntil?.(keepTrying(() => callOnce(service, nurseryId, 'wake')))
   } catch (error) {
     report('wake', error)
@@ -245,15 +249,17 @@ export const accessChanged = async (change: Change | (() => Promise<Change>), la
 
 /**
  * Tells the service who may use each nursery of every family listed for it, so
- * that a change it was never told of doesn't last. Not of home-only families, whose
- * number has no limit: their iPads ask for themselves every hour while watched. A nursery that was removed,
- * or whose family was, is for nobody; after a day nothing from before is valid.
+ * that a change it was never told of doesn't last. Of home-only families, those with a
+ * phone that was linked or used lately, whose number has a limit (homeFamilies.ts). A nursery
+ * that was removed, or whose family was, is for nobody; after a day nothing from before is valid.
  * With a family, only that one: it ends one device's connection and no other.
  */
 export const sendAccess = async (householdId?: string): Promise<void> => {
-  const households = (householdId && isHomeOnly(householdId) ? [householdId] : liveKitIsLimited() ? liveKitFamilies() : listedFamilies(process.env.CONNECTION_HOUSEHOLDS))
+  const limited = liveKitIsLimited()
+  const households = (householdId && isHomeOnly(householdId) ? [householdId] : limited ? liveKitFamilies() : listedFamilies(process.env.CONNECTION_HOUSEHOLDS))
     .filter(id => !householdId || id === householdId)
-  if (!households.length) return
+  const others = limited && !householdId
+  if (!households.length && !others) return
   // Before asking: whoever is let in meanwhile has something newer.
   const at = Date.now()
   const nurseries = await query<{ id: string; household_id: string; devices: string[] }>(
@@ -271,10 +277,12 @@ export const sendAccess = async (householdId?: string): Promise<void> => {
       ) as devices
        from monitors n
        join households h on h.id = n.household_id
-      where n.household_id = any($1::uuid[])
+      where (n.household_id = any($1::uuid[])
+             or $2 and exists (select 1 from devices u where u.household_id = n.household_id and u.kind = 'member'
+                                  and greatest(u.last_seen_at, u.created_at, u.revoked_at) > now() - interval '30 days'))
         and coalesce(n.removed_at, 'infinity') > now() - interval '1 day'
         and coalesce(h.deleted_at, 'infinity') > now() - interval '1 day'`,
-    [households]
+    [households, others]
   )
   await Promise.all(nurseries.map(async ({ id, household_id, devices }) => {
     const service = await connectionService(household_id)
