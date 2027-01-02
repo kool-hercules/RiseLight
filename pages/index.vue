@@ -328,6 +328,9 @@ const light = useRemoteLight(runtime, settings)
 const { showOnboarding: isNewHere } = useOnboarding()
 const firstVisit = useFirstVisit()
 const isFirstVisit = computed(() => firstVisit.active.value && inBrowser && isOnlyLight.value)
+// Its buttons would get a child past the lock, also one that was turned on in
+// another tab. Whoever locks the screen is no new visitor any more.
+watch(() => settings.value.childLock, locked => { if (locked) firstVisit.end() }, { immediate: true, flush: 'sync' })
 const dayLight = useDayLight({
   dark: computed(() => light.state.value === 'inactive' && !previewMode.value),
   nursery: computed(() => credential.value?.role === 'monitor' && !unwatched.value)
@@ -511,11 +514,11 @@ const offersLight = computed(() => {
 })
 /** The first screen comes back for ten more minutes, not for good: this may be an iPad that lost everything. */
 const turnOn = (): void => {
-  if (firstVisit.rested.value && !credential.value && isOnlyLight.value) firstVisit.wake()
+  if (firstVisit.rested.value && !settings.value.childLock && !credential.value && isOnlyLight.value) firstVisit.wake()
   else dayLight.turnOn()
 }
 const handleTap = (): void => {
-  if (firstVisit.rested.value && offersLight.value) turnOn()
+  if (firstVisit.rested.value && !settings.value.childLock && offersLight.value) turnOn()
   else openParent()
 }
 const saveFirstTimes = (times: Times): void => {

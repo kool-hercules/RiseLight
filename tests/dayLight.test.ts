@@ -240,8 +240,41 @@ describe('the very first visit in a browser', () => {
   it.each(['Set tonight’s times', 'How it works'])('stays on once somebody used “%s”', async name => {
     const { first, tap } = await open()
     await tap(name)
-    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
     expect(first()).toBe(true)
+  })
+
+  const lock = async () => {
+    page!.getComponent({ name: 'NightLight' }).vm.$emit('lock')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(settings().childLock).toBe(true)
+  }
+
+  it('gone dark and locked, gives a child only the lamp, and the corner opens the controls', async () => {
+    const { first, lit, tap, controls } = await open()
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    await lock()
+    await tap('Turn on')
+    expect([first(), lit(), controls().exists()]).toEqual([false, true, false])
+  })
+
+  it('gone dark and locked, leaves the corner to the controls, also after a reload', async () => {
+    const before = await open()
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000)
+    await lock()
+    await before.reveal()
+    expect([before.first(), before.controls().exists()]).toEqual([false, true])
+    const { first, reveal, controls } = await open({}, false)
+    expect(first()).toBe(false)
+    await reveal()
+    expect([first(), controls().exists()]).toEqual([false, true])
+  })
+
+  it('ends the moment the screen is locked, and a reload doesn’t bring it back', async () => {
+    const { first } = await open()
+    await lock()
+    expect(first()).toBe(false)
+    expect((await open({}, false)).first()).toBe(false)
   })
 
   it('gone dark, is no longer brought back by a tap once this is a nursery', async () => {
