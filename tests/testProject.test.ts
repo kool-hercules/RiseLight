@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
-import { findTestProject, sendSettings, settingsToSend, type Api } from '../scripts/lib/test-project.mjs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { deployTo, findTestProject, sendSettings, settingsToSend, type Api } from '../scripts/lib/test-project.mjs'
 import { reachesElsewhere } from '../scripts/lib/test-site-check.mjs'
 
 // Netlify as its API describes it: one project and its settings.
@@ -45,6 +48,10 @@ describe('sending settings to the test project', () => {
     ['live keys', {}, [all('CREDENTIAL_PEPPER', 'q83vEjRWeJ')], NAME],
     ['live keys for one context', {}, [{ key: 'DATABASE_URL', values: [{ context: 'dev', value: SETTINGS.DATABASE_URL }, { context: 'production', value: 'postgresql://a:b@host/neondb' }] }], NAME],
     ['keys that can’t be read', {}, [{ key: 'CREDENTIAL_PEPPER', is_secret: true, values: [] }], NAME],
+    ['a key without a value', {}, [{ key: 'CREDENTIAL_PEPPER', values: [{ context: 'all' } as { context: string; value: string }] }], NAME],
+    ['a key whose value is null', {}, [{ key: 'DATABASE_URL', values: [{ context: 'all', value: null as unknown as string }] }], NAME],
+    ['a key whose value is empty', {}, [all('CREDENTIAL_PEPPER', '')], NAME],
+    ['a key with no values at all', {}, [{ key: 'CREDENTIAL_PEPPER', values: [] }], NAME],
     ['settings that no test copy has', {}, [all('RISELIGHT_SITE', 'live')], NAME],
     ['Apple’s keys', {}, [all('APPLE_PRIVATE_KEY', 'x')], NAME]
   ] as [string, object, Variable[], string | undefined][])('refuses %s, and changes nothing', async (_, site, variables, name) => {
@@ -75,6 +82,75 @@ describe('sending settings to the test project', () => {
     expect(settingsToSend({ ...SETTINGS, CONNECTION_PUBLIC_KEY: 'x', TEST_DEVICES_KEY: 'test-x', CONNECTION_SERVICE_URL: '' })).toEqual(SETTINGS)
     expect(() => settingsToSend({ ...SETTINGS, CREDENTIAL_PEPPER: 'q83vEjRWeJ' })).toThrow(/^These are not test values: CREDENTIAL_PEPPER\. Nothing/)
   })
+
+  it.each(['RISELIGHT_SITE', 'APPLE_PRIVATE_KEY', 'APPLE_PUSH_KEY', 'APPLE_PUSH_KEY_ID', 'APPLE_SERVICES_ID', 'APPLE_TEAM_ID', 'APPLE_KEY_ID', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'NUXT_PUBLIC_MONITOR_API_BASE', 'CREDENTIAL_PEPPER_OLD'])('refuses %s in the file, by name', name => {
+    expect(() => settingsToSend({ ...SETTINGS, [name]: 'test-hidden' })).toThrow(new RegExp(`^The test copy may not have these: ${name}\\. .*Nothing was sent\\.$`))
+    expect(settingsToSend({ ...SETTINGS, [name]: '' })).toEqual(SETTINGS)
+  })
+  it('sends everything a test copy can have', () => {
+    const more = { CREDENTIAL_PEPPER_NEXT: 'test-rlkey_x', CREDENTIAL_PEPPER_USE_NEXT: '1', LIVEKIT_URL: 'wss://no-livekit.invalid', LIVEKIT_API_KEY: 'test-none', LIVEKIT_API_SECRET: 'test-x', CONNECTION_SERVICE_URL: 'https://riselight-connection-test.someone.workers.dev', CONNECTION_SIGNING_KEY: 'x', CONNECTION_HOUSEHOLDS: 'x', DIRECT_APP_HOUSEHOLDS: 'x', HOME_FAMILIES_LIMIT: '5' }
+    expect(settingsToSend({ ...SETTINGS, ...more })).toEqual({ ...SETTINGS, ...more })
+  })
+  it('doesn’t show a piece of a key that looks like a name', () => {
+    expect(() => settingsToSend({ ...SETTINGS, MIGTAgEAhidden: '=' })).toThrow(/^The test copy may not have these: a line that is no setting\./)
+  })
+})
+
+describe('deploying to the test project', () => {
+  const PUBLISH = 'deploy it to your main project URL with the --prod flag: netlify deploy --no-build --prod'
+  const project = { id: 'site', name: NAME }
+  let folder: string
+  const shown: string[] = []
+  // Stands in for Netlify's tool: writes down how it was called, then says and does what it is told.
+  const tool = (stdout: string, stderr = '', code = 0) => {
+    writeFileSync(join(folder, 'netlify'), `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(join(folder, 'call'))}, JSON.stringify({ args: process.argv.slice(2), env: process.env, tty: !!process.stdin.isTTY }))
+process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = ${code}`)
+    chmodSync(join(folder, 'netlify'), 0o755)
+  }
+  const deploy = () => deployTo(project, { PATH: folder, HOME: folder, DATABASE_URL: 'secret-word', NETLIFY_SITE_ID: 'live', NETLIFY_AUTH_TOKEN: 'secret-word' })
+  const problem = () => {
+    try {
+      deploy()
+    } catch (error) {
+      return (error as Error).message
+    }
+    return null
+  }
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'riselight-tool-'))
+    shown.length = 0
+    for (const stream of [process.stdout, process.stderr]) vi.spyOn(stream, 'write').mockImplementation(text => Boolean(shown.push(String(text))))
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(folder, { recursive: true })
+  })
+
+  it('names the project, never publishes, and shows nothing the tool says', () => {
+    tool(`${PUBLISH}\n{"site_id":"site","deploy_url":"https://x"}`, PUBLISH)
+    expect(problem()).toBeNull()
+    expect(shown.join('')).toBe('')
+    const { args, env, tty } = JSON.parse(readFileSync(join(folder, 'call'), 'utf8'))
+    expect(args).toEqual(['deploy', '--json', '--no-build', '--dir', '.output/public', '--functions', 'netlify/functions', '--alias', 'test', '--site', 'site'])
+    expect(env).toMatchObject({ NETLIFY_USE_LEGACY_AUTH_STORAGE: '1' })
+    for (const name of ['DATABASE_URL', 'NETLIFY_SITE_ID', 'NETLIFY_AUTH_TOKEN']) expect(env).not.toHaveProperty(name)
+    expect(tty).toBe(false)
+  })
+  it.each([
+    ['an error', '', 'secret-word', 1, 'The deploy failed. Look at'],
+    ['an old sign-in', '', 'JSONHTTPError: Unauthorized 401 secret-word', 1, 'sign in again'],
+    ['an old sign-in, in other words', '', 'Error: Unauthorized: could not retrieve project secret-word', 1, 'sign in again'],
+    ['a server that is down', '', 'TextHTTPError: 503 secret-word', 1, 'Netlify answered 503.'],
+    ['another project', '{"site_id":"live"}', '', 0, 'didn\'t confirm'],
+    ['no answer it can read', 'secret-word', '', 0, 'didn\'t confirm']
+  ])('says in its own words that it failed: %s', (_, stdout, stderr, code, text) => {
+    tool(stdout && `${stdout}\n`, `${stderr}\n${PUBLISH}`, code)
+    const message = problem()
+    expect(message).toContain(text)
+    for (const word of ['secret-word', '--prod']) expect(message + shown.join('')).not.toContain(word)
+  })
+  it('says that the tool is missing', () => expect(problem()).toContain('not installed'))
 })
 
 describe('what a built page names', () => {

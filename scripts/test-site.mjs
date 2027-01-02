@@ -24,7 +24,7 @@ import { netlifyApi, netlifySignIn, NO_SIGN_IN } from '../services/connection/sc
 import { migrate } from './lib/migrations.mjs'
 import { NO_LIVEKIT, notTestValues, TEST_DATABASE, TEST_SERVICE } from './lib/settings-guard.mjs'
 import { devicesFor, fill, inviteFor, NOBODY } from './lib/test-families.mjs'
-import { findTestProject, Refused, sendSettings, settingsToSend } from './lib/test-project.mjs'
+import { deployTo, findTestProject, Refused, sendSettings, settingsToSend } from './lib/test-project.mjs'
 
 const FILE = '.env.test-site.local'
 const stop = (message, code = 1) => {
@@ -163,9 +163,9 @@ switch (command) {
         const { reachesElsewhere } = await import('./lib/test-site-check.mjs')
         const elsewhere = reachesElsewhere(built('index.html'), built('_headers'), `https://test--${project}.netlify.app`)
         if (elsewhere.length) throw new Refused('This build names another site. Run "npm run test-site -- build" first. Nothing was deployed.')
-        // Never --prod: it stays out of reach of the job that runs every 5 minutes.
-        const { status } = spawnSync('netlify', ['deploy', '--no-build', '--dir', '.output/public', '--functions', 'netlify/functions', '--alias', 'test', '--site', id], { stdio: 'inherit' })
-        if (status !== 0) stop('The deploy failed.')
+        console.log('Deploying. This can take a few minutes.')
+        deployTo({ id, name: project })
+        console.log(`Deployed to https://test--${project}.netlify.app. https://${project}.netlify.app has to stay empty.`)
         console.log(`Next: npm run test-site -- check https://test--${project}.netlify.app --old <address or folder of an older build>`)
       }
     } catch (error) {

@@ -36,7 +36,7 @@ The log names the setting, never its value.
   next to it must be the test one, which doesn't know that key.
 - **The keys for signing in and for notifications** have none either: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
   `APPLE_SERVICES_ID`, `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_PUSH_KEY` and
-  `APPLE_PUSH_KEY_ID`. A test copy needs none of them, and `send` refuses a project that has one. Never copy them.
+  `APPLE_PUSH_KEY_ID`. A test copy needs none of them. `send` refuses them, in the file or in the project. Never copy them.
 - **A database called `riselight_test` inside the live Neon project** passes as a test database. It holds no
   live data, but it uses the live site's hours, and its user can usually open the live database too. So never make one there.
 - **A build sees only what Netlify shows it.** A variable limited to **Functions** (a paid plan's option) is
@@ -51,7 +51,12 @@ The log names the setting, never its value.
    - **Untrusted deploys policy**: **Require approval**. It is the default, and the second lock should somebody
      switch previews on.
 2. Every variable there has a value for **Production** only.
-3. Later, by day: set `RISELIGHT_SITE` to `live`, for **Production only**, and deploy. If that build
+3. Later, by day, in the live project under **Environment variables**, look at each of these first: `DATABASE_URL`,
+   `CREDENTIAL_PEPPER` and any that starts with it, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `CONNECTION_SERVICE_URL`.
+   - Its value is under **Production**, and no other context has one.
+   - Its scopes are all, or include **Builds**. `CONNECTION_SIGNING_KEY` may be for Functions only: the guard doesn't look at it.
+
+   Then set `RISELIGHT_SITE` to `live`, for **Production only** and with Builds and Functions among its scopes, and deploy. If that build
    fails, the site stays as it was: read which setting it names. To undo it, delete the variable and deploy.
 
 A stranger's pull request then starts nothing at Netlify. On GitHub it runs the checks, which have no
@@ -59,14 +64,30 @@ keys. The test copy isn't connected to the repository, so nothing there can be s
 
 ## Making it
 
-With the owner's OK.
+With the owner's OK. Do all of it in one Terminal window, and begin with:
+
+```
+export NETLIFY_USE_LEGACY_AUTH_STORAGE=1
+```
+
+Without it `netlify` asks to move the sign-in to the keychain, with Yes as the answer, and `send` and `deploy` can't
+read it there. If it did: `netlify login --new`.
 
 1. `npm run test-site -- settings` makes `.env.test-site.local`, with new keys. Git ignores it. It is the only copy, and goes
    with the folder: put one into the password manager once it is filled in.
 2. **Neon:** create a new **project** (not a branch). In its SQL editor run `create database riselight_test;`.
    Copy the **pooled** connection string for that database into `DATABASE_URL` in the file.
-3. **Cloudflare:** sign in as in [HOSTING.md](../services/connection/HOSTING.md#the-rest), in the shell it
-   opens in `services/connection`. Then:
+3. **Cloudflare:** run only these lines. The block in HOSTING.md that they come from also deploys the live service.
+
+   ```
+   npx -y -p node@22 -p npm@11 -c "zsh -f"
+   cd services/connection
+   npm ci
+   npm run wrangler -- login --use-keyring --scopes account:read user:read workers_scripts:write
+   npm run wrangler -- whoami
+   ```
+
+   `whoami` must list only the intended account. Then:
 
    ```
    npm run deploy:test
@@ -74,12 +95,12 @@ With the owner's OK.
    ```
 
    Without `--name` such a command changes the live service. Put the address that `deploy:test` printed into
-   `CONNECTION_SERVICE_URL` in the file, sign out with `npm run wrangler -- logout`, and go back with `cd ../..`.
+   `CONNECTION_SERVICE_URL` in the file, sign out with `npm run wrangler -- logout`, and go back with `exit`.
 4. `npm run test-site -- fill`
 5. **Netlify:** `PROJECT` is `riselight-test`, or `riselight-test-` and something that says nothing about the family.
-   Sign in with `NETLIFY_USE_LEGACY_AUTH_STORAGE=1 netlify login`, then:
 
    ```
+   netlify login
    netlify sites:create --name PROJECT --disable-linking
    npm run test-site -- send PROJECT
    ```
@@ -90,7 +111,9 @@ With the owner's OK.
    `--site`, they replace the live site's keys, `CREDENTIAL_PEPPER` included: with the next deploy every device would be unlinked.
    `env:import` also prints every key. `send` prints names only, and refuses unless the project is called `riselight-test…`, has no
    repository, and has nothing but test settings already. It ends with an error if a single setting didn't arrive.
-6. Deploy it, as below.
+6. `npx playwright install chromium`, once on each Mac: `check` and `open` use that browser.
+7. Deploy it, as below. After the first time, open the project's main address, `https://PROJECT.netlify.app`: it must show
+   Netlify's "not found" page, and no RiseLight. If RiseLight is there, the deploy was published: delete the project and say so.
 
 ## Using it
 
@@ -99,6 +122,10 @@ npm run test-site -- build
 npm run test-site -- deploy PROJECT
 npm run test-site -- check https://test--PROJECT.netlify.app --old https://LIVE-SITE.netlify.app
 ```
+
+**Never add `--prod`, and never run `netlify deploy` yourself.** In a folder that is linked to the live project, and without
+`--site`, `netlify deploy --prod` puts the test copy in front of the families. Netlify's tool suggests just that after each
+deploy, so `deploy` doesn't show what it says.
 
 `deploy` looks at the project as `send` does, and never publishes: so the job that runs every 5 minutes stays
 off, and the database asleep. After a change in `.env.test-site.local`, run `send` and `deploy` again.
