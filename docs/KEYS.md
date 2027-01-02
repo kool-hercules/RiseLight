@@ -4,6 +4,12 @@ Netlify uses a changed setting only from its next production deploy. "Deploy" be
 means: start one, and wait until it is live. Never post a key anywhere, and never put
 one in a file here.
 
+Lines that start with `npm` are typed in **Terminal** on a Mac (Applications > Utilities).
+They need the RiseLight folder and [Node](https://nodejs.org) 20 or newer, and nothing else. In
+a new Terminal window, type `cd` and a space, drag the RiseLight folder from Finder into
+the window, and press Return. `npm --version` must then answer with a number. Lines in a
+`sql` box go into Neon's SQL editor, on the live database.
+
 | Key | If it is wrong or gone | How it is replaced |
 |---|---|---|
 | `CREDENTIAL_PEPPER` | No device gets in. Open views go on, and everything keeps trying | [In three steps](#a-planned-replacement), nobody is linked again |
@@ -18,6 +24,9 @@ one in a file here.
 Each phone and iPad has a secret of its own. The database has only a hash of it, made
 with `CREDENTIAL_PEPPER`. Only the device can show its secret, so its hash is made anew
 when it calls. Nothing changes on the device, and nobody has to do anything there.
+
+**Whatever is in `CREDENTIAL_PEPPER` today goes on working**, however it was made. Only a
+key that replaces it has to come from `npm run new-credential-key`.
 
 Three settings belong to it. Give all of them the same scope and deploy contexts that
 `CREDENTIAL_PEPPER` has.
@@ -34,33 +43,38 @@ If the only copy is in Netlify and is marked as secret there, nobody can read it
 Copy the key from your password manager, then:
 
 ```
-pbpaste | npm run --silent check-credential-key
+npm run check-credential-key
 ```
 
-It never shows the key. For the first key it says a number, which must be the one that
-Neon's SQL editor shows:
+It reads the clipboard and never shows the key. For the first key it says a number, which
+must be the one that Neon's SQL editor shows:
 
 ```sql
 select hits from api_rate_limits where key = 'credential-key:first';
 ```
 
+That is empty until a device that was linked at least a day before has called the version of
+RiseLight that came with this page. Open RiseLight on your phone once, then ask again.
+
 For a key made by `new-credential-key` it says a mark, which is in the list
 [below](#how-far-is-it). If they differ, it isn't the key in use: look for the right
-one before you change anything.
+one before you change anything. If you are sure that it is, see
+[a wrong number](#a-wrong-number).
 
 ### A planned replacement
 
 By day, with half an hour for the first two steps. Leave **20 minutes** between two
 deploys: what a phone was told by the last one counts for up to 15.
 
-1. **Let the server know the new key.** Make one, straight to the clipboard, and save
-   it in your password manager beside the old one, which you keep:
+1. **Let the server know the new key.** Make one:
 
    ```
-   npm run --silent new-credential-key | pbcopy
+   npm run new-credential-key
    ```
 
-   In Netlify, set `CREDENTIAL_PEPPER_NEXT` to it. Deploy. Nothing moves yet. Don't skip
+   Go on only if it says "The new key is on the clipboard". Paste it into your password
+   manager, beside the old one, which you keep. Note the mark that it says: the log and the
+   list below call the key by it. In Netlify, set `CREDENTIAL_PEPPER_NEXT` to it. Deploy. Nothing moves yet. Don't skip
    this: while a deploy goes live, a device may get answers from the new and the last
    one, and both must know it.
 2. **Use it.** Set `CREDENTIAL_PEPPER_USE_NEXT` to `1`. Deploy. Every device moves with
@@ -90,13 +104,18 @@ select coalesce(substring(d.credential_hash from '^([0-9a-f]{8}):'), 'first key'
 ```
 
 `first key` is the one from before there were marks. The others are marks, as
-`check-credential-key` says them.
+`check-credential-key` says them. **This leaves out open invitations**, which the log has.
 
 While there are two keys, the log of the function `expire-sitters` has the same once a
-day, at 09:00 UTC, with the invitations that were made with the old key and are still
-open (they last a week at most). The old key can go when it says **Nothing needs the
-key that is not in use.** If it says that a key is missing for some, those were linked with one
-that is in neither setting.
+day, at 09:00 UTC, with the invitations that are still open (they last a week at most). It
+calls each key by its mark, or "the first key", and by its setting. At its end:
+
+| Log | Meaning |
+|---|---|
+| `Nothing needs the other key any more (…)` | The key it names can go: step 3, if that is the one in `CREDENTIAL_PEPPER` |
+| `Keep both keys` | Some are still on the other one |
+| `is accepted but not in use` | It is still step 1, or step 2 didn't take: `CREDENTIAL_PEPPER_USE_NEXT` must be exactly `1` |
+| `A key is missing for …` | That many were linked with a key that is in neither setting |
 
 **A device that was off for months** still gets in, and moves, for as long as the old
 key is there. After step 3 it has to be linked again like a new one: a phone says that it was
@@ -109,7 +128,7 @@ early. To let such a device in, set `CREDENTIAL_PEPPER_NEXT` to the old key and 
 | From | Do this | Then |
 |---|---|---|
 | Step 1 | Delete `CREDENTIAL_PEPPER_NEXT`, deploy | All is as it was |
-| Step 2 | Delete `CREDENTIAL_PEPPER_USE_NEXT`, deploy | Both keys are accepted, and devices move back when they call. Delete `CREDENTIAL_PEPPER_NEXT` only once nothing needs it |
+| Step 2 | Delete `CREDENTIAL_PEPPER_USE_NEXT`, deploy | Both keys are accepted, and devices move back when they call. Delete `CREDENTIAL_PEPPER_NEXT` only once the log counts 0 devices and 0 invitations on it |
 | Step 3 | Set `CREDENTIAL_PEPPER_NEXT` to the **old** key, deploy | Both are accepted again, the new one stays in use |
 
 **Never publish an older deploy in Netlify instead.** Count on it that it comes with the
@@ -129,9 +148,18 @@ worse than this key: [replace it](#the-database) first.
 
 ### If something is wrong
 
-Devices are never refused because of a wrong, missing, damaged or swapped key. They hear
-"Service unavailable" and keep trying, iPads at least every 30 seconds, and are back by
-themselves once it is right. Views that are open go on meanwhile. Put it right the same
+A linked device isn't refused because of a wrong, missing, damaged or swapped key. It hears
+"Service unavailable" and keeps trying, iPads at least every 30 seconds, and is back by
+itself once it is right. The exceptions:
+
+- **Who is just joining** is told that the invitation, code or request isn't valid. Nothing
+  is lost: once the key is right, the same invitation works, or make a new one.
+- **Who joined or set up a family while the key was wrong** has to do it again afterwards.
+- **A device not seen for 30 days** is refused if one of the two keys is right for others. An
+  iPad then stops asking: reload RiseLight on it once the key is right.
+- **A family that began less than a day ago** may be refused. Reload, too.
+
+ Views that are open go on meanwhile. Put it right the same
 day: each iPad that tries counts as 2,880 calls a day in Netlify and keeps the database awake.
 
 The function log says, without the key:
@@ -139,9 +167,25 @@ The function log says, without the key:
 | Log | Do this |
 |---|---|
 | `linked with a key that is not in CREDENTIAL_PEPPER` | The key is another one, or the old one went too early. Set the missing one as `CREDENTIAL_PEPPER_NEXT`, deploy |
-| `Missing CREDENTIAL_PEPPER` | There is no usable key. Set it, deploy |
-| `CREDENTIAL_PEPPER… is damaged` | Copy it again from the password manager. Until then the other one is used |
-| `was not made with "npm run new-credential-key"` | Make the new key with that. Until then only the old one is used |
+| `Missing CREDENTIAL_PEPPER` | There is no key. Set it, deploy |
+| `CREDENTIAL_PEPPER is missing, so only…` | Set it, deploy |
+| `CREDENTIAL_PEPPER… is damaged` | Copy it again from the password manager, deploy |
+| `was not made with "npm run new-credential-key"` | Fine if it is the old key, put there to let devices in. A new one must be made with that: nobody moves to this one |
+| `CREDENTIAL_PEPPER_USE_NEXT is not 1`, `is 1, but…` | Devices don't move. Set it to `1`, or put the new key in `CREDENTIAL_PEPPER_NEXT`, deploy |
+
+### A wrong number
+
+The number of the first key is kept in the database, so that a wrong key is noticed. It is
+written once, by the first device that was linked at least a day before. It could only be wrong if
+a wrong key was in use for more than a day before that. Then a mistake with the key
+would refuse devices, and they wouldn't move back to the first key. To repair it, with the
+right key live and every device getting in:
+
+```sql
+delete from api_rate_limits where key = 'credential-key:first';
+```
+
+Open RiseLight on a phone that has long been linked, and [check](#check-your-copy-today) again.
 
 ### What else hangs on it
 
@@ -216,3 +260,9 @@ Only for notices of sound and movement; the monitor doesn't need it. Make a seco
 Apple's developer account (others report that Apple allows two at a time), remove the two settings
 in Netlify and send the new one as in [CAPACITOR.md](../CAPACITOR.md), deploy, and only then revoke the old one. Phones keep
 their addresses, as those belong to the app and not to the key. In between, notices may be missing.
+
+## Trying it on a test copy
+
+Every key of a test copy starts with `test-`. `npm run new-credential-key -- --test` makes
+such a one, and the server takes it like any other that it made. With two of them each step
+above can be tried there. Never use one on the live site.

@@ -46,6 +46,7 @@ export const familyOnPostgres = async (url: string) => {
     return { deviceId: id, secret, memberId }
   }
   return {
+    pool,
     sql,
     visits,
     addDevice,

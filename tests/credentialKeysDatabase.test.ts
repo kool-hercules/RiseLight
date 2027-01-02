@@ -61,6 +61,9 @@ describe.skipIf(!url)('replacing the credential key', () => {
   }
   const unseenFor = (device: Device, days: number) =>
     db.sql('update devices set last_seen_at = now() - make_interval(days => $2) where id = $1', [device.deviceId, days])
+  const longLinked = (...devices: Device[]) =>
+    db.sql("update devices set created_at = now() - interval '2 days' where id = any($1)", [devices.map(({ deviceId }) => deviceId)])
+  const firstKeyKnown = async () => (await db.sql("select hits from api_rate_limits where key = 'credential-key:first'"))[0]?.hits ?? null
   const begin = async (deviceSecret: string): Promise<string> => {
     const { url: to } = (await ask(signInStart, '/account-sign-in', { body: { provider: 'google', deviceSecret } })).body
     return new URL(to).searchParams.get('state')!
@@ -83,6 +86,7 @@ describe.skipIf(!url)('replacing the credential key', () => {
       await db.addMember(home, 'sitter', new Date(Date.now() + 3_600_000).toISOString())
     ]
     const all = [...home.rooms.map(({ camera }) => camera), owner, caregiver, sitter]
+    await longLinked(...all)
     for (const device of all) expect(await open(device)).toBe(200)
     return { home, owner, caregiver, sitter, all, ipad: home.rooms[0].camera }
   }
@@ -238,6 +242,8 @@ describe.skipIf(!url)('replacing the credential key', () => {
       ['the two are swapped', () => deploy(NEW, OLD)],
       ['the two are swapped, with the old one in use', () => deploy(NEW, OLD, '1')],
       ['the new key is damaged', () => deploy(OLD, damaged, '1')],
+      ['the new key is damaged at its start', () => deploy(OLD, NEW.slice(1), '1')],
+      ['the last step has it damaged, with the old one put back', () => deploy(damaged, OLD)],
       ['the new key was made with openssl', () => deploy(OLD, WRONG, '1')],
       ['the key was deleted beside the old one', () => deploy('', OLD)],
       ['both are the old one', () => deploy(OLD, OLD, '1')]
@@ -262,6 +268,112 @@ describe.skipIf(!url)('replacing the credential key', () => {
       expect(await open(ipad)).toBe(401)
     })
 
+    it('doesn’t refuse a device that was off for months, if nobody else gets in either', async () => {
+      const { all, owner, caregiver, sitter } = await household()
+      for (const device of all) await unseenFor(device, 90)
+      for (const mistake of [() => deploy(WRONG), () => deploy(WRONG, newKey(), '1'), () => deploy(newKey()), () => deploy(damaged)]) {
+        mistake()
+        for (const device of all) expect(await open(device)).toBe(503)
+        // A family that begins meanwhile doesn't make the wrong key a right one.
+        const { credential } = (await ask(bootstrap, '/monitor-bootstrap', { body: {} })).body
+        expect([await open(credential), await open(owner)]).toEqual([200, 503])
+      }
+      await db.sql('update devices set revoked_at = now() where id = $1', [owner.deviceId])
+      await db.sql('update members set removed_at = now() where id = $1', [caregiver.memberId])
+      await db.sql("update members set access_expires_at = now() - interval '1 second' where id = $1", [sitter.memberId])
+      for (const device of [owner, caregiver, sitter]) expect(await open(device)).toBe(401)
+    })
+
+    it('doesn’t take a key for right because a removed device had it', async () => {
+      const { all, ipad, owner } = await household()
+      await db.sql('update devices set revoked_at = now() where id = $1', [owner.deviceId])
+      moving()
+      for (const device of all.filter(device => device !== owner)) expect(await open(device)).toBe(200)
+      await unseenFor(ipad, 90)
+      before()
+      expect([await open(ipad), await open(owner)]).toEqual([503, 401])
+    })
+
+    it('learns the first key only from a device that was linked long before', async () => {
+      const home = await db.addFamily('Maya')
+      const { camera } = home.rooms[0]
+      await longLinked(camera)
+      deploy(WRONG)
+      const { credential } = (await ask(bootstrap, '/monitor-bootstrap', { body: {} })).body
+      expect(await open(credential)).toBe(200)
+      expect(await firstKeyKnown()).toBeNull()
+      before()
+      expect(await open(camera)).toBe(200)
+      expect(describeKey(OLD).text).toContain(` ${await firstKeyKnown()}.`)
+      deploy(WRONG)
+      expect(await open(camera)).toBe(503)
+    })
+
+    it('learns it from whichever of two such keys the device has', async () => {
+      const home = await db.addFamily('Maya')
+      await longLinked(home.rooms[0].camera)
+      deploy(WRONG, OLD)
+      expect(await open(home.rooms[0].camera)).toBe(200)
+      expect(describeKey(OLD).text).toContain(` ${await firstKeyKnown()}.`)
+      expect(await keyOf(home.rooms[0].camera)).toBe('old')
+      before()
+      expect(await open(home.rooms[0].camera)).toBe(200)
+    })
+
+    it('puts a wrong number right with the steps in the docs', async () => {
+      const { ipad } = await household()
+      await db.sql("update api_rate_limits set hits = 1 where key = 'credential-key:first'")
+      expect(await open(ipad)).toBe(200)
+      const [, statement] = /### A wrong number[\s\S]*?```sql\n([\s\S]*?)```/.exec(readFileSync('docs/KEYS.md', 'utf8'))!
+      await db.sql(statement)
+      expect(await open(ipad)).toBe(200)
+      expect(describeKey(OLD).text).toContain(` ${await firstKeyKnown()}.`)
+    })
+
+    it('asks a device to try again that another request moved while this one waited', async () => {
+      const { ipad } = await household()
+      moving()
+      const moved = credentialHash(ipad.secret)
+      // A deploy that doesn't know the new key answers last.
+      before()
+      const pool = db.pool
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        await client.query('update devices set credential_hash = $2 where id = $1', [ipad.deviceId, moved])
+        const answer = open(ipad)
+        await vi.waitFor(async () => expect(await db.sql(
+          "select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%with touched as%' and pid <> pg_backend_pid()")).not.toEqual([]))
+        await client.query('commit')
+        expect(await answer).toBe(503)
+      } finally {
+        client.release()
+      }
+      moving()
+      expect(await open(ipad)).toBe(200)
+    })
+
+    it('moves nobody to a second key that the script didn’t make', async () => {
+      const { all, owner } = await household()
+      for (const use of ['', '1']) {
+        deploy(OLD, WRONG, use)
+        for (const device of all) expect(await open(device)).toBe(200)
+        expect(await keyOf(owner)).toBe('old')
+      }
+      moving()
+      await open(all[0])
+      // The old one as the second: who still has it gets in, and is moved on, and nobody back.
+      for (const use of ['', '1']) {
+        deploy(NEW, OLD, use)
+        for (const device of all) {
+          expect(await open(device)).toBe(200)
+          expect(await keyOf(device)).toBe('new')
+        }
+      }
+      before()
+      expect(await open(owner)).toBe(503)
+    })
+
     it('is still known after the daily clearing', async () => {
       const { ipad } = await household()
       await runScheduled(new Date('2027-01-05T09:00:00Z'))
@@ -284,6 +396,10 @@ describe.skipIf(!url)('replacing the credential key', () => {
     await unseenFor(caregiver, 31)
     done()
     expect([await open(owner), await open(caregiver)]).toEqual([503, 401])
+    // Removed is removed, however long ago it was here.
+    await db.sql('update devices set revoked_at = now() where id = $1', [owner.deviceId])
+    expect(await open(owner)).toBe(401)
+    await db.sql('update devices set revoked_at = null where id = $1', [owner.deviceId])
     moving()
     expect([await open(owner), await open(caregiver)]).toEqual([200, 200])
   })
@@ -395,22 +511,61 @@ describe.skipIf(!url)('replacing the credential key', () => {
       expect(errors).not.toHaveBeenCalled()
     })
 
-    it('counts devices and open invitations, and names nobody', async () => {
+    it('counts devices and open invitations, names the keys, and names nobody', async () => {
       const { all, ipad, owner, caregiver, sitter } = await household()
       await ask(familyInvites, '/family-invites', { as: owner, body: { kind: 'member', role: 'caregiver' } })
       moving()
       await Promise.all([ipad, owner].map(open))
       await unseenFor(caregiver, 40)
-      expect(await daily()).toEqual(['Credential keys: 2 devices on the key in use, 3 on the other (1 of them not seen for 30 days), 0 on neither. ' +
-        'Open invitations and requests on the other: 1. Keep both keys.'])
+      const inUse = `In use (mark ${MARK}, in CREDENTIAL_PEPPER_NEXT)`
+      const other = 'Other (the first key, in CREDENTIAL_PEPPER)'
+      expect(await daily()).toEqual([`Credential keys. ${inUse}: 2 devices (0 not seen for 30 days), 0 open invitations and requests. ` +
+        `${other}: 3 devices (1 not seen for 30 days), 1 open invitations and requests. On neither: 0 devices. Keep both keys.`])
       for (const device of all) await open(device)
-      expect(await daily()).toEqual([expect.stringMatching(/^Credential keys: 5 devices on the key in use, 0 on the other.* other: 1\. Keep both keys\.$/)])
+      expect(await daily()).toEqual([expect.stringMatching(/: 5 devices .* 0 devices .* 1 open invitations and requests\. On neither: 0 devices\. Keep both keys\.$/)])
       await db.sql('update pairing_invites set expires_at = now()')
       // Whoever can't come in any more isn't waited for.
       await db.sql("update devices set credential_hash = repeat('0', 64), revoked_at = now() where id = $1", [sitter.deviceId])
-      expect(await daily()).toEqual([expect.stringMatching(/ 4 devices on the key in use, 0 on the other.* Nothing needs the key that is not in use\.$/)])
+      const goAhead = 'Nothing needs the other key any more (the first key, in CREDENTIAL_PEPPER).'
+      expect((await daily())[0]).toContain(goAhead)
+      // The second setting put to rest in the last step, or the old key put back: it is named too.
+      deploy(NEW, OLD)
+      expect((await daily())[0]).toContain('Nothing needs the other key any more (the first key, in CREDENTIAL_PEPPER_NEXT).')
       deploy(newKey(), OLD)
-      expect(await daily()).toEqual([expect.stringMatching(/ 0 devices on the key in use, 0 on the other .* 4 on neither.* A key is missing for 4\.$/)])
+      expect((await daily())[0]).toMatch(/On neither: 4 devices\..* A key is missing for 4 devices\. Keep both keys\.$/)
+    })
+
+    it.each([
+      ['the first step', () => accepted()],
+      ['a switch that is misspelled', () => deploy(OLD, NEW, 'true')],
+      ['a second key that the script didn’t make', () => deploy(OLD, WRONG, '1')],
+      ['a made key that replaces a made one, before it is in use', () => deploy(NEW, newKey())]
+    ])('gives no go-ahead at %s, though nobody is on the other key', async (_what, settings) => {
+      const { all } = await household()
+      if (_what.startsWith('a made key')) {
+        moving()
+        for (const device of all) await open(device)
+      }
+      settings()
+      const [line] = await daily()
+      expect(line).toMatch(/: 5 devices .*: 0 devices .*On neither: 0 devices\./)
+      expect(line).toMatch(/CREDENTIAL_PEPPER_NEXT is accepted but not in use\. Keep both keys\.$/)
+      expect(line).not.toContain('Nothing needs')
+    })
+
+    it('says every day that the switch is wrong, or has no second key', async () => {
+      await household()
+      deploy(OLD, NEW, 'true')
+      for (let day = 0; day < 2; day++) expect((await daily())[0]).toContain('CREDENTIAL_PEPPER_USE_NEXT is not 1, so it does nothing.')
+      deploy(OLD, '', '1')
+      for (let day = 0; day < 2; day++) expect((await daily())[0]).toContain('CREDENTIAL_PEPPER_USE_NEXT is 1, but CREDENTIAL_PEPPER_NEXT has no new key')
+    })
+
+    it('counts nobody twice with two keys without a mark, and tells the wrong one', async () => {
+      await household()
+      deploy(WRONG, OLD)
+      const [line] = await daily()
+      expect(line).toMatch(/In use \(not a key that any device was linked with, in CREDENTIAL_PEPPER\): 0 devices .*Other \(the first key, in CREDENTIAL_PEPPER_NEXT\): 5 devices .*Keep both keys\.$/)
     })
 
     it('is what the query in the docs says too', async () => {

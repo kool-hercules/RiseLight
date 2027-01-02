@@ -31,7 +31,8 @@ import { ask, familyOnPostgres } from './helpers/familyOnPostgres'
 import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
-const KEY = 'integration-test-pepper-with-enough-entropy'
+/** Two ways in which somebody may have made theirs. */
+const KEYS = ['integration-test-pepper-with-enough-entropy', `riselight_${'0123456789abcdef'.repeat(4)}`]
 
 const UUID = /^[0-9a-f-]{36}$/
 /** Names of fields and plain words stay; whatever is new each time does not. */
@@ -42,7 +43,7 @@ const shape = (value: unknown, field = ''): unknown => {
   return '…'
 }
 
-describe.skipIf(!url)('with one credential key', () => {
+for (const KEY of KEYS) describe.skipIf(!url)(`with one credential key like ${KEY.slice(0, 12)}…`, () => {
   let db: Awaited<ReturnType<typeof familyOnPostgres>>
   beforeAll(async () => {
     useStartForTests('infinity')

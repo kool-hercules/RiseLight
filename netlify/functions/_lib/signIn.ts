@@ -3,6 +3,7 @@
 // secret, so the database keeps only hashes. Nothing here logs an answer, a
 // token or an address.
 import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'jose'
+import { credentialMac } from './credentialKeys'
 import { credentialHash } from './server'
 import type { SignInProvider } from '../../../types/monitor'
 
@@ -87,8 +88,9 @@ export const providersFor = (request: Request): SignInProvider[] =>
 
 export const stateHash = (state: string): string => credentialHash(`sign-in-state:${state}`)
 export const completionHash = (completion: string): string => credentialHash(`sign-in-completion:${completion}`)
-const verifierFor = (state: string): string => credentialHash(`sign-in-verifier:${state}`)
-const nonceFor = (state: string): string => credentialHash(`sign-in-nonce:${state}`)
+// Sent to the provider, which allows few characters (RFC 7636, 4.1).
+const verifierFor = (state: string): string => credentialMac(`sign-in-verifier:${state}`)
+const nonceFor = (state: string): string => credentialMac(`sign-in-nonce:${state}`)
 
 const callbackUrl = (provider: SignInProvider): string => `${siteOrigin()}/sign-in/callback/${provider}`
 

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { RoomServiceClient } from 'livekit-server-sdk'
-import { credentialHash, credentialHashes, credentialKeys, FIRST_KEY, heldKeys, keyInUse, madeWithAnother, markIn } from './credentialKeys'
+import { credentialHash, credentialHashes, credentialKeys, FIRST_KEY, keyInUse, madeWithAnother, markIn, numberOf } from './credentialKeys'
 import { HttpError } from './http'
 import { query } from './db'
 import type { MonitorDeviceRole } from '../../../types/monitor'
@@ -101,6 +101,8 @@ export const STILL_IN = `d.revoked_at is null
 
 /** A device that was here this lately, and whose key we don't have, has lost nothing: we have. */
 export const KEY_TROUBLE_DAYS = 30
+/** SQL: a device linked this long ago was linked before whatever is wrong now, so its key is a right one. */
+const LONG_LINKED = (device: string): string => `${device}.created_at < now() - interval '1 day'`
 
 /**
  * Validates the device credential and returns who is acting. Refuses a revoked
@@ -116,7 +118,9 @@ export const KEY_TROUBLE_DAYS = 30
  *
  * The same statement moves a device to the key in use, while there are two
  * (credentialKeys.ts). If its link was made with a key we don't have, that is
- * no refusal but trouble of ours: an iPad that is refused stops for good.
+ * no refusal but trouble of ours: an iPad that is refused stops for good. Only
+ * one that was away for long is refused, and only if our keys are right for
+ * others: then its own was replaced meanwhile, and it must be linked again.
  */
 export const authenticate = async (request: Request, action?: FamilyAction): Promise<AuthContext> => {
   const header = request.headers.get('authorization') ?? ''
@@ -124,7 +128,7 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
   if (!match || !isUuid(match[1]) || !isSecret(match[2])) throw new HttpError(401, 'Device authorization required')
 
   const keys = credentialKeys()
-  const held = heldKeys(keys)
+  const numbers = keys.map(numberOf)
   const [row] = await query<{
     id: string
     household_id: string
@@ -141,16 +145,16 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
     `with touched as (
        update devices d set
          last_seen_at = now(),
-         credential_hash = case when $6::text is null or ($7 and $5::int is distinct from ${FIRST_KEY}) then d.credential_hash else $6 end,
+         credential_hash = case when $6::text is not null and ($7::int is null or $7::int = ${FIRST_KEY}) then $6 else d.credential_hash end,
          client_version = coalesce($3, d.client_version),
          client_version_seen_at = case when $3::text is null then d.client_version_seen_at else now() end,
          legacy_client_seen_at = case when $3::text is null then now() else d.legacy_client_seen_at end
         where d.id = $1 and d.credential_hash = any($2::text[]) and ${STILL_IN}
-       returning d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind, d.credential_hash
+       returning d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind, d.credential_hash, d.created_at
      ), proven as (
        insert into api_rate_limits (key, window_started_at, hits)
-       select 'credential-key:first', 'infinity', $5 from touched
-        where $5::int is not null and ${markIn('credential_hash')} is null and ${FIRST_KEY} is null
+       select 'credential-key:first', 'infinity', ($5::int[])[array_position($2::text[], t.credential_hash)] from touched t
+        where ${markIn('t.credential_hash')} is null and ${FIRST_KEY} is null and ${LONG_LINKED('t')}
        on conflict (key) do nothing
      )
      select t.id, t.household_id, t.monitor_id, t.member_id, t.display_name, t.kind::text as kind,
@@ -163,10 +167,16 @@ export const authenticate = async (request: Request, action?: FamilyAction): Pro
      select d.id, d.household_id, d.monitor_id, d.member_id, d.display_name, d.kind::text, '', null, null, null, true
        from devices d
       where not exists (select 1 from touched) and d.id = $1 and ${STILL_IN}
-        and coalesce(d.last_seen_at, d.created_at) > now() - interval '${KEY_TROUBLE_DAYS} days'
-        and ${madeWithAnother('d.credential_hash', '$4', '$5')}`,
-    [match[1], credentialHashes(match[2]), clientVersion(request), held.marks, held.first,
-      keys.length > 1 ? credentialHash(match[2]) : null, held.firstInUse]
+        -- Ours after all: it was moved by another request while this one waited.
+        and (d.credential_hash = any($2::text[]) or (
+          ${madeWithAnother('d.credential_hash', '$4', '$5')} and (
+            coalesce(d.last_seen_at, d.created_at) > now() - interval '${KEY_TROUBLE_DAYS} days'
+            or not exists (
+              select 1 from devices o
+               where o.revoked_at is null and ${LONG_LINKED('o')} and not ${madeWithAnother('o.credential_hash', '$4', '$5')}
+            ))))`,
+    [match[1], credentialHashes(match[2]), clientVersion(request), keys.map(({ mark }) => mark), numbers,
+      keys.length > 1 ? credentialHash(match[2]) : null, numbers[0]]
   )
   // Answered as "Service unavailable": every iPad and phone then goes on trying.
   if (row?.key_missing) throw new Error('This device was linked with a key that is not in CREDENTIAL_PEPPER. See docs/KEYS.md')

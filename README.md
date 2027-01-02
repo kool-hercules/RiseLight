@@ -133,8 +133,8 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    `LIVEKIT_API_SECRET` in Netlify. `LIVEKIT_URL` needs the Builds scope as
    well as Functions: the build writes its origin into the CSP (and fails
    without it), so redeploy after changing it.
-4. Set `CREDENTIAL_PEPPER` in Netlify (`npm run --silent new-credential-key | pbcopy`
-   puts a new one on the clipboard) and keep a copy somewhere safe. Never just change
+4. Set `CREDENTIAL_PEPPER` in Netlify (`npm run new-credential-key` puts a
+   new one on a Mac's clipboard) and keep a copy somewhere safe. Never just change
    it: [docs/KEYS.md](docs/KEYS.md) has the steps that keep every device linked, and
    how the other keys are replaced.
 5. Optional: signing in with Google or Apple, so that a parent's next phone
