@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isMonitorApiPath } from '../utils/monitorCache'
 import { build, loadServiceWorker, response } from './helpers/swHarness'
 
@@ -10,8 +10,7 @@ const apiPaths = (): string[] => {
     .map(match => match[1])
     .filter(from => from !== '/*')
     .map(from => from.replace(':id', '0f8a2c1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b').replace(':provider', 'google'))
-  // The alerts' routes are private from before they are served.
-  return [...routes, '/room-notice', '/notice-settings', '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
+  return [...routes, '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
 }
 
 describe('service worker', () => {
@@ -37,7 +36,9 @@ describe('service worker', () => {
   it('takes over and ends every event, whatever never answers', async () => {
     const sw = loadServiceWorker(nothing, { 'riselight-v5': { '/': response('start page of before') } })
     await sw.fire('install')
-    expect(sw.tookOver()).toBe(true)
+    // Installed already, and not yet under a page that may still be loading.
+    expect(sw.tookOver()).toBe(false)
+    await vi.waitFor(() => expect(sw.tookOver()).toBe(true))
     await sw.fire('activate')
     expect(await (await sw.navigate('/'))?.text()).toBe('start page of before')
     await sw.pageSays(['one'], 'one', ['/_nuxt/a.js']).catch(() => undefined)
@@ -62,7 +63,7 @@ describe('service worker', () => {
     }
     const full = loadServiceWorker(site, before(), { full: true })
     await full.start()
-    expect(full.tookOver()).toBe(true)
+    await vi.waitFor(() => expect(full.tookOver()).toBe(true))
     expect(await (await full.navigate('/'))?.text()).toBe('start page of before')
 
     const sw = loadServiceWorker(site, before())

@@ -7,7 +7,7 @@
 // So the saved start page always has all its files, and a save that stops
 // halfway leaves the older page and its files as they were.
 //
-// A new worker takes over at once and saves afterwards, and nothing here waits
+// A new worker takes over first and saves afterwards, and nothing here waits
 // for longer than LIMIT_MS. So no stall, full disk or half-done update can keep
 // a corrected sw.js out (README, "Offline worker").
 //
@@ -38,6 +38,8 @@ const BUILD_FILE = /^\/_nuxt\/(?!builds\/latest\.json$)/
 const LAUNCH_LIMIT_MS = 4_000
 /** Nothing lasts longer: a browser can hold the next worker back while this one is busy. */
 const LIMIT_MS = 30_000
+/** By then the page that brought a new worker has loaded. WebKit can leave requests unanswered when it changes workers under a loading page. */
+const TAKEOVER_MS = 3_000
 // Saved with a build when they can be; the light starts without them.
 const CORE_SHELL_URLS = [
   '/',
@@ -158,7 +160,8 @@ const launch = async (request, saving) => {
   return await saved('/').catch(() => undefined) ?? response ?? network
 }
 
-self.addEventListener('install', event => { event.waitUntil(self.skipWaiting()) })
+// Not waited for: while a worker installs, WebKit can stop taking new ones.
+self.addEventListener('install', () => { setTimeout(() => self.skipWaiting(), TAKEOVER_MS) })
 
 // Caches from before v5 may hold API responses, so they go at once.
 self.addEventListener('activate', event => {

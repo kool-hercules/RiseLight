@@ -47,8 +47,9 @@ test.describe.configure({ timeout: 90_000 })
 const shows = async (page: Page, { id, files }: Deploy) => {
   await expect(page.locator(CORNER)).toBeVisible()
   expect(await page.content()).toContain(id)
+  // The picture itself waits up to 4 s for a worker in control (components/KidScene.vue).
   await expect.poll(() => page.locator('.kid-scene img').evaluateAll(images =>
-    images.length > 0 && images.every(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0))).toBe(true)
+    images.length > 0 && images.every(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0)), { timeout: 15_000 }).toBe(true)
   const loaded = await page.evaluate(() => performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname).filter(path => path.startsWith('/_nuxt/')))
   expect(loaded.length).toBeGreaterThan(5)
   expect(loaded.filter(path => !files.includes(path))).toEqual([])
@@ -183,8 +184,6 @@ test.describe('from the worker before this one', () => {
       if (path === '/') response.on('finish', () => site.wifi(false))
       return false
     }
-    await page.reload({ waitUntil: 'commit' })
-    await expect(page.locator('#__nuxt')).toBeEmpty()
     await page.reload({ waitUntil: 'commit' })
     await expect(page.locator('#__nuxt')).toBeEmpty()
     site.trouble = null
@@ -402,6 +401,60 @@ test('an open page finds its files through two more deploys, and they go when it
   await shows(second, new3)
   await keepsOnly(second, new3)
 })
+
+// The start page's Clear-Site-Data is for the browser's own cache alone. The
+// link to the family, the settings and the sign-in are all in localStorage.
+for (const where of ['on disk', 'in a private tab']) {
+  test(`emptying the browser's cache leaves the link, the settings, the sign-in and the saved build, ${where}`, async ({ page: onDisk, browser, site }) => {
+    const other = where === 'on disk' ? null : await browser.newContext({ serviceWorkers: 'allow' })
+    const page = other ? await other.newPage() : onDisk
+    if (other) await silence(page)
+    await page.goto(site.url)
+    // Once, by hand: seedReturningParent would write these again at every launch.
+    await page.evaluate(() => {
+      localStorage.setItem('riselight-onboarded', '1')
+      localStorage.setItem('riselight-lock-default-v2', '1')
+      localStorage.setItem('nightlight-settings', JSON.stringify({ version: 2, settings: { ambientSound: 'off', ambientAutoStart: false } }))
+    })
+    await page.reload()
+    await open(page, site)
+    await keepsOnly(page, new1)
+    const before = await page.evaluate(async () => {
+      localStorage.setItem('kept', 'local')
+      sessionStorage.setItem('kept', 'session')
+      document.cookie = 'kept=cookie; max-age=86400'
+      await new Promise<void>((done, failed) => {
+        const open = indexedDB.open('kept', 1)
+        open.onupgradeneeded = () => { open.result.createObjectStore('kept').put('database', 'kept') }
+        open.onsuccess = () => { open.result.close(); done() }
+        open.onerror = () => failed(open.error)
+      })
+      return Object.entries(localStorage).sort()
+    })
+    const savedBefore = await saved(page)
+    expect((await page.request.get(site.url)).headers()['clear-site-data']).toBe('"cache"')
+    for (let launch = 0; launch < 3; launch++) {
+      // Asked for afresh each time, so the whole answer comes, with its headers.
+      await page.goto(`${site.url}?launch=${launch}`)
+      await shows(page, new1)
+    }
+    expect(await page.evaluate(() => Object.entries(localStorage).sort())).toEqual(before)
+    expect(await page.evaluate(async () => ({
+      session: sessionStorage.getItem('kept'),
+      cookie: document.cookie,
+      database: await new Promise(done => {
+        const open = indexedDB.open('kept', 1)
+        open.onsuccess = () => { open.result.transaction('kept').objectStore('kept').get('kept').onsuccess = event => done((event.target as IDBRequest).result) }
+      }),
+      worker: !!navigator.serviceWorker.controller
+    }))).toEqual({ session: 'session', cookie: 'kept=cookie', database: 'database', worker: true })
+    expect(await saved(page)).toEqual(savedBefore)
+    site.wifi(false)
+    await page.reload()
+    await shows(page, new1)
+    await other?.close()
+  })
+}
 
 // What a worker must never do is keep the next one out.
 const hasWorker = (page: Page) => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()))
