@@ -97,7 +97,7 @@ const bringUpToDate = async client => {
   for (const file of await migrate(client)) console.log(`applied ${file}`)
 }
 const mayFill = ({ replacing }) => {
-  if (replacing) stop(`The key is being replaced, or was. The made-up devices can only be filled in with the first one: put it back in ${FILE}, without CREDENTIAL_PEPPER_NEXT. Nothing was changed.`)
+  if (replacing) stop(`The made-up devices can only be filled in with a plain test-… key, not one that starts with test-rlkey_, and not while a key is being replaced: they wouldn't get in. Put the first CREDENTIAL_PEPPER back in ${FILE}, without CREDENTIAL_PEPPER_NEXT. Nothing was changed.`)
 }
 const fillIt = async (client, keys) => {
   mayFill(keys)

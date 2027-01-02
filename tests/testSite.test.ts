@@ -112,7 +112,7 @@ describe.skipIf(!url)('the test copy', () => {
     for (const name of ['fill', 'reset']) {
       for (const keys of [{ CREDENTIAL_PEPPER: PEPPER, CREDENTIAL_PEPPER_NEXT: key }, { CREDENTIAL_PEPPER: key }] as Record<string, string>[]) {
         const { status, said } = await command([name], { DATABASE_URL: addressOf('riselight_test'), TEST_DEVICES_KEY: DEVICES_KEY, ...keys })
-        expect({ status, said }).toEqual({ status: 1, said: expect.stringContaining('being replaced') })
+        expect({ status, said }).toEqual({ status: 1, said: expect.stringMatching(/test-rlkey_,.*being replaced/) })
         expect(said).not.toContain(key)
       }
     }

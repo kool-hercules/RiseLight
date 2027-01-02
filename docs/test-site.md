@@ -117,10 +117,12 @@ To look around: `npm run test-site -- open https://test--PROJECT.netlify.app own
 Deploy, check, and only then run `db:migrate` on the live database.
 
 **Replacing `CREDENTIAL_PEPPER`** can be rehearsed there once [#106](https://github.com/kool-hercules/RiseLight/pull/106)
-is in. The new key needs `test-` before it, like `test-rlkey_…`; a live key never starts that way. Put it into the file as
-`CREDENTIAL_PEPPER_NEXT`, then set `CREDENTIAL_PEPPER_USE_NEXT` to `1`, or leave that line out: nothing else is allowed. The made-up
-devices keep their secrets, as real ones do, so `check` has to pass after every step. `fill` and `reset` refuse until the
-first key is back alone.
+is in. The test copy starts with the plain `test-…` key that `settings` makes, never with a `test-rlkey_…` one: `fill` can't make
+devices for that kind yet, and stops. Make the new key with #106's `npm run new-credential-key -- --test`. It starts with
+`test-rlkey_`; a live key never does. Put it into the file as `CREDENTIAL_PEPPER_NEXT`, then set
+`CREDENTIAL_PEPPER_USE_NEXT` to `1`, or leave that line out: nothing else is allowed. The made-up devices keep
+their secrets, as real ones do, so `check` has to pass after every step. `fill` and `reset` refuse until the first key is
+back alone.
 
 **When it is worth it:** for a change to the database, the functions, `public/sw.js`, the build,
 `netlify.toml`, the security headers or the connection service. Not for words, looks or tests: CI
