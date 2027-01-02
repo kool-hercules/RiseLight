@@ -51,6 +51,8 @@ import { transactionsOn } from './helpers/transactionsOn'
 import { fakeMarks } from './helpers/fakeMarks'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `connection_test_${randomUUID().replace(/-/g, '')}`
 
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })

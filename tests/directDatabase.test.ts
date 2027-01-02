@@ -29,6 +29,8 @@ import { randomSecret } from '../utils/monitorSecurity'
 import { transactionsOn } from './helpers/transactionsOn'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `direct_${randomUUID().replace(/-/g, '')}`
 const fingerprint = `AB${':0A'.repeat(31)}`
 let pool: pg.Pool

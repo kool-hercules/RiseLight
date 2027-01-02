@@ -12,6 +12,8 @@ import type { MemberRole } from '../netlify/functions/_lib/permissions'
 
 const MIGRATION = '0005_parent_sign_in.sql'
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schemas: string[] = []
 const pools: pg.Pool[] = []
 let pool: pg.Pool

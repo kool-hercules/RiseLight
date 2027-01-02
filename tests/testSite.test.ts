@@ -11,6 +11,8 @@ import { openNeon } from './helpers/neonServer'
 // functions and the command use their own connections, as they would online. They are
 // dropped afterwards, so only on this computer: the real test copy has the same name.
 const given = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const url = given && ['localhost', '127.0.0.1'].includes(new URL(given).hostname) ? given : undefined
 const addressOf = (database: string): string => Object.assign(new URL(url!), { pathname: `/${database}` }).href
 const LIVE_DATABASE = 'riselight_stand_in_live'

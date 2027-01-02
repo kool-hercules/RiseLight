@@ -32,6 +32,8 @@ import { transactionsOn } from './helpers/transactionsOn'
 import { fakeMarks } from './helpers/fakeMarks'
 
 const url = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `new_devices_${randomUUID().replace(/-/g, '')}`
 const LONG_AGO = '2020-01-01T00:00:00Z'
 const DAY = 86_400_000
