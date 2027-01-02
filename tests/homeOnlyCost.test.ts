@@ -113,7 +113,14 @@ const answer = async (path: string, init: RequestInit): Promise<unknown> => {
 }
 
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flushPromises() }
-const counted = () => Object.entries(Object.groupBy(calls, ({ who, path }) => `${who.replace(/-.*/, '')} ${path}`)).map(([what, all]) => `${what}: ${all!.length}`).sort()
+const counted = () => {
+  const times = new Map<string, number>()
+  for (const { who, path } of calls) {
+    const what = `${who.replace(/-.*/, '')} ${path}`
+    times.set(what, (times.get(what) ?? 0) + 1)
+  }
+  return [...times].map(([what, count]) => `${what}: ${count}`).sort()
+}
 
 beforeEach(() => {
   vi.useFakeTimers()
