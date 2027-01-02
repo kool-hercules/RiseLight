@@ -91,12 +91,12 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
     await pool.query(`drop schema ${schema} cascade`)
     await pool.end()
   })
-  let evan: Ipad
+  let ours: Ipad
   beforeEach(async () => {
     vi.stubEnv('CREDENTIAL_PEPPER', 'integration-test-pepper-with-enough-entropy')
     await sql('truncate households cascade')
-    evan = await family()
-    vi.stubEnv('LIVEKIT_HOUSEHOLDS', evan.household)
+    ours = await family()
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', ours.household)
     vi.stubEnv('HOME_FAMILIES_LIMIT', '1')
   })
 
@@ -124,10 +124,10 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
 
   it('never stops an approved family, and doesn’t count it', async () => {
     const approved = await newIpad()
-    vi.stubEnv('LIVEKIT_HOUSEHOLDS', `${evan.household}, ${approved.household}`)
+    vi.stubEnv('LIVEKIT_HOUSEHOLDS', `${ours.household}, ${approved.household}`)
     vi.stubEnv('HOME_FAMILIES_LIMIT', '0')
     expect((await join(approved)).status).toBe(202)
-    expect((await join(evan)).status).toBe(202)
+    expect((await join(ours)).status).toBe(202)
     expect(await describeHomeFamilies()).toEqual({ text: 'Free families in the last 30 days: 0 of 0. FULL: new ones are turned away', warn: true })
   })
 
@@ -152,6 +152,6 @@ describe.skipIf(!url)('room for new families, on Postgres', () => {
 
   it('says what is wrong with an invitation nobody can use, full or not', async () => {
     vi.stubEnv('HOME_FAMILIES_LIMIT', '0')
-    expect((await join(evan, randomSecret())).body.reason).toBe('unknown')
+    expect((await join(ours, randomSecret())).body.reason).toBe('unknown')
   })
 })

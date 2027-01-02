@@ -124,7 +124,7 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
     }
     return { id, room: room.id, roomName: room.room_name, ipad: await device(null), owner: await device('owner'), sitter: await device('sitter', new Date(Date.now() + 3_600_000)) }
   }
-  let evan: Family
+  let ours: Family
   let friend: Family
   let stranger: Family
   const limit = (...families: Family[]) => vi.stubEnv('LIVEKIT_HOUSEHOLDS', families.map(({ id }) => id).join(','))
@@ -154,29 +154,29 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
     vi.stubEnv('LIVEKIT_URL', 'wss://livekit.test')
     vi.stubEnv('LIVEKIT_API_KEY', 'key')
     vi.stubEnv('LIVEKIT_API_SECRET', 'secret-secret-secret-secret-secret')
-    ;[evan, friend, stranger] = [await family(), await family(), await family()]
+    ;[ours, friend, stranger] = [await family(), await family(), await family()]
     // As in production: one family, set up by hand.
-    for (const list of ['CONNECTION', 'DIRECT', 'DIRECT_APP', 'IDLE', 'TALK']) vi.stubEnv(`${list}_HOUSEHOLDS`, evan.id)
+    for (const list of ['CONNECTION', 'DIRECT', 'DIRECT_APP', 'IDLE', 'TALK']) vi.stubEnv(`${list}_HOUSEHOLDS`, ours.id)
   })
   afterEach(() => { vi.restoreAllMocks() })
 
   const asks = ['audio', 'video', 'talk', undefined].flatMap(purpose => [WEB, APP, 'riselight-android; api=3', 'riselight-web; api=2', 'riselight-ios; api=2', 'riselight-web; api=99', ''].map(client => ({ purpose, client })))
 
   it.each(asks)('gives no device of any other family a token ($purpose, "$client")', async ({ purpose, client }) => {
-    limit(evan, friend)
+    limit(ours, friend)
     vi.stubEnv('TALK_HOUSEHOLDS', stranger.id)
     for (const device of [stranger.ipad, stranger.owner, stranger.sitter]) {
-      for (const nurseryId of [undefined, stranger.room, evan.room, friend.room]) {
+      for (const nurseryId of [undefined, stranger.room, ours.room, friend.room]) {
         const { text, status } = await call(mediaToken, '/media-token', device, { purpose, nurseryId }, client)
         expect(text).not.toMatch(/eyJ|livekit|wsUrl|"token"|roomName/i)
         expect(text).not.toContain(stranger.roomName)
-        if (nurseryId === evan.room || nurseryId === friend.room) expect(status).toBeGreaterThanOrEqual(400)
+        if (nurseryId === ours.room || nurseryId === friend.room) expect(status).toBeGreaterThanOrEqual(400)
       }
     }
   })
 
   it('tells such a family that it watches at home, with all it needs for that', async () => {
-    limit(evan)
+    limit(ours)
     const ask = async (device: Device, client = WEB) => (await call(mediaToken, '/media-token', device, { purpose: 'video' }, client)).body
     const nursery = { id: stranger.room, displayName: 'Maya' }
     expect(await ask(stranger.owner)).toEqual({ homeOnly: true, role: 'owner', purpose: 'video', nursery, nurseryCount: 1, direct: true })
@@ -191,16 +191,16 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
   })
 
   it('never looks for such a family in LiveKit, nor says that its iPad is off when it can’t know', async () => {
-    limit(evan)
+    limit(ours)
     const { body } = await call(nurseries, '/nurseries', stranger.owner)
     expect(body).toMatchObject({ homeOnly: true, nurseries: [{ id: stranger.room, online: null }] })
     expect(liveKit.asked).not.toHaveBeenCalled()
-    expect((await call(nurseries, '/nurseries', evan.owner)).body).not.toHaveProperty('homeOnly')
-    expect(liveKit.asked).toHaveBeenCalledWith(evan.roomName)
+    expect((await call(nurseries, '/nurseries', ours.owner)).body).not.toHaveProperty('homeOnly')
+    expect(liveKit.asked).toHaveBeenCalledWith(ours.roomName)
   })
 
   it('tells pages and apps from before in their own words, and never that they lost their access', async () => {
-    limit(evan)
+    limit(ours)
     const ask = async (device: Device, client: string) => {
       const { status, body } = await call(mediaToken, '/media-token', device, { purpose: 'video' }, client)
       return [status, body.error]
@@ -211,7 +211,7 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
   })
 
   it('has nothing to give where the connection service isn’t set up, rather than a token', async () => {
-    limit(evan)
+    limit(ours)
     vi.stubEnv('CONNECTION_SERVICE_URL', '')
     const { status, text } = await call(mediaToken, '/media-token', stranger.owner, { purpose: 'video' })
     expect(status).toBe(503)
@@ -221,8 +221,8 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
   it('changes nothing for the family that was set up by hand, whatever the setting says', async () => {
     const answers = async () => {
       const given = []
-      for (const device of [evan.ipad, evan.owner, evan.sitter]) for (const client of [WEB, APP, 'riselight-web; api=2', 'riselight-ios; api=2']) {
-        for (const purpose of ['audio', 'video', ...(device === evan.ipad ? [] : ['talk'])]) {
+      for (const device of [ours.ipad, ours.owner, ours.sitter]) for (const client of [WEB, APP, 'riselight-web; api=2', 'riselight-ios; api=2']) {
+        for (const purpose of ['audio', 'video', ...(device === ours.ipad ? [] : ['talk'])]) {
           const { status, body } = await call(mediaToken, '/media-token', device, { purpose }, client)
           expect(status).toBe(200)
           given.push({ ...body, token: claimsOf(body.token) })
@@ -230,44 +230,44 @@ describe.skipIf(!url)('LiveKit for approved families only, on Postgres', () => {
         const ticket = await call(connectionTicket, '/connection-ticket', device, { fingerprint }, client)
         given.push(Object.keys(ticket.body).sort(), ticket.body.enabled)
       }
-      given.push((await call(nurseries, '/nurseries', evan.owner)).body.nurseries.map(({ lastSeenAt: _seen, ...rest }: Record<string, unknown>) => rest))
+      given.push((await call(nurseries, '/nurseries', ours.owner)).body.nurseries.map(({ lastSeenAt: _seen, ...rest }: Record<string, unknown>) => rest))
       return given
     }
     const today = await answers()
-    for (const setting of [evan.id, `${friend.id}`, 'misspelled', '', evan.id.toUpperCase(), `${evan.id}x ${friend.id}`]) {
+    for (const setting of [ours.id, `${friend.id}`, 'misspelled', '', ours.id.toUpperCase(), `${ours.id}x ${friend.id}`]) {
       vi.stubEnv('LIVEKIT_HOUSEHOLDS', setting)
       expect(await answers()).toEqual(today)
     }
   }, 60_000)
 
   it('keeps the monitor of an approved family going if it was forgotten in the old list, and the other way round', async () => {
-    limit(evan)
+    limit(ours)
     vi.stubEnv('CONNECTION_HOUSEHOLDS', '')
     const token = async (device: Device) => (await call(mediaToken, '/media-token', device, { purpose: 'video' })).body
-    expect(await token(evan.owner)).toMatchObject({ token: expect.any(String), direct: true })
-    expect(await token(evan.ipad)).toMatchObject({ token: expect.any(String), direct: true, idle: true })
+    expect(await token(ours.owner)).toMatchObject({ token: expect.any(String), direct: true })
+    expect(await token(ours.ipad)).toMatchObject({ token: expect.any(String), direct: true, idle: true })
     limit(friend)
-    vi.stubEnv('CONNECTION_HOUSEHOLDS', evan.id)
-    expect(await token(evan.owner)).toMatchObject({ token: expect.any(String), direct: true })
+    vi.stubEnv('CONNECTION_HOUSEHOLDS', ours.id)
+    expect(await token(ours.owner)).toMatchObject({ token: expect.any(String), direct: true })
   })
 
   it('lets a family in as soon as it is approved, without anything else to set', async () => {
-    limit(evan)
+    limit(ours)
     expect((await call(mediaToken, '/media-token', friend.owner, {})).body).toMatchObject({ homeOnly: true })
-    limit(evan, friend)
+    limit(ours, friend)
     expect((await call(mediaToken, '/media-token', friend.owner, {}, APP)).body).toMatchObject({ token: expect.any(String), direct: true, directInApp: true })
     expect((await call(mediaToken, '/media-token', friend.ipad, {})).body).toMatchObject({ token: expect.any(String), direct: true, idle: true })
   })
 
   it('ends what such a family still has open in LiveKit within the hour, and nothing of anyone else', async () => {
-    for (const { roomName, ipad, owner } of [evan, friend, stranger]) liveKit.rooms.set(roomName, [[`${ipad.id}:video`, 'monitor'], [`${owner.id}:video`, 'owner']])
+    for (const { roomName, ipad, owner } of [ours, friend, stranger]) liveKit.rooms.set(roomName, [[`${ipad.id}:video`, 'monitor'], [`${owner.id}:video`, 'owner']])
     const hourly = new Date('2026-06-01T11:02:00Z')
     expect(await expireSitters(hourly)).toEqual({ expired: 0, closed: 0 })
-    limit(evan, friend)
+    limit(ours, friend)
     expect(await expireSitters(hourly)).toEqual({ expired: 0, closed: 1 })
     expect(liveKit.deleteRoom.mock.calls).toEqual([[stranger.roomName]])
     // What LiveKit renewed for them is for a room that is no longer theirs.
     expect((await one('select room_name from monitors where id = $1', [stranger.room])).room_name).not.toBe(stranger.roomName)
-    expect((await one('select room_name from monitors where id = $1', [evan.room])).room_name).toBe(evan.roomName)
+    expect((await one('select room_name from monitors where id = $1', [ours.room])).room_name).toBe(ours.roomName)
   })
 })
