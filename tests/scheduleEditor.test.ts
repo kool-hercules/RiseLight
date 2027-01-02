@@ -84,10 +84,11 @@ describe('what happens tonight', () => {
   it.each([
     ['nothing changed', () => {}, 'Tonight: Stay in bed now. Okay to get up! at 7:00 AM.'],
     ['a later get-up', (d: any) => setNightTime(d, [5], 'okayTime', '07:30'), 'Applies tonight when you save. Stay in bed now. Okay to get up! at 7:30 AM.'],
-    ['a later bedtime', (d: any) => setNightTime(d, [5], 'bedtime', '20:00'), 'Applies tonight when you save. Stay in bed now. Story time has already passed.'],
+    ['a later bedtime on Fridays', (d: any) => setNightTime(d, [5], 'bedtime', '20:00'), 'Tonight stays the same. This applies from Friday night.'],
+    ['a later bedtime every night', (d: any) => setNightTime(d, nightsOf('same', 'weekday', 0), 'bedtime', '20:00'), 'Tonight stays the same. This applies from tomorrow night.'],
     ['bedtime after now', (d: any) => setNightTime(d, [5], 'bedtime', '21:15'), 'Applies tonight when you save. Story time will show now. Stay in bed at 9:15 PM.'],
     ['bedtime well after now', (d: any) => setNightTime(d, [5], 'bedtime', '22:00'), 'Applies tonight when you save. The light will turn off now. Story time starts at 9:40 PM.'],
-    ['weekdays only', (d: any) => setNightTime(d, nightsOf('split', 'weekday', 0), 'bedtime', '20:00'), 'Tonight is unchanged. These times start Sunday night.'],
+    ['weekdays only', (d: any) => setNightTime(d, nightsOf('split', 'weekday', 0), 'bedtime', '20:00'), 'Tonight stays the same. This applies from Sunday night.'],
     ['a length', (d: any) => { d.wakeDuration = 10 }, 'Length changes apply every night, including tonight. Stay in bed now. Okay to get up! at 7:00 AM.'],
     ['automatic off', (d: any) => { d.autoSchedule = false }, 'Applies now when you save. The light will turn off.']
   ])('%s', (_, edit, expected) => {
@@ -105,7 +106,7 @@ describe('what happens tonight', () => {
       .toBe('Started manually. Okay to get up! at 7:00 AM. Saving changes that time to 7:30 AM.')
     const off: Override = { kind: 'off', start, fromPhase: 'night' }
     expect(line(() => {}, { override: off })).toBe('Off for now. Almost time resumes at 6:30 AM.')
-    expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { override: off })).toBe('Off for now. Almost time resumes at 6:30 AM. The light stays off for now.')
+    expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { override: off })).toBe('Off for now. Almost time resumes at 6:30 AM. Tonight stays the same. This applies from Friday night.')
     const noon = new Date(2027, 0, 1, 12)
     expect(line(() => {}, { now: noon, override: { kind: 'nap', start: noon.getTime(), minutes: 60 } })).toBe('A nap is running. Almost time at 12:55 PM.')
   })
@@ -146,5 +147,29 @@ describe('what saving changes', () => {
     const override: Override = { kind: 'on', start: new Date(2027, 0, 1, 20).getTime() }
     expect(line(d => setNightTime(d, [5], 'okayTime', '08:00'), { override, now: new Date(2027, 0, 2, 7, 10) }))
       .toBe('Applies now when you save. Stay in bed will show now. Okay to get up! at 8:00 AM.')
+  })
+})
+
+describe('where tonight ends', () => {
+  const now = new Date(2027, 0, 1, 21)
+  const earlySaturday = (draft: ReturnType<typeof defaults>) => setNightTime(draft, [6], 'bedtime', '18:00')
+
+  it('leaves out tomorrow evening, however early its Story time', () => {
+    const saved = createDefaultSettings()
+    expect(savedEffect({ now, saved, next: withDraft(earlySaturday, saved), override: null })).toBe('later')
+    expect(line(earlySaturday, { now })).toBe('Tonight stays the same. This applies from tomorrow night.')
+  })
+
+  it('names the night a change is first seen', () => {
+    expect(line(d => setNightTime(d, [0], 'okayTime', '08:00'), { now })).toBe('Tonight stays the same. This applies from Sunday night.')
+    // At 1 AM on Saturday, the next night is Saturday's: not "tomorrow".
+    expect(line(d => setNightTime(d, [6], 'bedtime', '20:00'), { now: new Date(2027, 0, 2, 1) })).toBe('Tonight stays the same. This applies from Saturday night.')
+  })
+
+  it('prints no get-up time during a nap that runs into the evening', () => {
+    const start = new Date(2027, 0, 1, 16, 30)
+    const said = line(d => setNightTime(d, [5], 'bedtime', '17:45'), { now: new Date(2027, 0, 1, 17, 27), override: { kind: 'nap', start: start.getTime(), minutes: 60 } })
+    expect(said).toContain('Stay in bed')
+    expect(said).not.toContain('Okay to get up!')
   })
 })

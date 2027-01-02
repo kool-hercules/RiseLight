@@ -208,7 +208,7 @@ const reload = (): void => window.location.reload()
 const STATUS = {
   'saved-off': 'Saved. Automatic nights are off.',
   'saved-tonight': 'Saved. Applies tonight.',
-  'saved-later': 'Saved. Tonight is unchanged.',
+  'saved-later': 'Saved. Tonight stays the same.',
   unsaved: 'Applied now, but this device could not save them. They may be lost after a reload.',
   undone: 'Change undone.',
   'undo-refused': 'These times changed elsewhere. Open them to edit again.'

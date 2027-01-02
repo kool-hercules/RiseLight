@@ -129,6 +129,21 @@ export const tonightOf = (now: Date, settings: Settings): Date => {
 const label = (phase: ResolvedPhase): string => phase.state === 'inactive' ? '' : MODE_PRESENTATION[phase.state].label
 const clock = (at: number): string => formatClockTime(new Date(at))
 
+/** Nothing where no get-up time is coming, as in a nap that runs into the evening. */
+const getUpAt = (phase: ResolvedPhase): string => phase.okayAt === null ? '' : ` Okay to get up! at ${clock(phase.okayAt)}.`
+
+/** Saving leaves tonight as it is: says from which night the change is seen. */
+const staysTheSame = (now: Date, saved: Settings, next: Settings, changed: readonly DraftPath[]): string => {
+  const tonight = tonightOf(now, saved)
+  // A length is every night's; a time only its own night's.
+  const everyNight = changed.some(path => dayPath(path) === null)
+  const nights = changedNights(saved.schedule, next.schedule).map(item => item.night)
+  const first = [1, 2, 3, 4, 5, 6, 7].map(days => nextDay(tonight, days)).find(date => everyNight || nights.includes(date.getDay()))
+  if (!first) return 'Tonight stays the same.'
+  const tomorrow = first.getTime() === nextDay(now).getTime()
+  return `Tonight stays the same. This applies from ${tomorrow ? 'tomorrow' : DAY_NAMES[first.getDay()]} night.`
+}
+
 /** The stage on now and what comes next. */
 const stageNow = (phase: ResolvedPhase, settings: Settings): string => {
   if (phase.state === 'inactive') {
@@ -136,7 +151,7 @@ const stageNow = (phase: ResolvedPhase, settings: Settings): string => {
   }
   if (phase.state === 'bedtime') return `Story time now. Stay in bed at ${clock(phase.phaseEnd!)}.`
   if (phase.state === 'awake') return 'Okay to get up! now.'
-  return `${label(phase)} now. Okay to get up! at ${clock(phase.okayAt!)}.`
+  return `${label(phase)} now.${getUpAt(phase)}`
 }
 
 /** The time an override is waiting for. */
@@ -170,8 +185,11 @@ export interface ImpactInput {
 /** What saving changes: nothing runs by itself, something before this night is over, or only later. */
 export const savedEffect = ({ now, saved, next, override }: ImpactInput): 'off' | 'tonight' | 'later' => {
   if (!next.autoSchedule) return 'off'
-  // By 6 PM the next day every morning and its hold are over.
-  const end = atTime(nextDay(tonightOf(now, saved)), '18:00').getTime()
+  // This night is over when the next evening's Story time starts, by either
+  // plan, or at 6 PM, when every morning and its hold are.
+  const evening = nextDay(tonightOf(now, saved))
+  const storyStart = (settings: Settings) => atTime(evening, settings.schedule[evening.getDay()].bedtime, settings.windDownMinutes).getTime()
+  const end = Math.min(atTime(evening, '18:00').getTime(), storyStart(saved), storyStart(next))
   for (let at = now.getTime(); at < end; at += 60_000) {
     const when = new Date(at)
     if (resolvePhase(when, saved, override).state !== resolvePhase(when, next, override).state) return 'tonight'
@@ -192,8 +210,13 @@ export const impactLine = ({ now, saved, next, override }: ImpactInput): string 
     }
     if (after.state === before.state) return stageNow(after, next)
     const then = after.state === 'bedtime' ? ` Stay in bed at ${clock(after.phaseEnd!)}.`
-      : after.state === 'awake' ? '' : ` Okay to get up! at ${clock(after.okayAt!)}.`
+      : after.state === 'awake' ? '' : getUpAt(after)
     return `${label(after)} will show now.${then}`
+  }
+
+  if (auto && changed.length && savedEffect({ now, saved, next, override }) === 'later') {
+    const same = staysTheSame(now, saved, next, changed)
+    return before.override ? `${overrideNow(now, before, saved)} ${same}` : same
   }
 
   if (before.override) {
@@ -215,16 +238,8 @@ export const impactLine = ({ now, saved, next, override }: ImpactInput): string 
   }
 
   const tonight = tonightOf(now, saved)
-  const evening = tonight.getDay()
-  const was = nightPair(saved.schedule, evening)
-  const is = nightPair(next.schedule, evening)
-  const same = before.state === after.state && before.phaseEnd === after.phaseEnd && before.okayAt === after.okayAt
-  if (same && was.bedtime === is.bedtime && was.okayTime === is.okayTime) {
-    const nights = changedNights(saved.schedule, next.schedule).map(item => item.night)
-    const first = [1, 2, 3, 4, 5, 6, 7].map(days => (evening + days) % 7).find(day => nights.includes(day))
-    return first === undefined ? 'Tonight is unchanged.' : `Tonight is unchanged. These times start ${DAY_NAMES[first]} night.`
-  }
-
+  const was = nightPair(saved.schedule, tonight.getDay())
+  const is = nightPair(next.schedule, tonight.getDay())
   const prefix = 'Applies tonight when you save.'
   const storyStart = atTime(tonight, is.bedtime, next.windDownMinutes)
   if (after.state === 'night' && was.bedtime !== is.bedtime && next.windDownMinutes > 0 && storyStart <= now) {

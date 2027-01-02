@@ -5,6 +5,10 @@ import { useSettings } from '../composables/useSettings'
 import { SETTINGS_STORAGE_KEY } from '../utils/settings'
 import SettingsPanel from '../components/SettingsPanel.vue'
 import { takeUnsaved } from '../utils/unsavedNote'
+import { reactive } from 'vue'
+import { useScheduleDraft } from '../composables/useScheduleDraft'
+import { createDefaultSettings } from '../utils/settings'
+import { resolvePhase, type Override } from '../utils/routine'
 import type { Settings } from '../types'
 
 const store = useSettings()
@@ -67,7 +71,7 @@ describe('the schedule screen', () => {
     expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY)!).version).toBe(3)
     expect(persisted).toBe(1)
     // At 9 PM the light is on Stay in bed either way.
-    expect(text()).toContain('Saved. Tonight is unchanged.')
+    expect(text()).toContain('Saved. Tonight stays the same.')
     await click('Undo')
     expect(stored().schedule[3].bedtime).toBe('19:30')
     expect(text()).toContain('Change undone.')
@@ -238,7 +242,7 @@ describe('what the screen says', () => {
     expect(text()).toContain('Saved. Automatic nights are off.')
   })
 
-  it.each([['18:00', 'Saved. Applies tonight.'], ['21:00', 'Saved. Tonight is unchanged.']])('the same after Retry save, at %s', async (time, said) => {
+  it.each([['18:00', 'Saved. Applies tonight.'], ['21:00', 'Saved. Tonight stays the same.']])('the same after Retry save, at %s', async (time, said) => {
     persistFails = true
     await open({ currentTime: new Date(2027, 0, 1, Number(time.slice(0, 2))) })
     await bed('20:15')
@@ -291,4 +295,50 @@ describe('what the screen says', () => {
     window.dispatchEvent(new Event('pagehide'))
     expect(takeUnsaved()).toBe(true)
   })
+})
+
+describe('the line before saving and the status after it', () => {
+  // Seeded, so that a failure comes back.
+  let seed = 20270102
+  const below = (count: number): number => {
+    seed = (seed * 48271) % 2147483647
+    return seed % count
+  }
+  const pick = <T,>(values: readonly T[]): T => values[below(values.length)]!
+  const hm = (minutes: number): string => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+
+  it('agree on whether tonight changes', async () => {
+    let later = 0
+    let tonight = 0
+    for (let run = 0; run < 400; run++) {
+      const settings = reactive(createDefaultSettings())
+      settings.schedule = settings.schedule.map(() => ({ bedtime: hm(900 + below(540)), okayTime: hm(240 + below(541)) }))
+      settings.windDownMinutes = pick([0, 20, 60])
+      const now = new Date(2027, 0, 1 + below(7), below(24), below(60))
+      const override: Override | null = below(5) ? null : pick<Override>([
+        { kind: 'on', start: +now - 3e6 }, { kind: 'nap', start: +now - 1e6, minutes: 60 }, { kind: 'off', start: +now - 1e6, fromPhase: resolvePhase(now, settings, null).state }
+      ])
+      const plan = useScheduleDraft({
+        isOpen: () => true, settings: () => settings, now: () => now, override: () => override, saveFailed: () => false,
+        commits: {
+          updateDay: (day, patch) => { Object.assign(settings.schedule[day]!, patch) }, updateWindDown: minutes => { settings.windDownMinutes = minutes },
+          updateWake: minutes => { settings.wakeDuration = minutes }, updateHold: minutes => { settings.awakeHoldMinutes = minutes },
+          updateAuto: enabled => { settings.autoSchedule = enabled }, persist: () => true
+        }
+      })
+      plan.pickPreset('custom')
+      plan.day = below(7)
+      if (below(4)) plan.setTime('bedtime', hm(900 + below(540)))
+      if (!below(3)) plan.setTime('okayTime', hm(240 + below(541)))
+      if (!below(5)) plan.set('awakeHoldMinutes', pick([30, 60, 120]))
+      if (!plan.dirty) continue
+      const line = plan.impact
+      await plan.save()
+      expect(line.includes('Tonight stays the same'), `run ${run} at ${now.toString()}: ${line} / ${plan.status}`).toBe(plan.status === 'saved-later')
+      if (plan.status === 'saved-later') later++
+      else tonight++
+    }
+    // Both kinds came up often enough to mean something.
+    expect(Math.min(later, tonight)).toBeGreaterThan(40)
+  }, 60_000)
 })
