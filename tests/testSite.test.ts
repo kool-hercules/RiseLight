@@ -16,6 +16,7 @@ const addressOf = (database: string): string => Object.assign(new URL(url!), { p
 const LIVE_DATABASE = 'riselight_stand_in_live'
 
 const PEPPER = 'test-pepper-of-the-test-copy-0123456789'
+const DEVICES_KEY = 'test-devices-key-0123456789'
 const LIVE_PEPPER = 'pepper-of-the-stand-in-live-0123456789'
 /** Without a context: as on a computer, where nobody says what this is. */
 const deployed = (context: string | null) => ({ ip: '192.0.2.1', waitUntil: () => undefined, ...(context && { deploy: { context, published: context === 'production' } }) }) as never
@@ -23,7 +24,7 @@ const deployed = (context: string | null) => ({ ip: '192.0.2.1', waitUntil: () =
 const roomsOf = async (name: string, context: string | null = 'deploy-preview') => {
   vi.resetModules()
   const { default: nurseries } = await import('../netlify/functions/nurseries')
-  const { credential } = devicesFor(PEPPER)[name]
+  const { credential } = devicesFor(DEVICES_KEY)[name]
   const response = await nurseries(new Request('https://riselight.test/nurseries', { headers: { authorization: `Device ${credential.deviceId}.${credential.secret}` } }), deployed(context))
   return { status: response.status, names: (await response.json() as { nurseries?: { displayName: string }[] }).nurseries?.map(({ displayName }) => displayName) }
 }
@@ -75,7 +76,7 @@ describe.skipIf(!url)('the test copy', () => {
   afterEach(() => vi.unstubAllEnvs())
 
   it('is filled by the command, again and again, and keeps a family somebody set up', async () => {
-    const env = { DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER: PEPPER }
+    const env = { DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER: PEPPER, TEST_DEVICES_KEY: DEVICES_KEY }
     const first = await command(['fill'], env)
     expect(first).toMatchObject({ status: 0, said: expect.stringContaining('applied 0001') })
     await test.query("insert into households (display_name) values ('Set up by hand')")
@@ -84,7 +85,7 @@ describe.skipIf(!url)('the test copy', () => {
     expect(second.status).toBe(0)
     expect(second.said).not.toContain('applied')
     for (const { said } of [first, second]) {
-      for (const secret of [PEPPER, url!, ...Object.values(devicesFor(PEPPER)).map(({ credential }) => credential.secret)]) expect(said).not.toContain(secret)
+      for (const secret of [PEPPER, url!, ...Object.values(devicesFor(DEVICES_KEY)).map(({ credential }) => credential.secret)]) expect(said).not.toContain(secret)
     }
     const names = (await test.query('select display_name from households order by 1')).rows.map(row => row.display_name)
     expect(names).toEqual(['Set up by hand', ...FAMILIES.map(({ name }) => name)].sort())
@@ -96,7 +97,7 @@ describe.skipIf(!url)('the test copy', () => {
     const before = await rowsOfLive()
     for (const name of ['fill', 'reset', 'migrate']) {
       for (const pepper of [PEPPER, LIVE_PEPPER]) {
-        const { status, said } = await command([name], { DATABASE_URL: addressOf(LIVE_DATABASE), CREDENTIAL_PEPPER: pepper })
+        const { status, said } = await command([name], { DATABASE_URL: addressOf(LIVE_DATABASE), CREDENTIAL_PEPPER: pepper, TEST_DEVICES_KEY: DEVICES_KEY })
         expect(status).toBe(1)
         expect(said).toContain('DATABASE_URL')
         expect(said).not.toContain(LIVE_DATABASE)
@@ -105,25 +106,38 @@ describe.skipIf(!url)('the test copy', () => {
     expect(await rowsOfLive()).toEqual(before)
   }, 60_000)
 
+  it('is not filled while its key is being replaced, which would unlink the made-up devices', async () => {
+    const before = (await test.query('select id, credential_hash from devices order by id')).rows
+    const key = `test-rlkey_${'0f'.repeat(32)}_12345678`
+    for (const name of ['fill', 'reset']) {
+      for (const keys of [{ CREDENTIAL_PEPPER: PEPPER, CREDENTIAL_PEPPER_NEXT: key }, { CREDENTIAL_PEPPER: key }] as Record<string, string>[]) {
+        const { status, said } = await command([name], { DATABASE_URL: addressOf('riselight_test'), TEST_DEVICES_KEY: DEVICES_KEY, ...keys })
+        expect({ status, said }).toEqual({ status: 1, said: expect.stringContaining('being replaced') })
+        expect(said).not.toContain(key)
+      }
+    }
+    expect((await test.query('select id, credential_hash from devices order by id')).rows).toEqual(before)
+  }, 30_000)
+
   describe('with its own values', () => {
     beforeEach(() => use({ DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER: PEPPER, LIVEKIT_URL: 'wss://no-livekit.invalid', LIVEKIT_API_KEY: 'test-none', LIVEKIT_API_SECRET: 'test-secret' }))
 
     it('gives each made-up device its rooms', async () => {
-      for (const [name, { rooms }] of Object.entries(devicesFor(PEPPER))) expect(await roomsOf(name)).toEqual({ status: 200, names: rooms })
+      for (const [name, { rooms }] of Object.entries(devicesFor(DEVICES_KEY))) expect(await roomsOf(name)).toEqual({ status: 200, names: rooms })
       expect(new Set(neon.asked)).toEqual(new Set(['riselight_test']))
     }, 30_000)
 
     it('has an invitation that is open, for its link and its code', async () => {
-      const { credential } = devicesFor(PEPPER).owner
+      const { credential } = devicesFor(DEVICES_KEY).owner
       const response = await familyInvites(new Request('https://riselight.test/family-invites', { headers: { authorization: `Device ${credential.deviceId}.${credential.secret}` } }), deployed('deploy-preview'))
       expect((await response.json() as { invites: unknown[] }).invites).toEqual([expect.objectContaining({ label: 'Grandparent', status: 'active', role: 'caregiver' })])
       const ask = (body: object) => redeem(new Request('https://riselight.test/pairing-invites/redeem', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceName: 'New phone', deviceSecret: 's'.repeat(43), ...body })
       }), deployed('deploy-preview'))
-      const { code, token } = inviteFor(PEPPER)
+      const { code, token } = inviteFor(DEVICES_KEY)
       expect((await ask({ code: '0'.repeat(10) })).status).not.toBe(202)
       expect((await ask({ invite: token })).status).toBe(202)
-      expect((await command(['fill'], { DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER: PEPPER })).status).toBe(0)
+      expect((await command(['fill'], { DATABASE_URL: addressOf('riselight_test'), CREDENTIAL_PEPPER: PEPPER, TEST_DEVICES_KEY: DEVICES_KEY })).status).toBe(0)
       expect((await ask({ code })).status).toBe(202)
     }, 30_000)
 

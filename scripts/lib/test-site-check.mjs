@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
+import { TEST_SERVICE } from './settings-guard.mjs'
 import { devicesFor } from './test-families.mjs'
 
 const PAGES = ['/', '/monitor/', '/join/', '/link/', '/start/', '/sign-in/', '/privacy/']
@@ -103,11 +104,29 @@ const roomsFor = async (address, credential) => {
   return { status: response.status, rooms: list?.nurseries?.map(({ displayName }) => displayName) ?? null }
 }
 
+/**
+ * What a built page could reach besides its own site and the test copy's service: the
+ * address its API calls go to, and everything its security policy lets it connect to.
+ * `live`: the address of the live site, if it is known.
+ */
+export const reachesElsewhere = (html, policy, address, live = null) => {
+  const reached = [...html.matchAll(/monitorApiBase:\s*"([^"]*)"/g)].map(([, base]) => JSON.parse(`"${base}"`))
+  if (!reached.length) return ['an API address that can\'t be read']
+  const own = new URL(address).host
+  const connect = /connect-src ([^;]*)/.exec(policy)?.[1].split(/\s+/) ?? []
+  const hosts = [...reached.filter(Boolean), ...connect.filter(source => source && source !== "'self'")]
+    .map(source => source.replace(/^\w+:\/\//, '').replace(/\/.*$/, ''))
+    // LiveKit Cloud is in every build's policy, and no test copy has an address or a key for it.
+    .filter(host => host !== own && host !== '*.livekit.cloud' && !host.endsWith('.invalid') && !host.startsWith(`${TEST_SERVICE}.`) && !/^(localhost|127\.0\.0\.1)(:|$)/.test(host))
+  if (live && (html + policy).includes(new URL(live).host)) hosts.push(new URL(live).host)
+  return [...new Set(hosts)]
+}
+
 const seed = (context, credential) => context.addInitScript(([key, value]) => localStorage.setItem(key, value), [CREDENTIAL, JSON.stringify(credential)])
 
 /** Goes through everything and says what it found. True if all of it is right. */
-export const checkSite = async ({ address, old, pepper, say = console.log }) => {
-  const devices = devicesFor(pepper)
+export const checkSite = async ({ address, old, key, say = console.log }) => {
+  const devices = devicesFor(key)
   let right = true
   const step = async (name, work) => {
     try {
@@ -137,6 +156,14 @@ export const checkSite = async ({ address, old, pepper, say = console.log }) => 
   await step('a stranger gets none', async () => {
     const { status } = await roomsFor(address, { ...devices.owner.credential, secret: 'x'.repeat(43) })
     if (status !== 401) throw new Error(`answered ${status}`)
+  })
+
+  await step('no page names the live site, or any other', async () => {
+    for (const path of PAGES) {
+      const response = await fetch(address + path, { signal: AbortSignal.timeout(PATIENCE_MS) })
+      const elsewhere = reachesElsewhere(await response.text(), response.headers.get('content-security-policy') ?? '', address, /^https?:/.test(old) ? old : null)
+      if (elsewhere.length) throw new Error(`${path} names ${elsewhere.join(', ')}. Build it again with "npm run test-site -- build"`)
+    }
   })
 
   const browser = await chromium.launch({ args: ['--mute-audio'] })

@@ -123,7 +123,7 @@ shows several nurseries it asks for the list once a minute
 asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
 
 1. Create a free Neon project and set its pooled connection string as
-   `DATABASE_URL` in Netlify (functions scope).
+   `DATABASE_URL` in Netlify, for the Production context only.
 2. Apply the schema: `DATABASE_URL=... npm run db:migrate` (safe to re-run;
    it applies each file in `db/migrations` once). Do it on the
    [test copy](docs/test-site.md) first. The newest migration can be taken back if it has a file in
@@ -141,7 +141,9 @@ asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
    `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY`.
    - **Give them a value for the Production deploy context only**, never one for
      all contexts, deploy previews or branch deploys: unreviewed code there could
-     sign people in. Scope: Functions.
+     sign people in. Limiting them to Functions as well needs a
+     [paid Netlify plan](https://docs.netlify.com/build/environment-variables/overview/):
+     on the free one, production builds can read them too.
    - The return addresses to register are
      `https://<your-site>.netlify.app/sign-in/callback/google` and `/apple`.
 6. Run `netlify dev` when testing API calls locally. `npm run dev` still works

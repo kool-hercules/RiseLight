@@ -21,6 +21,7 @@ const TEST = {
   LIVEKIT_API_SECRET: 'test-abcdefghijklmnopqrstuvwxyz',
   CONNECTION_SERVICE_URL: 'https://riselight-connection-test.someone.workers.dev'
 }
+const made = () => `rlkey_${'0f'.repeat(32)}_12345678`
 const names = Object.keys(LIVE) as (keyof typeof LIVE)[]
 const HOSTED = { SITE_ID: 'x' }
 const CONTEXTS = ['deploy-preview', 'branch-deploy', 'dev', 'preview-server', 'some-branch']
@@ -58,7 +59,16 @@ describe('a preview, a branch deploy or a local run', () => {
     }
   })
   it('refuses the keys of a change of CREDENTIAL_PEPPER too', () => {
-    expect(notTestValues({ ...TEST, CREDENTIAL_PEPPER_NEXT: LIVE.CREDENTIAL_PEPPER })).toEqual(['CREDENTIAL_PEPPER_NEXT'])
+    for (const live of [LIVE.CREDENTIAL_PEPPER, made()]) {
+      expect(notTestValues({ ...TEST, CREDENTIAL_PEPPER: live, CREDENTIAL_PEPPER_NEXT: live })).toEqual(['CREDENTIAL_PEPPER', 'CREDENTIAL_PEPPER_NEXT'])
+    }
+    expect(notTestValues({ ...TEST, CREDENTIAL_PEPPER_NEXT: `test-${made()}`, CREDENTIAL_PEPPER_USE_NEXT: '1' })).toEqual([])
+    expect(testValues({ CREDENTIAL_PEPPER_NEXT: `test-${made()}` })).toEqual(['CREDENTIAL_PEPPER_NEXT'])
+  })
+  it('lets the switch beside them be 1 or unset, and nothing else', () => {
+    for (const value of ['1', '', undefined]) expect(notTestValues({ CREDENTIAL_PEPPER_USE_NEXT: value })).toEqual([])
+    for (const value of ['0', 'test-1', made()]) expect(notTestValues({ CREDENTIAL_PEPPER_USE_NEXT: value })).toEqual(['CREDENTIAL_PEPPER_USE_NEXT'])
+    for (const value of ['0', '1', 'test-1']) expect(testValues({ CREDENTIAL_PEPPER_USE_NEXT: value })).toEqual([])
   })
   it.each([
     'postgresql://a:b@host/neondb?application_name=riselight_test', 'postgresql://a:b@host/neondb#/riselight_test',
@@ -89,7 +99,7 @@ describe('the live site', () => {
 
   // The promise that matters most: nothing but a test value can stop it.
   const setting = fc.oneof(fc.string(), fc.webUrl(), fc.constantFrom(...Object.values(LIVE)), fc.constant(undefined))
-  const anything = fc.record(Object.fromEntries([...names, 'CREDENTIAL_PEPPER_NEXT', 'RISELIGHT_SITE', 'CONTEXT', 'NETLIFY_DEV', 'URL'].map(name => [name, setting])))
+  const anything = fc.record(Object.fromEntries([...names, 'CREDENTIAL_PEPPER_NEXT', 'CREDENTIAL_PEPPER_USE_NEXT', 'RISELIGHT_SITE', 'CONTEXT', 'NETLIFY_DEV', 'URL'].map(name => [name, setting])))
   const liveDeploy = fc.constantFrom({ context: 'production' }, { context: 'production', published: true }, { context: 'odd', published: true }, { context: undefined }, {}, null, undefined)
   it('never refuses anything before RISELIGHT_SITE=live', () => {
     fc.assert(fc.property(anything, liveDeploy, (env, deploy) => {
@@ -150,5 +160,52 @@ describe('every function', () => {
     }
     expect(reached).not.toHaveBeenCalled()
     reached.mockRestore()
+  })
+
+  describe('the scheduled one', () => {
+    // As Netlify's own runtime makes context.deploy from the headers of a call
+    // (@netlify/serverless-functions-api 2.31.1): one that is missing is '' or false.
+    const deployOf = (headers: Record<string, string>) => ({
+      branch: headers['x-nf-branch'] ?? '', context: headers['x-nf-deploy-context'] ?? '', id: headers['x-nf-deploy-id'] ?? '', published: headers['x-nf-deploy-published'] === '1'
+    })
+    const run = async (context: unknown) => {
+      vi.resetModules()
+      const reached = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('not online in a test'))
+      try {
+        const { default: scheduled } = await import('../netlify/functions/expire-sitters')
+        const request = new Request('https://riselight.test/.netlify/functions/expire-sitters', { method: 'POST', body: JSON.stringify({ next_run: '2027-01-02T03:05:00.000Z' }) })
+        const failure = await scheduled(request, context as never).then(() => null, (error: Error) => error.message)
+        return { failure, asked: reached.mock.calls.length }
+      } finally {
+        reached.mockRestore()
+      }
+    }
+
+    it.each([
+      ['all it can say', { deploy: deployOf({ 'x-nf-deploy-context': 'production', 'x-nf-deploy-published': '1', 'x-nf-deploy-id': 'a', 'x-nf-branch': 'main' }) }],
+      ['no word on whether it is published', { deploy: deployOf({ 'x-nf-deploy-context': 'production' }) }],
+      ['only that it is published', { deploy: deployOf({ 'x-nf-deploy-published': '1' }) }],
+      ['another name for a published deploy', { deploy: deployOf({ 'x-nf-deploy-published': '1', 'x-nf-deploy-context': 'branch-deploy' }) }],
+      ['none of the headers', { deploy: deployOf({}) }], ['no deploy', {}], ['no context', undefined]
+    ])('always runs on the live site, when Netlify gives %s', async (_, context) => {
+      vi.stubEnv('SITE_ID', 'x')
+      for (const site of ['', 'live']) {
+        vi.stubEnv('RISELIGHT_SITE', site)
+        // Every run, the hourly and the daily one too.
+        for (const at of ['2027-01-02T03:05:00Z', '2027-01-02T03:00:00Z', '2027-01-02T00:00:00Z']) {
+          vi.useFakeTimers({ now: new Date(at), toFake: ['Date'] })
+          const { failure, asked } = await run(context).finally(() => vi.useRealTimers())
+          expect(failure).toBeNull()
+          expect(asked).toBeGreaterThan(0)
+        }
+      }
+      expect(logged.mock.calls.flat().join(' ')).not.toContain('Refusing')
+    }, 60_000)
+
+    it('asks nobody on a preview with live settings, or on the live site with test ones', async () => {
+      expect(await run({ deploy: deployOf({ 'x-nf-deploy-context': 'deploy-preview' }) })).toEqual({ failure: expect.stringContaining('Refusing to run'), asked: 0 })
+      for (const [name, value] of Object.entries({ ...TEST, RISELIGHT_SITE: 'live' })) vi.stubEnv(name, value)
+      expect(await run({ deploy: deployOf({ 'x-nf-deploy-context': 'production', 'x-nf-deploy-published': '1' }) })).toEqual({ failure: expect.stringContaining('Refusing to run'), asked: 0 })
+    })
   })
 })

@@ -1,6 +1,7 @@
 // The made-up families of the test copy (docs/test-site.md). Nobody here exists. Their
-// IDs are fixed, and their devices' secrets are made from the test copy's own
-// CREDENTIAL_PEPPER, so this public file lets nobody in.
+// IDs are fixed, and their devices' secrets are made from TEST_DEVICES_KEY, which only
+// this computer has, so this public file lets nobody in. Not from CREDENTIAL_PEPPER: they
+// have to stay the same while that is being replaced, as real devices' do.
 import { createHmac, randomBytes } from 'node:crypto'
 
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`
@@ -41,36 +42,36 @@ export const FAMILIES = [
 ]
 
 /** Every made-up device by its short name, with what the app keeps on it and the rooms it may see. */
-export const devicesFor = pepper => Object.fromEntries(FAMILIES.flatMap(family => Object.entries(family.devices).map(([name, device]) => {
+export const devicesFor = key => Object.fromEntries(FAMILIES.flatMap(family => Object.entries(family.devices).map(([name, device]) => {
   const member = family.members.find(({ id }) => id === device.member)
   const role = member ? ['owner', 'admin'].includes(member.role) ? 'owner' : 'viewer' : 'monitor'
   const mayWatch = member ? member.rooms ?? family.rooms.map(room => room.id) : [device.room]
   return [name, {
     credential: {
-      deviceId: device.id, secret: secretFor(pepper, device.id), role, monitorId: device.room, householdId: family.id, displayName: device.name
+      deviceId: device.id, secret: secretFor(key, device.id), role, monitorId: device.room, householdId: family.id, displayName: device.name
     },
     rooms: family.rooms.filter(room => mayWatch.includes(room.id)).map(room => room.name)
   }]
 })))
 
-const made = (pepper, what) => createHmac('sha256', pepper).update(`made-up ${what}`).digest()
-const secretFor = (pepper, deviceId) => made(pepper, `device ${deviceId}`).toString('base64url')
+const made = (key, what) => createHmac('sha256', key).update(`made-up ${what}`).digest()
+const secretFor = (key, deviceId) => made(key, `device ${deviceId}`).toString('base64url')
 
 /** What opens the made-up invitation: the link's secret, and the code to read out loud. */
-export const inviteFor = pepper => ({
-  token: made(pepper, 'invitation link').toString('base64url'),
+export const inviteFor = key => ({
+  token: made(key, 'invitation link').toString('base64url'),
   // Digits only, which the app's alphabet has too.
-  code: [...made(pepper, 'invitation code').subarray(0, 10)].map(byte => byte % 10).join('')
+  code: [...made(key, 'invitation code').subarray(0, 10)].map(byte => byte % 10).join('')
 })
 
 /**
  * Puts the made-up families as they should be, in one transaction. Whatever was changed
  * about them is gone; families that somebody set up by hand stay.
  */
-export const fill = async (client, pepper) => {
+export const fill = async (client, pepper, key) => {
   // As credentialHash() in netlify/functions/_lib/server.ts.
   const hash = secret => createHmac('sha256', pepper).update(secret).digest('hex')
-  const devices = devicesFor(pepper)
+  const devices = devicesFor(key)
   await client.query('begin')
   try {
     await client.query('delete from households where id = any($1::uuid[])', [FAMILIES.map(family => family.id)])
@@ -94,7 +95,7 @@ export const fill = async (client, pepper) => {
       }
       if (family.invite) {
         const { id, by, role, label, open } = family.invite
-        const { token, code } = inviteFor(pepper)
+        const { token, code } = inviteFor(key)
         const sender = family.devices[by]
         await client.query(
           `insert into pairing_invites (id, household_id, created_by_device_id, created_by_member_id, invite_hash, short_code_hash,

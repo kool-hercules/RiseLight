@@ -41,8 +41,9 @@ const isTestService = value => urlOf(value)?.hostname.startsWith(`${TEST_SERVICE
 /** `fits`: may be used by a test copy. `isTest`: can only be a test value. */
 const RULES = [
   { names: /^DATABASE_URL$/, fits: isOnlyTestDatabase, isTest: isTestDatabase },
-  // Also those of a change of keys, whatever they are called after it.
-  { names: /^CREDENTIAL_PEPPER/, fits: startsWithTest, isTest: startsWithTest },
+  // Also the second key while the first is being replaced. USE_NEXT is no key, only a switch.
+  { names: /^CREDENTIAL_PEPPER_USE_NEXT$/, fits: value => value === '1', isTest: () => false },
+  { names: /^CREDENTIAL_PEPPER(?!_USE_NEXT$)/, fits: startsWithTest, isTest: startsWithTest },
   { names: /^LIVEKIT_URL$/, fits: value => isNowhere(value) || isLocal(value), isTest: isNowhere },
   // Tokens made with the live key open live rooms, whatever address is beside it.
   { names: /^LIVEKIT_API_(KEY|SECRET)$/, fits: startsWithTest, isTest: startsWithTest },
