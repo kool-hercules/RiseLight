@@ -7,7 +7,7 @@ export type ModeIconName = 'book' | 'moon' | 'sunrise' | 'sun' | 'power'
 
 export interface ModePresentation {
   label: string // kid-friendly meaning, e.g. "Stay in bed"
-  blurb: string // one-line explanation for onboarding
+  line: string // what the child may do, in a few words
   settingHelp: string // helper text shown under the control in settings
   icon: ModeIconName
 }
@@ -17,25 +17,25 @@ export const MODE_ORDER: LightMode[] = ['bedtime', 'night', 'wake', 'awake']
 export const MODE_PRESENTATION: Record<LightMode, ModePresentation> = {
   bedtime: {
     label: 'Story time',
-    blurb: 'A warm, soft light to wind down before lights out.',
+    line: 'Read together.',
     settingHelp: 'Shows for the wind-down before bedtime.',
     icon: 'book'
   },
   night: {
     label: 'Stay in bed',
-    blurb: 'A calm light through the night.',
+    line: 'Time to sleep.',
     settingHelp: 'Shows through the night until the wake-up window begins.',
     icon: 'moon'
   },
   wake: {
     label: 'Almost time',
-    blurb: 'A sunrise eases in before okay-to-get-up. Keep resting.',
+    line: 'Rest in bed.',
     settingHelp: 'Eases in during the wake-up window, right before okay-to-get-up.',
     icon: 'sunrise'
   },
   awake: {
     label: 'Okay to get up!',
-    blurb: 'Changes to the get-up colour at the time you set. Rise and shine!',
+    line: 'You can get up.',
     settingHelp: 'Shows from the okay-to-get-up time you set.',
     icon: 'sun'
   }

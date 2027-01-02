@@ -60,8 +60,9 @@ test('the optional media engine is not loaded by the bedside light', async ({ pa
     .filter(file => file.endsWith('.js') && readFileSync(join(builtAssets, file), 'utf8').includes('livekit.SignalRequest'))
   expect(optionalMediaChunks.length).toBeGreaterThan(0)
 
-  await page.addInitScript(() => localStorage.setItem('riselight-opens-on-v1', 'light'))
   await page.goto('/?clock=19:40')
+  await expect(page.getByTestId('first-visit')).toBeVisible()
+  await page.getByRole('button', { name: 'Turn off' }).click()
   await expect(page.locator('[aria-label="Parent controls"]')).toBeVisible()
   await page.waitForTimeout(500)
   const loaded = await page.evaluate(() => performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname))

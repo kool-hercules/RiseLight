@@ -42,6 +42,8 @@ const nurseries = useNurseries()
 const shown = computed<SettingsSectionId>(() => props.section ?? DEFAULT_SECTION)
 const shownLabel = computed(() => SETTINGS_SECTIONS.find(item => item.id === shown.value)?.label ?? '')
 
+// Nobody to invite to a light without a monitor.
+const sections = computed(() => SETTINGS_SECTIONS.filter(item => item.id !== 'people' || props.settings.monitorEnabled || family.credential.value || props.section === 'people'))
 const isParentDevice = computed(() => ['owner', 'viewer'].includes(family.credential.value?.role ?? ''))
 const pendingCount = computed(() =>
   (props.settings.monitorEnabled && family.credential.value) || isParentDevice.value
@@ -167,7 +169,7 @@ onBeforeUnmount(() => {
         </p>
 
         <ul class="settings-shell__list">
-          <li v-for="item in SETTINGS_SECTIONS" :key="item.id">
+          <li v-for="item in sections" :key="item.id">
             <button
               :ref="element => setRow(item.id, element)"
               class="settings-shell__row"

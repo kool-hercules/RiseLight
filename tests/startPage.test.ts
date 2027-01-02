@@ -5,12 +5,12 @@ import { lockStorage } from './helpers/lockStorage'
 import { isPhoneDevice, readLightUsed, readMonitorOn, readOpensOn, startPage, writeOpensOn, type StartFacts } from '../utils/startPage'
 import { readStoredSettings } from '../utils/settings'
 
-const nothing: StartFacts = { linkedAs: null, monitorOn: false, monitorOff: true, opensOn: null, joining: false, lightUsed: false, phone: true }
+const nothing: StartFacts = { linkedAs: null, monitorOn: false, monitorOff: true, opensOn: null, joining: false, lightUsed: false, phone: true, browser: false }
 const every = <K extends keyof StartFacts>(fixed: Pick<StartFacts, K>): StartFacts[] => {
   const all: StartFacts[] = []
   for (const monitorOn of [true, false]) for (const opensOn of [null, 'light', 'rooms'] as const)
-    for (const joining of [true, false]) for (const lightUsed of [true, false]) for (const phone of [true, false])
-      all.push({ linkedAs: null, monitorOn, opensOn, joining, lightUsed, phone, monitorOff: !monitorOn, ...fixed })
+    for (const joining of [true, false]) for (const lightUsed of [true, false]) for (const phone of [true, false]) for (const browser of [true, false])
+      all.push({ linkedAs: null, monitorOn, opensOn, joining, lightUsed, phone, browser, monitorOff: !monitorOn, ...fixed })
   return all
 }
 
@@ -40,7 +40,19 @@ describe('which page a device opens on', () => {
     expect(startPage({ ...both, opensOn: 'rooms' })).toBe('rooms')
   })
 
-  it('without a link asks a device that has nothing stored, and a phone whose monitor is off', () => {
+  it('in a browser never asks: without a link it is the light, unless somebody chose to watch on a phone or asked to join', () => {
+    for (const facts of every({ linkedAs: null, browser: true })) {
+      expect(startPage(facts)).toBe(facts.joining ? 'join' : !facts.monitorOn && facts.opensOn === 'rooms' && facts.phone ? 'link' : 'light')
+    }
+  })
+
+  it('answers the same in a browser as in the app for everything that is linked', () => {
+    for (const linkedAs of ['nursery', 'parent', 'unknown'] as const) {
+      for (const facts of every({ linkedAs, browser: true })) expect(startPage(facts)).toBe(startPage({ ...facts, browser: false }))
+    }
+  })
+
+  it('without a link, in the app, asks a device that has nothing stored, and a phone whose monitor is off', () => {
     expect(startPage(nothing)).toBe('ask')
     expect(startPage({ ...nothing, lightUsed: true })).toBe('ask')
     expect(startPage({ ...nothing, lightUsed: true, opensOn: 'light' })).toBe('light')
@@ -210,7 +222,8 @@ describe('opening RiseLight', () => {
     await vi.waitFor(() => expect(native.renew).toHaveBeenCalledTimes(1))
   })
 
-  it.each(['/', '/start/', '/link/', '/monitor/'])('a phone that chose its light instead of linking opens on it from %s', async path => {
+  it.each(['/', '/start/', '/link/', '/monitor/'])('in the app, a phone that chose its light instead of linking opens on it from %s', async path => {
+    native.on = true
     localStorage.setItem('riselight-opens-on-v1', 'light')
     const { first, go } = await open(path)
     expect(await first).toBe(path === '/' ? null : '/')
@@ -249,7 +262,26 @@ describe('opening RiseLight', () => {
     expect(await (await open('/monitor/')).first).toBeNull()
   })
 
-  it('an unknown device is asked, and one at /monitor is told how to link, and watched for being left alone', async () => {
+  it('a new visitor in a browser gets the light, also at the address of the question', async () => {
+    expect(await (await open('/')).first).toBeNull()
+    expect(await (await open('/start/')).first).toBe('/')
+  })
+
+  it.each([null, 'light'])('the addresses for watching lead a browser that isn’t linked to joining (it opens on: %s), and back to the light if nobody is there', async opensOn => {
+    for (const device of [IPHONE, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)']) {
+      Object.defineProperty(navigator, 'userAgent', { value: device, configurable: true })
+      localStorage.setItem('riselight-onboarded', '1')
+      if (opensOn) localStorage.setItem('riselight-opens-on-v1', opensOn)
+      for (const [path, next] of [['/monitor/', '/link/'], ['/link/', null]] as const) {
+        const { first, start } = await open(path)
+        expect(await first).toBe(next)
+        expect(start.unknownDevice.value).toBe(true)
+      }
+    }
+  })
+
+  it('in the app, an unknown device is asked, and one at /monitor is told how to link, and watched for being left alone', async () => {
+    native.on = true
     expect(await (await open('/')).first).toBe('/start/')
     const { first, start } = await open('/monitor/')
     expect(await first).toBe('/link/')
@@ -272,12 +304,21 @@ describe('opening RiseLight', () => {
     expect(await (await open('/')).first).toBeNull()
   })
 
-  describe('a phone that used the light, never chose, and isn’t linked', () => {
+  it('a phone in a browser that used the light opens on it, and on its rooms once linked', async () => {
+    localStorage.setItem('nightlight-settings', JSON.stringify({ version: 3, settings: { monitorEnabled: false } }))
+    const { first, credentials } = await open('/')
+    expect(await first).toBeNull()
+    await credentials.save(PARENT as never)
+    linked(PARENT)
+    expect(await (await open('/')).first).toBe('/monitor/')
+  })
+
+  describe('in the app, a phone that used the light, never chose, and isn’t linked', () => {
+    beforeEach(() => { native.on = true })
     const settings = (value: string) => localStorage.setItem('nightlight-settings', value)
     const used = () => { settings(JSON.stringify({ version: 3, settings: { monitorEnabled: false } })); localStorage.setItem('riselight-onboarded', '1') }
 
-    it.each([false, true])('is asked, in the app too (app: %s), and opens on its rooms once linked', async app => {
-      native.on = app
+    it('is asked, and opens on its rooms once linked', async () => {
       used()
       const { first, credentials } = await open('/')
       expect(await first).toBe('/start/')
