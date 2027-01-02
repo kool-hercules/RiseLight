@@ -45,9 +45,12 @@ interface Home { householdId: string; monitorId: string }
 
 const sql = async <T = Record<string, any>>(text: string, params: unknown[] = []): Promise<T[]> => (await pool.query(text, params)).rows as T[]
 const daysAgo = (days: number): Date => new Date(Date.now() - days * DAY)
+/** The same by the database's clock, which also dates what happens in the family: this computer's can be some milliseconds ahead. */
+const joinedAgo = async (days: number): Promise<Date> =>
+  (await sql("select date_trunc('milliseconds', clock_timestamp() - make_interval(secs => $1)) as at", [days * DAY / 1000]))[0].at
 const addDevice = async ({ householdId, monitorId }: Home, memberId: string | null, days: number, name = 'Phone'): Promise<Device> => {
   const secret = randomSecret()
-  const joined = daysAgo(days)
+  const joined = await joinedAgo(days)
   const [{ id }] = await sql(
     'insert into devices (household_id, monitor_id, member_id, display_name, kind, credential_hash, created_at) values ($1, $2, $3, $4, $5, $6, $7) returning id',
     [householdId, monitorId, memberId, name, memberId ? 'member' : 'nursery', credentialHash(secret), joined])
@@ -59,13 +62,13 @@ const addRoom = async (householdId: string, name: string): Promise<Home> => {
 }
 const newHome = async (): Promise<Home> => addRoom((await sql('insert into households default values returning id'))[0].id, 'Nursery')
 const addPerson = async (home: Home, role: MemberRole, days: number, name: string = role): Promise<Person> => {
-  const [{ id }] = await sql('insert into members (household_id, display_name, access_role, created_at) values ($1, $2, $3, $4) returning id', [home.householdId, name, role, daysAgo(days)])
+  const [{ id }] = await sql('insert into members (household_id, display_name, access_role, created_at) values ($1, $2, $3, $4) returning id', [home.householdId, name, role, await joinedAgo(days)])
   return { memberId: id, ...await addDevice(home, id, days, `${name}'s phone`) }
 }
 /** A nursery device that joined the family with a claim: its own row is older. */
 const addIpad = async (home: Home, by: Person, days: number, kind = 'nursery_added'): Promise<Device> => {
   const device = await addDevice(home, null, 400)
-  const joined = daysAgo(days)
+  const joined = await joinedAgo(days)
   await sql(`insert into family_events (household_id, at, actor_member_id, actor_device_id, kind, subject_device_id, detail) values ($1, $2, $3, $4, $5, $6, $7)`,
     [home.householdId, joined, by.memberId, by.deviceId, kind, device.deviceId, { nurseryId: home.monitorId, name: 'x' }])
   return { ...device, joined: joined.getTime() }
