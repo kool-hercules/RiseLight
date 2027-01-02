@@ -202,8 +202,8 @@ never gives them a LiveKit token.
 1. Merge and deploy with `LIVEKIT_HOUSEHOLDS` unset. Nothing changes for anybody.
 2. Reload RiseLight on every iPad and phone of your own family, and check picture and sound.
 3. **Take the LiveKit keys away from deploy previews**, and from branch deploys: on Netlify,
-   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` for Production only. Previews use the real
-   database, and would give every family a token. Previews made before this keep their keys until
+   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` for Production only. Leave `LIVEKIT_URL`, which
+   every build needs. Previews use the real database, and would give every family a token. Previews made before this keep their keys until
    step 8.
 4. Check that your family is in `CONNECTION_HOUSEHOLDS`. Put its ID in `LIVEKIT_HOUSEHOLDS`
    too, for **Production only**.
