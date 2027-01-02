@@ -8,7 +8,8 @@ import MonitorCore
 /// attempt is a new link. Like utils/direct/phone.ts.
 @MainActor
 final class DirectLink: NSObject {
-    enum End { case failed, off, oldNursery, grantRefused }
+    /// `unreachable`: the iPad answered, or this phone has no Wi-Fi to offer, and no connection came of it.
+    enum End { case failed, unreachable, full, off, oldNursery, grantRefused }
 
     /// What has arrived so far.
     struct Counts {
@@ -56,7 +57,7 @@ final class DirectLink: NSObject {
         work.append(Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(HomePath.linkLimit * 1e9))
             guard !Task.isCancelled, let self, !self.isConnected else { return }
-            self.end(.failed)
+            self.end(self.isAnswered ? .unreachable : .failed)
         })
         work.append(Task { [weak self] in await self?.start() })
     }
@@ -69,7 +70,7 @@ final class DirectLink: NSObject {
         case let .answer(session, sdp, grant) where session == self.session:
             Task { await accept(sdp, grant: grant) }
         case let .refused(session, reason) where session == self.session:
-            end(reason == "grant" ? .grantRefused : .failed)
+            end(reason == "grant" ? .grantRefused : reason == "full" ? .full : .failed)
         case let .bye(session) where session == self.session:
             end(.failed)
         default:
@@ -165,7 +166,7 @@ final class DirectLink: NSObject {
             onReady?()
             let sdp = HomeAddresses.only(in: made.sdp)
             // Without Wi-Fi there is nothing to offer.
-            guard HomeAddresses.hasAny(in: sdp) else { return end(.failed) }
+            guard HomeAddresses.hasAny(in: sdp) else { return end(.unreachable) }
             // Each with the grant that holds now: access may change while we ask.
             while !isOver, !isAnswered {
                 line.offer(DirectMessage.offer(session: session, sdp: sdp, grant: try await identity.get().grant))
@@ -242,7 +243,7 @@ final class DirectLink: NSObject {
                 let (local, remote) = (end("localCandidateId"), end("remoteCandidateId"))
                 let isRelayed = [local, remote].contains { $0?["candidateType"] as? String == "relay" }
                 guard isRelayed || !HomeAddresses.staysHome(local: local?["address"] as? String, remote: remote?["address"] as? String) else { return }
-                Task { @MainActor in self?.end(.failed) }
+                Task { @MainActor in self?.end(.unreachable) }
             }
         }
     }
@@ -275,7 +276,7 @@ final class DirectLink: NSObject {
 extension DirectLink: LKRTCPeerConnectionDelegate {
     nonisolated func peerConnection(_: LKRTCPeerConnection, didChange newState: LKRTCPeerConnectionState) {
         Task { @MainActor in
-            if newState == .failed { self.end(.failed) }
+            if newState == .failed { self.end(.unreachable) }
             if newState == .connected { self.connected() }
         }
     }

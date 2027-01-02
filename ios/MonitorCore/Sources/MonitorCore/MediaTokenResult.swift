@@ -6,6 +6,8 @@ public enum MediaTokenResult: Equatable {
     /// could be chosen. `directInApp`: this app may also stream straight from the
     /// iPad on the home Wi-Fi.
     case token(token: String, wsUrl: String, nursery: TokenNursery?, directInApp: Bool = false)
+    /// This family has no LiveKit: it watches on the home Wi-Fi alone, if `directInApp`.
+    case homeOnly(nursery: TokenNursery, directInApp: Bool)
     /// 401/403: the device was revoked or is unknown. Final once `confirmingRefusal` has asked twice.
     case accessRemoved
     /// 410: the nursery was removed from the family, on purpose, while this
@@ -25,18 +27,26 @@ public enum MediaTokenResult: Equatable {
         case 200:
             struct Payload: Decodable {
                 struct Nursery: Decodable { let id: String; let displayName: String }
-                let token: String
-                let wsUrl: String
+                let homeOnly: Bool?
+                let token: String?
+                let wsUrl: String?
                 let nursery: Nursery?
                 let nurseryCount: Int?
                 let directInApp: Bool?
             }
-            if let payload = try? JSONDecoder().decode(Payload.self, from: body), !payload.token.isEmpty,
-               // Never play another room under the chosen one's name.
-               nurseryId == nil || payload.nursery?.id == nurseryId {
-                self = .token(token: payload.token, wsUrl: payload.wsUrl, nursery: payload.nursery.map {
-                    TokenNursery(id: $0.id, name: $0.displayName, isOnlyOne: (payload.nurseryCount ?? 1) <= 1)
-                }, directInApp: payload.directInApp == true)
+            guard let payload = try? JSONDecoder().decode(Payload.self, from: body),
+                  // Never play another room under the chosen one's name.
+                  nurseryId == nil || payload.nursery?.id == nurseryId else {
+                self = .retry
+                return
+            }
+            let nursery = payload.nursery.map {
+                TokenNursery(id: $0.id, name: $0.displayName, isOnlyOne: (payload.nurseryCount ?? 1) <= 1)
+            }
+            if payload.homeOnly == true, let nursery {
+                self = .homeOnly(nursery: nursery, directInApp: payload.directInApp == true)
+            } else if let token = payload.token, !token.isEmpty, let wsUrl = payload.wsUrl {
+                self = .token(token: token, wsUrl: wsUrl, nursery: nursery, directInApp: payload.directInApp == true)
             } else {
                 self = .retry
             }
@@ -85,10 +95,12 @@ public struct TokenNursery: Equatable {
 }
 
 /// The /media-token request body. Without a nursery the server uses the
-/// device's home one.
-public func mediaTokenRequestBody(nurseryId: String?) -> Data {
-    var body = ["purpose": "audio"]
+/// device's home one. `wasHomeOnly`: the family had no LiveKit, as far as this phone
+/// knows. If it has now, the server tells its iPad too.
+public func mediaTokenRequestBody(nurseryId: String?, wasHomeOnly: Bool = false) -> Data {
+    var body: [String: Any] = ["purpose": "audio"]
     body["nurseryId"] = nurseryId
+    if wasHomeOnly { body["wasHomeOnly"] = true }
     return (try? JSONSerialization.data(withJSONObject: body, options: .sortedKeys)) ?? Data(#"{"purpose":"audio"}"#.utf8)
 }
 

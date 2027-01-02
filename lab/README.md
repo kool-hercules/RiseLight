@@ -14,7 +14,10 @@ npm run generate
 npx -p node@24 node lab/together.mjs chromium direct
 npx -p node@24 node lab/together.mjs chromium livekit
 npx -p node@24 node lab/together.mjs webkit livekit
+npx -p node@24 node lab/together.mjs chromium home
 ```
+
+`home` is a family that isn't approved for LiveKit: none runs, so nothing can use it unnoticed.
 
 `IDLE=off` keeps the iPads in LiveKit, as for a family without that switch.
 `SITE` is another built site to use. `OLD_SITE` is an older one, for an iPad and a
@@ -46,6 +49,9 @@ the phone's speaker. On a failure, see the pictures in `lab/results`.
 | It returns | The ring stops and the room is heard, untouched |
 | Reload of a phone | Both rooms again, and the ring still on |
 | Older pages | An older iPad is heard and never leaves LiveKit. An older phone wakes an iPad |
+| A third phone (`home` only) | Is told that two are watching already, and takes nothing from them |
+| Leaving the Wi-Fi (`home` only) | The phone is warned as for any lost room, goes on trying, and is back by itself |
+| Opened away from home (`home` only) | Says where watching works, doesn't ring, and stops trying until the network changes |
 | Sound on the iPads | None, at any time, but for a parent's voice |
 
 In a container WebKit plays the tones a little too low, and cuts most of them into

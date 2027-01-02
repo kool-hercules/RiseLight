@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 const room = vi.hoisted(() => ({ attributes: null as Record<string, string> | null, away: undefined as object | undefined }))
 vi.mock('../netlify/functions/_lib/server', () => ({
+  isUuid: () => true,
   roomService: () => ({ listParticipants: async () => room.attributes ? [{ identity: 'ipad', metadata: '{"role":"monitor"}', joinedAt: 0, attributes: room.attributes }] : [] })
 }))
 vi.mock('../netlify/functions/_lib/connection', () => ({ outsideLiveKit: async () => new Map(room.away ? [['n', room.away]] : []) }))
@@ -13,7 +14,7 @@ const seen = async () => {
   useQueryForTests((async () => [{ id: 'ipad', monitor_id: 'n', last_seen_at: null }]) as unknown as Query)
   return (await nurseryPresence('h', [{ id: 'n', room_name: 'r' }])).get('n')!
 }
-afterEach(() => { useQueryForTests(null); Object.assign(room, { attributes: null, away: undefined }) })
+afterEach(() => { vi.unstubAllEnvs(); useQueryForTests(null); Object.assign(room, { attributes: null, away: undefined }) })
 
 it('passes on what an iPad says of alerts, in LiveKit and out of it', async () => {
   room.attributes = { capture: 'ready', notices: 'yd' }
@@ -36,4 +37,12 @@ it('says nothing of alerts where the iPad doesn’t', async () => {
     expect(presence).toMatchObject({ capture, asleep: true })
     expect(presence).not.toHaveProperty('notices')
   }
+})
+
+it('reads the camera of an iPad that is never in LiveKit, also if it still speaks of alerts', async () => {
+  vi.stubEnv('LIVEKIT_HOUSEHOLDS', 'somebody else')
+  room.away = { connectedDevice: 'ipad', asleep: true, capture: 'ready|y-' }
+  const presence = await seen()
+  expect(presence).toMatchObject({ online: true, capture: 'ready' })
+  for (const field of ['notices', 'asleep']) expect(presence).not.toHaveProperty(field)
 })

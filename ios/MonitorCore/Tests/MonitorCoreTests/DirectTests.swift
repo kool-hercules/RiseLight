@@ -97,7 +97,7 @@ final class DirectGrantTests: XCTestCase {
 final class DirectMessagesTests: XCTestCase {
     func testReadsWhatTheServiceSays() {
         XCTAssertEqual(LineMessage(#"{"type":"welcome"}"#), .welcome)
-        XCTAssertEqual(LineMessage(#"{"type":"presence","nursery":true,"direct":true}"#), .presence(direct: true))
+        XCTAssertEqual(LineMessage(#"{"type":"presence","nursery":true,"direct":true}"#), .presence(nursery: true, direct: true))
         XCTAssertEqual(LineMessage(#"{"type":"answer","session":"s","sdp":"v=0","grant":"g"}"#), .answer(session: "s", sdp: "v=0", grant: "g"))
         XCTAssertEqual(LineMessage(#"{"type":"refused","session":"s","reason":"full"}"#), .refused(session: "s", reason: "full"))
         XCTAssertEqual(LineMessage(#"{"type":"bye","session":"s"}"#), .bye(session: "s"))
@@ -164,5 +164,42 @@ final class LineBackoffTests: XCTestCase {
         XCTAssertEqual(backoff.wait(after: .closed(4001)).seconds, 120)
         XCTAssertFalse(backoff.wait(after: .closed(4001)).mayHurry)
         XCTAssertEqual(backoff.wait(after: .off).seconds, 3600)
+    }
+
+    func testIsBackWithinAMinuteWhereThereIsNoLiveKit() {
+        var backoff = LineBackoff()
+        XCTAssertEqual((0 ..< 9).map { _ in backoff.wait(after: .failed, homeOnly: true).seconds }, [1, 2, 4, 8, 16, 32, 60, 60, 60])
+        XCTAssertEqual(backoff.wait(after: .noTicket, homeOnly: true).seconds, 300)
+        XCTAssertEqual(backoff.wait(after: .noTicket).seconds, 900)
+    }
+
+    func testAsksOurServerOnlyOnceTheServiceAnswers() {
+        var backoff = LineBackoff()
+        for _ in 0 ..< 3 {
+            XCTAssertFalse(backoff.asksServiceFirst)
+            backoff.askedForTicket(now: 0)
+            backoff.gotTicket()
+        }
+        XCTAssertTrue(backoff.asksServiceFirst)
+        XCTAssertFalse(backoff.service(answers: false, now: 60))
+        XCTAssertFalse(backoff.service(answers: false, now: 120))
+        // It is back.
+        XCTAssertTrue(backoff.service(answers: true, now: 180))
+        // It answers and lets nobody in.
+        for _ in 0 ..< 9 { backoff.gotTicket() }
+        backoff.askedForTicket(now: 200)
+        XCTAssertFalse(backoff.service(answers: true, now: 260))
+        XCTAssertTrue(backoff.service(answers: true, now: 500))
+        // Something keeps only this question from it.
+        XCTAssertFalse(backoff.service(answers: false, now: 1_000))
+        XCTAssertTrue(backoff.service(answers: false, now: 1_101))
+        backoff.wasGood()
+        XCTAssertFalse(backoff.asksServiceFirst)
+
+        // What the network ended says nothing about the service.
+        for _ in 0 ..< 3 { backoff.gotTicket() }
+        XCTAssertTrue(backoff.asksServiceFirst)
+        backoff.networkChanged()
+        XCTAssertFalse(backoff.asksServiceFirst)
     }
 }

@@ -33,6 +33,8 @@ export interface NurserySignalEvents {
   heard?(news: 'checked' | 'sleep-ok' | 'wake', capture?: string): void
   /** The line ended, whatever the reason. */
   lost?(): void
+  /** As in ConnectionOptions. */
+  homeOnly?(): boolean
 }
 
 export interface NurserySignal extends OpenSignal<NurseryMessage, PhoneMessage> {
@@ -93,7 +95,8 @@ export const openNurserySignal = (
     // The next ticket, a moment from now, says who may still watch.
     accessChanged: () => undefined,
     lost: () => events.lost?.(),
-    refused: events.refused
+    refused: events.refused,
+    homeOnly: events.homeOnly
   })
   return {
     say: message => connection.send(message), arrived,
@@ -105,7 +108,7 @@ export const openNurserySignal = (
 /** A phone's line to one nursery. */
 export const openPhoneSignal = (
   credential: DeviceCredential, nurseryId: string, withGrant: WithGrant, accessChanged: () => void, refused: () => void,
-  answered?: (ticket: OpenTicket) => void
+  answered?: (ticket: OpenTicket) => void, homeOnly?: () => boolean
 ): OpenSignal<PhoneMessage, NurseryMessage | Presence> => {
   const { tell, listen } = audience<NurseryMessage | Presence>()
   // The first offer is usually ready before the line is, and then goes out with it.
@@ -127,7 +130,8 @@ export const openPhoneSignal = (
       for (const [key, message] of waiting) if (message.type === 'offer') waiting.delete(key)
       accessChanged()
     },
-    refused
+    refused,
+    homeOnly
   })
   return {
     send: message => {

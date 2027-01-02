@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { noticesFor } from '../netlify/functions/_lib/notices'
+import { noticesFor, noticesOn } from '../netlify/functions/_lib/notices'
 
 const ipad = { id: 'ipad', kind: 'nursery', household_id: 'family', monitor_id: 'room' }
 const sound = vi.fn(async () => ({ choice: 'sound' as const, endsInMs: null, allEndInMs: null }))
@@ -34,6 +34,16 @@ it('never has an iPad listen while nothing could be sent', async () => {
   vi.stubEnv('NOTICE_HOUSEHOLDS', 'family')
   vi.stubEnv('APPLE_PUSH_KEY', '')
   expect(await noticesFor(ipad, true, sound)).toEqual({})
+  expect(sound).not.toHaveBeenCalled()
+})
+
+it('offers no alerts to a family without LiveKit, whose iPads don’t listen for them', async () => {
+  const [free, approved] = ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb-2222-4222-8222-222222222222']
+  vi.stubEnv('NOTICE_HOUSEHOLDS', `${free}, ${approved}`)
+  expect([free, approved].map(noticesOn)).toEqual([true, true])
+  vi.stubEnv('LIVEKIT_HOUSEHOLDS', approved)
+  expect([free, approved].map(noticesOn)).toEqual([false, true])
+  expect(await noticesFor({ ...ipad, household_id: free }, true, sound)).toEqual({})
   expect(sound).not.toHaveBeenCalled()
 })
 

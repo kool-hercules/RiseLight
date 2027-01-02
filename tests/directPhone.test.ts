@@ -205,7 +205,7 @@ describe("a phone's direct connection", () => {
       await vi.advanceTimersByTimeAsync(LINK_LIMIT_MS - 1_000)
       expect(ended).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(ended.mock.calls).toEqual([['unreachable', undefined]])
+      expect(ended.mock.calls).toEqual([[answers ? 'unreachable' : 'unanswered', undefined]])
       expect(peer.closed).toBe(true)
     } finally { vi.useRealTimers() }
   })

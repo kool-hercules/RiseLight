@@ -4,7 +4,10 @@ import {
   SERVER_CALL_LIFETIME_MS, signStatement, TICKET_LIFETIME_MS, type Grant, type NurseryStatus, type PhoneTicket, type ServerCall
 } from '../../../utils/connectionProtocol'
 import { query } from './db'
-import { clientVersion, isUuid } from './server'
+import { isHomeOnly, isListed, listedFamilies, liveKitFamilies, liveKitIsLimited, standingOf } from './liveKitAccess'
+import { clientVersion } from './server'
+
+export { isListed }
 
 // Our side of the connection service (services/connection), which a nursery
 // iPad stays connected to while it is out of LiveKit, and which carries what an
@@ -12,7 +15,9 @@ import { clientVersion, isUuid } from './server'
 // below are set and the family is listed in CONNECTION_HOUSEHOLDS; direct
 // streaming also needs it listed in DIRECT_HOUSEHOLDS, and the iPhone app's in
 // DIRECT_APP_HOUSEHOLDS too, and an iPad only leaves LiveKit where it is listed in
-// IDLE_HOUSEHOLDS. Nothing here may ever keep a phone from its media token.
+// IDLE_HOUSEHOLDS. Where LiveKit is only for approved families (liveKitAccess.ts), all
+// others are on without being listed, as it is all they have. Nothing here may ever
+// keep a phone from its media token.
 
 const CALL_LIMIT_MS = 2_000
 const ATTEMPTS = 2
@@ -25,18 +30,22 @@ export interface Service { url: string; key: CryptoKey }
 /** Netlify's: lets work go on after the response. A scheduled function has none. */
 export type Later = Partial<Pick<Context, 'waitUntil'>>
 
-export const listed = (households: string | undefined): string[] => (households ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean)
-export const isListed = (households: string | undefined, householdId: string): boolean =>
-  Boolean(households) && listed(households).includes(householdId.toLowerCase())
+/** Whether this family has what such a list turns on. Only families set up by hand go by the lists. */
+const isOn = (households: string | undefined, householdId: string): boolean =>
+  standingOf(householdId) !== 'byHand' || isListed(households, householdId)
+/** Whether the service is on for anybody. */
+const isUsed = (): boolean => Boolean(process.env.CONNECTION_HOUSEHOLDS) || liveKitIsLimited()
 
 const report = (what: string, error: unknown): void =>
   // Never an address: it names the nursery.
   console.error(`Connection service: ${what} failed`, error instanceof Error ? error.message : 'Unknown error')
 
 /** The service, if it is set up and on for this family. Settings that can't be read count as off, so the iPad stays in LiveKit. */
-export const connectionService = async (householdId: string): Promise<Service | null> => {
-  const { CONNECTION_SERVICE_URL: url, CONNECTION_SIGNING_KEY: signingKey, CONNECTION_HOUSEHOLDS: households } = process.env
-  if (!url || !signingKey || !isListed(households, householdId)) return null
+export const connectionService = async (householdId: string): Promise<Service | null> =>
+  isOn(process.env.CONNECTION_HOUSEHOLDS, householdId) ? setUpService() : null
+const setUpService = async (): Promise<Service | null> => {
+  const { CONNECTION_SERVICE_URL: url, CONNECTION_SIGNING_KEY: signingKey } = process.env
+  if (!url || !signingKey) return null
   try {
     return { url: new URL(url).origin, key: await importSigningKey(signingKey) }
   } catch {
@@ -48,7 +57,7 @@ export const connectionService = async (householdId: string): Promise<Service | 
 
 /** The service, if this family's phones may also be streamed to directly. */
 export const directService = async (householdId: string): Promise<Service | null> =>
-  isListed(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
+  isOn(process.env.DIRECT_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
 
 /** Whether this family's iPads may send a sharper picture on the home Wi-Fi. Nothing changes on LiveKit. */
 export const isSharper = (householdId: string): boolean => isListed(process.env.SHARPER_HOUSEHOLDS, householdId)
@@ -62,13 +71,13 @@ export const isPhoneApp = (request: Request): boolean => /^riselight-ios\b/.test
  * nursery iPad is never held back: it answers browsers too.
  */
 export const directServiceFor = async (request: Request, device: { kind: string; household_id: string }): Promise<Service | null> =>
-  device.kind === 'member' && isPhoneApp(request) && !isListed(process.env.DIRECT_APP_HOUSEHOLDS, device.household_id)
+  device.kind === 'member' && isPhoneApp(request) && !isOn(process.env.DIRECT_APP_HOUSEHOLDS, device.household_id)
     ? null
     : directService(device.household_id)
 
-/** The service, if this family's iPads may also leave LiveKit while nobody watches. */
+/** The service, if this family's iPads may also leave LiveKit while nobody watches. Not where they are never in it. */
 export const idleService = async (householdId: string): Promise<Service | null> =>
-  isListed(process.env.IDLE_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
+  !isHomeOnly(householdId) && isOn(process.env.IDLE_HOUSEHOLDS, householdId) ? connectionService(householdId) : null
 
 const nurseryPath = (nurseryId: string): string => `/v1/nurseries/${nurseryId.toLowerCase()}`
 
@@ -175,11 +184,13 @@ export const keepTrying = async (work: () => Promise<unknown>, forMs = RETRY_FOR
 /**
  * Calls the family's iPad back to LiveKit, if it left. Takes two seconds at
  * most and never throws. The service remembers a wake until it is answered, so
- * getting through once is enough.
+ * getting through once is enough. `wasHomeOnly`: a phone says that the family had no
+ * LiveKit until now. Its iPad is then still on the service, even if the family is in none
+ * of our lists, and asks our server again once it is called.
  */
-export const wakeNursery = async (householdId: string, nurseryId: string, later: Later = {}): Promise<void> => {
+export const wakeNursery = async (householdId: string, nurseryId: string, later: Later = {}, wasHomeOnly = false): Promise<void> => {
   try {
-    const service = await connectionService(householdId)
+    const service = await (wasHomeOnly ? setUpService() : connectionService(householdId))
     if (service && !await call(service, nurseryId, 'wake')) later.waitUntil?.(keepTrying(() => callOnce(service, nurseryId, 'wake')))
   } catch (error) {
     report('wake', error)
@@ -192,7 +203,7 @@ export const wakeNursery = async (householdId: string, nurseryId: string, later:
  * Takes two seconds at most and never throws.
  */
 export const outsideLiveKit = async (householdId: string, nurseryIds: string[]): Promise<Map<string, NurseryStatus | null> | null> => {
-  const service = await idleService(householdId)
+  const service = isHomeOnly(householdId) ? await connectionService(householdId) : await idleService(householdId)
   return service && new Map(await Promise.all(nurseryIds.map(async (id): Promise<[string, NurseryStatus | null]> =>
     [id, (await call(service, id, 'status'))?.status ?? null])))
 }
@@ -211,7 +222,7 @@ interface Change {
  * sendAccess() makes up for it within the hour. Never throws.
  */
 export const accessChanged = async (change: Change | (() => Promise<Change>), later: Later = {}): Promise<boolean> => {
-  if (!process.env.CONNECTION_HOUSEHOLDS) return true
+  if (!isUsed()) return true
   const at = Date.now()
   let service: Service | undefined
   /** Null until it is known. */
@@ -237,14 +248,18 @@ export const accessChanged = async (change: Change | (() => Promise<Change>), la
 }
 
 /**
- * Tells the service who may use each nursery of every family it is on for, so
- * that a change it was never told of doesn't last. A nursery that was removed,
- * or whose family was, is for nobody; after a day nothing from before is valid.
+ * Tells the service who may use each nursery of every family listed for it, so
+ * that a change it was never told of doesn't last. Of home-only families, those with a
+ * phone that was linked or used lately, whose number has a limit (homeFamilies.ts). A nursery
+ * that was removed, or whose family was, is for nobody; after a day nothing from before is valid.
  * With a family, only that one: it ends one device's connection and no other.
  */
 export const sendAccess = async (householdId?: string): Promise<void> => {
-  const households = listed(process.env.CONNECTION_HOUSEHOLDS).filter(id => isUuid(id) && (!householdId || id.toLowerCase() === householdId))
-  if (!households.length) return
+  const limited = liveKitIsLimited()
+  const households = (householdId && isHomeOnly(householdId) ? [householdId] : limited ? liveKitFamilies() : listedFamilies(process.env.CONNECTION_HOUSEHOLDS))
+    .filter(id => !householdId || id === householdId)
+  const others = limited && !householdId
+  if (!households.length && !others) return
   // Before asking: whoever is let in meanwhile has something newer.
   const at = Date.now()
   const nurseries = await query<{ id: string; household_id: string; devices: string[] }>(
@@ -262,10 +277,12 @@ export const sendAccess = async (householdId?: string): Promise<void> => {
       ) as devices
        from monitors n
        join households h on h.id = n.household_id
-      where n.household_id = any($1::uuid[])
+      where (n.household_id = any($1::uuid[])
+             or $2 and exists (select 1 from devices u where u.household_id = n.household_id and u.kind = 'member'
+                                  and greatest(u.last_seen_at, u.created_at, u.revoked_at) > now() - interval '30 days'))
         and coalesce(n.removed_at, 'infinity') > now() - interval '1 day'
         and coalesce(h.deleted_at, 'infinity') > now() - interval '1 day'`,
-    [households]
+    [households, others]
   )
   await Promise.all(nurseries.map(async ({ id, household_id, devices }) => {
     const service = await connectionService(household_id)
@@ -280,7 +297,7 @@ export const nurseriesOf = async (householdId: string): Promise<string[]> => (aw
 
 /** Phones are in these LiveKit rooms without their iPad: calls it again, in case the first call never arrived. */
 export const wakeWaiting = async (rooms: string[]): Promise<void> => {
-  if (!rooms.length || !process.env.CONNECTION_HOUSEHOLDS) return
+  if (!rooms.length || !isUsed()) return
   const nurseries = await query<{ id: string; household_id: string }>(
     'select id, household_id from monitors where room_name = any($1::text[]) and removed_at is null', [rooms])
   await Promise.all(nurseries.map(({ id, household_id }) => wakeNursery(household_id, id)))

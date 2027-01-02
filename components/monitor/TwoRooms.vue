@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useNurseriesRefresh } from '../../composables/useNurseries'
+import { ALL_PLAYING_MS, HOME_REFRESH_MS, REFRESH_MS, useNurseriesRefresh } from '../../composables/useNurseries'
 import type { DeviceCredential } from '../../types/monitor'
 import { useNurseries, type NurseryChoice } from '../../composables/useNurseries'
 import { worstLocked } from '../../utils/lockedPhone'
@@ -130,7 +130,9 @@ const dismiss = (gone: NurseryChoice): void => {
 }
 
 // Which iPads are off, new names and rooms that were removed.
-useNurseriesRefresh(() => props.credential)
+const allPlay = computed(() => props.rooms.every(({ id }) => heard[id]?.playing && heard[id].checked && !heard[id].gone))
+useNurseriesRefresh(() => props.credential, () => !nurseries.list.value?.homeOnly || !allPlay.value ? REFRESH_MS
+  : others.value.length || !props.rooms.every(listed) ? HOME_REFRESH_MS : ALL_PLAYING_MS)
 </script>
 
 <template>

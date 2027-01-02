@@ -1,8 +1,10 @@
 import { deviceIdFromIdentity } from '../../../utils/monitorIdentity'
+import type { NurseryStatus } from '../../../utils/connectionProtocol'
 import { CAPTURE_ATTRIBUTE, captureReport, type CaptureReport } from '../../../utils/nurseryStatus'
 import { apart, decodeNotices, NOTICES_ATTRIBUTE, type NoticesReport } from '../../../utils/roomNotice/noticeReport'
 import { outsideLiveKit } from './connection'
 import { query } from './db'
+import { isHomeOnly } from './liveKitAccess'
 import { participantsIn, PRESENCE_LIMIT_MS } from './rooms'
 
 export interface NurseryPresence {
@@ -36,6 +38,18 @@ export interface SeenNursery {
 /** Connected where it belongs, or asleep and ready to come: nothing to look into. */
 export const plainlyOn = (presence: NurseryPresence | undefined): boolean => presence?.online === true && !presence.returning
 
+/** An iPad that is never in LiveKit: what the connection service knows is all there is. */
+const atHome = ({ camera }: SeenNursery, known: NurseryStatus | null | undefined): NurseryPresence => {
+  const seen = camera?.seen ?? null
+  if (!known) return { online: null, lastSeenAt: seen, capture: null }
+  if (!camera || known.connectedDevice !== camera.id) return { online: false, lastSeenAt: seen, capture: null }
+  // It says how its camera is right after it connects, in the same words as one that sleeps.
+  return {
+    online: true, lastSeenAt: new Date().toISOString(),
+    ...(known.asleep ? { capture: known.capture === undefined ? 'ready' : captureReport(apart(known.capture).capture) ?? 'failed' } : { capture: null, arriving: true })
+  }
+}
+
 /**
  * Whether each nursery's own device is on and reachable now. The only place
  * that decides it: in its LiveKit room, or, where iPads may leave that, asleep
@@ -44,6 +58,10 @@ export const plainlyOn = (presence: NurseryPresence | undefined): boolean => pre
  */
 export const presenceOf = async (householdId: string, nurseries: readonly SeenNursery[]): Promise<Map<string, NurseryPresence>> => {
   const outside = outsideLiveKit(householdId, nurseries.map(nursery => nursery.id))
+  if (isHomeOnly(householdId)) {
+    const known = await outside
+    return new Map(nurseries.map(nursery => [nursery.id, atHome(nursery, known?.get(nursery.id))]))
+  }
   // One limit for all rooms, and a room that can't be read hides only its own.
   const deadline = Date.now() + PRESENCE_LIMIT_MS
   return new Map(await Promise.all(nurseries.map(async (nursery): Promise<[string, NurseryPresence]> => {

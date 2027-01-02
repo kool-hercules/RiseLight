@@ -1,9 +1,11 @@
 import type { NoticesReport } from '../utils/roomNotice/noticeReport'
 
 export type MonitorDeviceRole = 'monitor' | 'owner' | 'viewer'
-/** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called.
- * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct). */
-export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'asleep' | 'switching' | 'reconnecting' | 'offline' | 'error'
+/** `asleep`: a nursery that is out of LiveKit while nobody watches, and comes when called. Also one that
+ * is never in it (`homeOnly`), while its phones can reach it.
+ * `switching`: the sound has stopped on one path and is being moved to the other (utils/direct).
+ * `away`: a phone of a `homeOnly` family never got to this room from here, and has stopped trying. */
+export type MonitorConnectionState = 'disabled' | 'connecting' | 'connected' | 'asleep' | 'away' | 'switching' | 'reconnecting' | 'offline' | 'error'
 
 export interface DeviceCredential {
   deviceId: string
@@ -137,10 +139,25 @@ export interface PairingInvite {
   expiresInSeconds?: number
 }
 
-export interface MediaTokenResponse {
+export interface MediaTokenResponse extends MediaAnswerBase {
+  homeOnly?: undefined
   token: string
   wsUrl: string
   roomName: string
+}
+
+/** This family has no LiveKit: it watches on the home Wi-Fi alone, and there is no token. Only for clients of API level 3. */
+export interface HomeOnlyResponse extends MediaAnswerBase {
+  homeOnly: true
+  nursery: { id: string; displayName: string }
+  /** For an iPad that never had a phone, while there is no place for new families: nothing to connect to yet. */
+  waitsForPhone?: true
+}
+
+/** What POST /media-token answers. */
+export type MediaAnswer = MediaTokenResponse | HomeOnlyResponse
+
+interface MediaAnswerBase {
   role: MonitorDeviceRole
   purpose: 'audio' | 'video' | 'talk'
   /** The room this token opens. Absent from servers before multiple nurseries. */
@@ -201,6 +218,8 @@ export interface NurseryList {
   canManage: boolean
   /** This phone may change these rooms' light. Absent where it may not, or where that is off. */
   canControl?: true
+  /** This family watches on the home Wi-Fi alone. Absent where it may use LiveKit. */
+  homeOnly?: true
   /** Until this person's access runs out; null when it doesn't. Absent from older servers. */
   accessEndsInSeconds?: number | null
   /** This person's account, if they connected one and signing in is offered. */

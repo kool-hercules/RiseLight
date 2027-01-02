@@ -15,6 +15,7 @@ import type {
   FamilyInvitesResponse,
   IdentifiedNursery,
   InviteProblem,
+  MediaAnswer,
   UndoneConnection,
   MediaTokenResponse,
   MonitorBootstrapResponse,
@@ -74,7 +75,8 @@ const resolve = (path: string): string => {
 // Tells the server this client understands the family-access API, so it can
 // tell when builds that predate it are gone. Bump with breaking API changes.
 // 2: remote invites (requests carry a purpose and role).
-export const CLIENT_API_LEVEL = 2
+// 3: an answer to /media-token without a token (`homeOnly`).
+export const CLIENT_API_LEVEL = 3
 export const clientHeader = (): string => `riselight-${Capacitor.getPlatform()}; api=${CLIENT_API_LEVEL}`
 
 const request = async <T>(
@@ -270,10 +272,12 @@ export const getMediaToken = (
   /** Which room to open; omitted means the device's home nursery. */
   nurseryId?: string,
   /** For whoever gives up by itself; otherwise it fails without an answer in time. */
-  signal?: AbortSignal
-): Promise<MediaTokenResponse> => {
+  signal?: AbortSignal,
+  /** A phone whose family had no LiveKit, as far as it knows: if it has now, its iPad has to hear of it too. */
+  wasHomeOnly = false
+): Promise<MediaAnswer> => {
   // An iPad's page from before it heard of a later Off, or told phones how it goes, is never asked to listen for them.
-  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { followsChoices: true }) })
+  const body = JSON.stringify({ purpose, nurseryId, ...(credential.role === 'monitor' && { followsChoices: true }), ...(wasHomeOnly && { wasHomeOnly }) })
   const options = { method: 'POST', body }
   return signal ? request('/media-token', { ...options, signal }, credential) : requestInTime('/media-token', options, credential, nurseryId)
 }

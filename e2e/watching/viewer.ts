@@ -31,6 +31,9 @@ export interface Facts {
   silentHere: boolean
   capture: string | null
   gone: boolean
+  /** The family watches on the home Wi-Fi alone; with `state` away, why this phone can't get there. */
+  homeOnly: boolean
+  outOfReach: 'away' | 'full' | null
   /** What its iPad says of being talked to; null: nothing. */
   talk: RoomTalkState | null
   /** The iPad plays the voice that a phone sends it. */
@@ -99,7 +102,7 @@ const names: Record<string, string> = {}
 const rooms = reactive<Record<string, Facts>>({})
 export const room = (id: string): Facts => {
   // As the test wants it from the first moment, also after a reload.
-  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, talk: null, hearsTalk: true, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, camera: { facing: 'user', can: true }, cameraFails: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
+  rooms[id] ??= { state: 'connected', error: null, picture: 'moving', arriving: true, blocked: false, hold: null, silentHere: false, capture: null, gone: false, homeOnly: false, outOfReach: null, talk: null, hearsTalk: true, control: 'answers', light: { ...NIGHT }, sound: { ...RAIN }, needsTap: false, camera: { facing: 'user', can: true }, cameraFails: false, ...(window as unknown as { facts?: Record<string, Partial<Facts>> }).facts?.[id] }
   return rooms[id]!
 }
 
@@ -190,7 +193,8 @@ export const useMonitorViewer = ({ nursery }: MonitorViewerOptions = {}): Return
     soundAvailable: computed(() => state.value === 'connected' && facts.value.picture !== 'none'),
     audioBlocked: computed(() => facts.value.blocked),
     soundHold: computed(() => facts.value.hold),
-    homeStreaming: ref(false),
+    homeStreaming: ref(false), homeOnly: computed(() => facts.value.homeOnly), outOfReach: computed(() => facts.value.outOfReach),
+    tryAgain: () => Object.assign(facts.value, { state: 'connected', outOfReach: null, arriving: true, picture: 'moving' }),
     nativeAudio: false, nativeStatus: ref(null), nativeError: ref(null), nativeAudioStopped: ref(false), nativeCantStart: ref(false), backgroundSound: ref(true), setBackgroundSound: () => undefined,
     accessRemovedMessage: 'This device no longer has access to the monitor',
     connect: async () => { on.value = true },

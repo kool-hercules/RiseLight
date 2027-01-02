@@ -5,6 +5,7 @@ import { inLimit } from '../../../utils/inLimit'
 import { pushKey, sendToPhones } from './applePush'
 import { isListed, keepTrying, nurseriesOf, wakeNursery } from './connection'
 import { query } from './db'
+import { isHomeOnly } from './liveKitAccess'
 import { tellIPad } from './rooms'
 
 // Alerts of sound and movement in a room no phone is watching. Off unless the family
@@ -29,7 +30,9 @@ interface NurseryDevice { kind: string; household_id: string; monitor_id: string
 type Later = Partial<Pick<Context, 'waitUntil'>>
 interface PhoneToTell { device_id: string; choice: Exclude<NoticeChoice, 'off'>; kind: string; address: string; ends_in_ms: number | null }
 
-export const noticesOn = (householdId: string): boolean => isListed(process.env.NOTICE_HOUSEHOLDS, householdId) && pushKey() !== null
+/** Not where a family has no LiveKit, whose iPads don't listen for them (useMonitorPublisher.ts). */
+export const noticesOn = (householdId: string): boolean =>
+  isListed(process.env.NOTICE_HOUSEHOLDS, householdId) && !isHomeOnly(householdId) && pushKey() !== null
 
 const report = (what: string, error: unknown): void =>
   console.error(`Room notices: ${what} failed`, error instanceof Error ? error.message : 'Unknown error')

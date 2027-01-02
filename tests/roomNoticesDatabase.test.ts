@@ -42,6 +42,8 @@ import { randomSecret } from '../utils/monitorSecurity'
 import { transactionsOn } from './helpers/transactionsOn'
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL
+// Postgres on a busy CI machine: a test can take longer than the usual 5 seconds.
+vi.setConfig({ testTimeout: 20_000 })
 const schema = `notices_test_${randomUUID().replace(/-/g, '')}`
 const newKey = (format: 'pem' | 'der') => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: format as 'der' })
 

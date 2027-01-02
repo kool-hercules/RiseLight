@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { defineComponent, nextTick, ref } from 'vue'
 import WatchNotices from '../components/monitor/WatchNotices.vue'
 import WatchSheet from '../components/monitor/WatchSheet.vue'
+import { useNurseries } from '../composables/useNurseries'
+import * as monitorApi from '../utils/monitorApi'
 import { provideWatchPlaces } from '../composables/useWatchPlaces'
 
 // Where the keyboard is while a sheet is open, and after it. The real page's
@@ -67,4 +69,14 @@ it('in the iPhone app promises nothing about a room it isn’t listening to, whi
   const show = (props: object) => mount(WatchNotices, { props: { inApp: true, ringSetting: false, backgroundSound: true, notificationsOff: false, localNetworkOff: false, rooms: [], ...props } }).text()
   expect(show({})).toContain('Keeps playing')
   expect(show({ notListeningTo: 'Blue room' })).toBe('This phone isn’t listening to Blue room, so nothing would alert you about it.')
+})
+
+it('says what iOS keeps from it: the internet plays instead only where the family has LiveKit', async () => {
+  const text = () => mount(WatchNotices, { props: { inApp: true, ringSetting: false, backgroundSound: true, notificationsOff: false, localNetworkOff: true, rooms: [] } }).text()
+  expect(text()).toContain('plays through the internet instead')
+  vi.spyOn(monitorApi, 'getNurseries').mockResolvedValue({ familyName: '', homeNurseryId: 'm', canManage: true, homeOnly: true, nurseries: [] } as never)
+  await useNurseries().refresh({ deviceId: 'd', secret: 's' } as never)
+  expect(text()).toContain('can’t hear the nursery. Turn on Local Network in Settings > Apps > RiseLight.')
+  expect(text()).not.toContain('internet')
+  useNurseries().forget()
 })

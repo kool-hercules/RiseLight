@@ -97,6 +97,12 @@ after 5 idle minutes and wakes on the next request) for the device registry, and
 media and TURN. Neon is kept separate from Netlify so database usage can never
 count against Netlify's limits.
 
+**LiveKit is only for approved families** once `LIVEKIT_HOUSEHOLDS` names one. Everybody else
+watches for free on the same Wi-Fi, without LiveKit: our server never gives them a token
+(`netlify/functions/_lib/liveKitAccess.ts`). How to approve a family, and the order in which to
+switch this on: [Who may use LiveKit](services/connection/HOSTING.md#who-may-use-livekit). As
+all of them share the plans below, `HOME_FAMILIES_LIMIT` says how many there may be.
+
 **Neon's free plan has 100 hours a month**, and the smallest database uses 0.25 of
 one per hour awake: about 13 hours awake a day. Beyond that it is suspended until the
 next month, and no phone can start watching. So nothing may ask it regularly at a time
@@ -108,6 +114,7 @@ of its own. What happens without anybody doing something:
 | `expire-sitters`, every 5 minutes | At :00. Also at :15, :30 and :45 while a phone is on LiveKit, and on every run while a phone has been in a room without its iPad for less than 15 minutes |
 | An iPad that streams on the home Wi-Fi, one whose room a phone may change, and one that parents may talk to | Half a minute after :00 |
 | A phone with an open invitation, while it watches | Half a minute after :00, :15, :30 and :45 |
+| A phone of a family without LiveKit, while a room it watched stays lost | Half a minute after :00, :15, :30 and :45, to hear whether the family has LiveKit by now |
 
 Something new that asks by itself sets its timer with `untilSharedMoment()` (`utils/sharedMinute.ts`), so that it asks in the same minute, or should do without the database.
 
@@ -120,7 +127,8 @@ says `Family mark: … failed`, every look needs the database again, as it did b
 Netlify's free plan allows 125,000 function calls a month and pauses the whole
 site beyond that, so nothing may ask the server often for long. While a phone
 shows several nurseries it asks for the list once a minute
-(`composables/useNurseries.ts`, one timer for the whole page), and a hidden page
+(`composables/useNurseries.ts`, one timer for the whole page; every 15 minutes, or every 5 with a room that isn't on
+screen, for a family without LiveKit while its rooms play), and a hidden page
 asks for nothing. The scheduled `expire-sitters` uses about 8,800 a month.
 
 1. Create a free Neon project and set its pooled connection string as
