@@ -42,8 +42,8 @@ export const OPEN_POLL_MS = 8_000
  * Behind the video this only feeds the badge that says someone is waiting for
  * approval. So look rarely, and only while an invite is out: the page also
  * looks when it is opened, and on coming back from sending the invite. Each
- * look needs the server's database, so at the quarters of an hour, when the
- * list of nurseries does too (nurseryPass.ts).
+ * look needs the server's database, so every phone does it at the same moments,
+ * the quarters of an hour.
  */
 export const BACKGROUND_POLL_MS = QUARTER_MS
 
