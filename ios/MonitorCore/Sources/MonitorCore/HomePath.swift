@@ -151,9 +151,11 @@ public struct HomePath {
     /// `liveKitNow`: join LiveKit at once instead of giving direct a moment first.
     /// `homeOnlyAt`: when our server last said that this family has no LiveKit,
     /// -infinity for some earlier launch, nil where it has. `playedBefore`: this room
-    /// was heard already, so from here on it can only be lost.
-    public mutating func start(liveKitNow: Bool, homeOnlyAt: TimeInterval? = nil, playedBefore: Bool = false, now: TimeInterval) -> [Action] {
+    /// was heard already, so from here on it can only be lost. `localNetwork`: what iOS last
+    /// said, which is asked again with the iPad's next address.
+    public mutating func start(liveKitNow: Bool, homeOnlyAt: TimeInterval? = nil, playedBefore: Bool = false, localNetwork: LocalNetwork = .allowed, now: TimeInterval) -> [Action] {
         answer {
+            $0.localNetwork = localNetwork
             $0.startedAt = now
             $0.wasHeard = playedBefore
             if let homeOnlyAt {
@@ -310,9 +312,9 @@ public struct HomePath {
         answer {
             let before = $0.localNetwork
             $0.localNetwork = said
-            guard $0.isHomeOnly, before != said else { return }
+            guard $0.isHomeOnly else { return }
             if said == .denied, !$0.wasHeard { return $0.end(.notAllowed) }
-            guard said == .allowed else { return }
+            guard said == .allowed, before != said else { return }
             $0.missed = 0
             $0.retryIn = Self.firstRetry
             $0.hurry(now)

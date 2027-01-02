@@ -210,6 +210,9 @@ final class DirectLine {
         if mayHurry { open() }
     }
 
+    /// Another network, or the same one back. `check` does the rest.
+    func networkChanged() { backoff.networkChanged() }
+
     /// Only asks. What becomes of a line that doesn't answer is for `check` and the pings.
     func probe() {
         didAnswerProbe = false
@@ -288,7 +291,6 @@ final class DirectLine {
             return
         }
         isOpen = true
-        backoff.opened()
         if let waitingOffer { offer(waitingOffer) }
         ping?.cancel()
         ping = Task { [weak self] in

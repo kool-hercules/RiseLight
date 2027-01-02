@@ -54,6 +54,7 @@ final class HomeSoundSource: RoomSoundSource {
     private let isLiveKitWantedNow: Bool
     private let homeOnlyAt: TimeInterval?
     private let playedBefore: Bool
+    private let localNetwork: HomePath.LocalNetwork
     private var path: HomePath
     private let line: DirectLine
     private var link: DirectLink?
@@ -71,7 +72,7 @@ final class HomeSoundSource: RoomSoundSource {
     private var gain: Double = 1
     private var isMuted = false
 
-    init(nurseryId: String, room: DirectRoom, meter: BoostMeter, liveKitNow: Bool, homeOnlyAt: TimeInterval?, playedBefore: Bool, hooks: Hooks) {
+    init(nurseryId: String, room: DirectRoom, meter: BoostMeter, liveKitNow: Bool, homeOnlyAt: TimeInterval?, playedBefore: Bool, localNetwork: HomePath.LocalNetwork, hooks: Hooks) {
         self.nurseryId = nurseryId
         self.room = room
         self.meter = meter
@@ -79,6 +80,7 @@ final class HomeSoundSource: RoomSoundSource {
         isLiveKitWantedNow = liveKitNow
         self.homeOnlyAt = homeOnlyAt
         self.playedBefore = playedBefore
+        self.localNetwork = localNetwork
         path = HomePath(trust: room.trust)
         line = DirectLine(ticket: { [identity = room.identity] in await identity.ticket() })
         line.onMessage = { [weak self] message in
@@ -97,7 +99,7 @@ final class HomeSoundSource: RoomSoundSource {
     func join() async throws {
         // Its ticket brings the grant the link needs.
         line.open()
-        take { $0.start(liveKitNow: self.isLiveKitWantedNow, homeOnlyAt: self.homeOnlyAt, playedBefore: self.playedBefore, now: $1) }
+        take { $0.start(liveKitNow: self.isLiveKitWantedNow, homeOnlyAt: self.homeOnlyAt, playedBefore: self.playedBefore, localNetwork: self.localNetwork, now: $1) }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + Self.lookEvery, repeating: Self.lookEvery, leeway: .milliseconds(20))
         timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.look() } }
@@ -178,7 +180,10 @@ final class HomeSoundSource: RoomSoundSource {
         return true
     }
 
-    func networkChanged() { take { $0.networkChanged(now: $1) } }
+    func networkChanged() {
+        line.networkChanged()
+        take { $0.networkChanged(now: $1) }
+    }
     func localNetworkIs(_ answer: HomePath.LocalNetwork) { take { $0.localNetworkIs(answer, now: $1) } }
 
     /// Our server says so, with a ticket or a media token.

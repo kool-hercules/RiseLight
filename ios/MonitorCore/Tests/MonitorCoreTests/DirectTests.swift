@@ -193,7 +193,13 @@ final class LineBackoffTests: XCTestCase {
         // Something keeps only this question from it.
         XCTAssertFalse(backoff.service(answers: false, now: 1_000))
         XCTAssertTrue(backoff.service(answers: false, now: 1_101))
-        backoff.opened()
+        backoff.wasGood()
+        XCTAssertFalse(backoff.asksServiceFirst)
+
+        // What the network ended says nothing about the service.
+        for _ in 0 ..< 3 { backoff.gotTicket() }
+        XCTAssertTrue(backoff.asksServiceFirst)
+        backoff.networkChanged()
         XCTAssertFalse(backoff.asksServiceFirst)
     }
 }

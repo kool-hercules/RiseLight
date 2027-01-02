@@ -136,6 +136,8 @@ protocol RoomMonitorHost: AnyObject {
     /// this family has nothing else.
     func directIs(on: Bool, home: DirectMemory.Home?, homeOnly: Bool)
     func played(directly: Bool)
+    /// What iOS last said about the home network, for a connection that wasn't there to hear it.
+    var localNetworkNow: HomePath.LocalNetwork { get }
     /// Where the iPad is on the home network.
     func foundNursery(host: String, port: UInt16)
     func statusChanged(of room: RoomMonitor)
@@ -461,7 +463,7 @@ final class RoomMonitor {
         var token = token
         return HomeSoundSource(
             nurseryId: direct.room.id, room: direct.with, meter: meter, liveKitNow: token != nil || direct.isAway,
-            homeOnlyAt: homeOnlyAt, playedBefore: wasHeard,
+            homeOnlyAt: homeOnlyAt, playedBefore: wasHeard, localNetwork: host?.localNetworkNow ?? .allowed,
             hooks: HomeSoundSource.Hooks(
                 makeLiveKit: { [weak self] in
                     // It lets one connection in; the next needs a new one.

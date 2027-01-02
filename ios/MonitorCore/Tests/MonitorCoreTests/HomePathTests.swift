@@ -616,8 +616,8 @@ final class HomeOnlyPathTests: XCTestCase {
         }
     }
 
-    private func start(homeOnlyAt: TimeInterval = 100, playedBefore: Bool = false) {
-        take(path.start(liveKitNow: false, homeOnlyAt: homeOnlyAt, playedBefore: playedBefore, now: now))
+    private func start(homeOnlyAt: TimeInterval = 100, playedBefore: Bool = false, localNetwork: HomePath.LocalNetwork = .allowed) {
+        take(path.start(liveKitNow: false, homeOnlyAt: homeOnlyAt, playedBefore: playedBefore, localNetwork: localNetwork, now: now))
     }
 
     /// Each try ends like this, a second after it began.
@@ -798,6 +798,31 @@ final class HomeOnlyPathTests: XCTestCase {
         take(path.localNetworkIs(.denied, now: now))
         run(600, ending: .unreachable)
         XCTAssertEqual(reached, [])
+    }
+
+    /// A room that connects again, or a second one, while iOS's question is on the screen.
+    func testAConnectionBegunWhileIOSAsksWaitsForTheAnswer() {
+        for answer in [HomePath.LocalNetwork.allowed, .denied] {
+            setUp()
+            start(localNetwork: .asking)
+            take(path.presence(nursery: true, direct: true, now: now))
+            run(120, ending: .unreachable)
+            XCTAssertEqual(reached, [])
+            take(path.localNetworkIs(answer, now: now))
+            XCTAssertEqual(reached, answer == .denied ? [.notAllowed] : [])
+        }
+    }
+
+    /// The last answer may be out of date, so it only counts once iOS gives it again.
+    func testAConnectionBegunAfterANoHearsItAgain() {
+        for answer in [HomePath.LocalNetwork.allowed, .denied] {
+            setUp()
+            start(localNetwork: .denied)
+            run(2)
+            XCTAssertEqual(reached, [])
+            take(path.localNetworkIs(answer, now: now))
+            XCTAssertEqual(reached, answer == .denied ? [.notAllowed] : [])
+        }
     }
 
     /// An approved family whose direct streaming is switched off: nothing about LiveKit's own timing changes.

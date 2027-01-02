@@ -60,6 +60,8 @@ vi.setConfig({ testTimeout: 300_000 })
 const HOUR = 60 * 60_000
 const signingKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
 let family: { id: string; displayName: string }[] = []
+/** Our server gives this family LiveKit. */
+let approved = false
 /** iPads that are off. */
 let off: string[] = []
 /** `database`: what the server needs it for; a look with a pass that still counts doesn't. */
@@ -93,7 +95,7 @@ const answer = async (path: string, init: RequestInit): Promise<unknown> => {
   const nursery = family.find(({ id }) => id === (body.nurseryId ?? who.replace('ipad-', ''))) ?? family[0]!
   const grant = body.fingerprint && signGrant(signingKey, { kind: who === 'phone' ? 'member' : 'nursery', nursery: nursery.id, device: who, fingerprint: body.fingerprint, at: Date.now(), accessEndsAt: null })
   switch (path) {
-    case '/media-token': return { homeOnly: true, role: 'owner', purpose: body.purpose, nursery, nurseryCount: family.length, direct: true }
+    case '/media-token': return { ...(approved ? { token: 't', wsUrl: 'wss://livekit.test' } : { homeOnly: true }), role: 'owner', purpose: body.purpose, nursery, nurseryCount: family.length, direct: true }
     case '/connection-ticket': return { enabled: true, url: `wss://service.test/${nursery.id}`, ticket: 'a.b', ...grant, ...(who !== 'phone' && { devices: ['phone'] }) }
     case '/direct-grant': return { enabled: true, ...grant }
     case '/direct-access': return { devices: ['phone'] }
@@ -104,7 +106,7 @@ const answer = async (path: string, init: RequestInit): Promise<unknown> => {
         call.database = false
         return { presence: Object.fromEntries(family.map(({ id }) => [id, room(id)])), accessEndsInSeconds: null, pass }
       }
-      return { familyName: '', homeNurseryId: family[0]!.id, canManage: true, homeOnly: true, accessEndsInSeconds: null, pass, nurseries: family.map(({ id, displayName }) => ({ id, displayName, ...room(id) })) }
+      return { familyName: '', homeNurseryId: family[0]!.id, canManage: true, ...(!approved && { homeOnly: true }), accessEndsInSeconds: null, pass, nurseries: family.map(({ id, displayName }) => ({ id, displayName, ...room(id) })) }
     }
     case '/family-invites': return { role: 'owner', accessExpiresAt: null, invitableRoles: [], canAddOwnDevice: true, nurseries: [], pending: [], invites: [] }
     case '/family-devices': return { devices: [], pending: [] }
@@ -130,6 +132,7 @@ beforeEach(() => {
   useNurseries().forget()
   useFamilyInvites().forget()
   calls = []
+  approved = false
   off = []
   Line.all = []
   FakePeer.all = []
@@ -214,6 +217,21 @@ describe('what a family without LiveKit costs', () => {
     await pass(3 * HOUR)
     expect(counted()).toEqual(['phone /nurseries: 12'])
     expect(calls.filter(({ path }) => path === '/nurseries').map(({ at }) => new Date(at).toISOString().slice(14, 19))).toEqual(Array(3).fill(['15:30', '30:30', '45:30', '00:30']).flat())
+  })
+
+  it('an approved family hears of a new device within a minute, as ever', async () => {
+    approved = true
+    family = [maya, leo]
+    const page = await open()
+    for (const two of [false, true]) {
+      if (two) {
+        await both(page)
+        expect(page.text()).toContain('Hearing Maya and Leo')
+      }
+      calls = []
+      await pass(HOUR)
+      expect(calls.filter(({ path }) => path === '/nurseries')).toHaveLength(60)
+    }
   })
 
   it('a phone that plays one of two rooms, and says of the other whether it is off', async () => {

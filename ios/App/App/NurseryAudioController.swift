@@ -84,6 +84,7 @@ final class NurseryAudioController: NSObject {
     private let localNetwork = LocalNetworkCheck()
     private var isLocalNetworkBlocked = false
     private var localNetworkQuestion: Task<Void, Never>?
+    private static let localNetworkAnswerSeconds = 4
     private var watchdog = StopWatchdog()
     /// A phone call or Siri holding the audio session.
     private var interruption = InterruptionTracker()
@@ -140,11 +141,15 @@ final class NurseryAudioController: NSObject {
         guard localNetworkQuestion == nil else { return }
         rooms.forEach { $0.localNetworkIs(.asking) }
         localNetworkQuestion = Task { [weak self] in
-            // The app is inactive for as long as iOS asks. An answer that lets it in comes by itself.
-            repeat { try? await Task.sleep(nanoseconds: 1_000_000_000) } while !Task.isCancelled && UIApplication.shared.applicationState == .inactive
-            // One more second: that answer may still be on its way.
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, let self else { return }
+            // The app is inactive for as long as iOS asks. An answer that lets it in comes by
+            // itself, but can take a few seconds after the parent's tap.
+            var left = Self.localNetworkAnswerSeconds
+            while left > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                left = UIApplication.shared.applicationState == .inactive ? Self.localNetworkAnswerSeconds : left - 1
+            }
+            guard let self else { return }
             self.localNetworkQuestion = nil
             self.localNetworkIs(blocked: true)
         }
@@ -1150,6 +1155,8 @@ extension NurseryAudioController: RoomMonitorHost {
         setDirect(memory)
     }
 
+    var localNetworkNow: HomePath.LocalNetwork { localNetworkQuestion != nil ? .asking : isLocalNetworkBlocked ? .denied : .allowed }
+
     func foundNursery(host: String, port: UInt16) {
         localNetwork.waitsForAnswer = directMemory?.isHomeOnly == true
         localNetwork.look(at: host, port: port)
@@ -1160,6 +1167,8 @@ extension NurseryAudioController: RoomMonitorHost {
         directMemory = memory
         if memory == nil {
             localNetwork.stop()
+            localNetworkQuestion?.cancel()
+            localNetworkQuestion = nil
             isLocalNetworkBlocked = false
             rooms.forEach { $0.setLocalNetworkBlocked(false) }
         }

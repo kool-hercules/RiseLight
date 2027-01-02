@@ -10,9 +10,9 @@ public struct LineBackoff: Equatable {
     /// home's internet is what fails. When it is the service, that is asked first (`asksServiceFirst`).
     static let longestAtHome: TimeInterval = 60
     /// But our server no more often than this if it answers with an error, or the service
-    /// answers and still lets nobody in.
+    /// answers and still lets nobody in, or not for long.
     static let ticketAtHome: TimeInterval = 5 * 60
-    /// So many tickets in a row that brought no line: perhaps the service is down.
+    /// So many tickets in a row that brought no good line: perhaps the service is down.
     static let doubtfulAfter = 3
     static let replacedFirst: TimeInterval = 60
     static let whileOff: TimeInterval = 60 * 60
@@ -54,13 +54,17 @@ public struct LineBackoff: Equatable {
         }
     }
 
-    public mutating func wasGood() { failures = 0 }
+    public mutating func wasGood() {
+        failures = 0
+        wasted = 0
+    }
 
     // MARK: - Without LiveKit: is a new ticket worth it?
 
     public mutating func askedForTicket(now: TimeInterval) { askedAt = now }
     public mutating func gotTicket() { wasted += 1 }
-    public mutating func opened() { wasted = 0 }
+    /// What the network ended says nothing about the service.
+    public mutating func networkChanged() { wasted = 0 }
     public var asksServiceFirst: Bool { wasted >= Self.doubtfulAfter }
 
     public mutating func service(answers: Bool, now: TimeInterval) -> Bool {

@@ -24,9 +24,9 @@ export const LONGEST_RETRY_MS = 15 * 60_000
  * asked first, and our server only once it answers.
  */
 export const LONGEST_HOME_RETRY_MS = 60_000
-/** But our server no more often than this if it answers with an error, or the service answers and still lets nobody in. */
+/** But our server no more often than this if it answers with an error, or the service answers and still lets nobody in, or not for long. */
 export const HOME_TICKET_MS = 5 * 60_000
-/** So many tickets in a row that brought no line: perhaps the service is down. */
+/** So many tickets in a row that brought no good line: perhaps the service is down. */
 const DOUBTFUL_AFTER = 3
 /** Open this long, a connection counts as good, and the next failure starts from the shortest wait. */
 const GOOD_AFTER_MS = 30_000
@@ -93,7 +93,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
   }
   const isHomeOnly = (): boolean => options.homeOnly?.() === true
   const backoff = (longest = isHomeOnly() ? LONGEST_HOME_RETRY_MS : LONGEST_RETRY_MS): number => Math.min(longest, FIRST_RETRY_MS * 2 ** failures++)
-  /** Where the last ticket was for, when it was asked for, and how many in a row brought no line. */
+  /** Where the last ticket was for, when it was asked for, and how many in a row brought no good line. */
   let service = ''
   let askedAt = -Infinity
   let wasted = 0
@@ -151,8 +151,7 @@ export const createConnection = (options: ConnectionOptions): Connection => {
     if (typeof message?.type !== 'string') return
     if (message.type !== 'welcome') return options.message(message)
     welcomed = true
-    wasted = 0
-    good = setTimeout(() => { failures = 0 }, GOOD_AFTER_MS)
+    good = setTimeout(() => { failures = wasted = 0 }, GOOD_AFTER_MS)
     options.welcome(message)
   }
 
@@ -204,6 +203,8 @@ export const createConnection = (options: ConnectionOptions): Connection => {
   let wentOffline = false
   const offline = (): void => { wentOffline = true }
   const online = (): void => {
+    // What the network ended says nothing about the service.
+    if (wentOffline) wasted = 0
     if (wentOffline && socket) void open()
     else hurry()
     wentOffline = false

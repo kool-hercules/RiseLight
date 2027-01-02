@@ -223,7 +223,7 @@ never gives them a LiveKit token.
    2. Set the new one on Netlify, for Production only, and deploy.
    3. Check your own family on mobile data with Wi-Fi off, with the new key. Reload the page
       first, so that it asks for a new token.
-   4. Only then delete the old key on LiveKit.
+   4. Only then delete the old key on LiveKit, in the daytime, after reloading the iPads too.
 
 **After step 8 no deploy from before the new key can be gone back to**, not only those from before
 the rule: each deploy keeps the key it was made with, and LiveKit refuses the deleted one. At home

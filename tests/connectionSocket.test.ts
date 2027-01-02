@@ -177,6 +177,48 @@ describe('the line to the connection service', () => {
       expect(asked.mock.calls.length).toBeLessThan(2 * 60 * 60_000 / HOME_TICKET_MS + 12)
       expect(asked.mock.calls.length).toBeGreaterThan(20)
     })
+
+    /** Every socket is let in, and ends after this long. */
+    const drop = async (ms: number, after: number) => {
+      for (let waited = 0; waited < ms; waited += after + 1_000) {
+        if (FakeSocket.last.readyState === 0) {
+          FakeSocket.last.welcome()
+          await pass(after)
+          FakeSocket.last.end()
+        } else await pass(after)
+        await pass(1_000)
+      }
+    }
+
+    it('asks our server no more than every five minutes when the service lets it in and drops it within seconds', async () => {
+      const { asked } = line(async () => good)
+      await pass(0)
+      await drop(24 * 60 * 60_000, 5_000)
+      expect(asked.mock.calls.length).toBeLessThan(24 * 60 * 60_000 / HOME_TICKET_MS + 12)
+      expect(asked.mock.calls.length).toBeGreaterThan(200)
+      // Once it stays, it is as good as new.
+      for (let second = 0; second < 400 && FakeSocket.last.readyState !== 0; second++) await pass(1_000)
+      FakeSocket.last.welcome()
+      await answered(31_000)
+      const before = asked.mock.calls.length
+      FakeSocket.last.end()
+      await pass(1_100)
+      expect(asked).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('comes straight back each time on a Wi-Fi that comes and goes', async () => {
+      const { asked } = line(async () => good)
+      await pass(0)
+      for (let times = 1; times <= 20; times++) {
+        expect(asked).toHaveBeenCalledTimes(times)
+        FakeSocket.last.welcome()
+        await answered(15_000)
+        window.dispatchEvent(new Event('offline'))
+        await pass(4_000)
+        window.dispatchEvent(new Event('online'))
+        await pass(0)
+      }
+    })
   })
 
   it('replaces a line from before the network went at once, and one in doubt within two seconds', async () => {
