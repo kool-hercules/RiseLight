@@ -18,7 +18,7 @@ export const build = (id: string, files: string[]): Network => async path => {
   return response(`start page of ${id}`)
 }
 
-export const loadServiceWorker = (network: Network, seed: Record<string, Record<string, Response>> = {}) => {
+export const loadServiceWorker = (network: Network, seed: Record<string, Record<string, Response>> = {}, { locks = true } = {}) => {
   // Named caches, like Cache Storage. `seed` stands in for caches an older
   // worker left behind.
   const caches = new Map<string, Map<string, Response>>()
@@ -51,6 +51,7 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   let tookOver = false
   const self = {
     location: { origin },
+    navigator: locks ? { locks: { request: (_name: string, job: () => Promise<unknown>) => job() } } : {},
     addEventListener: (type: string, handler: (event: unknown) => void) => listeners.set(type, handler),
     skipWaiting: async () => { tookOver = true },
     clients: {

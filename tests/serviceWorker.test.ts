@@ -87,6 +87,16 @@ describe('service worker', () => {
     for (const path of ['/', '/_nuxt/b.js', '/_nuxt/same.js']) expect(sw.cached(path), path).toBe(true)
   })
 
+  it('removes nothing where it cannot keep a save and the tidying apart', async () => {
+    let site = build('one', ['/_nuxt/a.js'])
+    const sw = loadServiceWorker(path => site(path), {}, { locks: false })
+    await sw.install()
+    site = build('two', ['/_nuxt/b.js'])
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of two')
+    await sw.pageSays(['new'], 'new', ['/_nuxt/b.js'])
+    expect(sw.cached('/_nuxt/a.js')).toBe(true)
+  })
+
   describe('monitor API', () => {
     it('knows every API route in netlify.toml', () => {
       const paths = apiPaths()

@@ -37,6 +37,7 @@ const CORE_SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
   '/icon.svg',
+  '/favicon.ico',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/apple-touch-icon.png'
@@ -48,7 +49,7 @@ const CORE_SHELL_URLS = [
 const MONITOR_API = /^\/(?:\.netlify\/|(?:monitor-bootstrap|pairing-invites|pairing-requests|family-devices|family-invites|media-token|connection-ticket|connection-check|direct-grant|direct-access|room-control|nurseries|nursery-claims|account|account-sign-in|sign-in\/callback)(?:\/|$))/
 const SECRET_HEADERS = ['authorization', 'x-pairing-device-secret']
 const STATIC_PREFIXES = ['/_nuxt/', '/icons/', '/sounds/']
-const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/').concat(['/icon-maskable.svg', '/favicon.ico']))
+const STATIC_FILES = new Set(CORE_SHELL_URLS.filter(path => path !== '/').concat(['/icon-maskable.svg']))
 
 const isStaticAsset = pathname => STATIC_FILES.has(pathname) || STATIC_PREFIXES.some(prefix => pathname.startsWith(prefix))
 
@@ -63,8 +64,10 @@ const download = async path => {
   return response
 }
 
-// One at a time, across the old and the new worker: tidying must not remove what a save just stored.
-const alone = job => self.navigator?.locks ? self.navigator.locks.request(CACHE_VERSION, job) : job()
+// One at a time, across the old and the new worker: tidying must not remove
+// what a save just stored. A browser without locks saves, and never tidies.
+const { locks } = self.navigator
+const alone = job => locks ? locks.request(CACHE_VERSION, job) : job()
 
 /** Keeps the newest build, whole. Rejects, with the older one still in place, when anything is missing. */
 const save = () => alone(async () => {
@@ -142,7 +145,7 @@ self.addEventListener('activate', event => {
 // Each page says which build files it has loaded (plugins/pwa.client.ts).
 self.addEventListener('message', event => {
   const { type, urls } = event.data ?? {}
-  if (type !== 'cache-urls' || !Array.isArray(urls)) return
+  if (type !== 'cache-urls' || !Array.isArray(urls) || !locks) return
   const loaded = urls.map(url => new URL(url, self.location.origin).pathname).filter(path => BUILD_FILE.test(path))
   if (loaded.length) event.waitUntil(tidy(event.source.id, loaded))
 })

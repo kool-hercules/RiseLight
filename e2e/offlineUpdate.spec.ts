@@ -56,7 +56,7 @@ const savedWhole = (page: Page, { id }: Deploy) => page.evaluate(async id =>
   (await (await (await caches.open('riselight-v6')).match('/'))?.text())?.includes(id) ?? false, id)
 /** Nothing but this build is kept. */
 const keepsOnly = async (page: Page, { id, files }: Deploy) => {
-  const icons = ['/', '/apple-touch-icon.png', '/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/manifest.webmanifest']
+  const icons = ['/', '/apple-touch-icon.png', '/favicon.ico', '/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/manifest.webmanifest']
   const all = [...icons, `/offline-files.json?${id}`, ...files.filter(path => !path.endsWith('latest.json'))]
   await expect.poll(() => saved(page), { timeout: 15_000 }).toEqual(all.map(path => `riselight-v6 ${path}`).sort())
 }
