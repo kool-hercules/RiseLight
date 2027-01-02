@@ -5,6 +5,7 @@ import { accessChanged, sendAccess, wakeWaiting, type Later } from './_lib/conne
 import { APPROVAL_CODE_WINDOW_SECONDS } from './_lib/invites'
 import { describeHomeFamilies } from './_lib/homeFamilies'
 import { describeLiveKitRule, liveKitFamilies, liveKitIsLimited } from './_lib/liveKitAccess'
+import { logKeyUse } from './_lib/keyReplacement'
 import { accessEnded, forgetOldNotices } from './_lib/notices'
 import { before, closeRooms, connectedParticipants } from './_lib/rooms'
 import { isUuid } from './_lib/server'
@@ -228,6 +229,8 @@ export const runScheduled = async (now = new Date()): Promise<void> => {
     isHourly(now) ? logged('Telling the connection service who has access', sendAccess()) : undefined,
     // Sign-ins nobody finished, with the user ID some of them hold.
     isDaily(now) ? logged('Clearing old sign-ins', query('delete from account_sign_ins where expires_at <= now()')) : undefined,
+    // Only while the key behind the devices' links is being replaced (docs/KEYS.md).
+    isDaily(now) ? logged('Counting devices by key', logKeyUse()) : undefined,
     // Counts for the limits, many by internet address. Only the tries at a
     // request's six-digit code count for longer; those name no address.
     isDaily(now)

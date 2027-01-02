@@ -52,14 +52,14 @@ describe('device authentication', () => {
     expect(result.device.role).toBe('owner')
     expect(result.member).toEqual(expect.objectContaining({ id: 'member', access_role: 'owner' }))
     expect(result.actor).toEqual({ kind: 'member', memberId: 'member', role: 'owner' })
-    const [text, params] = query.mock.calls[0] as [string, string[]]
+    const [text, params] = query.mock.calls[0] as [string, unknown[]]
     expect(text).toContain('revoked_at is null')
     expect(text).toContain('removed_at is null')
     expect(text).toContain('access_expires_at > now()')
     expect(text).toContain('deleted_at is null')
     expect(text).toContain('last_seen_at = now()')
     expect(params[0]).toBe(deviceId)
-    expect(params[1]).toMatch(/^[a-f0-9]{64}$/)
+    expect(params[1]).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/)])
     expect(params.join()).not.toContain(secret)
   })
 

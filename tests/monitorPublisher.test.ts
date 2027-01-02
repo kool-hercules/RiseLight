@@ -1242,6 +1242,17 @@ describe('switching the nursery monitor off mid-connect', () => {
     expect(publisher.viewerCount.value).toBe(0)
   })
 
+  it('goes on asking while the server has trouble, as with a wrong key, and comes back by itself', async () => {
+    const { publisher, room } = await mountNursery()
+    const busy = new MonitorApiError(503, 'Service unavailable')
+    vi.mocked(getMediaToken).mockRejectedValueOnce(busy).mockRejectedValueOnce(busy)
+    room.emit('disconnected', 5)
+    await vi.waitFor(() => expect(publisher.error.value).toBe('Service unavailable'), { timeout: 3000 })
+    expect(publisher.state.value).toBe('reconnecting')
+    await vi.waitFor(() => expect(publisher.state.value).toBe('connected'), { timeout: 9000 })
+    publisher.disconnect()
+  }, 15_000)
+
   it('stays put when its credential is saved again unchanged', async () => {
     const { publisher, room } = await mountNursery()
     credential.value = { ...nursery, displayName: 'Renamed' }

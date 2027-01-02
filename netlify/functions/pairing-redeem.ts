@@ -1,8 +1,8 @@
 import { endpoint, json, only, readJson, clientIp } from './_lib/http'
 import { query } from './_lib/db'
-import { consumeRateLimit, credentialHash, enforceRateLimit, fingerprint, isSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName } from './_lib/server'
+import { consumeRateLimit, credentialHash, credentialHashes, enforceRateLimit, fingerprint, isSecret, PAIRING_REQUEST_LIFETIME_SECONDS, validName } from './_lib/server'
 import { isFull, NO_PLACE } from './_lib/homeFamilies'
-import { inviteCodeHash, INVITER_STILL_ALLOWED, MEMBER_REQUEST_LIFETIME_SECONDS } from './_lib/invites'
+import { inviteCodeHashes, INVITER_STILL_ALLOWED, MEMBER_REQUEST_LIFETIME_SECONDS } from './_lib/invites'
 import { normalizeInviteCode } from '../../utils/inviteCode'
 import type { InviteProblem, InvitePurpose } from '../../types/monitor'
 
@@ -46,7 +46,7 @@ export default endpoint(async (request, context) => {
   // across all addresses.
   let column: 'invite_hash' | 'short_code_hash'
   let given: string
-  let givenHash: string
+  let givenHashes: string[]
   if (body.code !== undefined) {
     const code = typeof body.code === 'string' && body.code.length <= 40 ? normalizeInviteCode(body.code) : null
     if (!code) return json({ error: 'That is not an invitation code' }, 400)
@@ -58,19 +58,19 @@ export default endpoint(async (request, context) => {
     }
     column = 'short_code_hash'
     given = code
-    givenHash = inviteCodeHash(code)
+    givenHashes = inviteCodeHashes(code)
   } else {
     if (!isSecret(body.invite)) return json({ error: 'Invalid invitation' }, 400)
     column = 'invite_hash'
     given = body.invite
-    givenHash = credentialHash(body.invite)
+    givenHashes = credentialHashes(body.invite)
   }
   if (!isSecret(body.deviceSecret)) return json({ error: 'Invalid device credential' }, 400)
   const displayName = validName(body.deviceName)
   const deviceSecretHash = credentialHash(body.deviceSecret)
 
   // Before the invitation is spent. Without a `reason`, every version of the app shows the words as they are.
-  if (await isFull(column, givenHash)) return json({ error: NO_PLACE }, 403)
+  if (await isFull(column, givenHashes)) return json({ error: NO_PLACE }, 403)
 
   const requestId = crypto.randomUUID()
 
@@ -88,11 +88,11 @@ export default endpoint(async (request, context) => {
   const [created] = await query<JoinRequestRow>(
     `with family as materialized (
        select h.id from households h
-        where h.id = (select household_id from pairing_invites where ${column} = $1) and h.deleted_at is null
+        where h.id = (select household_id from pairing_invites where ${column} = any($1::text[])) and h.deleted_at is null
           for key share
      ), invite as (
        update pairing_invites i set consumed_at = now()
-        where i.household_id = (select id from family) and i.${column} = $1 and i.consumed_at is null and i.revoked_at is null and i.expires_at > now()
+        where i.household_id = (select id from family) and i.${column} = any($1::text[]) and i.consumed_at is null and i.revoked_at is null and i.expires_at > now()
           and i.purpose <> 'nursery_claim'
           and (i.grant_access_expires_at is null or i.grant_access_expires_at > now())
           and ${INVITER_STILL_ALLOWED}
@@ -127,7 +127,7 @@ export default endpoint(async (request, context) => {
      )
      select request.id, request.fingerprint, request.purpose::text as purpose, request.expires_at, m.display_name as inviter
        from request cross join invite left join members m on m.id = invite.created_by_member_id`,
-    [givenHash, requestId, displayName, deviceSecretHash, fingerprint(given, requestId),
+    [givenHashes, requestId, displayName, deviceSecretHash, fingerprint(given, requestId),
       PAIRING_REQUEST_LIFETIME_SECONDS, MEMBER_REQUEST_LIFETIME_SECONDS]
   )
   if (created) return accepted(created)
@@ -137,13 +137,13 @@ export default endpoint(async (request, context) => {
   // connection), hand its request back instead.
   const [known] = await query<JoinRequestRow & { mine: boolean; used: boolean; cancelled: boolean; expired: boolean }>(
     `select r.id, r.fingerprint, i.purpose::text as purpose, r.expires_at, m.display_name as inviter,
-            coalesce(r.requested_credential_hash = $2 and r.status = 'pending' and r.expires_at > now(), false) as mine,
+            coalesce(r.requested_credential_hash = any($2::text[]) and r.status = 'pending' and r.expires_at > now(), false) as mine,
             i.consumed_at is not null as used, i.revoked_at is not null as cancelled, i.expires_at <= now() as expired
        from pairing_invites i
        left join pairing_requests r on r.invite_id = i.id
        left join members m on m.id = i.created_by_member_id
-      where i.${column} = $1`,
-    [givenHash, deviceSecretHash]
+      where i.${column} = any($1::text[])`,
+    [givenHashes, credentialHashes(body.deviceSecret)]
   )
   if (known?.mine) return accepted(known)
   const reason: InviteProblem = !known

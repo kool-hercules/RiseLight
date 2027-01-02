@@ -29,13 +29,14 @@ const HAS_HAD_A_PHONE = (household: string): string =>
 
 /**
  * Whether the first phone of a new family has to wait. Two at the same moment may both
- * get the last place, which does no harm. `invite`: the hash, in that column.
+ * get the last place, which does no harm. `invite`: its hash in
+ * that column, with each key it may have been stored with (credentialKeys.ts).
  */
-export const isFull = async (column: 'invite_hash' | 'short_code_hash', invite: string): Promise<boolean> => {
+export const isFull = async (column: 'invite_hash' | 'short_code_hash', invite: string[]): Promise<boolean> => {
   if (!liveKitIsLimited()) return false
   const [found] = await query<{ active: number }>(
     `select (${ACTIVE}) as active from pairing_invites i
-      where i.${column} = $3 and i.household_id <> all($1::uuid[]) and i.consumed_at is null
+      where i.${column} = any($3::text[]) and i.household_id <> all($1::uuid[]) and i.consumed_at is null
         and not ${HAS_HAD_A_PHONE('i.household_id')}`,
     [liveKitFamilies(), ACTIVE_DAYS, invite]
   )
