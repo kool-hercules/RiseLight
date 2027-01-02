@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { isMonitorApiPath } from '../utils/monitorCache'
 import { build, loadServiceWorker, response } from './helpers/swHarness'
 
@@ -10,7 +10,8 @@ const apiPaths = (): string[] => {
     .map(match => match[1])
     .filter(from => from !== '/*')
     .map(from => from.replace(':id', '0f8a2c1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b').replace(':provider', 'google'))
-  return [...routes, '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
+  // The alerts' routes are private from before they are served.
+  return [...routes, '/room-notice', '/notice-settings', '/.netlify/functions/pairing-requests?id=abc', '/.netlify/functions/family-devices']
 }
 
 describe('service worker', () => {
@@ -24,42 +25,58 @@ describe('service worker', () => {
       return site(path)
     })
 
-    await sw.install()
+    await sw.start()
     expect(await (await sw.navigate('/missing'))?.text()).toBe('not found')
     expect(await (await sw.navigate('/portal'))?.text()).toBe('hotel wifi login')
     online = false
     expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
   })
 
-  it('takes over only with a whole build saved', async () => {
-    const files = ['/_nuxt/a.js', '/_nuxt/b.js']
-    const site = build('one', files)
-    for (const answer of [response('gone', { status: 404 }), response('start page of one')]) {
-      const sw = loadServiceWorker(async path => path === '/_nuxt/b.js' ? answer.clone() : site(path))
-      expect(await sw.install()).toBe(false)
-      expect(sw.cached('/')).toBe(false)
-    }
-    // The start page of a deploy that landed after the list.
-    const between = loadServiceWorker(async path => path === '/' ? response('start page of two') : site(path))
-    expect(await between.install()).toBe(false)
+  const nothing = () => new Promise<Response>(() => {})
 
-    const sw = loadServiceWorker(site)
-    expect(await sw.install()).toBe(true)
-    for (const path of ['/', ...files]) expect(sw.cached(path), path).toBe(true)
+  it('takes over and ends every event, whatever never answers', async () => {
+    const sw = loadServiceWorker(nothing, { 'riselight-v5': { '/': response('start page of before') } })
+    await sw.fire('install')
+    expect(sw.tookOver()).toBe(true)
+    await sw.fire('activate')
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of before')
+    await sw.pageSays(['one'], 'one', ['/_nuxt/a.js']).catch(() => undefined)
+    await expect(sw.request('/icon.svg')).rejects.toThrow()
   })
 
-  it('waits with taking over from another worker while pages are opening', async () => {
-    const sw = loadServiceWorker(build('one', ['/_nuxt/a.js']), {}, { active: true })
-    const took = sw.install(['first', 'reloaded', 'reloaded again'])
-    await vi.waitFor(() => expect(sw.opening).toEqual([]))
-    expect(sw.tookOver()).toBe(false)
-    expect(await took).toBe(true)
+  it('opens the page saved before, and says so in the log, while a build cannot be saved whole', async () => {
+    const files = ['/_nuxt/a.js', '/_nuxt/b.js']
+    const site = build('one', files)
+    const before = () => ({ 'riselight-v5': { '/': response('start page of before') } })
+    const sites = {
+      'a 404': async (path: string) => path === '/_nuxt/b.js' ? response('gone', { status: 404 }) : site(path),
+      'the start page in its place': async (path: string) => path === '/_nuxt/b.js' ? response('start page of one') : site(path),
+      'another deploy since the list': async (path: string) => path === '/' ? response('start page of two') : site(path),
+      'no answer': (path: string) => path === '/_nuxt/b.js' ? nothing() : site(path)
+    }
+    for (const [what, network] of Object.entries(sites)) {
+      const sw = loadServiceWorker(network, before())
+      await sw.start()
+      expect(await (await sw.navigate('/'))?.text(), what).toBe('start page of before')
+      expect(sw.log[0]?.[0], what).toContain('is not saved')
+    }
+    const full = loadServiceWorker(site, before(), { full: true })
+    await full.start()
+    expect(full.tookOver()).toBe(true)
+    expect(await (await full.navigate('/'))?.text()).toBe('start page of before')
+
+    const sw = loadServiceWorker(site, before())
+    await sw.start()
+    for (const path of ['/', ...files]) expect(sw.cached(path), path).toBe(true)
+    expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
+    expect(sw.log).toEqual([])
   })
 
   it('starts without an icon that is gone', async () => {
     const site = build('one', ['/_nuxt/a.js'])
     const sw = loadServiceWorker(async path => path === '/icon.svg' ? response('start page of one') : site(path))
-    expect(await sw.install()).toBe(true)
+    await sw.start()
+    expect(sw.cached('/')).toBe(true)
     expect(sw.cached('/icon.svg')).toBe(false)
   })
 
@@ -67,7 +84,7 @@ describe('service worker', () => {
     const two = build('two', ['/_nuxt/b.js'])
     let site = build('one', ['/_nuxt/a.js'])
     const sw = loadServiceWorker(path => site(path))
-    await sw.install()
+    await sw.start()
     site = async path => path === '/_nuxt/b.js' ? response('gone', { status: 404 }) : two(path)
     expect(await (await sw.navigate('/'))?.text()).toBe('start page of one')
     site = two
@@ -77,8 +94,7 @@ describe('service worker', () => {
   it('removes a build once no open page needs it, and nothing while a page says nothing', async () => {
     let site = build('one', ['/_nuxt/a.js', '/_nuxt/same.js'])
     const sw = loadServiceWorker(path => site(path), { 'riselight-v5': { '/_nuxt/before.js': response('before', { type: 'text/plain' }) } })
-    await sw.install()
-    await sw.activate()
+    await sw.start()
     site = build('two', ['/_nuxt/b.js', '/_nuxt/same.js'])
     await sw.navigate('/')
 
@@ -98,7 +114,8 @@ describe('service worker', () => {
   it('removes nothing where it cannot keep a save and the tidying apart', async () => {
     let site = build('one', ['/_nuxt/a.js'])
     const sw = loadServiceWorker(path => site(path), {}, { locks: false })
-    await sw.install()
+    await sw.start()
+    await sw.navigate('/')
     site = build('two', ['/_nuxt/b.js'])
     expect(await (await sw.navigate('/'))?.text()).toBe('start page of two')
     await sw.pageSays(['new'], 'new', ['/_nuxt/b.js'])
@@ -152,7 +169,7 @@ describe('service worker', () => {
         if (!online) throw new TypeError('offline')
         return path.includes('pairing-requests') ? response('{"credential":{"secret":"s"}}') : site(path)
       })
-      await sw.install()
+      await sw.start()
       // Not handled: the browser goes to the network itself.
       expect(await sw.navigate('/pairing-requests/abc')).toBeUndefined()
       online = false
@@ -169,7 +186,7 @@ describe('service worker', () => {
           '/family-devices': response('family')
         }
       })
-      await sw.activate()
+      await sw.fire('activate')
       expect([...sw.caches.keys()]).not.toContain('riselight-v4')
       expect(sw.cached('/pairing-requests/abc')).toBe(false)
       expect(sw.cached('/family-devices')).toBe(false)
@@ -183,7 +200,7 @@ describe('service worker', () => {
       if (!online) throw new TypeError('offline')
       return site(path)
     })
-    await sw.install()
+    await sw.start()
     const kept = [...sw.caches.get('riselight-v6')!.keys()]
     expect((await sw.request('/icons/icon-192.png')).handled).toBe(true)
     expect((await sw.request('/manifest.webmanifest')).handled).toBe(true)

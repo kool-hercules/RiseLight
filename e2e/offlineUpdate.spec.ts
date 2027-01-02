@@ -1,8 +1,11 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import type { ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test as base, type Page } from './fixtures'
 import { CORNER, seedReturningParent } from './helpers'
 import { silence } from './silence'
-import { deploy, removeDeploys, Site, type Deploy } from './offline/site'
+import { deploy, KILL_FILE, removeDeploys, Site, type Deploy } from './offline/site'
 
 // A nursery page through deploys, with the Wi-Fi gone at each stage: after any
 // reload it is one whole build with its light and its bunny, the older or the
@@ -22,6 +25,14 @@ base.beforeAll(() => {
 base.afterAll(removeDeploys)
 
 const test = base.extend<{ site: Site }>({
+  // Storage on disk, as on an iPad: WebKit's private tabs keep theirs in memory, which goes wrong in other ways.
+  context: async ({ playwright, browserName, launchOptions, viewport }, use) => {
+    const folder = mkdtempSync(join(tmpdir(), 'riselight-browser-'))
+    const context = await playwright[browserName].launchPersistentContext(folder, { ...launchOptions, viewport, serviceWorkers: 'allow' })
+    await use(context)
+    await context.close()
+    rmSync(folder, { recursive: true, force: true })
+  },
   // eslint-disable-next-line no-empty-pattern
   site: async ({}, use) => {
     const site = await new Site(new1).open()
@@ -29,7 +40,6 @@ const test = base.extend<{ site: Site }>({
     site.close()
   }
 })
-test.use({ serviceWorkers: 'allow' })
 // Many reloads and launches that wait out their limit.
 test.describe.configure({ timeout: 90_000 })
 
@@ -93,24 +103,44 @@ const isMarked = (page: Page) => page.evaluate(() => (window as never as { marke
 const tookOver = (page: Page) => expect.poll(() => page.evaluate(() => (window as never as { tookOver?: boolean }).tookOver === true), { timeout: 15_000 }).toBe(true)
 
 const stall = (path: string) => path.startsWith('/_nuxt/')
+/** Any one of these builds, whole. */
+const showsOneOf = async (page: Page, ...builds: Deploy[]) => {
+  await expect(page.locator(CORNER)).toBeVisible()
+  const content = await page.content()
+  await shows(page, builds.find(({ id }) => content.includes(id))!)
+}
 
 test.describe('from the worker before this one', () => {
-  test('an update behind the open page: offline while it saves is the old build, after it the new one', async ({ page, site }) => {
+  test('an update behind the open page: offline is the old build until the new one is saved whole', async ({ page, site }) => {
     await openBefore(page, site)
     await mark(page)
     site.now = new1
     site.trouble = stall
     await lookForWorker(page)
-    await expect.poll(() => site.asked.includes('/offline-files.json')).toBe(true)
+    await tookOver(page)
+    await shows(page, main1)
+    expect(await isMarked(page)).toBe(true)
     site.wifi(false)
     await page.reload()
     await shows(page, main1)
 
     site.trouble = null
     site.wifi(true)
+    await page.reload()
+    await shows(page, new1)
+    await keepsOnly(page, new1)
+    site.wifi(false)
+    await page.reload()
+    await shows(page, new1)
+  })
+
+  test('an update behind the open page keeps its files, and is there offline once saved', async ({ page, site }) => {
+    await openBefore(page, site)
     await mark(page)
+    site.now = new1
     await lookForWorker(page)
     await tookOver(page)
+    await expect.poll(() => savedWhole(page, new1), { timeout: 15_000 }).toBe(true)
     await shows(page, main1)
     expect(await isMarked(page)).toBe(true)
     // It runs a build this worker has not saved, so its files stay.
@@ -119,7 +149,48 @@ test.describe('from the worker before this one', () => {
     site.wifi(false)
     await page.reload()
     await shows(page, new1)
+    site.wifi(true)
+    await page.reload()
     await keepsOnly(page, new1)
+  })
+
+  test('a private tab keeps its page too, while nothing new is saved', async ({ browser, site }) => {
+    const context = await browser.newContext({ serviceWorkers: 'allow' })
+    const page = await context.newPage()
+    await silence(page)
+    await openBefore(page, site)
+    // A page that has looked into the storage itself would keep it there.
+    await page.reload()
+    await shows(page, main1)
+    await mark(page)
+    site.now = new1
+    site.trouble = path => path === '/offline-files.json'
+    await lookForWorker(page)
+    await tookOver(page)
+    // The worker before has to be gone.
+    await page.waitForTimeout(1_500)
+    site.wifi(false)
+    await page.reload()
+    await shows(page, main1)
+    await context.close()
+  })
+
+  test('a page that lost its scripts offline comes back with one reload online', async ({ page, site }) => {
+    await openBefore(page, site)
+    site.now = new1
+    // The Wi-Fi goes as soon as the new start page is there.
+    site.trouble = (path, response) => {
+      if (path === '/') response.on('finish', () => site.wifi(false))
+      return false
+    }
+    await page.reload({ waitUntil: 'commit' })
+    await expect(page.locator('#__nuxt')).toBeEmpty()
+    await page.reload({ waitUntil: 'commit' })
+    await expect(page.locator('#__nuxt')).toBeEmpty()
+    site.trouble = null
+    site.wifi(true)
+    await page.reload()
+    await shows(page, new1)
   })
 
   test('one reload online is enough, and the old files go', async ({ page, site }) => {
@@ -199,6 +270,7 @@ for (const [what, next] of [['the same worker', () => new2], ['another worker', 
       if (next() === new3) await tookOver(page)
       await shows(page, new1)
       expect(await isMarked(page)).toBe(true)
+      if (next() === new3) await expect.poll(() => savedWhole(page, new3), { timeout: 15_000 }).toBe(true)
       site.wifi(false)
       await page.reload()
       await shows(page, next() === new3 ? new3 : new1)
@@ -229,16 +301,15 @@ for (const [what, next] of [['the same worker', () => new2], ['another worker', 
 // Some seconds after its load a page says once more which files it has. The
 // worker before this one fetched them again then, from whichever deploy was live.
 for (const seconds of [1, 4, 7]) {
-  test(`a deploy ${seconds} s after a load leaves that page's own build saved`, async ({ page, site }) => {
+  test(`a deploy ${seconds} s after a load leaves a whole build saved`, async ({ page, site }) => {
     await openNew(page, site)
     await page.reload()
     await page.waitForTimeout(seconds * 1_000)
     site.now = new2
     await page.waitForTimeout((9 - seconds) * 1_000)
-    await keepsOnly(page, new1)
     site.wifi(false)
     await page.reload()
-    await shows(page, new1)
+    await showsOneOf(page, new1, new2)
   })
 }
 
@@ -287,6 +358,14 @@ test('a full iPad keeps the old build', async ({ page, site, browserName }) => {
   await page.reload()
   await shows(page, new1)
   site.wifi(true)
+  // A corrected worker needs no room.
+  await mark(page)
+  site.now = new3
+  await lookForWorker(page)
+  await tookOver(page)
+  await page.reload()
+  await shows(page, new1)
+  site.now = new2
   await devtools.send('Storage.overrideQuotaForOrigin', { origin: new URL(site.url).origin })
   await page.reload()
   await shows(page, new2)
@@ -305,7 +384,8 @@ test('an open page finds its files through two more deploys, and they go when it
   }
   // Long enough for the last worker to take over and for both pages to have said what they use.
   await second.waitForTimeout(6_000)
-  // Every file of the first build, as the page would load it later.
+  // Every file of the first build, as the page would load it later, with the Wi-Fi gone.
+  site.wifi(false)
   const lost = await page.evaluate(async files => {
     const missing: string[] = []
     for (const file of files) {
@@ -315,9 +395,56 @@ test('an open page finds its files through two more deploys, and they go when it
     return missing
   }, new1.files.filter(path => !path.endsWith('latest.json')))
   expect(lost).toEqual([])
+  site.wifi(true)
 
   await page.close()
   await second.reload()
   await shows(second, new3)
   await keepsOnly(second, new3)
+})
+
+// What a worker must never do is keep the next one out.
+const hasWorker = (page: Page) => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()))
+test('the emergency worker takes a device off this one, and the next good worker is back at once', async ({ page, site }) => {
+  await openNew(page, site)
+  site.worker = KILL_FILE
+  await page.reload()
+  await shows(page, new1)
+  await expect.poll(() => hasWorker(page), { timeout: 15_000 }).toBe(false)
+  site.asked = []
+  await page.reload()
+  await shows(page, new1)
+  expect(site.asked.filter(path => path.startsWith('/_nuxt/')).length).toBeGreaterThan(5)
+
+  site.worker = null
+  site.now = new2
+  await page.reload()
+  await shows(page, new2)
+  await keepsOnly(page, new2)
+  site.wifi(false)
+  await page.reload()
+  await shows(page, new2)
+})
+
+test.describe('after a download that never ends, with the page left open', () => {
+  test.skip(({ browserName }) => browserName === 'chromium', 'The debugger that Playwright attaches to a worker makes Chromium keep it.')
+  const corrected = `${readFileSync('public/sw.js', 'utf8')}\n// corrected\n`
+  for (const [what, worker] of [['a corrected worker', corrected], ['the emergency worker', KILL_FILE]] as const) {
+    test(`${what} gets in`, async ({ page, site }) => {
+      await openNew(page, site)
+      site.now = new2
+      site.trouble = path => path !== '/sw.js' && path !== '/'
+      await page.reload({ waitUntil: 'commit' })
+      await shows(page, new1)
+      site.trouble = null
+      site.worker = worker
+      await mark(page)
+      await lookForWorker(page)
+      if (worker === corrected) await expect.poll(() => page.evaluate(() => (window as never as { tookOver?: boolean }).tookOver === true), { timeout: 45_000 }).toBe(true)
+      else await expect.poll(() => hasWorker(page), { timeout: 45_000 }).toBe(false)
+      expect(await isMarked(page)).toBe(true)
+      await page.reload()
+      await shows(page, new2)
+    })
+  }
 })

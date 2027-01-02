@@ -56,6 +56,7 @@ export const deploy = (name: string, { before = false, worker = false, like = na
   writeSecurityHeaders(dir, {})
   if (before) {
     writeFileSync(join(dir, 'sw.js'), `${readFileSync('e2e/offline/worker-v5.js', 'utf8')}\n// ${name}\n`)
+    writeFileSync(join(dir, '_headers'), readFileSync(join(dir, '_headers'), 'utf8').replace(/^\/\n.*\n/m, ''))
     rmSync(join(dir, 'offline-files.json'))
   } else {
     if (worker) writeFileSync(join(dir, 'sw.js'), `${readFileSync(join(dir, 'sw.js'), 'utf8')}\n// ${name}\n`)
@@ -70,9 +71,27 @@ const TYPES: Record<string, string> = {
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.webmanifest': 'application/manifest+json'
 }
 
+/** The emergency worker that README.md keeps ready: it takes the offline worker off a device. */
+export const KILL_FILE = /```js\n(\/\/ Takes the offline worker off[^]*?)```/.exec(readFileSync('README.md', 'utf8'))![1]!
+
+/** The headers of `_headers` for this path. */
+const headersFor = (dir: string, pathname: string) => {
+  const headers: Record<string, string> = {}
+  let applies = false
+  for (const line of readFileSync(join(dir, '_headers'), 'utf8').split('\n')) {
+    const [, name, value] = /^\s+([^:]+): (.*)$/.exec(line) ?? []
+    if (!name) applies = line === '/*' || line === pathname
+    // Over http here, and this host never comes back on https.
+    else if (applies && name !== 'Strict-Transport-Security') headers[name.toLowerCase()] = value!
+  }
+  return headers
+}
+
 export class Site {
   /** Answers a request itself, or returns false. An answer that never ends is a stalled one. */
   trouble: ((path: string, response: ServerResponse) => boolean) | null = null
+  /** Served as /sw.js, whatever the deploy has. */
+  worker: string | null = null
   asked: string[] = []
   private offline = false
   private server = createServer((request, response) => {
@@ -83,18 +102,14 @@ export class Site {
     let file = join(this.now.dir, pathname)
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html')
     if (!existsSync(file)) file = join(this.now.dir, 'index.html')
-    const body = readFileSync(file)
+    const body = pathname === '/sw.js' && this.worker ? Buffer.from(this.worker) : readFileSync(file)
     const etag = `"${createHash('sha1').update(body).digest('hex')}"`
-    const headers: Record<string, string> = {
+    const headers = {
+      ...headersFor(this.now.dir, pathname),
       'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'public,max-age=0,must-revalidate', vary: 'Accept-Encoding', etag
     }
-    for (const line of readFileSync(join(this.now.dir, '_headers'), 'utf8').split('\n').slice(1)) {
-      if (!/^\s+\S/.test(line)) break
-      const [, name, value] = /^\s+([^:]+): (.*)$/.exec(line)!
-      // Over http here, and this host never comes back on https.
-      if (name !== 'Strict-Transport-Security') headers[name.toLowerCase()] = value
-    }
-    if (request.headers['if-none-match'] === etag) response.writeHead(304, headers).end()
+    // Netlify sends none of the site's own headers with a 304.
+    if (request.headers['if-none-match'] === etag) response.writeHead(304, { etag }).end()
     else response.writeHead(200, { ...headers, 'content-length': String(body.length) }).end(body)
   })
 

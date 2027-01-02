@@ -18,7 +18,7 @@ export const build = (id: string, files: string[]): Network => async path => {
   return response(`start page of ${id}`)
 }
 
-export const loadServiceWorker = (network: Network, seed: Record<string, Record<string, Response>> = {}, { locks = true, active = false } = {}) => {
+export const loadServiceWorker = (network: Network, seed: Record<string, Record<string, Response>> = {}, { locks = true, full = false } = {}) => {
   // Named caches, like Cache Storage. `seed` stands in for caches an older
   // worker left behind.
   const caches = new Map<string, Map<string, Response>>()
@@ -31,19 +31,24 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   const origin = 'https://riselight.test'
   const key = (request: string | { url: string }) => new URL(typeof request === 'string' ? request : request.url, origin).href
   let pages: string[] = []
-  /** Pages that open later, one each time the worker looks. */
-  const opening: string[] = []
+  const log: unknown[][] = []
+  // What holds the lock, and everything waiting for it.
+  let queue: Promise<unknown> = Promise.resolve()
 
   for (const [name, entries] of Object.entries(seed)) {
     for (const [path, value] of Object.entries(entries)) named(name).set(key(path), value)
   }
   const cacheFor = (store: Map<string, Response>) => ({
-    put: async (request: string | { url: string }, value: Response) => { store.set(key(request), value) },
+    put: async (request: string | { url: string }, value: Response) => {
+      if (full) throw new DOMException('No room', 'QuotaExceededError')
+      store.set(key(request), value)
+    },
     match: async (request: string | { url: string }) => store.get(key(request))?.clone(),
     keys: async () => [...store.keys()].map(url => ({ url })),
     delete: async (request: { url: string }) => store.delete(key(request))
   })
   const cacheStorage = {
+    has: async (name: string) => caches.has(name),
     open: async (name: string) => cacheFor(named(name)),
     match: async (request: string | { url: string }) => [...caches.values()].find(store => store.has(key(request)))?.get(key(request))?.clone(),
     keys: async () => [...caches.keys()],
@@ -53,25 +58,34 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   let tookOver = false
   const self = {
     location: { origin },
-    registration: { active: active ? {} : null },
-    navigator: locks ? { locks: { request: (_name: string, job: () => Promise<unknown>) => job() } } : {},
+    navigator: locks
+      ? { locks: { request: (_name: string, _options: object, job: () => Promise<unknown>) => {
+          const done = queue.then(job)
+          queue = done.catch(() => undefined)
+          return done
+        } } }
+      : {},
     addEventListener: (type: string, handler: (event: unknown) => void) => listeners.set(type, handler),
     skipWaiting: async () => { tookOver = true },
     clients: {
       claim: async () => {},
-      matchAll: async () => {
-        const open = pages.map(id => ({ id }))
-        if (opening.length) pages = [opening.shift()!]
-        return open
-      }
+      matchAll: async () => pages.map(id => ({ id }))
     }
   }
 
   runInNewContext(readFileSync('public/sw.js', 'utf8'), {
     self,
     caches: cacheStorage,
-    fetch: (request: string | { url: string }) => network(key(request).slice(origin.length)),
-    setTimeout: (job: () => void, ms: number) => { setTimeout(job, ms / 100).unref() },
+    // A request that is given up fails, as in a browser.
+    fetch: (request: string | { url: string }, { signal }: { signal?: AbortSignal } = {}) => Promise.race([
+      network(key(request).slice(origin.length)),
+      new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)))
+    ]),
+    // A hundred times as fast.
+    setTimeout: (job: () => void, ms: number) => setTimeout(job, ms / 100).unref(),
+    clearTimeout,
+    AbortController,
+    console: { warn: (...said: unknown[]) => { log.push(said) } },
     Response,
     URL
   })
@@ -99,17 +113,16 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
     return ask({ method: 'GET', mode: 'cors', url: key(path), headers: { has: (name: string) => names.has(name.toLowerCase()) } })
   }
 
-  /** Whether the worker took over; false when its install failed, as the browser then keeps the older one. */
-  const install = async (reloads: string[] = []): Promise<boolean> => {
-    opening.push(...reloads)
-    listeners.get('install')!({ waitUntil })
-    await settle().catch(() => undefined)
-    return tookOver
+  const fire = async (type: 'install' | 'activate') => {
+    listeners.get(type)!({ waitUntil })
+    await settle()
   }
 
-  const activate = async () => {
-    listeners.get('activate')!({ waitUntil })
-    await settle()
+  /** Installs the worker, lets it take over, and waits for the save that it starts then. */
+  const start = async () => {
+    await fire('install')
+    await fire('activate')
+    await queue
   }
 
   /** With these pages open, one of them says what it has loaded. */
@@ -122,5 +135,5 @@ export const loadServiceWorker = (network: Network, seed: Record<string, Record<
   /** Whether any cache holds `path`. */
   const cached = (path: string): boolean => [...caches.values()].some(store => store.has(key(path)))
 
-  return { caches, cached, navigate, request, install, activate, pageSays, opening, tookOver: () => tookOver, key }
+  return { caches, cached, navigate, request, start, fire, pageSays, log, tookOver: () => tookOver, key }
 }

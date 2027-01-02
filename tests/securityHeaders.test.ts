@@ -131,6 +131,11 @@ describe('writeSecurityHeaders', () => {
     expect(readFileSync(join(dir, '_headers'), 'utf8')).toMatch(/\n\/\.well-known\/apple-app-site-association\n {2}Content-Type: application\/json\n$/)
   }))
 
+  it("empties the browser's own cache with the start page and nothing else", () => withBuild(dir => {
+    writeSecurityHeaders(dir, {})
+    expect(readFileSync(join(dir, '_headers'), 'utf8').match(/^(\S.*)\n {2}Clear-Site-Data: .*$/gm)).toEqual(['/\n  Clear-Site-Data: "cache"'])
+  }))
+
   it('fails when there is no build to read', () => {
     const dir = mkdtempSync(join(tmpdir(), 'riselight-headers-empty-'))
     try {

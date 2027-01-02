@@ -1,6 +1,6 @@
 // Writes `<publish dir>/offline-files.json`: the build's id and every file in
 // it, for the offline worker (public/sw.js), which saves a build whole before
-// it lets it take over. Runs after `nuxt generate`.
+// it opens it. Runs after `nuxt generate`.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
