@@ -1,5 +1,5 @@
 [build]
-  command = "npm run generate"
+  command = "node scripts/check-settings.mjs && npm run generate"
   publish = ".output/public"
   functions = "netlify/functions"
   # Security headers (CSP, HSTS, framing, Permissions-Policy, ...) are not set
