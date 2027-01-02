@@ -754,12 +754,14 @@ What the nursery iPad opens at night without Wi-Fi is up to `public/sw.js`.
 - **A device that can't save** (no room, a file that is missing) keeps opening
   the build it saved before, online too. Nothing on the screen says so; the
   browser's log does: "The newest RiseLight is not saved on this device".
-- **A new worker always gets in.** It takes over after three seconds, when the
-  page that brought it has loaded, and saves only then:
-  while a worker installs, WebKit can stop taking new ones until the app is
-  closed, and a save can stall or run out of room. For the same reason nothing in
-  the worker lasts longer than 30 seconds, because a browser can hold the next
-  worker back while this one is busy.
+- **A new worker always gets in.** It installs at once, takes over three seconds
+  later and saves only then. While a worker installs, WebKit can stop taking new
+  ones until the app is closed, and a save can stall or run out of room. The
+  three seconds are for the page that brought it: WebKit can leave requests
+  unanswered when the worker changes while a page loads. Nothing in the worker
+  lasts longer than 30 seconds, because a browser can hold the next worker back
+  while this one is busy. Chromium sometimes puts the change off until the next
+  reload.
 - **The start page empties the browser's own cache** of this site
   (`Clear-Site-Data`, in `scripts/security-headers.mjs`). WebKit remembers a
   script that failed offline for as long as the tab is open, and the page would

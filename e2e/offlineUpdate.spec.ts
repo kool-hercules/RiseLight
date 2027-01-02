@@ -65,11 +65,22 @@ const saved = (page: Page) => page.evaluate(async () => {
 })
 const savedWhole = (page: Page, { id }: Deploy) => page.evaluate(async id =>
   (await (await (await caches.open('riselight-v6')).match('/'))?.text())?.includes(id) ?? false, id)
-/** Nothing but this build is kept. */
+/**
+ * Nothing but this build is kept, if need be after another load or two: on a slow machine a page has had its last say
+ * before the new worker takes over, and Chromium can put that off until the next load.
+ */
 const keepsOnly = async (page: Page, { id, files }: Deploy) => {
   const icons = ['/', '/apple-touch-icon.png', '/favicon.ico', '/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/manifest.webmanifest']
   const all = [...icons, `/offline-files.json?${id}`, ...files.filter(path => !path.endsWith('latest.json'))]
-  await expect.poll(() => saved(page), { timeout: 15_000 }).toEqual(all.map(path => `riselight-v6 ${path}`).sort())
+  const only = all.map(path => `riselight-v6 ${path}`).sort()
+  await expect(async () => {
+    try {
+      await expect.poll(() => saved(page), { timeout: 12_000 }).toEqual(only)
+    } catch (error) {
+      await page.reload()
+      throw error
+    }
+  }).toPass({ timeout: 45_000 })
 }
 
 const open = async (page: Page, site: Site) => {
@@ -258,6 +269,8 @@ for (const [what, next] of [['the same worker', () => new2], ['another worker', 
       site.wifi(false)
       await page.reload()
       await shows(page, next())
+      // Old files go only after a look at the newest build, so online.
+      site.wifi(true)
       await keepsOnly(page, next())
     })
 
