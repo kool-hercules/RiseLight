@@ -1,7 +1,7 @@
 // Several nurseries in one family, against a real Postgres: which rooms a
 // media token opens, the nursery list and renaming. Runs only when
 // MONITOR_TEST_DATABASE_URL points at a disposable database (CI provides one).
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -558,7 +558,80 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       expect((await ask(phone, pass)).status).toBe(401)
     })
 
-    it('refuses a removed phone within 15 minutes even if that was never marked', async () => {
+    /** Ten past the next full hour, for a test that goes through most of it. */
+    const earlyInTheHour = () => vi.spyOn(Date, 'now').mockReturnValue((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000 + 600_000)
+
+    it('still asks LiveKit every minute of the hour, and the database at once when an iPad goes off late in it', async () => {
+      const clock = earlyInTheHour()
+      const { maya, phone } = await home()
+      let { body: { pass } } = await ask(phone)
+      const start = Date.now()
+      for (let minute = 1; minute <= 40; minute++) {
+        clock.mockReturnValue(start + minute * 60_000)
+        liveKit.listParticipants.mockClear()
+        const look = await ask(phone, pass)
+        expect([look.queries, liveKit.listParticipants.mock.calls.length]).toEqual([0, 2])
+        pass = look.body.pass
+      }
+      on.delete(maya.roomName)
+      clock.mockReturnValue(start + 41 * 60_000)
+      const gone = await ask(phone, pass)
+      expect(gone.queries).toBeGreaterThan(0)
+      expect(gone.body.nurseries![0]).toMatchObject({ displayName: 'Maya', online: false })
+    })
+
+    it('tells of a change, and refuses a removed phone, at the next look late in the hour too', async () => {
+      const clock = earlyInTheHour()
+      const { leo, phone, owner } = await home('caregiver')
+      const { body: { pass } } = await ask(phone)
+      clock.mockReturnValue(Date.now() + 40 * 60_000)
+      expect((await ask(phone, pass)).queries).toBe(0)
+      await rename(owner, leo.id, 'Leonard')
+      const renamed = await ask(phone, pass)
+      expect(namesOf(renamed.body)).toEqual(['Maya', 'Leonard'])
+      expect((await revoke(phone, owner)).status).toBe(200)
+      for (const held of [pass, renamed.body.pass]) expect((await ask(phone, held)).status).toBe(401)
+    })
+
+    it("ends with a babysitter's access in the middle of the hour, to the minute", async () => {
+      const clock = earlyInTheHour()
+      const { phone } = await home('sitter')
+      const start = Date.now()
+      const ends = start + 37 * 60_000
+      await pool.query('update members set access_expires_at = $2 where id = $1', [phone.memberId, new Date(ends)])
+      let { body: { pass } } = await ask(phone)
+      for (let minute = 1; minute < 37; minute++) {
+        clock.mockReturnValue(start + minute * 60_000)
+        const look = await ask(phone, pass)
+        expect(look).toMatchObject({ status: 200, queries: 0, body: { accessEndsInSeconds: (37 - minute) * 60 } })
+        pass = look.body.pass
+      }
+      clock.mockReturnValue(ends)
+      await pool.query("update members set access_expires_at = now() - interval '1 second' where id = $1", [phone.memberId])
+      expect((await ask(phone, pass)).status).toBe(401)
+    })
+
+    it('takes a pass from before passes lasted an hour, until the quarter it was made for', async () => {
+      const clock = earlyInTheHour()
+      const { phone } = await home()
+      const { body } = await ask(phone)
+      const exp = Date.now() + 5 * 60_000 + 20_000
+      const payload = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body.pass!.split('.')[0], 'base64url').toString()), exp })).toString('base64url')
+      const key = createHmac('sha256', process.env.CREDENTIAL_PEPPER!).update('riselight nurseries pass v1').digest()
+      const old = `${payload}.${createHmac('sha256', key).update(`${payload}\n${auth(phone).authorization}`).digest('base64url')}`
+      const next = await ask(phone, old)
+      expect(next).toMatchObject({ status: 200, queries: 0 })
+      clock.mockReturnValue(exp - 1)
+      expect((await ask(phone, next.body.pass)).queries).toBe(0)
+      clock.mockReturnValue(exp)
+      const renewed = await ask(phone, next.body.pass)
+      expect(renewed.queries).toBeGreaterThan(0)
+      // From here on it has one that lasts.
+      clock.mockReturnValue(exp + 30 * 60_000)
+      expect((await ask(phone, renewed.body.pass)).queries).toBe(0)
+    })
+
+    it('refuses a removed phone within the hour even if that was never marked', async () => {
       const { phone, pass } = await home('caregiver')
       await pool.query('update devices set revoked_at = now() where id = $1', [phone.deviceId])
       let latest = pass
@@ -567,10 +640,10 @@ describe.skipIf(!url)('nurseries on Postgres', () => {
       for (let minute = 1; ; minute++) {
         clock.mockReturnValue(start + minute * 60_000)
         const { status, body } = await ask(phone, latest)
-        if (status === 401) return expect(minute).toBeLessThanOrEqual(16)
+        if (status === 401) return expect(minute).toBeLessThanOrEqual(61)
         // Each answer brings a pass, but never more time.
         latest = body.pass!
-        expect(minute).toBeLessThan(16)
+        expect(minute).toBeLessThan(61)
       }
     })
 

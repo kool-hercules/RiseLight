@@ -15,7 +15,8 @@ import { before } from './rooms'
 //
 // A mark that is missing, or can't be read in time, also means the database.
 // If it can't be written it is tried again after the response; only if that
-// fails too does the end of the pass, 15 minutes at most, make up for it.
+// fails too does the end of the pass, an hour at most, make up for it. Until then
+// a removed phone hears whether iPads that rest outside LiveKit are on, no more.
 
 /** Twice as long as Netlify lets a function run: by then the change is saved, or never will be. */
 export const SETTLED_AFTER_MS = 2 * 60_000
