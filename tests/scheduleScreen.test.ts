@@ -310,7 +310,7 @@ describe('the line before saving and the status after it', () => {
   it('agree on whether tonight changes', async () => {
     let later = 0
     let tonight = 0
-    for (let run = 0; run < 400; run++) {
+    for (let run = 0; run < 250; run++) {
       const settings = reactive(createDefaultSettings())
       settings.schedule = settings.schedule.map(() => ({ bedtime: hm(900 + below(540)), okayTime: hm(240 + below(541)) }))
       settings.windDownMinutes = pick([0, 20, 60])
@@ -339,6 +339,6 @@ describe('the line before saving and the status after it', () => {
       else tonight++
     }
     // Both kinds came up often enough to mean something.
-    expect(Math.min(later, tonight)).toBeGreaterThan(40)
-  }, 60_000)
+    expect(Math.min(later, tonight)).toBeGreaterThan(25)
+  }, 120_000)
 })

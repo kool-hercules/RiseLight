@@ -99,18 +99,25 @@ const onEscape = (event: KeyboardEvent): void => {
 
 <style scoped>
 .tonight {
-  @apply mx-auto flex w-full flex-col justify-center;
+  @apply mx-auto flex w-full flex-col;
   min-height: 100%;
   max-width: 60rem;
-  padding: max(1.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1.5rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(1.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0 max(1rem, env(safe-area-inset-left));
 }
-.tonight__title { @apply font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
+.tonight__title { @apply mt-auto font-semibold outline-none; font-size: 1.625rem; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; }
 .tonight__text { @apply mt-1 text-sm text-[#fff3e2]/80; }
 .tonight__night { @apply mb-3 mt-1 text-sm text-[#b9bfcb]; }
 .tonight__impact { @apply mt-3 rounded-xl border px-3 py-2 text-sm; color: #d3dfd5; background: #17251f; border-color: #385345; }
 .tonight__blocked { @apply mt-3 text-sm; color: #f5c77e; }
-.tonight__actions { @apply mt-5 flex flex-wrap gap-3; }
+.tonight__actions { @apply mb-auto mt-5 flex flex-wrap gap-3; padding-bottom: max(1.5rem, env(safe-area-inset-bottom)); }
 .tonight__save, .tonight__back { @apply rounded-2xl px-5 font-semibold transition-colors; min-height: 48px; }
 .tonight__save { @apply bg-[#ffe6c7] text-[#27180e] hover:bg-white disabled:opacity-60; }
 .tonight__back { @apply border border-[#ffe6c7]/50 hover:bg-white/10; }
+/* A wide, low screen: less room around, so that more of the night is in view. */
+@container room (min-width: 50rem) and (max-height: 48rem) {
+  .tonight { padding-top: max(.75rem, env(safe-area-inset-top)); }
+  .tonight__night, .tonight__impact, .tonight__blocked { margin-bottom: 0; margin-top: .5rem; }
+  .tonight__night { margin-bottom: .5rem; }
+  .tonight__actions { margin-top: .75rem; padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+}
 </style>

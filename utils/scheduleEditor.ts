@@ -141,7 +141,9 @@ const staysTheSame = (now: Date, saved: Settings, next: Settings, changed: reado
   const first = [1, 2, 3, 4, 5, 6, 7].map(days => nextDay(tonight, days)).find(date => everyNight || nights.includes(date.getDay()))
   if (!first) return 'Tonight stays the same.'
   const tomorrow = first.getTime() === nextDay(now).getTime()
-  return `Tonight stays the same. This applies from ${tomorrow ? 'tomorrow' : DAY_NAMES[first.getDay()]} night.`
+  // The same weekday as tonight is the one a week away.
+  const name = first.getDay() === tonight.getDay() ? `next ${DAY_NAMES[first.getDay()]}` : DAY_NAMES[first.getDay()]
+  return `Tonight stays the same. This applies from ${tomorrow ? 'tomorrow' : name} night.`
 }
 
 /** The stage on now and what comes next. */

@@ -9,6 +9,7 @@ import { createCallGate } from '../../utils/callGate'
 import { pollDelay } from '../../utils/pollPace'
 import type { NurseryStatus } from '../../utils/nurseryStatus'
 import SettingsIcon from './SettingsIcon.vue'
+import ScrollMore from '../ScrollMore.vue'
 import { isPageSeen } from '../../utils/pictureWindow'
 import bunnyThumb from '../../assets/settings/bunny-thumb.webp'
 
@@ -186,6 +187,7 @@ onBeforeUnmount(() => {
       @keydown.tab="trap"
     >
       <nav class="settings-shell__nav" aria-label="Settings sections" :inert="modal || undefined">
+        <ScrollMore />
         <header class="settings-shell__brand">
           <span class="settings-shell__scene" :style="{ '--night-glow': settings.colors.night }">
             <img :src="bunnyThumb" alt="" width="56" height="56">
@@ -252,6 +254,7 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div ref="body" class="settings-shell__body" :data-section="shown">
+          <ScrollMore />
           <p v-if="newerSettingsStored" class="settings-shell__warning">
             This device has settings from a newer version of RiseLight. This copy
             is using defaults and won't save over them: reload to get the update.
@@ -284,6 +287,7 @@ onBeforeUnmount(() => {
 /* Narrow (phone): one page at a time, the section list or one section. The
    panel's size is fixed by the screen, never by what is inside it. */
 .settings-shell {
+  --more-over: #111827;
   @apply bg-gray-900/95 backdrop-blur-sm border border-gray-700 rounded-xl shadow-2xl text-white outline-none;
   display: flex;
   flex-direction: column;
@@ -479,13 +483,13 @@ onBeforeUnmount(() => {
 }
 
 /* Light & schedule. */
-.settings-shell--light { position: relative; color: #fff3e2; background: #101722; border-color: #404957; line-height: 1.4; }
-.settings-shell--light .settings-shell__nav { background: #0b111b; }
+.settings-shell--light { --more-over: #101722; position: relative; color: #fff3e2; background: #101722; border-color: #404957; line-height: 1.4; }
+.settings-shell--light .settings-shell__nav { --more-over: #0b111b; background: #0b111b; }
 .settings-shell--light .settings-shell__row-label { white-space: normal; }
 .settings-shell--light .settings-shell__pane-header { border-color: #293241; flex-wrap: wrap; row-gap: 0; padding-block: 0.125rem; }
 .settings-shell--light .settings-shell__back { color: #b9bfcb; width: 100%; justify-content: flex-start; }
 .settings-shell--light .settings-shell__title { text-align: left; font-size: 1.375rem; white-space: normal; }
-.settings-shell--light .settings-shell__body { padding: 0.75rem min(1rem, 16px) 1rem; min-height: 8rem; }
+.settings-shell--light .settings-shell__body { padding: 0.75rem min(1rem, 16px) 1rem; min-height: 9rem; }
 .settings-shell--light .settings-shell__pane { overflow-y: auto; }
 .settings-shell__footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; min-height: 4.25rem; padding: 0.625rem 1rem; border-top: 1px solid #293241; }
 

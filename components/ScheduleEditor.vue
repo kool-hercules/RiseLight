@@ -252,8 +252,8 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
 .schedule__replaced summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .schedule__replaced li { font-size: 0.875rem; }
 .schedule__impact { padding: 0.625rem 0.875rem; font-size: 0.875rem; color: #d3dfd5; background: #17251f; border: 1px solid #385345; border-radius: 12px; }
-.schedule__appearance { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: 48px; padding: 0.375rem 2rem 0.375rem 0.875rem; text-align: left; border: 1px solid #404957; border-radius: 12px; }
-.schedule__chevron { position: absolute; right: 0.875rem; }
+.schedule__appearance { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: 48px; padding: 0.375rem min(2rem, 28px) 0.375rem min(0.875rem, 14px); text-align: left; border: 1px solid #404957; border-radius: 12px; }
+.schedule__chevron { position: absolute; right: min(0.875rem, 12px); }
 .schedule__after { display: flex; flex-direction: column; gap: 0.5rem; }
 .schedule :is(button, input, summary):focus-visible { outline: 3px solid #c5a783; outline-offset: 3px; }
 

@@ -51,10 +51,17 @@ const reachable = async (page: Page): Promise<void> => {
   })
   expect(sideways, 'sideways scrolling').toBe('')
   for (const control of await dialog(page).locator('.settings-shell__pane').locator('button:visible, input:visible').all()) {
-    await control.scrollIntoViewIfNeeded()
-    // One taller than the room there is can't all show at once.
-    const room = await dialog(page).locator('.settings-shell__body').evaluate(element => element.clientHeight)
-    await expect(control).toBeInViewport({ ratio: Math.min(0.9, 0.9 * room / (await control.boundingBox())!.height) })
+    // Scrolled to as a hand would: to the middle, or as far as there is to go.
+    await control.evaluate(element => element.scrollIntoView({ block: 'center' }))
+    // All of it in view, and a tap on it its own: not under "More" or the buttons below.
+    await expect.poll(() => control.evaluate(element => {
+      const own = element.getBoundingClientRect()
+      const clear = [own.top + 4, own.top + own.height / 2, own.bottom - 4].every(y => {
+        const hit = document.elementFromPoint(own.x + own.width / 2, y)
+        return hit !== null && (element.contains(hit) || (element.closest('label')?.contains(hit) ?? false))
+      })
+      return clear && own.top >= -1 && own.bottom <= innerHeight + 1 ? '' : `${element.getAttribute('aria-label') ?? element.textContent?.trim().slice(0, 30)}: ${Math.round(own.top)} to ${Math.round(own.bottom)}`
+    })).toBe('')
     const box = (await control.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1)

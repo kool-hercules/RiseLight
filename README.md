@@ -227,8 +227,10 @@ RiseLight in a browser for the first time: story time's picture, lit at any time
 of day, silent and unlocked, with **Set tonight's times**, **How it works** and
 **Turn off**. It comes once. It never comes in the app or from a Home Screen
 icon, nor where storage can't be read or anything of RiseLight is left (a key in
-storage, the offline worker): such a device may be in a child's room. Untouched
-for 10 minutes it goes dark. A browser that lost all of that can't be told
+storage, the offline worker): such a device may be in a child's room. It goes
+dark after 10 minutes unless somebody used **Set tonight's times** or **How it
+works**; a touch elsewhere doesn't count. A tap then lights it for 10 minutes
+more, and a reload leaves it dark. A browser that lost all of that can't be told
 from a new one. Where the light stays dark because nobody can tell what the
 device is, or no phone is linked to its monitor, a **Turn on** button lights it.
 

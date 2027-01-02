@@ -288,7 +288,8 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
   @container (min-width: 30rem) {
     .night__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
     .night__card { flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 0; padding: 0; }
-    .night__art { width: 100%; height: auto; aspect-ratio: 1024 / 883; border-radius: 0; }
+    /* With large text a card stays short enough to be seen whole. */
+    .night__art { width: 100%; height: auto; max-height: 29vh; aspect-ratio: 1024 / 883; border-radius: 0; }
     .night__art img { object-position: 50% 16%; }
     .night__words { flex: none; padding: 0.5rem 1.5rem 0.5rem 0.75rem; line-height: 1.3; }
     .night__name { font-size: 1rem; }
@@ -296,7 +297,7 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
     .night__line { font-size: 0.8125rem; }
     .night__editor { order: 1; }
   }
-  @container (min-width: 50rem) {
+  @container (min-width: 46rem) {
     .night__grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
 }
@@ -306,6 +307,10 @@ const slide = (event: Event): void => emit('wake', Number(value(event)))
     .night__art { aspect-ratio: 1024 / 850; }
     .night__art img { object-position: 50% 24%; }
   }
+}
+/* Very large text on a small phone: the words alone, so that a card can be seen whole. */
+@container (max-width: 12rem) {
+  .night__art { display: none; }
 }
 /* A short laptop: tighter words and editor, so the pictures keep their size. */
 @media (min-width: 1280px) and (min-height: 560px) and (max-height: 860px) {

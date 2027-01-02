@@ -41,4 +41,20 @@ defineProps<{
 .stages__line { @apply text-sm text-white/80; }
 @container (min-width: 17rem) { .stages__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (min-width: 40rem) { .stages__grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* Four in a row on a short screen: the pictures give way, never the words.
+   `room` is the screen they are on, which lays them out in a column. */
+@container room (min-width: 50rem) {
+  .stages { display: flex; flex-direction: column; flex: 0 1 auto; min-height: var(--stages-least, 9.25rem); }
+  .stages__grid { min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .stages__one { display: flex; flex-direction: column; min-height: 0; }
+  /* The window and the bunny stay in the picture. */
+  .stages__picture { flex: 0 1 auto; min-height: 0; object-fit: cover; object-position: 50% 35%; }
+  .stages__words { flex: none; }
+  /* All four equally tall, however many words are below. */
+  @supports (grid-template-rows: subgrid) {
+    .stages__grid { row-gap: 0; grid-template-rows: minmax(0, 1fr) auto; }
+    .stages__one { display: grid; grid-row: span 2; grid-template-rows: subgrid; }
+    .stages__picture { max-height: 100%; }
+  }
+}
 </style>

@@ -84,7 +84,7 @@ describe('what happens tonight', () => {
   it.each([
     ['nothing changed', () => {}, 'Tonight: Stay in bed now. Okay to get up! at 7:00 AM.'],
     ['a later get-up', (d: any) => setNightTime(d, [5], 'okayTime', '07:30'), 'Applies tonight when you save. Stay in bed now. Okay to get up! at 7:30 AM.'],
-    ['a later bedtime on Fridays', (d: any) => setNightTime(d, [5], 'bedtime', '20:00'), 'Tonight stays the same. This applies from Friday night.'],
+    ['a later bedtime on Fridays', (d: any) => setNightTime(d, [5], 'bedtime', '20:00'), 'Tonight stays the same. This applies from next Friday night.'],
     ['a later bedtime every night', (d: any) => setNightTime(d, nightsOf('same', 'weekday', 0), 'bedtime', '20:00'), 'Tonight stays the same. This applies from tomorrow night.'],
     ['bedtime after now', (d: any) => setNightTime(d, [5], 'bedtime', '21:15'), 'Applies tonight when you save. Story time will show now. Stay in bed at 9:15 PM.'],
     ['bedtime well after now', (d: any) => setNightTime(d, [5], 'bedtime', '22:00'), 'Applies tonight when you save. The light will turn off now. Story time starts at 9:40 PM.'],
@@ -106,7 +106,7 @@ describe('what happens tonight', () => {
       .toBe('Started manually. Okay to get up! at 7:00 AM. Saving changes that time to 7:30 AM.')
     const off: Override = { kind: 'off', start, fromPhase: 'night' }
     expect(line(() => {}, { override: off })).toBe('Off for now. Almost time resumes at 6:30 AM.')
-    expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { override: off })).toBe('Off for now. Almost time resumes at 6:30 AM. Tonight stays the same. This applies from Friday night.')
+    expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { override: off })).toBe('Off for now. Almost time resumes at 6:30 AM. Tonight stays the same. This applies from next Friday night.')
     const noon = new Date(2027, 0, 1, 12)
     expect(line(() => {}, { now: noon, override: { kind: 'nap', start: noon.getTime(), minutes: 60 } })).toBe('A nap is running. Almost time at 12:55 PM.')
   })
@@ -164,6 +164,11 @@ describe('where tonight ends', () => {
     expect(line(d => setNightTime(d, [0], 'okayTime', '08:00'), { now })).toBe('Tonight stays the same. This applies from Sunday night.')
     // At 1 AM on Saturday, the next night is Saturday's: not "tomorrow".
     expect(line(d => setNightTime(d, [6], 'bedtime', '20:00'), { now: new Date(2027, 0, 2, 1) })).toBe('Tonight stays the same. This applies from Saturday night.')
+  })
+
+  it('says next of a night that is a week away, also past midnight', () => {
+    expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { now })).toBe('Tonight stays the same. This applies from next Friday night.')
+    expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { now: new Date(2027, 0, 2, 1) })).toBe('Tonight stays the same. This applies from next Friday night.')
   })
 
   it('prints no get-up time during a nap that runs into the evening', () => {
