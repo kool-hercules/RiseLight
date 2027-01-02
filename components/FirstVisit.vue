@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Settings } from '../types'
 import { BEDROOM_ART, BEDROOM_SIZES } from '../utils/bedroomArt'
+import ScrollMore from './ScrollMore.vue'
 import TonightTimes, { type Times } from './TonightTimes.vue'
 
 // The first screen somebody new sees, in a browser: the light is on, whatever
@@ -40,6 +41,7 @@ const back = async (): Promise<void> => {
 
 <template>
   <div class="first" data-testid="first-visit">
+    <ScrollMore />
     <TonightTimes v-if="editing" :settings="settings" @save="times => emit('save', times)" @back="back" />
     <main v-else class="first__page">
       <img class="first__picture" :srcset="BEDROOM_ART.bedtime" :sizes="BEDROOM_SIZES" alt="A bunny sits in bed and reads a book by a warm lamp." fetchpriority="high" draggable="false">
@@ -59,6 +61,7 @@ const back = async (): Promise<void> => {
 <style scoped>
 /* The glow needs no file, so the light is there before the picture is. */
 .first {
+  container: room / size;
   @apply absolute inset-0 overflow-y-auto text-[#fff3e2];
   z-index: 30;
   background: radial-gradient(circle at 50% 38%, #8a5420 0%, #3d2410 42%, #120c0a 78%, #05070d 100%) #05070d;

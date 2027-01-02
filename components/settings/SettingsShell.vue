@@ -9,6 +9,7 @@ import { createCallGate } from '../../utils/callGate'
 import { pollDelay } from '../../utils/pollPace'
 import type { NurseryStatus } from '../../utils/nurseryStatus'
 import SettingsIcon from './SettingsIcon.vue'
+import ScrollMore from '../ScrollMore.vue'
 import { isPageSeen } from '../../utils/pictureWindow'
 import bunnyThumb from '../../assets/settings/bunny-thumb.webp'
 
@@ -146,6 +147,7 @@ onBeforeUnmount(() => {
       @keydown.esc="onEscape"
     >
       <nav class="settings-shell__nav" aria-label="Settings sections">
+        <ScrollMore />
         <header class="settings-shell__brand">
           <span class="settings-shell__scene" :style="{ '--night-glow': settings.colors.night }">
             <img :src="bunnyThumb" alt="" width="56" height="56">
@@ -212,6 +214,7 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div ref="body" class="settings-shell__body" :data-section="shown">
+          <ScrollMore />
           <p v-if="newerSettingsStored" class="settings-shell__warning">
             This device has settings from a newer version of RiseLight. This copy
             is using defaults and won't save over them: reload to get the update.
@@ -242,6 +245,7 @@ onBeforeUnmount(() => {
 /* Narrow (phone): one page at a time, the section list or one section. The
    panel's size is fixed by the screen, never by what is inside it. */
 .settings-shell {
+  --more-over: #111827;
   @apply bg-gray-900/95 backdrop-blur-sm border border-gray-700 rounded-xl shadow-2xl text-white outline-none;
   display: flex;
   flex-direction: column;
