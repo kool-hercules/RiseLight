@@ -166,6 +166,12 @@ describe('where tonight ends', () => {
     expect(line(d => setNightTime(d, [6], 'bedtime', '20:00'), { now: new Date(2027, 0, 2, 1) })).toBe('Tonight stays the same. This applies from Saturday night.')
   })
 
+  it('says tomorrow after midnight only of the night that is', () => {
+    const now = new Date(2027, 0, 2, 1)
+    // Friday night is still on: "tomorrow" would be heard as Saturday.
+    expect(line(d => setNightTime(d, [0], 'bedtime', '20:00'), { now })).toBe('Tonight stays the same. This applies from Sunday night.')
+  })
+
   it('says next of a night that is a week away, also past midnight', () => {
     expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { now })).toBe('Tonight stays the same. This applies from next Friday night.')
     expect(line(d => setNightTime(d, [5], 'bedtime', '20:00'), { now: new Date(2027, 0, 2, 1) })).toBe('Tonight stays the same. This applies from next Friday night.')

@@ -396,7 +396,7 @@ const updatePreviewColor = (event: Event) => {
               <p v-if="plan.changed.some(path => path === 'windDownMinutes' || path === 'wakeDuration' || path === 'awakeHoldMinutes')">Includes every-night durations.</p>
               <p v-if="plan.blocked" class="footer__blocked" role="status">{{ plan.blocked }}</p>
             </template>
-            <p v-else-if="plan.status" :role="plan.status === 'unsaved' ? 'alert' : 'status'" tabindex="-1">{{ STATUS[plan.status] }}</p>
+            <p v-else-if="plan.status" :role="plan.status === 'unsaved' ? 'alert' : 'status'" tabindex="-1">{{ STATUS[plan.status] }}{{ plan.savedFrom && ` ${plan.savedFrom}` }}</p>
           </div>
           <div class="footer__actions">
             <button v-if="newerSettingsStored" type="button" class="footer__other" @click="reload">Reload RiseLight</button>

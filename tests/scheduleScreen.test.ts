@@ -77,6 +77,16 @@ describe('the schedule screen', () => {
     expect(text()).toContain('Change undone.')
   })
 
+  it('names the night again after saving', async () => {
+    // Saturday 2 January 2027, 6:45 AM: Friday night is still on.
+    await open({ currentTime: new Date(2027, 0, 2, 6, 45) })
+    await edit('night')
+    await wrapper!.get('input[type="time"]').setValue('20:00')
+    expect(text()).toContain('This applies from Saturday night.')
+    await click('Save changes')
+    expect(text()).toContain('Saved. Tonight stays the same. This applies from Saturday night.')
+  })
+
   it('Cancel puts everything back', async () => {
     await open()
     await edit('bedtime')

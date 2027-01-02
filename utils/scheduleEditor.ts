@@ -132,18 +132,31 @@ const clock = (at: number): string => formatClockTime(new Date(at))
 /** Nothing where no get-up time is coming, as in a nap that runs into the evening. */
 const getUpAt = (phase: ResolvedPhase): string => phase.okayAt === null ? '' : ` Okay to get up! at ${clock(phase.okayAt)}.`
 
-/** Saving leaves tonight as it is: says from which night the change is seen. */
-const staysTheSame = (now: Date, saved: Settings, next: Settings, changed: readonly DraftPath[]): string => {
+/** The first night after tonight that a change is seen. */
+export interface FirstNight { tonight: Date; first: Date }
+
+export const firstNight = (now: Date, saved: Settings, next: Settings, changed: readonly DraftPath[]): FirstNight | null => {
   const tonight = tonightOf(now, saved)
   // A length is every night's; a time only its own night's.
   const everyNight = changed.some(path => dayPath(path) === null)
   const nights = changedNights(saved.schedule, next.schedule).map(item => item.night)
   const first = [1, 2, 3, 4, 5, 6, 7].map(days => nextDay(tonight, days)).find(date => everyNight || nights.includes(date.getDay()))
-  if (!first) return 'Tonight stays the same.'
-  const tomorrow = first.getTime() === nextDay(now).getTime()
+  return first ? { tonight, first } : null
+}
+
+/** Names that night as seen from now. */
+export const appliesFrom = (now: Date, { tonight, first }: FirstNight): string => {
+  // After midnight tonight is still yesterday's, and "tomorrow" would name the night after.
+  const tomorrow = tonight.getTime() === nextDay(now, 0).getTime() && first.getTime() === nextDay(now).getTime()
   // The same weekday as tonight is the one a week away.
   const name = first.getDay() === tonight.getDay() ? `next ${DAY_NAMES[first.getDay()]}` : DAY_NAMES[first.getDay()]
-  return `Tonight stays the same. This applies from ${tomorrow ? 'tomorrow' : name} night.`
+  return `This applies from ${tomorrow ? 'tomorrow' : name} night.`
+}
+
+/** Saving leaves tonight as it is: says from which night the change is seen. */
+const staysTheSame = (now: Date, saved: Settings, next: Settings, changed: readonly DraftPath[]): string => {
+  const night = firstNight(now, saved, next, changed)
+  return night ? `Tonight stays the same. ${appliesFrom(now, night)}` : 'Tonight stays the same.'
 }
 
 /** The stage on now and what comes next. */

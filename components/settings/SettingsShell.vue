@@ -93,6 +93,23 @@ const goBack = (): void => {
   else back()
 }
 
+// What Tab reaches is shown whole, not partly under "More" or the header. "More"
+// can stand taller than the room the browser's own scroll leaves it, so this
+// looks once it has measured, two frames on. A tap never scrolls.
+const showFocused = (event: KeyboardEvent): void => {
+  if (event.key !== 'Tab') return
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const active = document.activeElement
+    if (!active || !body.value?.contains(active)) return
+    const whole = active.closest('label') ?? active
+    const own = whole.getBoundingClientRect()
+    const view = body.value.getBoundingClientRect()
+    const more = body.value.querySelector('[data-testid="scroll-more"]')?.getBoundingClientRect()
+    // Its first 4px only fade.
+    if (own.top < Math.max(view.top, 0) || own.bottom > Math.min(more ? more.top + 4 : view.bottom, window.innerHeight)) whole.scrollIntoView({ block: 'center' })
+  }))
+}
+
 // Tab stays inside Settings, or inside its question.
 const trap = (event: KeyboardEvent): void => {
   const root = (props.modal ? shell.value?.querySelector<HTMLElement>('[role="alertdialog"]') : shell.value)
@@ -185,6 +202,7 @@ onBeforeUnmount(() => {
       @click.stop
       @keydown.esc="onEscape"
       @keydown.tab="trap"
+      @keyup="showFocused"
     >
       <nav class="settings-shell__nav" aria-label="Settings sections" :inert="modal || undefined">
         <ScrollMore />
@@ -486,7 +504,8 @@ onBeforeUnmount(() => {
 .settings-shell--light { --more-over: #101722; position: relative; color: #fff3e2; background: #101722; border-color: #404957; line-height: 1.4; }
 .settings-shell--light .settings-shell__nav { --more-over: #0b111b; background: #0b111b; }
 .settings-shell--light .settings-shell__row-label { white-space: normal; }
-.settings-shell--light .settings-shell__pane-header { border-color: #293241; flex-wrap: wrap; row-gap: 0; padding-block: 0.125rem; }
+/* The pane scrolls with very large text; the title and Close keep their height. */
+.settings-shell--light .settings-shell__pane-header { flex: none; border-color: #293241; flex-wrap: wrap; row-gap: 0; padding-block: 0.125rem; }
 .settings-shell--light .settings-shell__back { color: #b9bfcb; width: 100%; justify-content: flex-start; }
 .settings-shell--light .settings-shell__title { text-align: left; font-size: 1.375rem; white-space: normal; }
 .settings-shell--light .settings-shell__body { padding: 0.75rem min(1rem, 16px) 1rem; min-height: 9rem; }

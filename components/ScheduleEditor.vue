@@ -267,8 +267,9 @@ watch(() => props.plan.dirty, dirty => { if (!dirty) copied.value = '' })
 /* A laptop: the switch shares the patterns' line and the last row is one line, editor open or not, so nothing moves and it all stays in view. */
 @media (min-height: 560px) and (min-width: 1280px) {
   .schedule__auto { width: auto; margin-right: auto; }
-  .schedule__after { flex-direction: row; align-items: stretch; }
-  .schedule__impact { flex: 1; min-width: 0; }
+  /* With very large text the words take a line of their own rather than a sliver. */
+  .schedule__after { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+  .schedule__impact { flex: 1 1 12rem; min-width: 0; }
   .schedule__appearance { flex: 0 1 22rem; }
 }
 @media (min-width: 1280px) and (min-height: 560px) and (max-height: 860px) {

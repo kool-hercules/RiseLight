@@ -125,7 +125,7 @@ test('on an iPad held upright the whole page is in view', async ({ page }) => {
   await expect(dialog(page).getByTestId('appearance-link')).toBeInViewport({ ratio: 1 })
 })
 
-for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1512, 803]]) {
+for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1280, 599], [1512, 803]]) {
   test(`at ${width} by ${height} every control can be reached, also with text twice as large`, async ({ page }) => {
     // Every control at several sizes: a slow machine needs the time.
     test.setTimeout(150_000)
@@ -148,11 +148,64 @@ for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], 
       await card(page, stage).click()
       await reachable(page)
     }
+    await dialog(page).getByRole('radio', { name: 'Custom' }).click()
+    await reachable(page)
     await button(page, 'Save changes').scrollIntoViewIfNeeded()
     await expect(button(page, 'Save changes')).toBeInViewport({ ratio: 0.9 })
     if (width === 390) await shot(page, 'phone-text-200')
   })
 }
+
+for (const [width, height] of [[1280, 599], [1512, 803]]) {
+  test(`at ${width} by ${height} very large text leaves the Tonight line room to read`, async ({ page }) => {
+    await open(page, width, height)
+    for (const pattern of ['Same every day', 'Custom']) {
+      await dialog(page).getByRole('radio', { name: pattern }).click()
+      for (const size of ['175%', '200%']) {
+        await page.evaluate(value => { document.documentElement.style.fontSize = value }, size)
+        const line = (await dialog(page).locator('.schedule__impact').boundingBox())!
+        expect(line.width, `${pattern} at ${size}`).toBeGreaterThanOrEqual(240)
+        expect((await dialog(page).getByTestId('appearance-link').boundingBox())!.height).toBeLessThan(height / 2)
+      }
+    }
+  })
+}
+
+test('with text twice as large on the smallest phone, the title and Close are whole', async ({ page }) => {
+  await open(page, 320, 568)
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  await dialog(page).getByTestId('appearance-link').click()
+  const header = dialog(page).locator('.settings-shell__pane-header')
+  await expect(header.getByRole('heading')).toBeVisible()
+  expect(await header.evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(0)
+  await expect(header.getByRole('button', { name: 'Close settings' })).toBeInViewport({ ratio: 1 })
+  const close = (await header.getByRole('button', { name: 'Close settings' }).boundingBox())!
+  const own = (await header.boundingBox())!
+  expect(close.y + close.height).toBeLessThanOrEqual(own.y + own.height + 0.5)
+})
+
+test('what Tab reaches is shown whole, clear of More and the header', async ({ page }) => {
+  await open(page, 390, 844)
+  // Custom puts the Almost time length at the lower edge, under More.
+  await dialog(page).getByRole('radio', { name: 'Custom' }).click()
+  await card(page, 'wake').focus()
+  await page.keyboard.press('Enter')
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (let presses = 0; presses < 25; presses++) {
+      await page.keyboard.press(key)
+      await expect.poll(() => page.evaluate(() => {
+        const element = document.activeElement!
+        if (!element.closest('.settings-shell__body')) return ''
+        const own = (element.closest('label') ?? element).getBoundingClientRect()
+        const clear = [own.top + 2, own.bottom - 2].every(y => {
+          const hit = document.elementFromPoint(own.x + own.width / 2, y)
+          return hit !== null && (element.contains(hit) || (element.closest('label')?.contains(hit) ?? false))
+        })
+        return clear ? '' : `${element.getAttribute('aria-label') ?? element.textContent?.trim().slice(0, 30)}: ${Math.round(own.top)} to ${Math.round(own.bottom)}`
+      }), key).toBe('')
+    }
+  }
+})
 
 test('opening, closing and reloading change nothing, and unsaved changes are simply gone', async ({ page }) => {
   await open(page, 390, 844)
