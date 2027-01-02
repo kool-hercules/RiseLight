@@ -79,7 +79,9 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await expect(page.getByRole('button', { name: 'Invite family' })).toBeVisible()
       await expect(page.getByRole('listitem').filter({ hasText: 'Nursery' })).toBeVisible()
 
-      // From here on, nothing may move.
+      // From here on, nothing may move. The panel is smaller here than on Light &
+      // schedule, and the note of that change arrives a frame late.
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
       await page.evaluate(() => { (window as unknown as { __shifts: unknown[] }).__shifts.length = 0 })
       const slot = page.getByTestId('pairing-slot')
       const list = page.getByRole('heading', { name: 'Who has access' })

@@ -616,7 +616,8 @@ for (const [width, height] of [[320, 568], [568, 320], [390, 844], [844, 390], [
 const fits = async (page: Page, scroller: string, controls: string, size = '150%') => {
   await page.evaluate(size => { document.documentElement.style.fontSize = size }, size)
   for (const control of await page.locator(controls).all()) {
-    await control.scrollIntoViewIfNeeded()
+    // To the middle: at the very edge, a pixel of rounding counts against a small control.
+    await control.evaluate(element => element.scrollIntoView({ block: 'center' }))
     await expect(control).toBeInViewport({ ratio: 0.99 })
   }
   expect(await page.evaluate(scroller => document.querySelector(scroller)!.scrollWidth <= innerWidth, scroller)).toBe(true)

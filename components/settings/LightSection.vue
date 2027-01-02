@@ -31,3 +31,10 @@ const emit = defineEmits<{
     <ScheduleEditor v-else :settings="settings" :plan="plan" :now="now" :override="override" @appearance="emit('appearance')" />
   </div>
 </template>
+
+<style scoped>
+/* Large text on a small phone: words and fields give way, never the page. */
+.light-section { overflow-wrap: anywhere; }
+.light-section :deep(:is(input, button)) { max-width: 100%; }
+.light-section :deep(input:is([type='time'], [type='number'], [type='text'])) { min-width: 0; overflow: hidden; }
+</style>

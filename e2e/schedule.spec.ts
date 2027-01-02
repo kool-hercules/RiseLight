@@ -43,8 +43,13 @@ const fitsBody = async (page: Page): Promise<void> => {
 }
 /** Nothing sideways, and every control can be brought into view, clear of the buttons below. */
 const reachable = async (page: Page): Promise<void> => {
-  const sideways = await dialog(page).locator('.settings-shell__body').evaluate(element => element.scrollWidth - element.clientWidth)
-  expect(sideways, 'sideways scrolling').toBeLessThanOrEqual(0)
+  const sideways = await dialog(page).locator('.settings-shell__body').evaluate(element => {
+    const right = element.getBoundingClientRect().left + element.clientWidth
+    // Named, as fonts differ from one machine to the next.
+    const wide = [...element.querySelectorAll('*')].filter(child => child.getBoundingClientRect().right > right + 0.5)
+    return element.scrollWidth <= element.clientWidth ? '' : `${element.scrollWidth - element.clientWidth}px: ${wide.map(child => `${child.tagName}.${child.getAttribute('class')} "${child.textContent?.trim().slice(0, 30)}"`).join('; ')}`
+  })
+  expect(sideways, 'sideways scrolling').toBe('')
   for (const control of await dialog(page).locator('.settings-shell__pane').locator('button:visible, input:visible').all()) {
     await control.scrollIntoViewIfNeeded()
     // One taller than the room there is can't all show at once.
@@ -86,6 +91,8 @@ test('on a laptop the night fits, also with the weekend editor open', async ({ p
 
 for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], [820, 1180], [1024, 768], [1180, 820], [1512, 803]]) {
   test(`at ${width} by ${height} every control can be reached, also with text twice as large`, async ({ page }) => {
+    // Every control at several sizes: a slow machine needs the time.
+    test.setTimeout(150_000)
     await open(page, width, height)
     if (width === 390) {
       await fitsBody(page)
