@@ -87,7 +87,8 @@ Never add `--prod`. Without it the job that runs every 5 minutes stays off, and 
 devices get their own rooms and no others, every page opens, a parent's phone shows its rooms, the
 night light lights, and a page of the older build survives the update, offline before and after it.
 `--old` is the build that iPads have now: the live site's address, of which it only reads the public pages, or the
-folder of an older build. It does not try pictures, sound, or a real iPad.
+folder of an older build. It does not try pictures, sound, a real iPad, or whether the connection service knows
+the key: for that, link a real iPad and a phone there once.
 
 To look around: `npm run test-site -- open https://test--PROJECT.netlify.app owner`. Instead of
 `owner`: `admin`, `sitter`, `moon-ipad`, `star-ipad` (off for days), `other`, `cloud-ipad`, or `invitation`. A real iPad or phone can set up a family of its own there.
